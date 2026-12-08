@@ -7,6 +7,7 @@
 //! polling for resize (Windows has no SIGWINCH; buffer-size events surface
 //! through the console record stream instead).
 const std = @import("std");
+const iog = @import("iog");
 const builtin = @import("builtin");
 const win = std.os.windows;
 const main_screen = @import("main_screen.zig");
@@ -234,7 +235,14 @@ pub var mode_hooks: ?ModeHooks = null;
 /// Returns true on success. Call `restore()` to undo.
 pub fn enableRaw(fd: std.posix.fd_t) bool {
     if (mode_hooks) |hooks| if (hooks.enable) |answer| return answer(hooks.context);
-    if (builtin.os.tag == .windows) return enableRawWindows(fd);
+    const ok = if (builtin.os.tag == .windows) enableRawWindows(fd) else enableRawPosix(fd);
+    // A raw terminal is a terminal the TUI draws on: stderr writes from here
+    // on are kept and drawn as transcript lines (`iog.stderrWrite`).
+    if (ok) iog.beginStderrCapture();
+    return ok;
+}
+
+fn enableRawPosix(fd: std.posix.fd_t) bool {
     var orig: std.posix.termios = undefined;
     if (std.posix.system.tcgetattr(fd, &orig) != 0) return false;
     saved_termios = orig;
@@ -298,11 +306,15 @@ pub fn restore(fd: std.posix.fd_t) void {
         stand_in(hooks.context);
         return;
     };
-    if (builtin.os.tag == .windows) return restoreWindows(fd);
-    if (saved_termios) |orig| {
+    if (builtin.os.tag == .windows) {
+        restoreWindows(fd);
+    } else if (saved_termios) |orig| {
         std.posix.tcsetattr(fd, .FLUSH, orig) catch {}; // cleanup: propagation impossible
         saved_termios = null;
     }
+    // The terminal is back in its own modes: a stderr line the TUI did not
+    // draw is written now, with the terminal's own newline handling.
+    iog.endStderrCapture() catch {}; // cleanup: stderr is the channel that failed
 }
 
 fn restoreWindows(fd: std.posix.fd_t) void {

@@ -751,7 +751,25 @@ pub const Ui = struct {
         if (comptime @hasDecl(@typeInfo(@TypeOf(out)).pointer.child, "flush")) try out.flush();
     }
 
+    /// Lines written to stderr while this TUI owns the terminal (`iog`'s
+    /// capture, on while stdin is raw). They become info lines of the
+    /// transcript instead of landing in the frame. A control byte is shown as
+    /// U+FFFD, so no captured escape sequence reaches the terminal.
+    fn drawCaptured(self: *Ui) !void {
+        const text = (try iog.takeStderrLines(self.alloc)) orelse return;
+        defer self.alloc.free(text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trimEnd(u8, raw, "\r");
+            if (line.len == 0) continue;
+            const safe = try @import("files_widget.zig").sanitizeTerminalLabel(self.alloc, line);
+            defer self.alloc.free(safe);
+            try self.tr.infoText(safe);
+        }
+    }
+
     pub fn draw(self: *Ui, out: anytype) !void {
+        try self.drawCaptured();
         _ = try self.followCrest();
         // Pi-profile regular mode: the document goes through the line-diff
         // writer, so finished output lands in the terminal's scrollback.
@@ -1564,6 +1582,35 @@ test "picker draws between the editor and the footer" {
     // The footer's stats line, one row, stays below the last picker row
     // (UXJ-2: the path line moved onto the editor's bottom rule).
     try std.testing.expect(pk.y + 1 < ui.frm.h);
+}
+
+// A warning written to stderr while the TUI owns the terminal (a session save
+// that failed, a bash teardown) used to land in the frame and leave stale rows.
+// Captured, it is drawn as an info line; a line still being written waits for
+// its end; a control byte in it never reaches the terminal.
+test "captured stderr lines are drawn as transcript lines" {
+    const alloc = std.testing.allocator;
+    var ui = try Ui.init(alloc, 80, 12, "m", "p");
+    defer ui.deinit();
+    iog.beginStderrCapture();
+    // Every line is drawn below, so nothing is left to write to stderr.
+    defer iog.endStderrCapture() catch {};
+    try iog.stderrWrite("warning: session store: could not publish\n");
+    try iog.stderrWrite("partial \x1b[31mred");
+    var raw: [32768]u8 = undefined;
+    var out = TestBuf.init(raw[0..]);
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "warning: session store: could not publish") != null);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "partial") == null);
+    try iog.stderrWrite(" done\n");
+    out = TestBuf.init(raw[0..]);
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "partial") != null);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "red done") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.view(), "\x1b[31mred") == null);
+    // Off again: a write goes to the terminal, nothing is kept.
+    try iog.endStderrCapture();
+    try std.testing.expect(try iog.takeStderrLines(alloc) == null);
 }
 
 
