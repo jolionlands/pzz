@@ -18,6 +18,8 @@ const Mode = enum {
     oversize,
     silent,
     refine,
+    echo_def,
+    exit_on_run,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -69,6 +71,7 @@ pub fn main(init: std.process.Init) !void {
             .hello => {},
             .run => |run| {
                 switch (mode) {
+                    .exit_on_run => return,
                     .silent => {
                         // The child keeps working and answers nothing: the
                         // parent's run stays open until it stops the child.
@@ -122,6 +125,13 @@ pub fn main(init: std.process.Init) !void {
                             .fd_report, .fd_report_before_close => try listOpenFdsAlloc(alloc),
                             .pgid_report => try pgidReportAlloc(alloc),
                             .refine => try refineAnswerAlloc(alloc, run.prompt),
+                            .echo_def => try std.fmt.allocPrint(alloc, "def|{s}|{s}|{s}|{s}|{s}", .{
+                                run.profile orelse "",
+                                run.model orelse "",
+                                run.thinking orelse "",
+                                run.system_prompt_mode orelse "",
+                                run.system_prompt orelse "",
+                            }),
                             else => unreachable,
                         };
                         try writeFrame(alloc, &rpc.interface, seq, .{

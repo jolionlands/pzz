@@ -9,6 +9,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const iog = @import("iog");
 const subagents = @import("subagents.zig");
+const agent_defs = @import("subagent_agents.zig");
 const plugin = @import("tools/plugin.zig");
 const rpc = @import("agent.zig");
 const tools = @import("tools.zig");
@@ -255,9 +256,12 @@ test "P20 a foreground subagent run returns the child's answer" {
 
 test "P20 a background subagent run and bg_wait collect the answer" {
     const alloc = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
     var harness: Harness = .{ .mode = .echo };
     var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
     defer run.deinit();
+    try dirs.useFor(&run, &.{"scout"});
 
     var ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = &run };
     var start = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"do it\",\"async\":true}", .{});
@@ -492,9 +496,12 @@ test "P20-A the subagent tool answers a detached run with the detach receipt" {
     // with the recovery pz has: `bg_wait` (pz carries neither `nonBlocking`
     // nor the `status` action).
     const alloc = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
     var harness: Harness = .{ .mode = .silent };
     var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
     defer run.deinit();
+    try dirs.useFor(&run, &.{"scout"});
 
     const Caller = struct {
         run: *subagents.Run,
@@ -632,3 +639,123 @@ const Call = struct {
         call(probe);
     }
 };
+
+/// Runs one `subagent` call on a run and returns the tool's outcome.
+fn callTool(alloc: std.mem.Allocator, run: *subagents.Run, json: []const u8) !plugin.Outcome {
+    var args = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
+    defer args.deinit();
+    var ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = run };
+    return subagents.executeSubagent(&ctx, args.value);
+}
+
+test "P20 a profile agent resolves: the child gets the body without frontmatter, the model and the thinking level" {
+    const alloc = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
+    try dirs.write("agent/agents/deepseek-worker.md",
+        \\---
+        \\description: Writes the change
+        \\model: acme/m2
+        \\thinking: high
+        \\---
+        \\You are the worker.
+    );
+    var harness: Harness = .{ .mode = .echo_def };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    try dirs.useFor(&run, &.{});
+
+    // The definition's model and thinking level apply, the mode is the
+    // package's default (`replace`), and the frontmatter is not in the prompt.
+    var got = try callTool(alloc, &run, "{\"agent\":\"deepseek-worker\",\"task\":\"go\"}");
+    defer got.deinit(alloc);
+    try std.testing.expect(!got.is_err);
+    try std.testing.expectEqualStrings("def|deepseek-worker|acme/m2|high|replace|You are the worker.", got.text);
+    try std.testing.expectEqualStrings("You are the worker.", run.jobList()[0].system_prompt.?);
+
+    // A model the call names wins, and then the agent's thinking default
+    // does not apply: the model's own suffix decides.
+    var named = try callTool(alloc, &run, "{\"agent\":\"deepseek-worker\",\"task\":\"go\",\"model\":\"other/m\"}");
+    defer named.deinit(alloc);
+    try std.testing.expect(!named.is_err);
+    try std.testing.expectEqualStrings("def|deepseek-worker|other/m||replace|You are the worker.", named.text);
+}
+
+test "P20 an unknown agent is refused with the names that exist, and nothing starts" {
+    const alloc = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    try dirs.useFor(&run, &.{ "scout", "worker" });
+
+    var refused = try callTool(alloc, &run, "{\"agent\":\"reviewer\",\"task\":\"go\"}");
+    defer refused.deinit(alloc);
+    try std.testing.expect(refused.is_err);
+    try std.testing.expect(std.mem.startsWith(u8, refused.text, "Unknown agent: reviewer\n"));
+    try std.testing.expect(std.mem.indexOf(u8, refused.text, "Discovered agents:\n- scout (user)\n- worker (user)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, refused.text, "{\"action\":\"list\"}") != null);
+    // No job, no spawn count, no child.
+    try std.testing.expectEqual(@as(usize, 0), run.jobList().len);
+    try std.testing.expectEqual(@as(u64, 0), run.spawnCount());
+    try std.testing.expectEqual(@as(?i64, null), harness.pid);
+
+    // A run with no directories refuses every name in words.
+    var bare = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer bare.deinit();
+    var none = try callTool(alloc, &bare, "{\"agent\":\"scout\",\"task\":\"go\"}");
+    defer none.deinit(alloc);
+    try std.testing.expect(none.is_err);
+    try std.testing.expect(std.mem.indexOf(u8, none.text, "no agent definition directories") != null);
+    try std.testing.expectEqual(@as(usize, 0), bare.jobList().len);
+}
+
+test "P20 {action:list} returns the agents, and no other action" {
+    const alloc = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
+    try dirs.write("agent/agents/scout.md", "---\ndescription: Reads the tree\nmodel: acme/m2\n---\nYou are the scout.");
+    try dirs.write("agent/agents/off.md", "---\ndisabled: true\n---\nbody");
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    try dirs.useFor(&run, &.{});
+
+    var listed = try callTool(alloc, &run, "{\"action\":\"list\"}");
+    defer listed.deinit(alloc);
+    try std.testing.expect(!listed.is_err);
+    try std.testing.expectEqualStrings("Agents (name, scope, description, model):\n- scout (user): Reads the tree [model: acme/m2]", listed.text);
+    var with_caps = try callTool(alloc, &run, "{\"action\":\"list\",\"capabilities\":true}");
+    defer with_caps.deinit(alloc);
+    try std.testing.expectEqualStrings(listed.text, with_caps.text);
+
+    var other = try callTool(alloc, &run, "{\"action\":\"models\"}");
+    defer other.deinit(alloc);
+    try std.testing.expect(other.is_err);
+    var mixed = try callTool(alloc, &run, "{\"action\":\"list\",\"id\":\"x\"}");
+    defer mixed.deinit(alloc);
+    try std.testing.expect(mixed.is_err);
+    // An action next to a task is still the package's refusal of `action`.
+    var with_task = try callTool(alloc, &run, "{\"agent\":\"scout\",\"task\":\"go\",\"action\":\"list\"}");
+    defer with_task.deinit(alloc);
+    try std.testing.expect(with_task.is_err);
+    try std.testing.expect(std.mem.indexOf(u8, with_task.text, "`action` is not supported") != null);
+    try std.testing.expectEqual(@as(usize, 0), run.jobList().len);
+}
+
+test "P20 a child whose stream ends before any frame fails with a code, never an empty prefix" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .exit_on_run };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    const outcome = try run.runForeground(.{ .agent = "scout", .task = "count" }, null);
+    defer alloc.free(outcome.text);
+    defer alloc.free(outcome.output);
+    defer if (outcome.err_msg) |message| alloc.free(message);
+    try std.testing.expectEqual(subagents.JobState.err, outcome.state);
+    const message = outcome.err_msg orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.startsWith(u8, message, "child_exited: the child agent closed its channel before it sent a result"));
+    try std.testing.expect(!std.mem.startsWith(u8, message, ":"));
+}

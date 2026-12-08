@@ -139,6 +139,9 @@ test "P20-C cost: a run's own children report their usage in the package's lines
     var harness: cmds.Harness = .{ .mode = .usage };
     var run = subagents.Run.init(a, harness.spawner(), cmds.test_policy_hash);
     defer run.deinit();
+    try fixture.workerAgent();
+    try fixture.scoutAgent();
+    run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     var tool_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &run };
     var args = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"task\":\"work\"}", .{});
     defer args.deinit();
@@ -172,6 +175,9 @@ test "P20-C cost: a job that reported no usage leaves the package's empty report
     var harness: cmds.Harness = .{ .mode = .echo };
     var run = subagents.Run.init(a, harness.spawner(), cmds.test_policy_hash);
     defer run.deinit();
+    try fixture.workerAgent();
+    try fixture.scoutAgent();
+    run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     var tool_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &run };
     var args = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"task\":\"work\"}", .{});
     defer args.deinit();
@@ -196,6 +202,9 @@ test "P20-C cost: two jobs are numbered in the order they completed" {
     var harness: cmds.Harness = .{ .mode = .usage };
     var run = subagents.Run.init(a, harness.spawner(), cmds.test_policy_hash);
     defer run.deinit();
+    try fixture.workerAgent();
+    try fixture.scoutAgent();
+    run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     var tool_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &run };
     const tasks = [_][]const u8{
         "{\"agent\":\"worker\",\"task\":\"first\"}",
@@ -369,9 +378,13 @@ test "P20-C /subagents-doctor reads the defaults, the child flag and a configure
 
 test "P20-C the session's spawn limit and async capacity refuse a launch with the package's text" {
     const alloc = std.testing.allocator;
+    var fixture = try cmds.Fixture.init();
+    defer fixture.deinit();
+    try fixture.scoutAgent();
     var harness: cmds.Harness = .{ .mode = .echo };
     var run = subagents.Run.init(alloc, harness.spawner(), cmds.test_policy_hash);
     defer run.deinit();
+    run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     run.max_spawns = 2;
     var ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = &run };
     var one = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"a\"}", .{});
@@ -395,6 +408,7 @@ test "P20-C the session's spawn limit and async capacity refuse a launch with th
     var quiet: cmds.Harness = .{ .mode = .silent };
     var busy = subagents.Run.init(alloc, quiet.spawner(), cmds.test_policy_hash);
     defer busy.deinit();
+    busy.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     busy.max_active_async = 1;
     var busy_ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = &busy };
     var bg = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"a\",\"async\":true}", .{});
@@ -1628,6 +1642,7 @@ test "P20-C launch rule (tool): the subagent tool checks the rules too, for bloc
     var harness = cmds.Harness{ .mode = .echo };
     var run = subagents.Run.init(a, harness.spawner(), cmds.test_policy_hash);
     defer run.deinit();
+    run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     cmds.installLaunchRules(a, fixture.cwd, fixture.agent_dir, &run);
     var ctx: plugin.Ctx = .{ .alloc = a, .subagents = &run };
 
@@ -1647,6 +1662,7 @@ test "P20-C launch rule (tool): the subagent tool checks the rules too, for bloc
     );
     var warned_run = subagents.Run.init(a, harness.spawner(), cmds.test_policy_hash);
     defer warned_run.deinit();
+    warned_run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     cmds.installLaunchRules(a, fixture.cwd, fixture.agent_dir, &warned_run);
     var warned_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &warned_run };
     var launched = try subagents.executeSubagent(&warned_ctx, denied.value);
@@ -1663,6 +1679,7 @@ test "P20-C launch rule (tool): the subagent tool checks the rules too, for bloc
     );
     var allowed_run = subagents.Run.init(a, harness.spawner(), cmds.test_policy_hash);
     defer allowed_run.deinit();
+    allowed_run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     cmds.installLaunchRules(a, fixture.cwd, fixture.agent_dir, &allowed_run);
     var allowed_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &allowed_run };
     var clean = try subagents.executeSubagent(&allowed_ctx, denied.value);
@@ -1675,6 +1692,7 @@ test "P20-C launch rule (tool): the subagent tool checks the rules too, for bloc
     try rulesSettings(&fixture, "warn");
     var bg_run = subagents.Run.init(a, harness.spawner(), cmds.test_policy_hash);
     defer bg_run.deinit();
+    bg_run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     cmds.installLaunchRules(a, fixture.cwd, fixture.agent_dir, &bg_run);
     var bg_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &bg_run };
     var bg_args = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"model\":\"acme/m2\",\"task\":\"write the file\",\"async\":true}", .{});
@@ -1853,8 +1871,8 @@ test "P20-C actual parent and child enforce the Job RPC custom read block list" 
     try iog.writeFile(tmp.dir, "home/.pi/agent/npm/node_modules/pi-subagents/package.json", "{\"name\":\"pi-subagents\",\"version\":\"0.73.1\",\"pi\":{\"extensions\":[\"./index.js\"]}}");
     try iog.writeFile(tmp.dir, "home/.pi/agent/npm/node_modules/pi-subagents/index.js", "// package identity fixture");
     try profile.writeSettings("{\"packages\":[\"npm:pi-subagents@0.73.1\"]}");
-    try iog.makePath(tmp.dir, "cwd/.pz/agents");
-    try iog.writeFile(tmp.dir, "cwd/.pz/agents/scout.md", "Read the requested files and summarize.");
+    try iog.makePath(tmp.dir, "cwd/.agents");
+    try iog.writeFile(tmp.dir, "cwd/.agents/scout.md", "Read the requested files and summarize.");
     try iog.writeFile(tmp.dir, "cwd/first.txt", "FIRST-FILE-CONTENT");
     try iog.writeFile(tmp.dir, "cwd/second.txt", "SECOND-FILE-MUST-STAY-UNREAD");
     const thread = try server.spawn();

@@ -469,13 +469,15 @@ pub fn listText(a: Allocator, found: Discovery) Error![]u8 {
 // Tests
 // ---------------------------------------------------------------------------
 
-const TestDirs = struct {
+/// A temporary profile agent directory and project directory, for tests that
+/// need a run whose `subagent` tool can resolve names.
+pub const TestDirs = struct {
     tmp: std.testing.TmpDir,
     arena: std.heap.ArenaAllocator,
     agent_dir: []const u8,
     cwd: []const u8,
 
-    fn init() !TestDirs {
+    pub fn init() !TestDirs {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -492,14 +494,26 @@ const TestDirs = struct {
         };
     }
 
-    fn deinit(self: *TestDirs) void {
+    pub fn deinit(self: *TestDirs) void {
         self.arena.deinit();
         self.tmp.cleanup();
     }
 
-    fn write(self: *TestDirs, relative: []const u8, bytes: []const u8) !void {
+    pub fn write(self: *TestDirs, relative: []const u8, bytes: []const u8) !void {
         if (std.fs.path.dirname(relative)) |dir| try iog.makePath(self.tmp.dir, dir);
         try iog.writeFile(self.tmp.dir, relative, bytes);
+    }
+
+    /// One definition file per name (`You are the <name>.`), and `run` pointed
+    /// at the directories.
+    pub fn useFor(self: *TestDirs, run: anytype, names: []const []const u8) !void {
+        const a = self.arena.allocator();
+        for (names) |name| {
+            const rel = try std.fmt.allocPrint(a, "agent/agents/{s}.md", .{name});
+            const body = try std.fmt.allocPrint(a, "You are the {s}.", .{name});
+            try self.write(rel, body);
+        }
+        run.agent_dirs = .{ .cwd = self.cwd, .agent_dir = self.agent_dir };
     }
 };
 

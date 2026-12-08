@@ -1,5 +1,24 @@
 # Lessons Learned
 
+## The subagent tool resolves names in the parent (2026-12-08)
+
+### Do More
+
+- Resolve a name where the model's call lands, before a job or a process exists. The child then
+  gets the resolved definition (body, model, thinking) over the RPC, so one resolver serves
+  `/subagents`, `/run` and the tool.
+- Give every channel failure a code of its own (`child_exited`, `child_timeout`, `child_rpc`). A
+  `"{code}: {message}"` text with an empty code reads `: EndOfStream` and says nothing.
+- When a tool's description names an action, make the action exist, and test the description
+  against the fields the handler accepts.
+
+### Do Not Do
+
+- Do not keep a second lookup path for the same name (the child's own `.pz/agents` read). Two
+  paths answered differently for the same agent.
+- Do not describe a package feature the native tool refuses. The model followed the description
+  into three blocking 15-minute calls.
+
 ## Interactive shutdown and redraws (2026-11-22)
 
 - Send the quit command through a real terminal after the mock MCP server receives

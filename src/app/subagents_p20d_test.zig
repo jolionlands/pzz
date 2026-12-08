@@ -349,6 +349,7 @@ test "p20d readonly: a watchdog review request never grants write or bash tools"
 // ---- limits through the real subagent tool -----------------------------------
 
 const cmds = @import("subagents_cmds.zig");
+const agent_defs = @import("../core/subagent_agents.zig");
 const plugin = @import("../core/tools/plugin.zig");
 const core_agent = @import("../core/agent.zig");
 
@@ -368,9 +369,12 @@ fn callSubagent(run: *subagents.Run, json: []const u8) !plugin.Outcome {
 }
 
 test "p20d tool: toolBudget, usageBudget and checkpointBeforeDeadlineMs are acted on" {
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
     var harness: cmds.Harness = .{ .mode = .echo };
     var run = subagents.Run.init(t.allocator, harness.spawner(), cmds.test_policy_hash);
     defer run.deinit();
+    try dirs.useFor(&run, &.{"scout"});
     var out = try callSubagent(&run, "{\"agent\":\"scout\",\"task\":\"a\",\"toolBudget\":{\"hard\":3,\"soft\":2},\"usageBudget\":{\"tokens\":{\"hard\":1000}},\"checkpointBeforeDeadlineMs\":5000}");
     defer out.deinit(t.allocator);
     try t.expect(!out.is_err);
@@ -396,9 +400,12 @@ test "p20d tool: invalid limits are refused with the package's text and nothing 
 
 test "p20d tool: usageBudget refuses a NEW launch once reported usage reaches the hard limit" {
     var root: FakeRoot = .{ .usage = .{ .input = 30, .output = 10 } };
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
     var harness: cmds.Harness = .{ .mode = .echo };
     var run = subagents.Run.init(t.allocator, harness.spawner(), cmds.test_policy_hash);
     defer run.deinit();
+    try dirs.useFor(&run, &.{"scout"});
     run.usage_reader = .{ .context = &root, .read_fn = FakeRoot.read };
     const call = "{\"agent\":\"scout\",\"task\":\"a\",\"usageBudget\":{\"tokens\":{\"hard\":100}}}";
     var first = try callSubagent(&run, call);

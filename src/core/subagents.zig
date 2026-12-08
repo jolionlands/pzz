@@ -13,8 +13,12 @@
 //! it does not act on is named in the error the tool answers with. The
 //! fields it does act on are the ones of the one-child path:
 //!
-//! * `agent` names the agent the child plays (pz's role: the profile file
-//!   `.pz/agents/<agent>.md` is its system prompt).
+//! * `agent` names the agent the child plays. The parent resolves the name
+//!   against the agent definitions (`subagent_agents.zig`: the profile's
+//!   `<agent dir>/agents`, the project's `.pi/agents` and `.agents`) before
+//!   anything starts; the child gets the definition's system prompt, model and
+//!   thinking level over the RPC. An unknown name is a tool error that lists
+//!   the agents, and `{action:"list"}` lists them without a call.
 //! * `task` is the task the child works on.
 //! * `model` names the model the child runs on.
 //! * `async` runs the child in the background: the call returns a job id at
@@ -43,6 +47,7 @@ const rpc = @import("agent.zig");
 const plugin = @import("tools/plugin.zig");
 const tools = @import("tools.zig");
 const fs_secure = @import("fs_secure.zig");
+const agent_defs = @import("subagent_agents.zig");
 
 const Allocator = std.mem.Allocator;
 const budget = @import("subagent_budget.zig");
@@ -158,6 +163,13 @@ pub const SubagentArgs = struct {
     usage_budget: ?budget.UsageBudget = null,
     /// The package's `checkpointBeforeDeadlineMs`.
     checkpoint_ms: ?i64 = null,
+    /// The resolved definition: its body, frontmatter removed. Set by
+    /// `applyDefinition`; the slices are borrowed until the job copies them.
+    system_prompt: ?[]const u8 = null,
+    /// `replace` or `append`: how `system_prompt` meets the child's own.
+    system_prompt_mode: ?[]const u8 = null,
+    /// The definition's thinking level; set only when the call named no model.
+    thinking: ?[]const u8 = null,
 
     /// The agent id the child runs under: the profile it plays.
     pub fn agentId(self: SubagentArgs) []const u8 {
@@ -408,6 +420,10 @@ pub const Job = struct {
     model: ?[]u8 = null,
     /// The task the child works on.
     prompt: []u8,
+    /// The resolved definition the child plays (see `SubagentArgs`).
+    system_prompt: ?[]u8 = null,
+    system_prompt_mode: ?[]u8 = null,
+    thinking: ?[]u8 = null,
     /// The request id on the RPC channel.
     request_id: []u8,
     /// How long the run may take (ms).
@@ -547,6 +563,9 @@ pub const Job = struct {
         alloc.free(self.agent_id);
         if (self.model) |model| alloc.free(model);
         alloc.free(self.prompt);
+        if (self.system_prompt) |text| alloc.free(text);
+        if (self.system_prompt_mode) |text| alloc.free(text);
+        if (self.thinking) |text| alloc.free(text);
         alloc.free(self.request_id);
         if (self.output_path) |path| alloc.free(path);
         if (self.saved_output_path) |path| alloc.free(path);
@@ -659,6 +678,61 @@ pub const ForegroundResult = struct {
     job_id: []const u8 = "",
 };
 
+/// Where the agent definitions of a run are: the run's working directory
+/// (`.pi/agents`, `.agents`) and the profile's agent directory (`agents`).
+pub const AgentDirs = struct {
+    cwd: []const u8,
+    agent_dir: ?[]const u8 = null,
+};
+
+/// Puts the resolved definition into the call's arguments: the body and its
+/// mode, the model the call did not name, and the thinking level when the call
+/// named no model (the call's `model` suffix wins over the agent's default).
+/// The slices are the definition's, so they live as long as the discovery.
+///
+/// Not applied, because the child cannot: `tools`, `excludeTools`, `skills`
+/// and the three `inherit*` fields. See `subagent_agents.zig`.
+pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
+    const named_model = args.model != null;
+    if (!named_model and agent.hasModel()) args.model = agent.model;
+    if (agent.body.len != 0) {
+        args.system_prompt = agent.body;
+        args.system_prompt_mode = agent.promptMode();
+    }
+    if (!named_model) {
+        if (agent.thinking_off) {
+            args.thinking = "off";
+        } else if (agent.thinking) |level| {
+            args.thinking = level;
+        }
+    }
+}
+
+/// Resolves `args.agent` and applies the definition. Returns the refusal text
+/// (owned by `scratch`) when the name does not resolve, and null when it does.
+/// Nothing has started when this returns: no job, no child.
+pub fn resolveArgs(scratch: Allocator, dirs: AgentDirs, args: *SubagentArgs) Allocator.Error!?[]u8 {
+    const found = try agent_defs.discover(scratch, dirs.cwd, dirs.agent_dir);
+    switch (try agent_defs.resolve(scratch, found, args.agent)) {
+        .found => |agent| {
+            applyDefinition(args, agent);
+            return null;
+        },
+        .missing => {
+            const text = try agent_defs.unknownText(scratch, dirs.cwd, args.agent, found);
+            return try std.fmt.allocPrint(scratch, "{s}\nCall subagent with {{\"action\":\"list\"}} to see the agents with their descriptions.", .{text});
+        },
+        .disabled => |agent| return try std.fmt.allocPrint(scratch, "Agent '{s}' is disabled ({s}); it cannot be launched.", .{ agent.name, agent.file_path }),
+        .ambiguous => |list| {
+            var out: std.ArrayListUnmanaged(u8) = .empty;
+            try out.print(scratch, "Agent '{s}' is defined more than once in the same scope; remove one:", .{args.agent});
+            for (list) |agent| try out.print(scratch, "\n- {s}: {s}", .{ agent.source.label(), agent.file_path });
+            return try out.toOwnedSlice(scratch);
+        },
+        .invalid => |why| return why,
+    }
+}
+
 /// The jobs of one run: the subagent tools of row P20.
 pub const Run = struct {
     alloc: Allocator,
@@ -679,6 +753,9 @@ pub const Run = struct {
     /// §6 R-07: the package's per-child watchdog (`register-child.js`), built
     /// for every launched child. Null leaves children unwatched.
     child_watchdog: ?ChildWatchdog = null,
+    /// Where the run's agent definitions are. The `subagent` tool resolves a
+    /// name against them before it starts anything; null refuses every name.
+    agent_dirs: ?AgentDirs = null,
     /// What the root's own provider calls have used so far; the `usageBudget`
     /// of a call is checked against this plus the children's usage. Null
     /// counts the children alone.
@@ -1100,6 +1177,9 @@ pub const Run = struct {
         job.prompt = try self.alloc.dupe(u8, args.task);
         job.request_id = try self.alloc.dupe(u8, "subagent-0");
         if (args.model) |model| job.model = try self.alloc.dupe(u8, model);
+        if (args.system_prompt) |text| job.system_prompt = try self.alloc.dupe(u8, text);
+        if (args.system_prompt_mode) |text| job.system_prompt_mode = try self.alloc.dupe(u8, text);
+        if (args.thinking) |text| job.thinking = try self.alloc.dupe(u8, text);
         if (args.output_path) |path| {
             job.output_path = try self.alloc.dupe(u8, path);
             job.output_mode = args.output_mode;
@@ -1345,10 +1425,53 @@ const Outcome = struct {
     state: JobState,
     /// The child's answer, borrowed from the child.
     text: []const u8 = "",
-    /// The child's error, borrowed from the child.
-    code: []const u8 = "",
+    /// The child's error code. Never empty on a failure: the job's error reads
+    /// `<code>: <message>`.
+    code: []const u8 = "child_failed",
     message: []const u8 = "",
 };
+
+/// The code of a failure the parent met on the child's channel.
+fn failureCode(err: anyerror) []const u8 {
+    return switch (err) {
+        error.EndOfStream, error.BrokenPipe, error.WriteFailed => "child_exited",
+        error.Timeout => "child_timeout",
+        else => "child_rpc",
+    };
+}
+
+/// What a channel failure means, in words. `ChildProc` does not keep the
+/// child's exit status (`deinit` reaps it) and starts the child with stderr
+/// ignored, so neither can be reported.
+fn failureMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.EndOfStream, error.BrokenPipe, error.WriteFailed => "the child agent closed its channel before it sent a result (its exit status and stderr are not captured)",
+        error.Timeout => "the child agent did not answer in time",
+        else => @errorName(err),
+    };
+}
+
+fn failedOutcome(err: anyerror) Outcome {
+    return .{ .state = .err, .code = failureCode(err), .message = failureMessage(err) };
+}
+
+/// The RPC request of a job: the resolved definition travels with the name.
+fn requestFor(job: *const Job) rpc.Request {
+    return .{
+        .id = job.request_id,
+        .prompt = job.prompt,
+        .profile = job.agent_id,
+        .model = job.model,
+        .system_prompt = job.system_prompt,
+        .system_prompt_mode = job.system_prompt_mode,
+        .thinking = job.thinking,
+        .tool_budget_hard = if (job.tool_budget) |b| b.hard else null,
+        .tool_budget_soft = if (job.tool_budget) |b| b.soft else null,
+        .tool_budget_block = if (job.tool_budget) |b| b.block else null,
+        .deadline_ms = job.timeout_ms,
+        .checkpoint_ms = job.checkpoint_ms,
+    };
+}
 
 /// Runs the child to completion and records what it said in the job.
 ///
@@ -1365,7 +1488,7 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
     // The answer is copied out of the child's arena, the child is killed, and
     // only then does the job publish its terminal state: a waiter that sees
     // the state knows that the child is gone.
-    var outcome: Outcome = .{ .state = .err, .message = "the child agent failed" };
+    var outcome: Outcome = .{ .state = .err, .code = "child_failed", .message = "the child agent failed" };
     defer {
         var text: ?[]u8 = null;
         var message: ?[]u8 = null;
@@ -1395,7 +1518,7 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
     }
 
     _ = child.connect() catch |err| {
-        outcome = .{ .state = .err, .message = @errorName(err) };
+        outcome = failedOutcome(err);
         return;
     };
 
@@ -1403,22 +1526,12 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
     var ps = rpc.ProgressStream.init(&child.stub, job.agent_id, &sink.cb);
 
     const res = child.runReqControlled(
-        .{
-            .id = job.request_id,
-            .prompt = job.prompt,
-            .profile = job.agent_id,
-            .model = job.model,
-            .tool_budget_hard = if (job.tool_budget) |b| b.hard else null,
-            .tool_budget_soft = if (job.tool_budget) |b| b.soft else null,
-            .tool_budget_block = if (job.tool_budget) |b| b.block else null,
-            .deadline_ms = job.timeout_ms,
-            .checkpoint_ms = job.checkpoint_ms,
-        },
+        requestFor(job),
         job.timeout_ms,
         &ps,
         &control.control,
     ) catch |err| {
-        outcome = .{ .state = .err, .message = @errorName(err) };
+        outcome = failedOutcome(err);
         return;
     };
 
@@ -1427,13 +1540,13 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
         return;
     }
     const done = res.done orelse {
-        outcome = .{ .state = .err, .message = "the child agent sent no terminal frame" };
+        outcome = .{ .state = .err, .code = "child_no_result", .message = "the child agent sent no terminal frame" };
         return;
     };
     switch (done.stop) {
         .done => outcome = .{ .state = .done, .text = if (res.out) |out| out.text else "" },
         .canceled => outcome = .{ .state = .canceled },
-        .err => outcome = .{ .state = .err, .message = "the child agent stopped with an error" },
+        .err => outcome = .{ .state = .err, .code = "child_error", .message = "the child agent stopped with an error" },
     }
 }
 
@@ -1564,6 +1677,11 @@ fn applyLimitFields(scratch: Allocator, out: Allocator, args: Value, parsed: *Su
 /// The `subagent` tool: start a child pz agent.
 pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
     const run = ctx.subagents orelse return error.SubagentsUnavailable;
+    // `{action:"list"}` is the one action: it carries no task. An action next
+    // to a task stays refused below, as the package's own rule says.
+    if (args == .object and args.object.get("action") != null and args.object.get("task") == null) {
+        return executeList(ctx, run, args);
+    }
     if (unsupportedSubagentField(args)) |field| {
         return .{
             .text = try std.fmt.allocPrint(ctx.alloc, "subagent: `{s}` is not supported by pz's native subagent tool, which runs one child agent with no workflow, mission or management action.", .{field}),
@@ -1580,6 +1698,18 @@ pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
     defer limits_arena.deinit();
     if (try applyLimitFields(limits_arena.allocator(), ctx.alloc, args, &parsed)) |refusal| {
         return .{ .text = refusal, .is_err = true };
+    }
+    // The name resolves here, before anything starts: an unknown one leaves no
+    // job and no child. The definition's strings live in `resolve_arena`,
+    // which outlives the launch (a job copies them).
+    var resolve_arena = std.heap.ArenaAllocator.init(ctx.alloc);
+    defer resolve_arena.deinit();
+    const dirs = run.agent_dirs orelse return .{
+        .text = try ctx.alloc.dupe(u8, "subagent: this run has no agent definition directories, so no agent name can be resolved."),
+        .is_err = true,
+    };
+    if (try resolveArgs(resolve_arena.allocator(), dirs, &parsed)) |refusal| {
+        return .{ .text = try ctx.alloc.dupe(u8, refusal), .is_err = true };
     }
     if (parsed.background) {
         const job_id = run.spawnBackground(parsed) catch |err| {
@@ -1610,6 +1740,38 @@ pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
             };
         },
     }
+}
+
+/// `{action:"list"}`: the agents the run can name. The only action pz acts on;
+/// the list is pz's own plain text, since the package's `list` result is not
+/// documented in this repository. `capabilities` is accepted and changes
+/// nothing.
+fn executeList(ctx: *const plugin.Ctx, run: *Run, args: Value) anyerror!plugin.Outcome {
+    const action = args.object.get("action").?;
+    if (action != .string or !std.mem.eql(u8, action.string, "list")) {
+        return .{
+            .text = try ctx.alloc.dupe(u8, "subagent: the only action pz's native subagent tool has is {\"action\":\"list\"}."),
+            .is_err = true,
+        };
+    }
+    var it = args.object.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "action") or std.mem.eql(u8, key, "capabilities")) continue;
+        return .{
+            .text = try std.fmt.allocPrint(ctx.alloc, "subagent: `{s}` is not accepted with action list; pass {{\"action\":\"list\"}} alone.", .{key}),
+            .is_err = true,
+        };
+    }
+    const dirs = run.agent_dirs orelse return .{
+        .text = try ctx.alloc.dupe(u8, "subagent: this run has no agent definition directories, so there is nothing to list."),
+        .is_err = true,
+    };
+    var scratch = std.heap.ArenaAllocator.init(ctx.alloc);
+    defer scratch.deinit();
+    const found = try agent_defs.discover(scratch.allocator(), dirs.cwd, dirs.agent_dir);
+    const text = try agent_defs.listText(scratch.allocator(), found);
+    return .{ .text = try ctx.alloc.dupe(u8, text) };
 }
 
 /// Why a child did not start: the package's own refusal for a launch the rules

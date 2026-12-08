@@ -958,7 +958,7 @@ fn outputInstruction(a: Allocator, path: []const u8, can_write: bool) Error![]u8
 
 /// `injectSingleOutputInstruction` (`single-output.js:169-173`): the output
 /// section of the task. The package puts this text in the child's system
-/// prompt; the child pz starts reads its system prompt from its role file and
+/// prompt; the child pz starts gets its system prompt from the agent definition and
 /// takes its task over the RPC, so the task is the channel the section rides.
 fn injectOutputInstruction(a: Allocator, task: []const u8, path: []const u8, can_write: bool) Error![]u8 {
     const instruction = try outputInstruction(a, path, can_write);
@@ -1022,7 +1022,7 @@ fn appendEscapedXml(out: *std.ArrayListUnmanaged(u8), a: Allocator, value: []con
 
 /// `buildSkillInjection` (`skills.js:645-669`): the `<available_skills>`
 /// section of the package's child system prompt. The child pz starts takes its
-/// task over the RPC and its system prompt from its role file, so the section
+/// task and its system prompt over the RPC, so the section
 /// is the head of the task, in the package's words and order.
 fn skillInjection(a: Allocator, skills: []const Skill) Error!?[]u8 {
     var visible: usize = 0;
@@ -1266,6 +1266,7 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
         for (matches) |agent| try out.print(a, "\n- {s}: {s}", .{ agent.source.label(), agent.file_path });
         return .{ .text = try out.toOwnedSlice(a), .is_error = true };
     }
+    if (try agent_defs.validate(a, matches[0])) |why| return .{ .text = why, .is_error = true };
     const run = ctx.run orelse return text(a, no_action_text, true);
     // `[reads=…]` prefixes the task with the paths that exist
     // (`slash-commands.js:625-629`).
@@ -1305,14 +1306,17 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
         else => {},
     }
     const child_task = try childTask(a, ctx, final_task, flags.fork, skills, output_path, hasOutputWriteCapability(matches[0].tools));
-    const args = subagents.SubagentArgs{
+    var args = subagents.SubagentArgs{
         .agent = matches[0].name,
         .task = child_task,
-        .model = parsed.config.model orelse if (matches[0].hasModel()) matches[0].model else null,
+        .model = parsed.config.model,
         .background = flags.bg,
         .output_path = output_path,
         .output_mode = mode,
     };
+    // The child gets the definition the command found: its prompt, its model
+    // when the line names none, its thinking level.
+    subagents.applyDefinition(&args, matches[0]);
     return launch(ctx, run, args);
 }
 
@@ -2104,12 +2108,24 @@ fn guideReport(ctx: Ctx, arg: []const u8) Error!Reply {
 /// package's `reviewer` agent (`subagent-executor.js:6168-6176`).
 const ProposalChild = struct {
     run: ?*subagents.Run,
+    cwd: []const u8,
+    agent_dir: ?[]const u8,
 
     fn call(context: ?*anyopaque, a: Allocator, task: []const u8) refine_mod.Proposed {
         const raw: *anyopaque = context.?;
         const self: *ProposalChild = @ptrCast(@alignCast(raw));
         const run = self.run orelse return .{ .failed = "the run has no child agents" };
-        const outcome = run.runForeground(.{ .agent = refine_mod.proposal_agent, .task = task }, null) catch |err| {
+        // The proposal agent resolves like any other: its definition is the
+        // child's role, and a project without one gets a refusal, not a child
+        // that plays no role.
+        var scratch = std.heap.ArenaAllocator.init(a);
+        defer scratch.deinit();
+        var args = subagents.SubagentArgs{ .agent = refine_mod.proposal_agent, .task = task };
+        const dirs = subagents.AgentDirs{ .cwd = self.cwd, .agent_dir = self.agent_dir };
+        if (subagents.resolveArgs(scratch.allocator(), dirs, &args) catch return .{ .failed = "out of memory" }) |refusal| {
+            return .{ .failed = a.dupe(u8, refusal) catch "the proposal agent could not be resolved" };
+        }
+        const outcome = run.runForeground(args, null) catch |err| {
             return .{ .failed = @errorName(err) };
         };
         defer run.alloc.free(outcome.text);
@@ -2145,7 +2161,7 @@ fn refineCommand(ctx: Ctx, arg: []const u8) ExecError!Reply {
     const chosen = agent orelse return .{ .text = try unknownAgentText(a, ctx, w.items[0], found), .is_error = true };
     var jobs: []const *subagents.Job = &.{};
     if (ctx.run) |run| jobs = try run.snapshotJobs(a);
-    var child = ProposalChild{ .run = ctx.run };
+    var child = ProposalChild{ .run = ctx.run, .cwd = ctx.cwd, .agent_dir = ctx.agent_dir };
     const outcome = try refine_mod.refine(
         a,
         ctx.cwd,
@@ -3365,6 +3381,16 @@ pub const Fixture = struct {
         );
     }
 
+    /// The proposal child of `/subagents-refine` is this agent.
+    pub fn reviewerAgent(self: *Fixture) !void {
+        try self.write("agent/agents/reviewer.md",
+            \\---
+            \\description: Proposes refinements
+            \\---
+            \\You are the reviewer.
+        );
+    }
+
     pub fn scoutAgent(self: *Fixture) !void {
         try self.write("agent/agents/scout.md",
             \\---
@@ -3495,6 +3521,21 @@ test "P20B /run launches one child and answers with its text" {
     try std.testing.expect(!reply.is_error);
     try std.testing.expectEqual(@as(usize, 1), run.jobList().len);
     try std.testing.expectEqualStrings("worker", run.jobList()[0].agent_id);
+}
+
+test "P20B /run hands the child the definition it found, not a bare name" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workerAgent();
+    var harness = Harness{ .mode = .echo_def };
+    var run = subagents.Run.init(fixture.alloc(), harness.spawner(), test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    const reply = try execute(ctx, .run, "worker write the file");
+    // The body without frontmatter, the definition's model, the package's
+    // default prompt mode.
+    try expectReply(reply, "def|worker|acme/m2||replace|You are the worker.");
 }
 
 test "P20B /run --bg answers with the package's async-started text" {
@@ -4267,6 +4308,7 @@ test "P20-A /subagents-refine writes the overlay the package writes, and the nex
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.workerAgent();
+    try fixture.reviewerAgent();
     var harness = Harness{ .mode = .echo };
     var run = subagents.Run.init(std.testing.allocator, harness.spawner(), test_policy_hash);
     defer run.deinit();
@@ -4326,6 +4368,7 @@ test "P20-A /subagents-refine writes nothing when the proposal child fails or pr
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.workerAgent();
+    try fixture.reviewerAgent();
     var harness = Harness{ .mode = .echo };
     var run = subagents.Run.init(std.testing.allocator, harness.spawner(), test_policy_hash);
     defer run.deinit();
@@ -4403,6 +4446,7 @@ test "P20-A the refinement overlay is appended to the agent's child prompt, and 
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.workerAgent();
+    try fixture.reviewerAgent();
     const a = fixture.alloc();
     try std.testing.expect((try refine_mod.overlayText(a, fixture.cwd, "worker")) == null);
     var harness = Harness{ .mode = .echo };
