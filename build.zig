@@ -187,6 +187,15 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
+    // The P23-TREE fixture tree on Windows (leader, child, grandchild), started in milliseconds.
+    const proc_tree_child = b.addExecutable(.{
+        .name = "proc-tree-child",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/test/proc_tree_child.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
     // Child that stands in for Git Bash and prints its environment: the Pi bash environment tests (CB3) run it for real.
     const env_dump_child = b.addExecutable(.{
         .name = "env-dump-child",
@@ -253,6 +262,7 @@ pub fn build(b: *std.Build) void {
     const test_runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tools/test_runner.zig"), .mode = .server };
     test_options.addOptionPath("ctrl_break_child_path", ctrl_break_child.getEmittedBin());
     test_options.addOptionPath("env_dump_child_path", env_dump_child.getEmittedBin());
+    test_options.addOptionPath("proc_tree_child_path", proc_tree_child.getEmittedBin());
 
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,

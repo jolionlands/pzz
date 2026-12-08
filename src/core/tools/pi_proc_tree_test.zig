@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const iog = @import("iog");
+const build_options = @import("build_options");
 const proc = @import("pi_proc.zig");
 const tools = @import("../tools.zig");
 const Allocator = std.mem.Allocator;
@@ -124,31 +125,11 @@ const Fixture = struct {
         const a = arena.allocator();
         const root = try iog.realpathAlloc(a, tmp.dir, ".");
         if (windows) {
-            try iog.writeFile(tmp.dir, "leader.ps1",
-                \\param($Root, $Mode)
-                \\$argsText = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\child.ps1" "{0}"' -f $Root
-                \\$child = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $argsText -WindowStyle Hidden -PassThru
-                \\Set-Content -LiteralPath "$Root\leader.pid" -Value $PID
-                \\while (-not (Test-Path -LiteralPath "$Root\grand.pid")) { Start-Sleep -Milliseconds 10 }
-                \\if ($Mode -eq 'flood') { [Console]::Out.Write('01234567890123456789') }
-                \\Wait-Process -Id $child.Id
-                \\
-            );
-            try iog.writeFile(tmp.dir, "child.ps1",
-                \\param($Root)
-                \\$argsText = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\grand.ps1" "{0}"' -f $Root
-                \\$child = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $argsText -WindowStyle Hidden -PassThru
-                \\Set-Content -LiteralPath "$Root\child.pid" -Value $PID
-                \\Wait-Process -Id $child.Id
-                \\
-            );
-            try iog.writeFile(tmp.dir, "grand.ps1",
-                \\param($Root)
-                \\Set-Content -LiteralPath "$Root\grand.pid" -Value $PID
-                \\Start-Sleep -Seconds 20
-                \\
-            );
-            const args: []const []const u8 = &.{ "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", try std.fs.path.join(a, &.{ root, "leader.ps1" }), root, mode };
+            // The same tree as the POSIX scripts below, as one native helper
+            // (src/test/proc_tree_child.zig) that starts in milliseconds:
+            // three cold powershell.exe starts outlasted the deadline under
+            // the full suite's load on a GitHub runner.
+            const args: []const []const u8 = &.{ build_options.proc_tree_child_path, "leader", root, mode };
             return .{ .tmp = tmp, .arena = arena, .argv = try a.dupe([]const u8, args) };
         }
         try iog.writeFile(tmp.dir, "leader.sh",
@@ -239,11 +220,10 @@ fn interrupted(req: proc.Request, expected: anyerror) !void {
 }
 
 /// The silent deadline, and when a timed caller abort fires. It must outlast
-/// the start of the whole fixture tree: on Windows that is three cold
-/// `powershell.exe` starts (leader, child, grandchild), which took longer than
-/// 6 s on a GitHub x64 runner, so the deadline fired before `grand.pid` existed.
+/// the start of the whole fixture tree (leader, child, grandchild), which
+/// `stopped()` checks: a missing pid file fails as FixtureTreeNotUp.
 fn deadline() u64 {
-    return if (windows) 12000 else 250;
+    return if (windows) 6000 else 250;
 }
 
 test "P23-TREE silent deadline stops descendants and preserves unrelated process" {
