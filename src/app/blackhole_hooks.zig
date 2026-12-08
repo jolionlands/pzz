@@ -5,8 +5,31 @@ const core = @import("../core.zig");
 const live = @import("blackhole_live.zig");
 const settings_source = @import("blackhole_settings_session.zig");
 
+/// Where a run shows the memory pipeline's notices. A TUI run passes one, so
+/// the line is drawn by the renderer: a raw write to the terminal it is drawing
+/// on lands wherever the cursor is and breaks the frame (the editor border is
+/// drawn twice, the notice sits after the typed text). Without one, a notice
+/// goes to stderr.
+pub const Notices = struct {
+    ctx: *anyopaque,
+    emit: *const fn (ctx: *anyopaque, line: []const u8) anyerror!void,
+};
+
+/// Show one notice: through `out` when the run has one, else on stderr.
+pub fn report(alloc: std.mem.Allocator, out: ?Notices, notice: []const u8) !void {
+    if (out) |sink| {
+        const line = try std.fmt.allocPrint(alloc, "[pi-blackhole] {s}", .{notice});
+        defer alloc.free(line);
+        return sink.emit(sink.ctx, line);
+    }
+    try iog.stderrWrite("[pi-blackhole] ");
+    try iog.stderrWrite(notice);
+    try iog.stderrWrite("\n");
+}
+
 pub const Hooks = struct {
     alloc: std.mem.Allocator,
+    notices: ?Notices = null,
     base: core.loop.AgentHooks,
     active: bool,
     store: *core.session.SessionStore,
@@ -103,10 +126,6 @@ pub const Hooks = struct {
             .force = null,
         });
         defer outcome.deinit(self.alloc);
-        for (outcome.notices) |notice| {
-            try iog.stderrWrite("[pi-blackhole] ");
-            try iog.stderrWrite(notice);
-            try iog.stderrWrite("\n");
-        }
+        for (outcome.notices) |notice| try report(self.alloc, self.notices, notice);
     }
 };

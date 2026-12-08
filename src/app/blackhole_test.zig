@@ -587,3 +587,24 @@ test "P17 loop final session start propagates read allocation and directory erro
         try std.testing.expectError(error.NotDir, bh.sessionStart(a, bad));
     }
 }
+
+test "P17 memory notices go to the run's notice target, not the terminal, when it has one" {
+    // A TUI run draws on the terminal: a notice written there directly landed
+    // after the typed text and broke the frame (the editor border drawn
+    // twice). With a target, the whole line goes to it, prefix and all.
+    const Seen = struct {
+        text: std.ArrayList(u8) = .empty,
+        calls: usize = 0,
+        fn emit(ctx: *anyopaque, line: []const u8) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.calls += 1;
+            try self.text.appendSlice(std.testing.allocator, line);
+        }
+    };
+    var seen: Seen = .{};
+    defer seen.text.deinit(std.testing.allocator);
+    const hooks = @import("blackhole_hooks.zig");
+    try hooks.report(std.testing.allocator, .{ .ctx = &seen, .emit = Seen.emit }, "Observational memory: observer skipping obs/o1 (cooldown — details in cooldown log)");
+    try std.testing.expectEqual(@as(usize, 1), seen.calls);
+    try std.testing.expectEqualStrings("[pi-blackhole] Observational memory: observer skipping obs/o1 (cooldown — details in cooldown log)", seen.text.items);
+}
