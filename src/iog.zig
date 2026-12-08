@@ -53,7 +53,66 @@ pub fn stdoutWrite(bytes: []const u8) std.Io.File.Writer.Error!void {
 }
 
 pub fn stderrWrite(bytes: []const u8) std.Io.File.Writer.Error!void {
+    if (capture(bytes)) return;
     try stderr().writeStreamingAll(get(), bytes);
+}
+
+// While a TUI draws on the terminal, a stderr write lands wherever the TUI
+// left the cursor. The renderer's idea of the screen is then wrong, and its
+// relative moves leave stale rows behind (a second editor border, a "Working"
+// row per tool call). While capture is on, `stderrWrite` and pz's `std.log`
+// handler keep the bytes here and the TUI draws them as info lines
+// (`takeStderrLines`). The terminal module turns it on with raw mode.
+var cap_mu: std.Io.Mutex = .init;
+var cap_on: bool = false;
+var cap_buf: std.ArrayListUnmanaged(u8) = .empty;
+const cap_alloc = std.heap.smp_allocator;
+
+/// Keeps `bytes` while capture is on. False when it is off, and when the
+/// buffer cannot grow: the caller then writes to the terminal, so a
+/// diagnostic is never lost.
+fn capture(bytes: []const u8) bool {
+    const io = get();
+    cap_mu.lockUncancelable(io);
+    defer cap_mu.unlock(io);
+    if (!cap_on) return false;
+    cap_buf.appendSlice(cap_alloc, bytes) catch return false;
+    return true;
+}
+
+/// A TUI took the terminal: stderr writes are kept for it to draw.
+pub fn beginStderrCapture() void {
+    const io = get();
+    cap_mu.lockUncancelable(io);
+    defer cap_mu.unlock(io);
+    cap_on = true;
+}
+
+/// The TUI gave the terminal back: what it did not draw goes to stderr now.
+pub fn endStderrCapture() std.Io.File.Writer.Error!void {
+    const io = get();
+    cap_mu.lockUncancelable(io);
+    cap_on = false;
+    var rest = cap_buf;
+    cap_buf = .empty;
+    cap_mu.unlock(io);
+    defer rest.deinit(cap_alloc);
+    if (rest.items.len > 0) try stderr().writeStreamingAll(io, rest.items);
+}
+
+/// The complete lines kept so far, joined by '\n' without the last one; a
+/// line still being written stays for the next call. Null when there is no
+/// complete line. The caller frees the text.
+pub fn takeStderrLines(alloc: std.mem.Allocator) std.mem.Allocator.Error!?[]u8 {
+    const io = get();
+    cap_mu.lockUncancelable(io);
+    defer cap_mu.unlock(io);
+    const end = std.mem.lastIndexOfScalar(u8, cap_buf.items, '\n') orelse return null;
+    const text = try alloc.dupe(u8, cap_buf.items[0..end]);
+    const rest = cap_buf.items.len - (end + 1);
+    std.mem.copyForwards(u8, cap_buf.items[0..rest], cap_buf.items[end + 1 ..]);
+    cap_buf.shrinkRetainingCapacity(rest);
+    return text;
 }
 
 /// 0.15 std.io.fixedBufferStream replacement (writer side).
