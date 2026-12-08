@@ -4536,6 +4536,9 @@ test "P17 finish PTY: settings save and changelog keys reach the native overlays
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 10000 } },
         .{ .inject = "/blackhole settings\r" },
         .{ .wait_for = .{ .text = "Configure settings for pi-blackhole", .timeout_ms = 5000 } },
+        // The title can be on screen before the rows below it: wait for the
+        // row the snapshot is judged by.
+        .{ .wait_for = .{ .text = "Configure Global settings", .timeout_ms = 5000 } },
         .{ .snapshot = "scope" },
         .{ .inject = "2" },
         .{ .wait_for = .{ .text = "Compaction mode", .timeout_ms = 5000 } },
@@ -4594,6 +4597,9 @@ test "P17 finish PTY: regular-mode settings cancellation keeps the profile uncha
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 10000 } },
         .{ .inject = "/blackhole settings\r" },
         .{ .wait_for = .{ .text = "Configure settings for pi-blackhole", .timeout_ms = 5000 } },
+        // The title can be on screen before the rows below it (it failed so
+        // on a GitHub Linux runner): wait for the row the snapshot is judged by.
+        .{ .wait_for = .{ .text = "Configure Project local settings", .timeout_ms = 5000 } },
         .{ .snapshot = "open" },
         .{ .inject = "\x1b" },
         .{ .sleep = 250 },
