@@ -671,8 +671,19 @@ fn editNotFound(a: A) !void {
 test "TTB edit lone oldText remains distinct and returns actual Pi not found" {
     try editNotFound(std.testing.allocator);
 }
+/// Allocation-failure sweep over a resize-declining backing, as in
+/// `session/c06_thinking_history_test.zig`: whether an in-place remap succeeds
+/// depends on the heap layout, and on GitHub's Windows runners the same remap
+/// (the edit error text growing, the write row's path shrinking) succeeded in
+/// one pass and failed in the next, so std's checker reported
+/// NondeterministicMemoryUsage. The plain run keeps the in-place path exercised.
+fn sweepDeclining(comptime scenario: anytype, extra: anytype) !void {
+    var backing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    try std.testing.checkAllAllocationFailures(backing.allocator(), scenario, extra);
+    try @call(.auto, scenario, .{std.testing.allocator} ++ extra);
+}
 test "TTB edit not found allocation failures preserve file" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, editNotFound, .{});
+    try sweepDeclining(editNotFound, .{});
 }
 const RunnerFn = @typeInfo(@FieldType(tools.bash.Runner.Vt, "run")).pointer.child;
 const Launch = @typeInfo(RunnerFn).@"fn".param_types[2].?;
@@ -867,7 +878,7 @@ test "TTB NUL path actual handlers refuse without touching truncated sentinel" {
     inline for (.{ tools.Kind.read, tools.Kind.write, tools.Kind.edit }) |kind| try nulPathRow(std.testing.allocator, kind);
 }
 test "TTB NUL path handler allocation failures clean up" {
-    inline for (.{ tools.Kind.read, tools.Kind.write, tools.Kind.edit }) |kind| try std.testing.checkAllAllocationFailures(std.testing.allocator, nulPathRow, .{kind});
+    inline for (.{ tools.Kind.read, tools.Kind.write, tools.Kind.edit }) |kind| try sweepDeclining(nulPathRow, .{kind});
 }
 
 fn environmentBlockRow(a: A) !void {

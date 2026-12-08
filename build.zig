@@ -187,6 +187,15 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
+    // The P23-TREE fixture tree on Windows (leader, child, grandchild), started in milliseconds.
+    const proc_tree_child = b.addExecutable(.{
+        .name = "proc-tree-child",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/test/proc_tree_child.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
     // Child that stands in for Git Bash and prints its environment: the Pi bash environment tests (CB3) run it for real.
     const env_dump_child = b.addExecutable(.{
         .name = "env-dump-child",
@@ -241,8 +250,9 @@ pub fn build(b: *std.Build) void {
     }
 
     // `-Dtest-filter=<text>` keeps only the unit tests whose name contains the
-    // text. Zig 0.17's `zig build` has no --test-filter flag of its own.
-    const test_filters: []const []const u8 = if (b.option([]const u8, "test-filter", "Run only the unit tests whose name contains this text")) |f| &.{f} else &.{};
+    // text; repeat it to keep the tests that match any of the texts. Zig
+    // 0.17's `zig build` has no --test-filter flag of its own.
+    const test_filters: []const []const u8 = b.option([]const []const u8, "test-filter", "Run only the unit tests whose name contains this text (repeatable)") orelse &.{};
     // A copy of Zig 0.17.0's own test runner that adds one thing: in terminal
     // mode (the binary run by hand, or started again by a test as its own
     // child) PZ_TEST_ONLY keeps only the tests whose name contains it. Server
@@ -252,6 +262,7 @@ pub fn build(b: *std.Build) void {
     const test_runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tools/test_runner.zig"), .mode = .server };
     test_options.addOptionPath("ctrl_break_child_path", ctrl_break_child.getEmittedBin());
     test_options.addOptionPath("env_dump_child_path", env_dump_child.getEmittedBin());
+    test_options.addOptionPath("proc_tree_child_path", proc_tree_child.getEmittedBin());
 
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,
