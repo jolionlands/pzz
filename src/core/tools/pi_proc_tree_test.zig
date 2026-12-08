@@ -229,7 +229,7 @@ fn deadline() u64 {
 test "P23-TREE silent deadline stops descendants and preserves unrelated process" {
     var fixture = try Fixture.init("silent");
     defer fixture.deinit();
-    var unrelated = try std.process.spawn(iog.get(), .{ .argv = if (windows) &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 20" } else &.{ "/bin/sleep", "20" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
+    var unrelated = try std.process.spawn(iog.get(), .{ .argv = if (windows) &.{ build_options.proc_tree_child_path, "sleep" } else &.{ "/bin/sleep", "20" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
     defer unrelated.kill(iog.get());
     const began = now();
     try interrupted(.{ .argv = fixture.argv, .tree = true, .timeout_ms = deadline() }, error.TimedOut);
@@ -274,7 +274,9 @@ test "P23-TREE default request retains direct-child ownership" {
 }
 
 test "P23-TREE successful nonzero request retains output and exit status" {
-    const argv: []const []const u8 = if (windows) &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('out'); [Console]::Error.Write('err'); exit 7" } else &.{ "/bin/sh", "-c", "printf out; printf err >&2; exit 7" };
+    // Windows: the native helper, which starts in milliseconds; a cold
+    // powershell.exe start outlasted the 5 s deadline on a loaded x64 runner.
+    const argv: []const []const u8 = if (windows) &.{ build_options.proc_tree_child_path, "print", "out", "err", "7" } else &.{ "/bin/sh", "-c", "printf out; printf err >&2; exit 7" };
     const result = try proc.std_runner.request(std.testing.allocator, .{ .argv = argv, .tree = true, .timeout_ms = 5000 });
     defer result.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(?i32, 7), result.code);
@@ -333,7 +335,7 @@ test "P23-TREE Windows retained descendant handle does not prevent job shutdown"
 
 fn chatty(exit_code: u8) []const []const u8 {
     return if (windows)
-        (if (exit_code == 0) &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('01234567890123456789'); [Console]::Error.Write('98765432109876543210'); exit 0" } else &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('01234567890123456789'); [Console]::Error.Write('98765432109876543210'); exit 7" })
+        (if (exit_code == 0) &.{ build_options.proc_tree_child_path, "print", "01234567890123456789", "98765432109876543210", "0" } else &.{ build_options.proc_tree_child_path, "print", "01234567890123456789", "98765432109876543210", "7" })
     else
         (if (exit_code == 0) &.{ "/bin/sh", "-c", "printf 01234567890123456789; printf 98765432109876543210 >&2; exit 0" } else &.{ "/bin/sh", "-c", "printf 01234567890123456789; printf 98765432109876543210 >&2; exit 7" });
 }

@@ -6,6 +6,11 @@
 //! deadline: the tree was stopped before it was up, and the rows that judge
 //! "stops descendants" failed reading a pid file no process had written.
 //!
+//! `proc-tree-child print <stdout> <stderr> <code>` writes the two ASCII words
+//! (no newline) and exits with the code; `proc-tree-child sleep` sleeps 20 s.
+//! They replace single `powershell.exe -Command` starts, which outlasted a 5 s
+//! request deadline on the same runner.
+//!
 //! `proc-tree-child leader|child|grand <root> [silent|flood]`
 //!   leader: starts `child`, writes `<root>\leader.pid`, waits until
 //!           `<root>\grand.pid` exists, writes 20 bytes to stdout in `flood`
@@ -70,6 +75,7 @@ const create_no_window: win.DWORD = 0x08000000;
 const invalid_attributes: win.DWORD = 0xFFFFFFFF;
 const infinite: win.DWORD = 0xFFFFFFFF;
 const std_output_handle: win.DWORD = @bitCast(@as(i32, -11));
+const std_error_handle: win.DWORD = @bitCast(@as(i32, -12));
 
 /// The words of the command line: split on spaces, a `"…"` run kept whole
 /// without its quotes. The fixture's arguments carry no quotes of their own.
@@ -166,10 +172,41 @@ fn spawn(root: []const u16, comptime role: []const u8) win.HANDLE {
     return info.process;
 }
 
+/// Writes an ASCII word to a standard handle, one byte per UTF-16 unit.
+fn writeWord(which: win.DWORD, word: []const u16) bool {
+    const out = GetStdHandle(which) orelse return false;
+    var bytes: [256]u8 = undefined;
+    if (word.len > bytes.len) return false;
+    for (word, 0..) |unit, k| {
+        if (unit > 0x7f) return false;
+        bytes[k] = @intCast(unit);
+    }
+    var written: win.DWORD = 0;
+    return WriteFile(out, &bytes, @intCast(word.len), &written, null) != 0 and written == word.len;
+}
+
 pub fn main() u8 {
     if (builtin.os.tag != .windows) return 0;
     var argv: [8][]const u16 = undefined;
     const n = words(&argv);
+    if (n < 2) return 2;
+    // `print <stdout> <stderr> <code>`: the two words, no newline, then the
+    // exit code. `sleep`: 20 s and nothing else. Neither starts a process.
+    if (eql(argv[1], "print")) {
+        if (n < 5) return 2;
+        if (!writeWord(std_output_handle, argv[2])) return 3;
+        if (!writeWord(std_error_handle, argv[3])) return 3;
+        var code: u8 = 0;
+        for (argv[4]) |unit| {
+            if (unit < '0' or unit > '9') return 2;
+            code = code *% 10 +% @as(u8, @intCast(unit - '0'));
+        }
+        return code;
+    }
+    if (eql(argv[1], "sleep")) {
+        Sleep(20_000);
+        return 0;
+    }
     if (n < 3) return 2;
     const role = argv[1];
     const root = argv[2];
