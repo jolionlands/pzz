@@ -223,8 +223,12 @@ fn interrupted(req: proc.Request, expected: anyerror) !void {
     try std.testing.expect(now() - began < @as(i96, (req.timeout_ms orelse deadline()) + 4500) * std.time.ns_per_ms);
 }
 
+/// The silent deadline, and when a timed caller abort fires. It must outlast
+/// the start of the whole fixture tree: on Windows that is three cold
+/// `powershell.exe` starts (leader, child, grandchild), which took longer than
+/// 6 s on a GitHub x64 runner, so the deadline fired before `grand.pid` existed.
 fn deadline() u64 {
-    return if (windows) 6000 else 250;
+    return if (windows) 12000 else 250;
 }
 
 test "P23-TREE silent deadline stops descendants and preserves unrelated process" {
