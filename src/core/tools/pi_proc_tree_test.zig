@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const iog = @import("iog");
+const build_options = @import("build_options");
 const proc = @import("pi_proc.zig");
 const tools = @import("../tools.zig");
 const Allocator = std.mem.Allocator;
@@ -124,31 +125,11 @@ const Fixture = struct {
         const a = arena.allocator();
         const root = try iog.realpathAlloc(a, tmp.dir, ".");
         if (windows) {
-            try iog.writeFile(tmp.dir, "leader.ps1",
-                \\param($Root, $Mode)
-                \\$argsText = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\child.ps1" "{0}"' -f $Root
-                \\$child = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $argsText -WindowStyle Hidden -PassThru
-                \\Set-Content -LiteralPath "$Root\leader.pid" -Value $PID
-                \\while (-not (Test-Path -LiteralPath "$Root\grand.pid")) { Start-Sleep -Milliseconds 10 }
-                \\if ($Mode -eq 'flood') { [Console]::Out.Write('01234567890123456789') }
-                \\Wait-Process -Id $child.Id
-                \\
-            );
-            try iog.writeFile(tmp.dir, "child.ps1",
-                \\param($Root)
-                \\$argsText = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\grand.ps1" "{0}"' -f $Root
-                \\$child = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $argsText -WindowStyle Hidden -PassThru
-                \\Set-Content -LiteralPath "$Root\child.pid" -Value $PID
-                \\Wait-Process -Id $child.Id
-                \\
-            );
-            try iog.writeFile(tmp.dir, "grand.ps1",
-                \\param($Root)
-                \\Set-Content -LiteralPath "$Root\grand.pid" -Value $PID
-                \\Start-Sleep -Seconds 20
-                \\
-            );
-            const args: []const []const u8 = &.{ "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", try std.fs.path.join(a, &.{ root, "leader.ps1" }), root, mode };
+            // The same tree as the POSIX scripts below, as one native helper
+            // (src/test/proc_tree_child.zig) that starts in milliseconds:
+            // three cold powershell.exe starts outlasted the deadline under
+            // the full suite's load on a GitHub runner.
+            const args: []const []const u8 = &.{ build_options.proc_tree_child_path, "leader", root, mode };
             return .{ .tmp = tmp, .arena = arena, .argv = try a.dupe([]const u8, args) };
         }
         try iog.writeFile(tmp.dir, "leader.sh",
@@ -199,7 +180,22 @@ const Fixture = struct {
 
     fn stopped(self: *Fixture) !void {
         for (names) |name| {
-            const id = try self.pid(name);
+            const id = self.pid(name) catch |err| switch (err) {
+                // A process of the tree never wrote its pid: the request was
+                // stopped before the tree was up, so whether it stops
+                // descendants cannot be judged. Say which ones started.
+                error.FileNotFound => {
+                    for (names) |each| {
+                        const started = if (self.pid(each)) |_| true else |e| switch (e) {
+                            error.FileNotFound => false,
+                            else => return e,
+                        };
+                        std.debug.print("P23-TREE fixture: {s} {s}\n", .{ each, if (started) "written" else "missing" });
+                    }
+                    return error.FixtureTreeNotUp;
+                },
+                else => return err,
+            };
             const until = now() + 500 * std.time.ns_per_ms;
             while (try live(id)) {
                 if (now() >= until) return error.DescendantSurvived;
@@ -223,6 +219,9 @@ fn interrupted(req: proc.Request, expected: anyerror) !void {
     try std.testing.expect(now() - began < @as(i96, (req.timeout_ms orelse deadline()) + 4500) * std.time.ns_per_ms);
 }
 
+/// The silent deadline, and when a timed caller abort fires. It must outlast
+/// the start of the whole fixture tree (leader, child, grandchild), which
+/// `stopped()` checks: a missing pid file fails as FixtureTreeNotUp.
 fn deadline() u64 {
     return if (windows) 6000 else 250;
 }
@@ -230,7 +229,7 @@ fn deadline() u64 {
 test "P23-TREE silent deadline stops descendants and preserves unrelated process" {
     var fixture = try Fixture.init("silent");
     defer fixture.deinit();
-    var unrelated = try std.process.spawn(iog.get(), .{ .argv = if (windows) &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 20" } else &.{ "/bin/sleep", "20" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
+    var unrelated = try std.process.spawn(iog.get(), .{ .argv = if (windows) &.{ build_options.proc_tree_child_path, "sleep" } else &.{ "/bin/sleep", "20" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
     defer unrelated.kill(iog.get());
     const began = now();
     try interrupted(.{ .argv = fixture.argv, .tree = true, .timeout_ms = deadline() }, error.TimedOut);
@@ -275,7 +274,9 @@ test "P23-TREE default request retains direct-child ownership" {
 }
 
 test "P23-TREE successful nonzero request retains output and exit status" {
-    const argv: []const []const u8 = if (windows) &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('out'); [Console]::Error.Write('err'); exit 7" } else &.{ "/bin/sh", "-c", "printf out; printf err >&2; exit 7" };
+    // Windows: the native helper, which starts in milliseconds; a cold
+    // powershell.exe start outlasted the 5 s deadline on a loaded x64 runner.
+    const argv: []const []const u8 = if (windows) &.{ build_options.proc_tree_child_path, "print", "out", "err", "7" } else &.{ "/bin/sh", "-c", "printf out; printf err >&2; exit 7" };
     const result = try proc.std_runner.request(std.testing.allocator, .{ .argv = argv, .tree = true, .timeout_ms = 5000 });
     defer result.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(?i32, 7), result.code);
@@ -334,7 +335,7 @@ test "P23-TREE Windows retained descendant handle does not prevent job shutdown"
 
 fn chatty(exit_code: u8) []const []const u8 {
     return if (windows)
-        (if (exit_code == 0) &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('01234567890123456789'); [Console]::Error.Write('98765432109876543210'); exit 0" } else &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('01234567890123456789'); [Console]::Error.Write('98765432109876543210'); exit 7" })
+        (if (exit_code == 0) &.{ build_options.proc_tree_child_path, "print", "01234567890123456789", "98765432109876543210", "0" } else &.{ build_options.proc_tree_child_path, "print", "01234567890123456789", "98765432109876543210", "7" })
     else
         (if (exit_code == 0) &.{ "/bin/sh", "-c", "printf 01234567890123456789; printf 98765432109876543210 >&2; exit 0" } else &.{ "/bin/sh", "-c", "printf 01234567890123456789; printf 98765432109876543210 >&2; exit 7" });
 }

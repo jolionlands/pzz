@@ -1198,6 +1198,14 @@ pub const EventLoop = struct {
 
     // ── windows backend ────────────────────────────────────────────────
 
+    /// Milliseconds from `now_ns` until `deadline_ns` (later than `now_ns`),
+    /// rounded up so a wait of that length never ends before the deadline on
+    /// its own clock.
+    fn winDueMs(deadline_ns: u64, now_ns: u64) i32 {
+        const due_ms64 = (deadline_ns - now_ns + (std.time.ns_per_ms - 1)) / std.time.ns_per_ms;
+        return @intCast(@min(due_ms64, @as(u64, std.math.maxInt(i32))));
+    }
+
     fn winNowNs(self: *EventLoop) u64 {
         if (win_qpc_freq == 0) win_qpc_freq = winQpcFreq();
         const qpc = winQpcNow();
@@ -1441,6 +1449,8 @@ pub const EventLoop = struct {
     fn waitWindows(self: *EventLoop, timeout_ms: i32, buf: *[max_events]Event) ![]Event {
         var n: usize = 0;
         var timeout = timeout_ms;
+        // The earliest timer, not the caller, set the poll's timeout.
+        var timer_bound = false;
 
         // Fold the earliest timer deadline into the WSAPoll timeout.
         if (self.win.timer_len > 0) {
@@ -1449,14 +1459,17 @@ pub const EventLoop = struct {
             if (next_ns <= now) {
                 timeout = 0;
             } else {
-                const due_ms64 = (next_ns - now + (std.time.ns_per_ms - 1)) / std.time.ns_per_ms;
-                const due_ms: i32 = @intCast(@min(due_ms64, @as(u64, std.math.maxInt(i32))));
+                const due_ms = winDueMs(next_ns, now);
+                timer_bound = timeout_ms < 0 or due_ms <= timeout_ms;
                 timeout = if (timeout_ms < 0) due_ms else @min(timeout_ms, due_ms);
             }
         }
         // Work already queued by bridge/reaper threads must not stall behind
         // a long poll: poll(0) makes this wait return immediately.
-        if (timeout != 0 and (self.winReaperPending() or self.winAnyBridgePending())) timeout = 0;
+        if (timeout != 0 and (self.winReaperPending() or self.winAnyBridgePending())) {
+            timeout = 0;
+            timer_bound = false;
+        }
 
         // EINTR restarts the wait, as epollWait/kqueueWait do on POSIX. Every
         // other WinSock failure comes back as a mapped PollError.
@@ -1467,6 +1480,19 @@ pub const EventLoop = struct {
                 error.Interrupted => continue,
                 else => return err,
             };
+            // WSAPoll ends a timeout on the system timer tick, and timers are
+            // read on the performance counter: a poll that the earliest timer
+            // cut short can end a little before that timer is due. Nothing woke
+            // it, so wait out the rest instead of returning no event before
+            // both the timer and the caller's timeout.
+            if (rc == 0 and timer_bound) {
+                const now = self.winNowNs();
+                const next_ns = self.win.timers[0].deadline_ns;
+                if (next_ns > now) {
+                    timeout = winDueMs(next_ns, now);
+                    continue;
+                }
+            }
             break;
         }
 
@@ -2531,6 +2557,23 @@ test "timer fires after delay" {
     try std.testing.expect(events.len >= 1);
     try std.testing.expectEqual(tid, events[0].timer_id.?);
     try std.testing.expect(events[0].fd == INVALID_FD);
+}
+
+test "a short timer fires within the one wait its deadline cut short" {
+    // On Windows the poll's timeout runs on the system timer tick and timers
+    // on the performance counter, so the poll can end just before the timer
+    // is due. That wait gave back no event ("timer fires after delay" failed
+    // on a CI runner); the timer must still come back from this one call.
+    var el = try EventLoop.init();
+    defer el.deinit();
+    var buf: [max_events]Event = undefined;
+    var delay: u32 = 1;
+    while (delay <= 20) : (delay += 1) {
+        const tid = try el.addTimer(delay);
+        const events = try el.wait(2000, &buf);
+        try std.testing.expect(events.len >= 1);
+        try std.testing.expectEqual(tid, events[0].timer_id.?);
+    }
 }
 
 test "cancelled timer does not fire" {

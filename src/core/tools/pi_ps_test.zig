@@ -58,6 +58,31 @@ fn processPath(alloc: Allocator) !?[]u8 {
     return null;
 }
 
+/// The PATH as the reference's host had it. `pi_ps_reference_win32.json` was recorded with Windows PowerShell 5.1
+/// and no PowerShell 7, so Pi's rule (the first `pwsh.exe`, else the first `powershell.exe`) chose
+/// `powershell.exe`, and PowerShell 7's own PATH change (it puts its directory first) is not in the recorded
+/// bytes. A host with PowerShell 7 on PATH, such as a GitHub Windows runner, gets the recorded precondition by
+/// leaving out every entry that holds a `pwsh.exe`. The preference for `pwsh.exe` is "CC4b shell choice".
+fn recordedHostPath(alloc: Allocator) !?[]u8 {
+    const full = (try processPath(alloc)) orelse return null;
+    defer alloc.free(full);
+    var kept: std.ArrayList(u8) = .empty;
+    errdefer kept.deinit(alloc);
+    var it = std.mem.splitScalar(u8, full, ';');
+    while (it.next()) |entry| {
+        if (try pi_ps.findOnPath(alloc, entry, "pwsh.exe")) |pwsh| {
+            alloc.free(pwsh);
+            continue;
+        }
+        if (kept.items.len != 0) try kept.append(alloc, ';');
+        try kept.appendSlice(alloc, entry);
+    }
+    // Without Windows PowerShell every case would be refused; name the cause once instead.
+    const powershell = (try pi_ps.findOnPath(alloc, kept.items, "powershell.exe")) orelse return error.NoWindowsPowerShellOnPath;
+    alloc.free(powershell);
+    return try kept.toOwnedSlice(alloc);
+}
+
 fn timeoutOf(args: Value) ?f64 {
     const v = args.object.get("timeout") orelse return null;
     return switch (v) {
@@ -76,7 +101,7 @@ test "CC4b the launch plan equals Pi's argv, and the refusals have Pi's texts in
     try std.testing.expectEqualStrings("0.85.1", root.object.get("piPackage").?.string);
     const cases = root.object.get("cases").?.array.items;
     try std.testing.expectEqual(case_count, cases.len);
-    const path_env = (try processPath(arena)) orelse return error.NoPathInEnvironment;
+    const path_env = (try recordedHostPath(arena)) orelse return error.NoPathInEnvironment;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var planned: usize = 0;
@@ -205,7 +230,7 @@ test "CC4a the plan, run for real, gives the recorded exit status and raw bytes"
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const root = try std.json.parseFromSliceLeaky(Value, arena, reference, .{});
-    const path_env = (try processPath(arena)) orelse return error.NoPathInEnvironment;
+    const path_env = (try recordedHostPath(arena)) orelse return error.NoPathInEnvironment;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(iog.get(), "agent/bin");

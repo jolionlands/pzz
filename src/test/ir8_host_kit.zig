@@ -507,14 +507,27 @@ fn hostItemWin(comptime host: Host, comptime item: Item) !void {
         defer out.deinit();
         var control = try runHost(host, alloc, &ctl_fx, item, true);
         defer control.deinit();
-        return checkItem(alloc, host, item, &out, &control);
+        var baseline = try runBaseline(host, alloc, &fx);
+        defer baseline.deinit();
+        return checkItem(alloc, host, item, &out, &control, &baseline);
     }
 
     var fx = try Fixture.init(alloc, &.{turn});
     defer fx.deinit();
     var out = try runHost(host, alloc, &fx, item, false);
     defer out.deinit();
-    return checkItem(alloc, host, item, &out, null);
+    return checkItem(alloc, host, item, &out, null, null);
+}
+
+/// What the console host writes on its own: the same launcher and pseudo
+/// console, with a child that asks for no terminal mode (`pz --version`).
+/// Item 1 counts a sequence against pz only when the inline run carries it
+/// more often than this run: the ConPTY of GitHub's Windows runners asks the
+/// terminal for focus events (`?1004h`) itself, where the Windows 11 host
+/// these rows were written on did not.
+fn runBaseline(comptime host: Host, alloc: std.mem.Allocator, fx: *Fixture) !Outcome {
+    const steps = [_]InteractiveStep{.{ .settle = .{ .quiet_ms = 500, .timeout_ms = 10000 } }};
+    return runConpty(host, alloc, fx, &.{"--version"}, &steps);
 }
 
 /// Run the item's script under the host, with the stub serving the turn.
@@ -1200,9 +1213,9 @@ fn failInt(comptime item: Item, comptime host: Host, what: []const u8) error{Tes
 
 const CheckErr = error{TestUnexpectedResult};
 
-fn checkItem(alloc: std.mem.Allocator, comptime host: Host, comptime item: Item, out: *const Outcome, control: ?*const Outcome) !void {
+fn checkItem(alloc: std.mem.Allocator, comptime host: Host, comptime item: Item, out: *const Outcome, control: ?*const Outcome, baseline: ?*const Outcome) !void {
     switch (item) {
-        .item1 => try check1(host, out, control),
+        .item1 => try check1(host, out, control, baseline),
         .item2 => try check2(host, item, out),
         .item3 => try check3(host, item, out),
         .item4 => try check4(host, item, out),
@@ -1214,23 +1227,28 @@ fn checkItem(alloc: std.mem.Allocator, comptime host: Host, comptime item: Item,
 
 /// Item 1: no alternate screen and no mouse tracking; the output stays in the
 /// terminal's own scrollback.
-fn check1(comptime host: Host, out: *const Outcome, control: ?*const Outcome) !void {
+fn check1(comptime host: Host, out: *const Outcome, control: ?*const Outcome, baseline: ?*const Outcome) !void {
     if (comptime host.kind() == .conhost) {
         if (out.snapshots.len == 0) return failInt(.item1, host, "no snapshot of the console");
     }
     if (comptime host.kind() == .conpty) {
+        // What the console host writes without being asked (`runBaseline`):
+        // a sequence is the program's only where a run carries it more often.
+        const base = baseline orelse return failInt(.item1, host, "no baseline run of the console host");
         // The positive control: the console stream carries the mouse-enable
         // sequences when the program asks for them, so their absence in the
         // inline run means something.
         const full = control orelse return failInt(.item1, host, "no full-screen control run");
-        if (std.mem.indexOf(u8, full.output, "\x1b[?1000h") == null or
-            std.mem.indexOf(u8, full.output, "\x1b[?1006h") == null)
+        if (kit.count(full.output, "\x1b[?1000h") <= kit.count(base.output, "\x1b[?1000h") or
+            kit.count(full.output, "\x1b[?1006h") <= kit.count(base.output, "\x1b[?1006h"))
         {
-            return failInt(.item1, host, "the full-screen run's stream carries no mouse-enable sequence");
+            return failInt(.item1, host, "the full-screen run's stream carries no mouse-enable sequence of its own");
         }
         for ([_][]const u8{ "\x1b[?1000h", "\x1b[?1002h", "\x1b[?1003h", "\x1b[?1004h", "\x1b[?1006h", "\x1b[?7l" }) |absent| {
-            if (std.mem.indexOf(u8, out.output, absent) != null) {
-                std.debug.print("IR8-HOST {s} 1: the inline run's stream carries {s}\n", .{ host.tag(), absent });
+            const sent = kit.count(out.output, absent);
+            const by_host = kit.count(base.output, absent);
+            if (sent > by_host) {
+                std.debug.print("IR8-HOST {s} 1: the inline run's stream carries {s} {d} time(s), the console host alone {d}\n", .{ host.tag(), absent, sent, by_host });
                 return error.TestUnexpectedResult;
             }
         }

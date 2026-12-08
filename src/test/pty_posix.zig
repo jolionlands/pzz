@@ -2141,6 +2141,11 @@ test "UX11 PTY compact with active session shows compaction result" {
         .{ .wait_for = .{ .text = "@path", .timeout_ms = 8000 } },
         .{ .inject = "ping\n" },
         .{ .wait_for = .{ .text = "ack", .timeout_ms = 15000 } },
+        // The response's text reaches the screen before pz stores the turn,
+        // and `/compact` loads the stored session: without the file it fails
+        // with FileNotFound (seen on CI). Wait for the write, as the
+        // `/sessions` row does.
+        .{ .wait_for_session_file = .{ .dir = sess_abs, .timeout_ms = 8000 } },
         .{ .inject = "/compact\n\n" },
         .{ .wait_for = .{ .text = "compacted in=", .timeout_ms = 5000 } },
         .{ .inject = "\x03\x03" },
@@ -4531,6 +4536,9 @@ test "P17 finish PTY: settings save and changelog keys reach the native overlays
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 10000 } },
         .{ .inject = "/blackhole settings\r" },
         .{ .wait_for = .{ .text = "Configure settings for pi-blackhole", .timeout_ms = 5000 } },
+        // The title can be on screen before the rows below it: wait for the
+        // row the snapshot is judged by.
+        .{ .wait_for = .{ .text = "Configure Global settings", .timeout_ms = 5000 } },
         .{ .snapshot = "scope" },
         .{ .inject = "2" },
         .{ .wait_for = .{ .text = "Compaction mode", .timeout_ms = 5000 } },
@@ -4589,6 +4597,9 @@ test "P17 finish PTY: regular-mode settings cancellation keeps the profile uncha
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 10000 } },
         .{ .inject = "/blackhole settings\r" },
         .{ .wait_for = .{ .text = "Configure settings for pi-blackhole", .timeout_ms = 5000 } },
+        // The title can be on screen before the rows below it (it failed so
+        // on a GitHub Linux runner): wait for the row the snapshot is judged by.
+        .{ .wait_for = .{ .text = "Configure Project local settings", .timeout_ms = 5000 } },
         .{ .snapshot = "open" },
         .{ .inject = "\x1b" },
         .{ .sleep = 250 },
