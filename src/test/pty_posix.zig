@@ -2141,6 +2141,11 @@ test "UX11 PTY compact with active session shows compaction result" {
         .{ .wait_for = .{ .text = "@path", .timeout_ms = 8000 } },
         .{ .inject = "ping\n" },
         .{ .wait_for = .{ .text = "ack", .timeout_ms = 15000 } },
+        // The response's text reaches the screen before pz stores the turn,
+        // and `/compact` loads the stored session: without the file it fails
+        // with FileNotFound (seen on CI). Wait for the write, as the
+        // `/sessions` row does.
+        .{ .wait_for_session_file = .{ .dir = sess_abs, .timeout_ms = 8000 } },
         .{ .inject = "/compact\n\n" },
         .{ .wait_for = .{ .text = "compacted in=", .timeout_ms = 5000 } },
         .{ .inject = "\x03\x03" },
