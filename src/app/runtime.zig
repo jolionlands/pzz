@@ -11970,9 +11970,11 @@ fn handleSlashCommandWithStore(
         },
         .quit, .exit => return .quit,
         .session => {
-            const stats = try sessionStats(alloc, session_dir_path, sid.*, no_session);
+            var stats = try sessionStats(alloc, session_dir_path, sid.*, no_session);
             defer if (stats.path_owned) |path| alloc.free(path);
             defer if (stats.name) |n| alloc.free(n);
+            // The Activity block measures time in session against now.
+            stats.now_ms = iog.unixMilli();
             if (std.ascii.eqlIgnoreCase(arg, "chart")) {
                 if (no_session or session_dir_path == null) {
                     try out.writeAll("Session history is disabled. The token chart needs a saved session.\n");
@@ -13719,6 +13721,15 @@ const SessStats = struct {
     tok_cache_write: u64 = 0,
     /// Session name set by `/name <name>`. Owned by the caller.
     name: ?[]u8 = null,
+    /// When the session began: the header's time, Unix ms.
+    started_ms: ?i64 = null,
+    /// The newest entry's time, Unix ms.
+    last_ms: ?i64 = null,
+    /// Compaction entries, pz's and Pi's.
+    compactions: u32 = 0,
+    /// The clock the Activity block is measured against, Unix ms. Null
+    /// leaves the block out (pi's own `/session` has none).
+    now_ms: ?i64 = null,
 
     /// pi's `Tokens.Total`: every token the session was billed for.
     fn totalTokens(self: SessStats) u64 {
@@ -13839,13 +13850,19 @@ fn setTerminalTitle(
 /// Aggregate one loaded session the way pi's `getSessionStats` does, so
 /// `/session` and the RPC `session` reply report pi's numbers.
 fn aggregateSessionStats(alloc: std.mem.Allocator, doc: *const core.session.pi_format.Session, stats: *SessStats) !void {
+    const parseIsoMs = @import("subagents_refine.zig").parseIsoMs;
     stats.name = try sessionNameFromDoc(alloc, doc);
+    stats.started_ms = parseIsoMs(doc.header.timestamp);
     for (doc.entries.items) |*entry| {
+        if (entry.timestamp()) |text| if (parseIsoMs(text)) |ms| {
+            stats.last_ms = if (stats.last_ms) |seen| @max(seen, ms) else ms;
+        };
         switch (entry.kind) {
             .usage => {
                 if (entry.field("usage")) |usage| addUsage(stats, usage);
             },
             .compaction, .branch_summary => {
+                if (entry.kind == .compaction) stats.compactions += 1;
                 if (entry.field("usage")) |usage| addUsage(stats, usage);
             },
             .message => {
@@ -14031,7 +14048,40 @@ fn sessionInfoTextAlloc(
         try out.print(alloc, dim ++ "Mode:" ++ r ++ " {s}\n", .{if (cache_mode.len > 0) cache_mode else pi_cache_warming_default});
         try out.appendSlice(alloc, dim ++ "Status:" ++ r ++ " Inactive (cache warming unavailable)\n");
     }
+    if (stats.now_ms) |now| {
+        // pz's own block, after pi's: how long the session has run, when it
+        // last moved, and how big it is. Derived from the stored entries, so
+        // nothing new is written to the session.
+        try out.appendSlice(alloc, "\n" ++ bold ++ "Activity" ++ r ++ "\n");
+        var span: [32]u8 = undefined;
+        if (stats.started_ms) |started| {
+            try out.print(alloc, dim ++ "In session:" ++ r ++ " {s}\n", .{try fmtSpan(&span, now - started)});
+        }
+        if (stats.last_ms) |last| {
+            try out.print(alloc, dim ++ "Last activity:" ++ r ++ " {s} ago\n", .{try fmtSpan(&span, now - last)});
+        }
+        try out.print(alloc, dim ++ "Compactions:" ++ r ++ " {d}\n", .{stats.compactions});
+        if (stats.path.len > 0) {
+            var size: [32]u8 = undefined;
+            const lines = try fmtCountAlloc(alloc, stats.lines);
+            defer alloc.free(lines);
+            try out.print(alloc, dim ++ "Size:" ++ r ++ " {s}, {s} lines\n", .{ @import("../core/tools/pi_exec.zig").formatSize(&size, @intCast(stats.bytes)), lines });
+        }
+    }
     return out.toOwnedSlice(alloc);
+}
+
+/// A span of time for the Activity block: `45s`, `12m`, `2h 41m`, `3d 4h`.
+/// A negative span (a clock that moved back) reads as `0s`.
+fn fmtSpan(buf: []u8, ms: i64) error{NoSpaceLeft}![]const u8 {
+    const s: u64 = @intCast(@divTrunc(@max(ms, 0), 1000));
+    const m = s / 60;
+    const h = m / 60;
+    const d = h / 24;
+    if (d > 0) return std.fmt.bufPrint(buf, "{d}d {d}h", .{ d, h % 24 });
+    if (h > 0) return std.fmt.bufPrint(buf, "{d}h {d}m", .{ h, m % 60 });
+    if (m > 0) return std.fmt.bufPrint(buf, "{d}m", .{m});
+    return std.fmt.bufPrint(buf, "{d}s", .{s});
 }
 
 /// Persist the session name (`/name <name>`) as a session event. The name
@@ -43319,6 +43369,65 @@ test "UX26 /session renders pi's Session Info block at 120x40" {
         \\
     ;
     try std.testing.expect(std.mem.indexOf(u8, screen, want) != null);
+}
+
+// pz's Activity block, after pi's: time in session, last activity,
+// compactions and the file's size, measured against the clock in the stats.
+test "/session Activity block shows time in session, last activity, compactions and size" {
+    const alloc = std.testing.allocator;
+    const minute: i64 = 60_000;
+    const start: i64 = 1_765_000_000_000;
+    const stats = SessStats{
+        .path = "/tmp/sessions/s.jsonl",
+        .bytes = 421_888,
+        .lines = 1204,
+        .started_ms = start,
+        .last_ms = start + 158 * minute,
+        .now_ms = start + 161 * minute,
+        .compactions = 2,
+    };
+    const text = try sessionInfoTextAlloc(alloc, "s", stats, false, "");
+    defer alloc.free(text);
+    var parsed = try tui_transcript.parseAnsi(alloc, text, .{});
+    defer parsed.buf.deinit(alloc);
+    defer parsed.spans.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, parsed.buf.items, "Activity\nIn session: 2h 41m\nLast activity: 3m ago\nCompactions: 2\nSize: 412.0KB, 1,204 lines\n") != null);
+    // Without a clock there is no block: pi's own layout is unchanged.
+    var no_clock = stats;
+    no_clock.now_ms = null;
+    const plain = try sessionInfoTextAlloc(alloc, "s", no_clock, false, "");
+    defer alloc.free(plain);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "Activity") == null);
+}
+
+test "/session Activity spans: seconds, minutes, hours, days, and a clock that moved back" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("0s", try fmtSpan(&buf, -5_000));
+    try std.testing.expectEqualStrings("45s", try fmtSpan(&buf, 45_999));
+    try std.testing.expectEqualStrings("12m", try fmtSpan(&buf, 12 * 60_000 + 30_000));
+    try std.testing.expectEqualStrings("2h 41m", try fmtSpan(&buf, (2 * 60 + 41) * 60_000));
+    try std.testing.expectEqualStrings("3d 4h", try fmtSpan(&buf, (3 * 24 + 4) * 3_600_000));
+}
+
+test "/session stats read the session's start, its newest entry and its compactions" {
+    const alloc = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"s1","timestamp":"2026-08-16T00:04:12.696Z","cwd":"/tmp/x"}
+        \\{"type":"message","id":"a1","parentId":null,"timestamp":"2026-08-16T00:04:13.000Z","message":{"role":"user","content":"old","timestamp":1}}
+        \\{"type":"compaction","id":"k1","parentId":"a1","timestamp":"2026-08-16T02:45:17.000Z","summary":"t","firstKeptEntryId":"a1","tokensBefore":6}
+        \\{"type":"message","id":"a2","parentId":"k1","timestamp":"2026-08-16T01:00:00.000Z","message":{"role":"user","content":"new","timestamp":2}}
+        \\
+    ;
+    var doc = try core.session.pi_format.parseSession(alloc, raw);
+    defer doc.deinit();
+    var stats = SessStats{ .path = "" };
+    try aggregateSessionStats(alloc, &doc, &stats);
+    defer if (stats.name) |n| alloc.free(n);
+    const parseIsoMs = @import("subagents_refine.zig").parseIsoMs;
+    try std.testing.expectEqual(parseIsoMs("2026-08-16T00:04:12.696Z"), stats.started_ms);
+    // The newest time, not the last line's.
+    try std.testing.expectEqual(parseIsoMs("2026-08-16T02:45:17.000Z"), stats.last_ms);
+    try std.testing.expectEqual(@as(u32, 1), stats.compactions);
 }
 
 // UXR2-49 / UX-26: pi's `/session` block, end to end. Pi's
