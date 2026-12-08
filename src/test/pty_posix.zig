@@ -4381,8 +4381,8 @@ test "P20-A PTY: /subagents-fleet lists a run the model started" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try p20aProfile(&tmp);
-    try tmp.dir.createDirPath(iog.get(), "cwd/.pz/agents");
-    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "cwd/.pz/agents/worker.md", .data = "You are the worker.\n" });
+    try tmp.dir.createDirPath(iog.get(), "cwd/.agents");
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "cwd/.agents/worker.md", .data = "You are the worker.\n" });
     const cwd_abs = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
     defer alloc.free(cwd_abs);
     const home_abs = try iog.realpathAlloc(alloc, tmp.dir, "home");
@@ -4434,6 +4434,50 @@ test "P20-A PTY: /subagents-fleet lists a run the model started" {
     try std.testing.expect(std.mem.indexOf(u8, grid, "Mode: single") != null);
     try std.testing.expect(std.mem.indexOf(u8, grid, "Step: 0 (worker)") != null);
     try std.testing.expect(std.mem.indexOf(u8, grid, "Transcript tail") != null);
+}
+
+test "P20 PTY: the subagent tool refuses an unknown agent and the model is told which exist" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd_abs = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd_abs);
+    const home_abs = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home_abs);
+    const profile_abs = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile_abs);
+    var env = try baseEnv(alloc, home_abs);
+    defer env.deinit();
+
+    // Turn one: the model calls `subagent` with a name nobody defines. Turn
+    // two (the request carries the tool's refusal, which lists the agents):
+    // the model answers. The stub tells them apart by the refusal's text.
+    const provider_cmd =
+        "req=$(cat); " ++
+        "if printf '%s' \"$req\" | grep -q 'Discovered agents:'; then " ++
+        "printf 'text:unknown agent refused\\nstop:done\\n'; " ++
+        "else printf '%s\\n' " ++
+        "'tool_call:call_1|subagent|{\"agent\":\"ghost\",\"task\":\"say hi\"}' " ++
+        "'stop:tool'; fi";
+
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "go\r" },
+        .{ .wait_for = .{ .text = "unknown agent refused", .timeout_ms = 30000 } },
+        .{ .sleep = 400 },
+        .{ .snapshot = "refused" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = try runPtyInteractive(alloc, cwd_abs, &env, &.{
+        "--pi-profile",   profile_abs,
+        "--no-session",   "--provider-cmd",
+        provider_cmd,
+    }, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expect(out.snapshots.len >= 1);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "unknown agent refused") != null);
 }
 
 test "P20-A PTY: the dialogs and the inspector take the editor's slot in a regular-mode document" {

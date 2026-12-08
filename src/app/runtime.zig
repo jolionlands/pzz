@@ -5621,6 +5621,12 @@ fn execWithIoTuiHooksOwned(
         &subagents_run,
         true,
     );
+    // The `subagent` tool resolves an agent name against the same directories
+    // `/subagents` lists (`core/subagent_agents.zig`) before it starts a child.
+    subagents_run.agent_dirs = .{
+        .cwd = subagents_cwd,
+        .agent_dir = if (run_cmd.profile) |*profile| profile.profile_dir else null,
+    };
     // §6 R-15: the package applies its watchdog launch rules to every launch
     // (`rules.js:55-64`), so the `subagent` tool's children are checked the
     // same way `/run`'s are.

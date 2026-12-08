@@ -153,6 +153,16 @@ pub const Run = struct {
     /// The model the child agent runs on. Null when the caller named none.
     model: ?[]const u8 = null,
 
+    /// The system prompt of the agent definition the parent resolved: its body,
+    /// frontmatter removed. Null when the definition has no body.
+    system_prompt: ?[]const u8 = null,
+
+    /// `replace` or `append`: how `system_prompt` meets the child's own.
+    system_prompt_mode: ?[]const u8 = null,
+
+    /// The thinking level of the definition, when the call named no model.
+    thinking: ?[]const u8 = null,
+
     /// Per-run controls travel with the RPC request; a reused child can run
     /// different limits on the next job without restarting its process.
     tool_budget_hard: ?f64 = null,
@@ -218,6 +228,16 @@ pub const Request = struct {
     /// The model the child agent runs on (P20). Null when the caller named
     /// none.
     model: ?[]const u8 = null,
+
+    /// The system prompt of the agent definition the parent resolved: its body,
+    /// frontmatter removed. Null when the definition has no body.
+    system_prompt: ?[]const u8 = null,
+
+    /// `replace` or `append`: how `system_prompt` meets the child's own.
+    system_prompt_mode: ?[]const u8 = null,
+
+    /// The thinking level of the definition, when the call named no model.
+    thinking: ?[]const u8 = null,
 
     tool_budget_hard: ?f64 = null,
     tool_budget_soft: ?f64 = null,
@@ -359,6 +379,9 @@ pub const Stub = struct {
                 .profile = req.profile,
 
                 .model = req.model,
+                .system_prompt = req.system_prompt,
+                .system_prompt_mode = req.system_prompt_mode,
+                .thinking = req.thinking,
                 .tool_budget_hard = req.tool_budget_hard,
                 .tool_budget_soft = req.tool_budget_soft,
                 .tool_budget_block = req.tool_budget_block,
@@ -533,6 +556,15 @@ pub const ChildMode = enum {
     /// its task names (`/subagents-refine`'s proposal child), so the
     /// refinement overlay can be exercised without a provider.
     refine,
+
+    /// The child answers with the definition fields of the run it was given
+    /// (`def|profile|model|thinking|mode|system_prompt`), so a test can see
+    /// what the parent resolved.
+    echo_def,
+
+    /// The child exits when the run arrives, without a frame: the parent's
+    /// stream ends before any terminal frame.
+    exit_on_run,
 };
 
 /// Test-only: when set, ChildProc.waitRpcMs returns this error without polling.
@@ -2767,6 +2799,12 @@ test "stub handshake run output done flow" {
         \\    .profile: ?[]const u8
         \\      null
         \\    .model: ?[]const u8
+        \\      null
+        \\    .system_prompt: ?[]const u8
+        \\      null
+        \\    .system_prompt_mode: ?[]const u8
+        \\      null
+        \\    .thinking: ?[]const u8
         \\      null
         \\    .tool_budget_hard: ?f64
         \\      null

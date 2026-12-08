@@ -27,6 +27,7 @@
 const std = @import("std");
 const iog = @import("iog");
 const subagents = @import("../core/subagents.zig");
+const agent_defs = @import("../core/subagent_agents.zig");
 const session_path = @import("../core/session/path.zig");
 const cost = @import("subagent_cost.zig");
 pub const paths = @import("subagent_paths.zig");
@@ -663,13 +664,8 @@ fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\r' or c == '\n';
 }
 
-fn trimmed(value: []const u8) []const u8 {
-    return std.mem.trim(u8, value, " \t\r\n");
-}
-
-fn pathJoin(a: Allocator, parts: []const []const u8) Error![]u8 {
-    return std.fs.path.join(a, parts) catch return error.OutOfMemory;
-}
+const trimmed = agent_defs.trimmed;
+const pathJoin = agent_defs.pathJoin;
 
 fn exists(path: []const u8) bool {
     return iog.pathExistsAbsolute(path);
@@ -713,296 +709,31 @@ fn singleRequired(raw: []const u8, usage: []const u8) Single {
     return .{ .ok = w.items[0] };
 }
 
-/// Reads a file as text, or null when it is not there.
-fn readFileAlloc(a: Allocator, path: []const u8, max: usize) ?[]u8 {
-    const file = iog.openFileAbsolute(path, .{ .mode = .read_only }) catch return null;
-    defer iog.close(file);
-    return iog.readFileAllocHandle(a, file, max) catch null;
-}
-
-const Entry = struct { name: []u8, is_file: bool, is_dir: bool };
-
-fn listDir(a: Allocator, path: []const u8) Error!?[]Entry {
-    var dir = std.Io.Dir.openDirAbsolute(iog.get(), path, .{ .iterate = true }) catch return null;
-    defer dir.close(iog.get());
-    var out: std.ArrayListUnmanaged(Entry) = .empty;
-    errdefer out.deinit(a);
-    var it = dir.iterate();
-    while (true) {
-        const entry = (it.next(iog.get()) catch break) orelse break;
-        var is_dir = entry.kind == .directory;
-        var is_file = entry.kind == .file;
-        if (entry.kind == .sym_link or entry.kind == .unknown) {
-            const stat = dir.statFile(iog.get(), entry.name, .{}) catch continue;
-            is_dir = stat.kind == .directory;
-            is_file = stat.kind == .file;
-        }
-        try out.append(a, .{ .name = try a.dupe(u8, entry.name), .is_file = is_file, .is_dir = is_dir });
-    }
-    return try out.toOwnedSlice(a);
-}
+const readFileAlloc = agent_defs.readFileAlloc;
+const Entry = agent_defs.Entry;
+const listDir = agent_defs.listDir;
 
 // ---------------------------------------------------------------------------
-// The frontmatter of a definition file
+// The frontmatter of a definition file (`core/subagent_agents.zig`)
 // ---------------------------------------------------------------------------
 
-/// `key: value` lines between two `---` lines, the format the package reads
-/// (`src/agents/frontmatter.js`). Values point into the file's bytes.
-const Frontmatter = struct {
-    keys: [48][]const u8 = @splat(""),
-    values: [48][]const u8 = @splat(""),
-    len: usize = 0,
-    /// Everything after the closing `---`.
-    rest: []const u8 = "",
-
-    fn get(self: *const Frontmatter, key: []const u8) ?[]const u8 {
-        for (self.keys[0..self.len], self.values[0..self.len]) |known, value| {
-            if (std.mem.eql(u8, known, key)) return value;
-        }
-        return null;
-    }
-};
-
-fn parseFrontmatter(body_text: []const u8) Frontmatter {
-    var out = Frontmatter{ .rest = body_text };
-    if (!std.mem.startsWith(u8, body_text, "---")) return out;
-    const after = body_text[3..];
-    const first_end = std.mem.indexOfScalar(u8, after, '\n') orelse return out;
-    if (trimmed(after[0..first_end]).len != 0) return out;
-    const start = 3 + first_end + 1;
-    const end = std.mem.indexOfPos(u8, body_text, start, "\n---") orelse return out;
-    var lines = std.mem.splitScalar(u8, body_text[start..end], '\n');
-    while (lines.next()) |line| {
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-        const key = trimmed(line[0..colon]);
-        var value = trimmed(line[colon + 1 ..]);
-        if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') value = trimmed(value[1 .. value.len - 1]);
-        if (key.len == 0 or value.len == 0) continue;
-        if (out.len == out.keys.len) continue;
-        out.keys[out.len] = key;
-        out.values[out.len] = value;
-        out.len += 1;
-    }
-    const tail = end + "\n---".len;
-    out.rest = if (tail < body_text.len) body_text[tail..] else "";
-    return out;
-}
-
-fn boolField(value: []const u8) ?bool {
-    if (std.ascii.eqlIgnoreCase(value, "true")) return true;
-    if (std.ascii.eqlIgnoreCase(value, "false")) return false;
-    return null;
-}
-
-/// `firstNonEmptyLine` (`prompt-workflows.js:33-35`).
-fn firstLine(a: Allocator, value: []const u8) Error![]u8 {
-    var it = std.mem.splitScalar(u8, value, '\n');
-    while (it.next()) |line| {
-        const t = trimmed(line);
-        if (t.len != 0) return try a.dupe(u8, t);
-    }
-    return try a.dupe(u8, "");
-}
+const Frontmatter = agent_defs.Frontmatter;
+const parseFrontmatter = agent_defs.parseFrontmatter;
+const boolField = agent_defs.boolField;
+const firstLine = agent_defs.firstLine;
 
 // ---------------------------------------------------------------------------
-// The agents the package discovers
+// The agents the package discovers: one resolver, `core/subagent_agents.zig`,
+// shared with the `subagent` tool
 // ---------------------------------------------------------------------------
 
-/// The scope an agent definition came from, in the package's spelling.
-pub const Source = enum {
-    project,
-    user,
-    package,
-    builtin,
+pub const Source = agent_defs.Source;
+pub const Agent = agent_defs.Agent;
+pub const Directory = agent_defs.Directory;
+pub const Discovery = agent_defs.Discovery;
 
-    pub fn label(self: Source) []const u8 {
-        return @tagName(self);
-    }
-
-    /// `sourceRank` (`subagents-admin.js:18-27`): project first, then user,
-    /// then package, then builtin.
-    pub fn rank(self: Source) u8 {
-        return switch (self) {
-            .project => 0,
-            .user => 1,
-            .package => 2,
-            .builtin => 3,
-        };
-    }
-};
-
-/// One discovered agent definition: `<dir>/<name>.md` with the package's
-/// frontmatter.
-pub const Agent = struct {
-    /// The frontmatter `name`, or the file stem when it has none.
-    name: []const u8,
-    description: []const u8,
-    file_path: []const u8,
-    source: Source,
-    model: ?[]const u8 = null,
-    thinking: ?[]const u8 = null,
-    /// `thinking: false` in the frontmatter.
-    thinking_off: bool = false,
-    system_prompt_mode: ?[]const u8 = null,
-    inherit_project_context: ?bool = null,
-    inherit_global_context: ?bool = null,
-    inherit_skills: ?bool = null,
-    tools: ?[]const u8 = null,
-    exclude_tools: ?[]const u8 = null,
-    skills: ?[]const u8 = null,
-    disabled: bool = false,
-    /// The body of the definition file.
-    body: []const u8 = "",
-
-    /// `defaultSystemPromptMode` (`agents.js:27-29`).
-    pub fn promptMode(self: Agent) []const u8 {
-        return self.system_prompt_mode orelse (if (std.mem.eql(u8, self.name, "delegate")) "append" else "replace");
-    }
-
-    /// `defaultInheritProjectContext` (`agents.js:30-32`).
-    pub fn inheritProject(self: Agent) bool {
-        return self.inherit_project_context orelse std.mem.eql(u8, self.name, "delegate");
-    }
-
-    /// `defaultInheritGlobalContext` (`agents.js:33-35`).
-    pub fn inheritGlobal(self: Agent) bool {
-        return self.inherit_global_context orelse false;
-    }
-
-    /// `defaultInheritSkills` (`agents.js:36-38`).
-    pub fn inheritSkills(self: Agent) bool {
-        return self.inherit_skills orelse false;
-    }
-
-    pub fn hasModel(self: Agent) bool {
-        return if (self.model) |model| trimmed(model).len != 0 else false;
-    }
-
-    pub fn modelOrInherit(self: Agent) []const u8 {
-        return if (self.hasModel()) self.model.? else "default / inherit";
-    }
-};
-
-/// One directory the discovery consulted, for `formatUnknownAgentError`
-/// (`agents.js:76-82`).
-pub const Directory = struct {
-    source: []const u8,
-    path: []const u8,
-    state: enum { present, empty, missing, not_directory },
-    candidates: usize = 0,
-
-    pub fn stateText(self: Directory) []const u8 {
-        return switch (self.state) {
-            .present => "ok",
-            .empty => "present but empty",
-            .missing => "missing",
-            .not_directory => "not a directory",
-        };
-    }
-};
-
-pub const Discovery = struct {
-    agents: []Agent,
-    directories: []Directory,
-};
-
-fn loadAgent(a: Allocator, path: []const u8, source: Source) Error!?Agent {
-    const bytes = readFileAlloc(a, path, 4 * 1024 * 1024) orelse return null;
-    const base = std.fs.path.basename(path);
-    const stem_end = if (std.mem.endsWith(u8, base, ".md")) base.len - 3 else base.len;
-    const stem = try a.dupe(u8, base[0..stem_end]);
-    const parsed = parseFrontmatter(bytes);
-    var agent = Agent{
-        .name = stem,
-        .description = "",
-        .file_path = try a.dupe(u8, path),
-        .source = source,
-        .body = try a.dupe(u8, trimmed(parsed.rest)),
-    };
-    if (parsed.get("name")) |value| agent.name = try a.dupe(u8, trimmed(value));
-    agent.description = if (parsed.get("description")) |value| try a.dupe(u8, trimmed(value)) else try firstLine(a, parsed.rest);
-    if (parsed.get("model")) |value| agent.model = try a.dupe(u8, trimmed(value));
-    if (parsed.get("thinking")) |value| {
-        if (boolField(value)) |on| {
-            if (!on) agent.thinking_off = true;
-        } else agent.thinking = try a.dupe(u8, trimmed(value));
-    }
-    if (parsed.get("systemPromptMode")) |value| agent.system_prompt_mode = try a.dupe(u8, trimmed(value));
-    if (parsed.get("inheritProjectContext")) |value| agent.inherit_project_context = boolField(value);
-    if (parsed.get("inheritGlobalContext")) |value| agent.inherit_global_context = boolField(value);
-    if (parsed.get("inheritSkills")) |value| agent.inherit_skills = boolField(value);
-    if (parsed.get("tools")) |value| agent.tools = try a.dupe(u8, trimmed(value));
-    if (parsed.get("excludeTools")) |value| agent.exclude_tools = try a.dupe(u8, trimmed(value));
-    if (parsed.get("skills")) |value| agent.skills = try a.dupe(u8, trimmed(value));
-    if (parsed.get("disabled")) |value| agent.disabled = boolField(value) orelse false;
-    return agent;
-}
-
-fn agentLessThan(_: void, left: Agent, right: Agent) bool {
-    const order = std.mem.order(u8, left.name, right.name);
-    if (order == .lt) return true;
-    if (order == .gt) return false;
-    return left.source.rank() < right.source.rank();
-}
-
-/// The directories the discovery reads: the user definitions under the
-/// profile's agent directory, then the project ones (`agents.js:2301-2302`,
-/// `:2086-2088`: `<agent dir>/agents`, `<project>/.pi/agents`,
-/// `<project>/.agents`).
-fn sourceDirs(a: Allocator, ctx: Ctx) Error![]Directory {
-    var out: std.ArrayListUnmanaged(Directory) = .empty;
-    errdefer out.deinit(a);
-    if (ctx.agent_dir) |dir| {
-        try out.append(a, try describeDir(a, "user", try pathJoin(a, &.{ dir, "agents" })));
-    }
-    // The project directories are joined one component at a time, so the
-    // printed path keeps the platform's separator throughout
-    // (`agents.js:2086-2088` calls `path.join(project, ".pi", "agents")`).
-    try out.append(a, try describeDir(a, "project", try pathJoin(a, &.{ ctx.cwd, ".pi", "agents" })));
-    try out.append(a, try describeDir(a, "project", try pathJoin(a, &.{ ctx.cwd, ".agents" })));
-    return try out.toOwnedSlice(a);
-}
-
-fn describeDir(a: Allocator, source: []const u8, path: []const u8) Error!Directory {
-    const stat = std.Io.Dir.cwd().statFile(iog.get(), path, .{}) catch return .{
-        .source = try a.dupe(u8, source),
-        .path = try a.dupe(u8, path),
-        .state = .missing,
-    };
-    if (stat.kind != .directory) return .{ .source = try a.dupe(u8, source), .path = try a.dupe(u8, path), .state = .not_directory };
-    var candidates: usize = 0;
-    if (try listDir(a, path)) |list| {
-        for (list) |entry| {
-            if (entry.is_file and std.mem.endsWith(u8, entry.name, ".md")) candidates += 1;
-        }
-    }
-    return .{
-        .source = try a.dupe(u8, source),
-        .path = try a.dupe(u8, path),
-        .state = if (candidates == 0) .empty else .present,
-        .candidates = candidates,
-    };
-}
-
-/// Every agent definition the package would list, sorted the way the admin
-/// panel sorts them (`subagents-admin.js:33`).
 pub fn discover(ctx: Ctx) Error!Discovery {
-    const a = ctx.alloc;
-    const dirs = try sourceDirs(a, ctx);
-    var agents: std.ArrayListUnmanaged(Agent) = .empty;
-    errdefer agents.deinit(a);
-    for (dirs) |dir| {
-        if (dir.state == .missing or dir.state == .not_directory) continue;
-        const entries = (try listDir(a, dir.path)) orelse continue;
-        const source: Source = if (std.mem.eql(u8, dir.source, "project")) .project else .user;
-        for (entries) |entry| {
-            if (!entry.is_file or !std.mem.endsWith(u8, entry.name, ".md")) continue;
-            const loaded = (try loadAgent(a, try pathJoin(a, &.{ dir.path, entry.name }), source)) orelse continue;
-            try agents.append(a, loaded);
-        }
-    }
-    std.mem.sort(Agent, agents.items, {}, agentLessThan);
-    return .{ .agents = try agents.toOwnedSlice(a), .directories = dirs };
+    return agent_defs.discover(ctx.alloc, ctx.cwd, ctx.agent_dir);
 }
 
 /// The agents whose name is `want` (`subagents-admin.js:64-67` matches the
@@ -1016,13 +747,7 @@ fn matchingAgents(a: Allocator, agents: []const Agent, want: []const u8) Error![
     return try out.toOwnedSlice(a);
 }
 
-fn appendAgentLines(a: Allocator, out: *std.ArrayListUnmanaged(u8), agents: []const Agent) Error!void {
-    if (agents.len == 0) {
-        try out.appendSlice(a, "\n- (none)");
-        return;
-    }
-    for (agents) |agent| try out.print(a, "\n- {s} ({s})", .{ agent.name, agent.source.label() });
-}
+const appendAgentLines = agent_defs.appendAgentLines;
 
 // ---------------------------------------------------------------------------
 // `/subagents` — the admin listing (`slash-commands.js:592-597`,
@@ -1233,7 +958,7 @@ fn outputInstruction(a: Allocator, path: []const u8, can_write: bool) Error![]u8
 
 /// `injectSingleOutputInstruction` (`single-output.js:169-173`): the output
 /// section of the task. The package puts this text in the child's system
-/// prompt; the child pz starts reads its system prompt from its role file and
+/// prompt; the child pz starts gets its system prompt from the agent definition and
 /// takes its task over the RPC, so the task is the channel the section rides.
 fn injectOutputInstruction(a: Allocator, task: []const u8, path: []const u8, can_write: bool) Error![]u8 {
     const instruction = try outputInstruction(a, path, can_write);
@@ -1297,7 +1022,7 @@ fn appendEscapedXml(out: *std.ArrayListUnmanaged(u8), a: Allocator, value: []con
 
 /// `buildSkillInjection` (`skills.js:645-669`): the `<available_skills>`
 /// section of the package's child system prompt. The child pz starts takes its
-/// task over the RPC and its system prompt from its role file, so the section
+/// task and its system prompt over the RPC, so the section
 /// is the head of the task, in the package's words and order.
 fn skillInjection(a: Allocator, skills: []const Skill) Error!?[]u8 {
     var visible: usize = 0;
@@ -1541,6 +1266,7 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
         for (matches) |agent| try out.print(a, "\n- {s}: {s}", .{ agent.source.label(), agent.file_path });
         return .{ .text = try out.toOwnedSlice(a), .is_error = true };
     }
+    if (try agent_defs.validate(a, matches[0])) |why| return .{ .text = why, .is_error = true };
     const run = ctx.run orelse return text(a, no_action_text, true);
     // `[reads=…]` prefixes the task with the paths that exist
     // (`slash-commands.js:625-629`).
@@ -1580,30 +1306,24 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
         else => {},
     }
     const child_task = try childTask(a, ctx, final_task, flags.fork, skills, output_path, hasOutputWriteCapability(matches[0].tools));
-    const args = subagents.SubagentArgs{
+    var args = subagents.SubagentArgs{
         .agent = matches[0].name,
         .task = child_task,
-        .model = parsed.config.model orelse if (matches[0].hasModel()) matches[0].model else null,
+        .model = parsed.config.model,
         .background = flags.bg,
         .output_path = output_path,
         .output_mode = mode,
     };
+    // The child gets the definition the command found: its prompt, its model
+    // when the line names none, its thinking level.
+    subagents.applyDefinition(&args, matches[0]);
     return launch(ctx, run, args);
 }
 
 /// The `formatUnknownAgentError` text (`agents.js:75-95`) of a name no
 /// definition file declares.
 fn unknownAgentText(a: Allocator, ctx: Ctx, name: []const u8, found: Discovery) Error![]u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer out.deinit(a);
-    try out.print(a, "Unknown agent: {s}\nEffective cwd: {s}\nConsulted agent-definition directories:", .{ name, ctx.cwd });
-    if (found.directories.len == 0) try out.appendSlice(a, "\n- (none)");
-    for (found.directories) |dir| {
-        try out.print(a, "\n- {s}: {s} ({s})", .{ dir.source, dir.path, dir.stateText() });
-    }
-    try out.appendSlice(a, "\nDiscovered agents:");
-    try appendAgentLines(a, &out, found.agents);
-    return try out.toOwnedSlice(a);
+    return agent_defs.unknownText(a, ctx.cwd, name, found);
 }
 
 /// What a launched child answered with, and what the command shows for it.
@@ -2388,12 +2108,24 @@ fn guideReport(ctx: Ctx, arg: []const u8) Error!Reply {
 /// package's `reviewer` agent (`subagent-executor.js:6168-6176`).
 const ProposalChild = struct {
     run: ?*subagents.Run,
+    cwd: []const u8,
+    agent_dir: ?[]const u8,
 
     fn call(context: ?*anyopaque, a: Allocator, task: []const u8) refine_mod.Proposed {
         const raw: *anyopaque = context.?;
         const self: *ProposalChild = @ptrCast(@alignCast(raw));
         const run = self.run orelse return .{ .failed = "the run has no child agents" };
-        const outcome = run.runForeground(.{ .agent = refine_mod.proposal_agent, .task = task }, null) catch |err| {
+        // The proposal agent resolves like any other: its definition is the
+        // child's role, and a project without one gets a refusal, not a child
+        // that plays no role.
+        var scratch = std.heap.ArenaAllocator.init(a);
+        defer scratch.deinit();
+        var args = subagents.SubagentArgs{ .agent = refine_mod.proposal_agent, .task = task };
+        const dirs = subagents.AgentDirs{ .cwd = self.cwd, .agent_dir = self.agent_dir };
+        if (subagents.resolveArgs(scratch.allocator(), dirs, &args) catch return .{ .failed = "out of memory" }) |refusal| {
+            return .{ .failed = a.dupe(u8, refusal) catch "the proposal agent could not be resolved" };
+        }
+        const outcome = run.runForeground(args, null) catch |err| {
             return .{ .failed = @errorName(err) };
         };
         defer run.alloc.free(outcome.text);
@@ -2429,7 +2161,7 @@ fn refineCommand(ctx: Ctx, arg: []const u8) ExecError!Reply {
     const chosen = agent orelse return .{ .text = try unknownAgentText(a, ctx, w.items[0], found), .is_error = true };
     var jobs: []const *subagents.Job = &.{};
     if (ctx.run) |run| jobs = try run.snapshotJobs(a);
-    var child = ProposalChild{ .run = ctx.run };
+    var child = ProposalChild{ .run = ctx.run, .cwd = ctx.cwd, .agent_dir = ctx.agent_dir };
     const outcome = try refine_mod.refine(
         a,
         ctx.cwd,
@@ -3649,6 +3381,16 @@ pub const Fixture = struct {
         );
     }
 
+    /// The proposal child of `/subagents-refine` is this agent.
+    pub fn reviewerAgent(self: *Fixture) !void {
+        try self.write("agent/agents/reviewer.md",
+            \\---
+            \\description: Proposes refinements
+            \\---
+            \\You are the reviewer.
+        );
+    }
+
     pub fn scoutAgent(self: *Fixture) !void {
         try self.write("agent/agents/scout.md",
             \\---
@@ -3779,6 +3521,21 @@ test "P20B /run launches one child and answers with its text" {
     try std.testing.expect(!reply.is_error);
     try std.testing.expectEqual(@as(usize, 1), run.jobList().len);
     try std.testing.expectEqualStrings("worker", run.jobList()[0].agent_id);
+}
+
+test "P20B /run hands the child the definition it found, not a bare name" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workerAgent();
+    var harness = Harness{ .mode = .echo_def };
+    var run = subagents.Run.init(fixture.alloc(), harness.spawner(), test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    const reply = try execute(ctx, .run, "worker write the file");
+    // The body without frontmatter, the definition's model, the package's
+    // default prompt mode.
+    try expectReply(reply, "def|worker|acme/m2||replace|You are the worker.");
 }
 
 test "P20B /run --bg answers with the package's async-started text" {
@@ -4551,6 +4308,7 @@ test "P20-A /subagents-refine writes the overlay the package writes, and the nex
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.workerAgent();
+    try fixture.reviewerAgent();
     var harness = Harness{ .mode = .echo };
     var run = subagents.Run.init(std.testing.allocator, harness.spawner(), test_policy_hash);
     defer run.deinit();
@@ -4610,6 +4368,7 @@ test "P20-A /subagents-refine writes nothing when the proposal child fails or pr
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.workerAgent();
+    try fixture.reviewerAgent();
     var harness = Harness{ .mode = .echo };
     var run = subagents.Run.init(std.testing.allocator, harness.spawner(), test_policy_hash);
     defer run.deinit();
@@ -4687,6 +4446,7 @@ test "P20-A the refinement overlay is appended to the agent's child prompt, and 
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.workerAgent();
+    try fixture.reviewerAgent();
     const a = fixture.alloc();
     try std.testing.expect((try refine_mod.overlayText(a, fixture.cwd, "worker")) == null);
     var harness = Harness{ .mode = .echo };

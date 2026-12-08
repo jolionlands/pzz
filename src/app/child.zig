@@ -32,6 +32,7 @@ const runtime = @import("runtime.zig");
 const refine = @import("subagents_refine.zig");
 const events = @import("child_events.zig");
 const budget_mod = @import("../core/subagent_budget.zig");
+const agent_defs = @import("../core/subagent_agents.zig");
 
 const agent = core.agent;
 const policy = core.policy;
@@ -137,29 +138,10 @@ fn parseRpcHandle(text: []const u8) !std.posix.fd_t {
     return std.fmt.parseInt(std.posix.fd_t, text, 10);
 }
 
-/// The directory the role files of the child agents live in, relative to the
-/// working directory of the run.
-pub const role_dir = ".pz/agents";
-
-/// True when the name is one a role file may have.
-///
-/// The name comes from the model's tool call, so it must not be able to name
-/// a file outside the role directory.
-pub fn validRoleName(name: []const u8) bool {
-    if (name.len == 0 or name.len > 64) return false;
-    for (name) |c| {
-        if (std.ascii.isAlphanumeric(c)) continue;
-        if (c == '-' or c == '_' or c == '.') continue;
-        return false;
-    }
-    if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
-    return true;
-}
-
-/// The path of the role file of a named child agent.
-pub fn rolePathAlloc(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
-    return std.fmt.allocPrint(alloc, "{s}/{s}.md", .{ role_dir, name });
-}
+/// True when the name is one a role may have: the same check the parent makes
+/// when it resolves the agent definition (`subagent_agents.validName`). The name
+/// reaches a file name (the refinement overlay), so it must not name a path.
+pub const validRoleName = agent_defs.validName;
 
 /// The child's side of the RPC channel: the frames the parent reads.
 const Channel = struct {
@@ -460,7 +442,7 @@ const Turn = struct {
 /// runs the operations of one handle one at a time, so a terminal probe of
 /// that handle would wait for the watcher's read and the turn would never
 /// start (`cli.selectModeForRun`).
-fn runTurn(alloc: std.mem.Allocator, task: []const u8, model: ?[]const u8, profile: ?[]const u8, limits: Args) !Turn {
+fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: Args) !Turn {
     var argv: std.ArrayListUnmanaged([]const u8) = .empty;
     defer argv.deinit(alloc);
     // `--mode json` names the mode as `-p` does, and prints the records that
@@ -470,36 +452,22 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, model: ?[]const u8, profi
     try argv.append(alloc, "--prompt");
     try argv.append(alloc, task);
     try argv.append(alloc, "--no-session");
-    if (model) |name| {
+    if (req.model) |name| {
         try argv.append(alloc, "--model");
         try argv.append(alloc, name);
     }
-    // The refinement overlay of the profile's agent (P20-A, `/subagents-refine`),
-    // appended after the role file the way the package appends it to the
-    // child's system prompt (`effective-system-prompt.js:20`).
+    // The definition's system prompt and thinking level, then the refinement
+    // overlay of the profile's agent (P20-A, `/subagents-refine`), appended
+    // after the prompt the way the package appends it to the child's system prompt (`effective-system-prompt.js:20`).
     var overlay: ?[]u8 = null;
     defer if (overlay) |text| alloc.free(text);
-    if (profile) |name| {
-        if (!validRoleName(name)) {
-            return .{ .err = "the profile name is not one a role file may have" };
-        }
-        const path = try rolePathAlloc(alloc, name);
-        defer alloc.free(path);
-        // The role file is the system prompt of the child. It has to be
-        // there: a name that resolves to nothing is an error, not a child
-        // that works without a role.
-        iog.cwd().access(iog.get(), path, .{}) catch |err| switch (err) {
-            error.FileNotFound, error.BadPathName => {
-                return .{ .err = "no agent profile named this role" };
-            },
-            else => return err,
-        };
-        try argv.append(alloc, "--append-system-prompt");
-        try argv.append(alloc, path);
-        const cwd = try iog.cwdAlloc(alloc);
-        defer alloc.free(cwd);
-        overlay = try appendOverlayArgs(alloc, &argv, cwd, name);
-    }
+    const cwd = try iog.cwdAlloc(alloc);
+    defer alloc.free(cwd);
+    overlay = roleArgs(alloc, &argv, cwd, req) catch |err| switch (err) {
+        error.BadRoleName => return .{ .err = "the profile name is not one a role may have" },
+        error.BadRoleMode => return .{ .err = "the run's system prompt mode is neither replace nor append" },
+        else => return err,
+    };
 
     var env = try config.Env.fromProcess(alloc);
     defer env.deinit(alloc);
@@ -528,6 +496,36 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, model: ?[]const u8, profi
         },
         else => return .{ .err = "the child's command line did not name a run" },
     }
+}
+
+/// The role the parent resolved for the run, as arguments of the child's own
+/// command line: the definition's system prompt (`replace` becomes
+/// `--system-prompt`, `append` becomes `--append-system-prompt`) and its
+/// thinking level, then the refinement overlay of the agent. The definition
+/// comes over the RPC; the child reads no role file. Returns the overlay text,
+/// which the caller frees.
+fn roleArgs(
+    alloc: std.mem.Allocator,
+    argv: *std.ArrayListUnmanaged([]const u8),
+    cwd: []const u8,
+    req: agent.Run,
+) !?[]u8 {
+    if (req.system_prompt) |body| {
+        const mode = req.system_prompt_mode orelse return error.BadRoleMode;
+        if (std.mem.eql(u8, mode, "replace")) {
+            try argv.append(alloc, "--system-prompt");
+        } else if (std.mem.eql(u8, mode, "append")) {
+            try argv.append(alloc, "--append-system-prompt");
+        } else return error.BadRoleMode;
+        try argv.append(alloc, body);
+    }
+    if (req.thinking) |level| {
+        try argv.append(alloc, "--thinking");
+        try argv.append(alloc, level);
+    }
+    const name = req.profile orelse return null;
+    if (!validRoleName(name)) return error.BadRoleName;
+    return try appendOverlayArgs(alloc, argv, cwd, name);
 }
 
 /// The refinement overlay of the agent `name` in the project `cwd`, as one
@@ -599,7 +597,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
 
     while (inbox.nextRun() catch |e| dieOn("take the next run", e)) |req| {
         channel.beginRun() catch |e| dieOn("start a run", e);
-        const turn = runTurn(alloc, req.prompt, req.model, req.profile, limitsForRun(args, req)) catch |err| {
+        const turn = runTurn(alloc, req.prompt, req, limitsForRun(args, req)) catch |err| {
             channel.sendError(req.id, "child_failed", @errorName(err)) catch |e| dieOn("report a failed run", e);
             continue;
         };
@@ -612,7 +610,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
         var answer = turn.text;
         channel.send(.{ .usage = .{ .id = req.id, .usage = turn.usage } }) catch |e| dieOn("send the usage frame", e);
         while (inbox.takeSteer() catch |e| dieOn("take a steer", e)) |message| {
-            const steered = runTurn(alloc, message, req.model, req.profile, limitsForRun(args, req)) catch |err| {
+            const steered = runTurn(alloc, message, req, limitsForRun(args, req)) catch |err| {
                 channel.sendError(req.id, "child_failed", @errorName(err)) catch |e| dieOn("report a failed steer", e);
                 break;
             };
@@ -664,6 +662,43 @@ test "P20C a role name cannot name a file outside the role directory" {
     try std.testing.expect(!validRoleName("../secret"));
     try std.testing.expect(!validRoleName("a/b"));
     try std.testing.expect(!validRoleName("a\\b"));
+}
+
+test "P20 the child takes the resolved definition over the RPC, not from a role file" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(cwd);
+
+    // A replacing definition: --system-prompt, then the thinking level. The
+    // cwd holds no `.pz/agents` and no file of the agent's name.
+    var argv: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer argv.deinit(alloc);
+    const replaced: agent.Run = .{ .id = "r", .prompt = "p", .profile = "x", .system_prompt = "You are x.", .system_prompt_mode = "replace", .thinking = "high" };
+    try std.testing.expect((try roleArgs(alloc, &argv, cwd, replaced)) == null);
+    try std.testing.expectEqual(@as(usize, 4), argv.items.len);
+    try std.testing.expectEqualStrings("--system-prompt", argv.items[0]);
+    try std.testing.expectEqualStrings("You are x.", argv.items[1]);
+    try std.testing.expectEqualStrings("--thinking", argv.items[2]);
+    try std.testing.expectEqualStrings("high", argv.items[3]);
+
+    // An appending one.
+    var more: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer more.deinit(alloc);
+    const appended: agent.Run = .{ .id = "r", .prompt = "p", .profile = "x", .system_prompt = "Extra.", .system_prompt_mode = "append" };
+    try std.testing.expect((try roleArgs(alloc, &more, cwd, appended)) == null);
+    try std.testing.expectEqual(@as(usize, 2), more.items.len);
+    try std.testing.expectEqualStrings("--append-system-prompt", more.items[0]);
+
+    // A definition without a body adds nothing, and a bad mode or name is an error.
+    var none: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer none.deinit(alloc);
+    try std.testing.expect((try roleArgs(alloc, &none, cwd, .{ .id = "r", .prompt = "p", .profile = "x" })) == null);
+    try std.testing.expectEqual(@as(usize, 0), none.items.len);
+    try std.testing.expectError(error.BadRoleMode, roleArgs(alloc, &none, cwd, .{ .id = "r", .prompt = "p", .profile = "x", .system_prompt = "b", .system_prompt_mode = "merge" }));
+    try std.testing.expectError(error.BadRoleMode, roleArgs(alloc, &none, cwd, .{ .id = "r", .prompt = "p", .profile = "x", .system_prompt = "b" }));
+    try std.testing.expectError(error.BadRoleName, roleArgs(alloc, &none, cwd, .{ .id = "r", .prompt = "p", .profile = "../x" }));
 }
 
 test "P20-A a child of an agent with a refinement overlay gets the overlay appended after its role" {

@@ -24,7 +24,8 @@
 //!   in the task and the answer is read from its JSON the way the package
 //!   reads a proposal that came as text (`proposalFromChild`, `:415-432`).
 //! * The proposal child is the `reviewer` agent, as in the package; pz has no
-//!   built-in one, so the project needs a role file for it.
+//!   built-in one, so the project or the profile needs an agent definition
+//!   named `reviewer`; without one the refinement is refused.
 const std = @import("std");
 const iog = @import("iog");
 const subagents = @import("../core/subagents.zig");
