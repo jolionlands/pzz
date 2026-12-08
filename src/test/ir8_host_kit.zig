@@ -1239,6 +1239,18 @@ fn check1(comptime host: Host, out: *const Outcome, control: ?*const Outcome, ba
         // sequences when the program asks for them, so their absence in the
         // inline run means something.
         const full = control orelse return failInt(.item1, host, "no full-screen control run");
+        for ([_][]const u8{ "\x1b[?1000h", "\x1b[?1002h", "\x1b[?1003h", "\x1b[?1004h", "\x1b[?1006h", "\x1b[?7l", "\x1b[?9001h", "\x1b[?1004l", "\x1b[?1049h" }) |seq| {
+            std.debug.print("EVIDENCE IR8 {s} 1: {s}: inline={d} full={d} baseline={d} (bytes inline={d} full={d} baseline={d})\n", .{ host.tag(), seq[1..], kit.count(out.output, seq), kit.count(full.output, seq), kit.count(base.output, seq), out.output.len, full.output.len, base.output.len });
+        }
+        for ([_]*const Outcome{ base, out }, [_][]const u8{ "baseline", "inline" }) |run, label| {
+            std.debug.print("EVIDENCE IR8 {s} 1: {s} head: ", .{ host.tag(), label });
+            for (run.output[0..@min(run.output.len, 300)]) |c| switch (c) {
+                0x1b => std.debug.print("\\e", .{}),
+                0x20...0x7e => std.debug.print("{c}", .{c}),
+                else => std.debug.print("\\x{x:0>2}", .{c}),
+            };
+            std.debug.print("\n", .{});
+        }
         if (kit.count(full.output, "\x1b[?1000h") <= kit.count(base.output, "\x1b[?1000h") or
             kit.count(full.output, "\x1b[?1006h") <= kit.count(base.output, "\x1b[?1006h"))
         {
