@@ -64,14 +64,48 @@ fn stripEscapes(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
     return out.toOwnedSlice(alloc);
 }
 
-fn run(n_tools: usize, rows: u16) !void {
+
+/// The SSE `data:` line of one assistant message with `n` parallel bash calls
+/// (`sleep 3`), each its own entry of `tool_calls`.
+fn batchLine(a: std.mem.Allocator, n: usize) ![]u8 {
+    var out = std.ArrayList(u8).empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, "data: {\"id\":\"b\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"stub\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[");
+    for (0..n) |i| {
+        if (i != 0) try out.append(a, ',');
+        const piece = try std.fmt.allocPrint(a, "{{\"index\":{d},\"id\":\"bc{d}\",\"type\":\"function\",\"function\":{{\"name\":\"bash\",\"arguments\":\"{{\\\"command\\\":\\\"sleep 3; echo WB1B{d}\\\"}}\"}}}}", .{ i, i, i });
+        defer a.free(piece);
+        try out.appendSlice(a, piece);
+    }
+    try out.appendSlice(a, "]},\"finish_reason\":\"tool_calls\"}]}");
+    return out.toOwnedSlice(a);
+}
+
+/// Document rows that start with a border rule (the Working box's rows, and
+/// the editor's two rules on the final screen).
+fn ruleRows(doc: []const u8) usize {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, doc, '\n');
+    while (it.next()) |row| {
+        if (std.mem.startsWith(u8, row, "\u{2500}\u{2500}")) n += 1;
+    }
+    return n;
+}
+
+fn run(n_tools: usize, rows: u16, batch: usize) !void {
     const alloc = std.testing.allocator;
     var turn_bufs: [24][]u8 = undefined;
     var made: usize = 0;
     defer for (turn_bufs[0..made]) |t| alloc.free(t);
     var turns: [25][]const u8 = undefined;
     std.debug.assert(n_tools <= 24);
-    for (0..n_tools) |i| {
+    var batch_turn: ?[]u8 = null;
+    defer if (batch_turn) |b| alloc.free(b);
+    if (batch != 0) {
+        batch_turn = try batchLine(alloc, batch);
+        turns[0] = batch_turn.?;
+    }
+    if (batch == 0) for (0..n_tools) |i| {
         var id: [16]u8 = undefined;
         const idn = try std.fmt.bufPrint(&id, "call_{d}", .{i});
         turn_bufs[i] = try kit.toolCallTurn(alloc, "read", "{\"path\":\"data.txt\"}", idn);
@@ -80,9 +114,11 @@ fn run(n_tools: usize, rows: u16) !void {
     }
     const final_turn = try kit.textTurn(alloc, &.{"WB1 final answer.\n"});
     defer alloc.free(final_turn);
-    turns[n_tools] = final_turn;
+    if (batch == 0) turns[n_tools] = final_turn;
+    const n_turns: usize = if (batch != 0) 2 else n_tools + 1;
+    if (batch != 0) turns[1] = final_turn;
 
-    var fx = try ir8.Fixture.init(alloc, turns[0 .. n_tools + 1]);
+    var fx = try ir8.Fixture.init(alloc, turns[0..n_turns]);
     defer fx.deinit();
     try fx.writeFile("data.txt", "WB1F0\nWB1F1\nWB1F2\n");
     var env = try H.baseEnv(alloc, fx.home);
@@ -152,16 +188,24 @@ fn run(n_tools: usize, rows: u16) !void {
                 std.debug.print("WB1 stray text '{s}': {s}\n", .{ needle, stripped[lo..hi] });
             }
         }
+        std.debug.print("WB1 summary ({s}, {d}x{d}, batch {d}): ESC[2J={d} ESC[3J={d} Working rows={d} rule rows={d}
+", .{ @tagName(builtin.os.tag), cols, rows, batch, clears, clears3, doc_working, ruleRows(doc) });
         std.debug.print("WB1 document:\n{s}\nWB1 end of document\n", .{doc});
         return error.TestUnexpectedResult;
     }
+    std.debug.print("WB1 summary ({s}, {d}x{d}, batch {d}): ESC[2J={d} ESC[3J={d} Working rows={d} rule rows={d}
+", .{ @tagName(builtin.os.tag), cols, rows, batch, clears, clears3, doc_working, ruleRows(doc) });
     std.debug.print("WB1 ok ({s}, {d}x{d}, {d} tools): ESC[2J={d} ESC[3J={d} scrollback rows={d}\n", .{ @tagName(builtin.os.tag), cols, rows, n_tools, clears, clears3, vs.scrollback.items.len });
 }
 
 test "WB1a: ten tool turns at 80x16 leave no Working border in the document" {
-    try run(10, 16);
+    try run(10, 16, 0);
 }
 
 test "WB1b: sixteen tool turns at 80x10 leave no Working border in the document" {
-    try run(16, 10);
+    try run(16, 10, 0);
+}
+
+test "WB1c: four parallel slow bash calls at 80x8 leave no Working border in the document" {
+    try run(0, 8, 4);
 }
