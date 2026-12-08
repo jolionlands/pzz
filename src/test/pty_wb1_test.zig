@@ -131,8 +131,7 @@ fn run(n_tools: usize, rows: u16) !void {
     const stream_working = kit.count(bytes, "Working");
     // Positive control: the box did draw "Working" while the turn ran, so a
     // zero above is not a stream that never carried the label.
-    std.debug.print("WB1 control ({s}): stream mentions Working {d} times
-", .{ @tagName(builtin.os.tag), stream_working });
+    std.debug.print("WB1 control ({s}): stream mentions Working {d} times\n", .{ @tagName(builtin.os.tag), stream_working });
     try std.testing.expect(stream_working > 0);
     if (doc_working != 0 or grid_working != 0) {
         const stripped = try stripEscapes(alloc, bytes);
