@@ -1,0 +1,33 @@
+{
+  "schema": "p17d-settings-oracle-provenance-v1",
+  "fixture": "blackhole_settings_oracle.json",
+  "fixtureSha256": "8cb4eb01e19cf6a18dbd2f1ea1ae96b621d463aa47087533d01305f6971b322c",
+  "product": "pi-blackhole 0.5.3 (the owner's npm package)",
+  "readFrom": "git show 7613250:.pi-ref/packages/pi-blackhole@0.5.3/<path>",
+  "sourceSha256": {
+    "src/pi-base/blackhole-settings.ts": "b7e6c0249a26e78b39f0db690cde4247987e5d339ccf9bf6c8b8a59aee81c239",
+    "src/pi-base/config-manager.ts": "40bc7a934995dd213631a852721aa2de742deca390dcf5f42f3dafe4fadff9da",
+    "src/pi-base/config.ts": "8519092a2a1b89bfe5e84318de19eae43ac1635aac8ac168a5f18950de800a34",
+    "src/core/config-env.ts": "0b08b7056703f1e368400aee42d6dae709d12553aa4e075a66cd430be1cfdd0e",
+    "src/core/unified-config.ts": "83b185afeb7fa221907f48c2893de0c8cc7a9c0b615fa3e24c58b481738e119b",
+    "src/pi-base/settings/validate-field.ts": "f99d8f1adbcf2ecf4cb5692183d0eff9b4cfbea5a2363539a472ab9ac533b0cd",
+    "src/om/model-budget.ts": "21da7a82b93f24f66a69c6d1b2577fd0dfc7072aec4266003950d05ab878442c"
+  },
+  "generator": {
+    "runtime": "node v25.9.0 (native TypeScript type stripping)",
+    "how": "The package's own blackhole-settings.ts is imported unchanged, with its whole module graph (config-manager.ts, the settings body, the config flow, unified-config.ts). A module-resolution hook maps the package's `./x.js`, `./x` and `./dir` specifiers to the `.ts` files and the host packages (`@earendil-works/pi-tui`, `pi-coding-agent`, `pi-agent-core`, `pi-ai`) to an inert stub; the oracle passes the agent directory and the project directory explicitly. The exported `config` (a ConfigManager) is driven on temporary directories: `opts.fields(cfg)` for the catalogue, then loadWithWarnings, layerValues, inspect, save (the way the flow's save wrapper calls it: layerValues plus edits, `validate`, `save`), resetScope and deleteScope for seven scenarios. The generator (untracked, sha256 30fc5356ee163b78711dbb54e9b53eff80c4911a99cb24cfb62e238a31a3afe7) and the field-table generator that turns the recorded catalogue into src/app/blackhole_settings_fields.zig (untracked, sha256 5e69d1f76068497d5fdf526ac3f3b63a95b51e7e90b681f8af91d4f709a6d9e4) are not part of the repository.",
+    "timezone": "Etc/GMT+5 (unused by the settings, set for the whole oracle)"
+  },
+  "contents": {
+    "catalogue": "the 28 fields of fields(cfg): key, type, label, description, options, optionLabels, valueDescriptions, min, max, step, integer, value; presetOptions: the compactAfterPreset field when the user defines two presets",
+    "defaults": "DEFAULTS and Object.keys(DEFAULTS) (29 keys, three of them undefined), and the environment map of DECLARATIVE_ENV_OVERRIDES",
+    "scenarios": "no files; a global and a project file (legacy 81000, out-of-range and mistyped numbers, an unknown key, user presets to sort, drop and dedupe, a null override, a fractional integer); environment overrides (booleans, positive integers, ratios, enums with case and spaces, a preset name, a non-integer float, zero); the passive environment variable; save, reset and delete (a save with no edit still rewrites a file that holds an unknown key, a threshold set to 0 leaves the file, a misaligned step is skipped, a project save creates .pi/); malformed and empty files; a pool target equal to its maximum"
+  },
+  "howVerified": "src/app/blackhole_settings_test.zig compares the port's catalogue with the package's field by field, then replays every step of every scenario: the effective config and the load warnings, the layer values, the winner of every key, and after each save, reset and delete the file text byte for byte. Thirteen single-line mutations (two of them survived a first fixture and were caught by the environment and pool-target cases added for them) of the model and the flow (the unknown-key rewrite, the 81000 residue, the integer rule of a field, a positive-integer environment value, the environment layer, the keys reset keeps, the preset de-duplication, a null override, the pool target, the order of a danger confirm, the step wrap, the dirty check, Esc leaving the tab ring) each fail at least one test.",
+  "knownGaps": [
+    "The session scope is not available: pz has no per-leaf config store, so the selector marks it `(session not initialized)` as the package does for a session that is not persisted. The session layer is left out of layerValues, inspect and the Display All tabs.",
+    "The legacy-key migration at the top of the package's validate (passive, noAutoCompact, overrideDefaultCompaction) runs only when neither `compaction` nor `compactionEngine` is present, which a layer merged with the defaults never lacks, so it is not ported.",
+    "Number(raw) and parseFloat are JavaScript's for decimal, exponent, hexadecimal, octal and binary forms; other forms JavaScript reads (a numeric separator, a lone `.`) are not numbers here either.",
+    "Window sizes and ratios of a preset are compared as numbers, not as JavaScript would print them back; the file keeps what `JSON.stringify` writes for integral numbers."
+  ]
+}

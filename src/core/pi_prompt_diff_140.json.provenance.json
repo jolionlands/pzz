@@ -1,0 +1,22 @@
+{
+  "caseCount": 10,
+  "crossCheck": {
+    "note": "The same loader setup reproduces src/core/pi_prompt_reference_140.json byte for byte, so the stubs do not change what the builder computes.",
+    "reference": "src/core/pi_prompt_reference_140.json",
+    "referenceSha256": "61a248ab5f44f056f298c212a73122cd37dc22516f2a35f529e0cb72840fa09d"
+  },
+  "fixture": "pi_prompt_diff_140.json",
+  "fixtureSha256": "28d22166e639bfd6df843d45fa058a6c6ef918477cf0b9832c9ba20f28655cd2",
+  "generator": "tools/pi_prompt_diff_oracle.mjs",
+  "node": "v24.14.1",
+  "normalization": "Patch keys in Pi's patch object order; section texts verbatim; a null patch means Pi returned undefined (nothing changed); a null patch value means the section was removed",
+  "packages": {
+    "pi-coding-agent": "1.4.0"
+  },
+  "schema": "core06-oracle-provenance-v1",
+  "sourceSha256": {
+    "pi-ai/dist/utils/text.js": "95037d5b787075ffb951cdeaf3b93aeb89735d10b31b82e19d2921f505ac2b04",
+    "pi-coding-agent/dist/core/skills.js": "0e20ec500ed9783d5b01b5399e6600134fc3fdd10e6dc46c9113bc01565c9aa5",
+    "pi-coding-agent/dist/core/system-prompt.js": "ab02924fa078eef81addcf39bc0e43d3663f06d627cb42ead403662a004a9e5c"
+  }
+}

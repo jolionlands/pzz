@@ -1,0 +1,9 @@
+waitidle 0.7 15
+type "err please"
+key enter
+sleep 1.5
+snap 01-err-after-1s
+sleep 8
+snap 02-err-after-9s
+waitidle 2 30
+snap 03-err-settled

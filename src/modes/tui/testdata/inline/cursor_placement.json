@@ -1,0 +1,51 @@
+{
+  "scenario": "cursor_placement",
+  "description": "The editor line carries the cursor marker: the first frame places the hardware cursor (ESC[2A ESC[3G) and typing a character rewrites only that row.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 6,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcd",
+        "----",
+        "footer"
+      ],
+      "cursor": {
+        "row": 3,
+        "col": 2
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026hchat1\u001b[0m\u001b]8;;\u0007\r\nchat2\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nabcd\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nfooter\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[2A\u001b[3G\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcXd",
+        "----",
+        "footer"
+      ],
+      "cursor": {
+        "row": 3,
+        "col": 2
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026h\r\u001b[2KabcXd\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[3G\u001b[?25l"
+    }
+  ]
+}

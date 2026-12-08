@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "node": "25.9.0",
+  "icu": "78.2",
+  "tz": "2026a",
+  "cldr": "48.0",
+  "v8": "14.1.146.11-node.25",
+  "input_sha256": "bc721fa8495531a2e0bd266386212767ef23516c00f0cfea31d0802a48fe2c01",
+  "node_binary_sha256": "4b3fe8b384e30ee917e28a9f5b79a3ca64b72b13b70d9ab2273e6e9a823f4cbf",
+  "plugin_sha256": "21de94a1e9a3d856d449759e871b6ef741c64ddf8a0d376f6702f60ff5beb170",
+  "inputs": [
+    {
+      "name": "config.json",
+      "bytes": 2601,
+      "sha256": "98f861a4852e3d78df41755eeb711295bec7b207acb70e3c59a58ed86b4145b5"
+    },
+    {
+      "name": "generate.mjs",
+      "bytes": 14796,
+      "sha256": "a3ec04a7b98998b7391f55861bff784c0fa16c3c6bfdf129fc80b306a21372cc"
+    },
+    {
+      "name": "icu.mjs",
+      "bytes": 5376,
+      "sha256": "7a6ace0284472211ecdc7acc39f7e31a24e263ed81f0ab10039353f133d33751"
+    },
+    {
+      "name": "runtime.mjs",
+      "bytes": 506,
+      "sha256": "10927c6762c7331a1461ebe22c53d960948d84b5c9a954d06b9a7d8a8683a8ef"
+    },
+    {
+      "name": "icudt78l/metaZones.res",
+      "bytes": 43476,
+      "sha256": "a0f3587836247e16663d4164480ee0918243396c046129a2ac090a058e597c0e"
+    },
+    {
+      "name": "icudt78l/zoneinfo64.res",
+      "bytes": 148932,
+      "sha256": "372872a71aecdb4baca7bd663eb6a3b3b422b502d0b8bef39bc62a456921a4e8"
+    }
+  ],
+  "locale": "en-US",
+  "options": {
+    "weekday": "long",
+    "year": "numeric",
+    "month": "long",
+    "day": "numeric",
+    "hour": "2-digit",
+    "minute": "2-digit",
+    "second": "2-digit",
+    "timeZoneName": "short"
+  },
+  "start": "1970-01-01T00:00:00.000Z",
+  "end": "2200-01-01T00:00:00.000Z",
+  "counts": {
+    "names": 637,
+    "rejected_icu": 2,
+    "canonicals": 458,
+    "series": 318,
+    "states": 69,
+    "transitions": 54658,
+    "vectors": 1140,
+    "fixed_offset_spellings": 5808,
+    "random_records": 81536,
+    "boundary_records": 412639
+  },
+  "outputs": [
+    {
+      "path": "tables.zig",
+      "bytes": 94345,
+      "sha256": "60bea7b47dc0c3b76cf45e90cca1f39ad04471fa3f457c6ae00bf27d285a3863"
+    },
+    {
+      "path": "transitions.bin",
+      "bytes": 328204,
+      "sha256": "4c7555b6ce2074c21ecf6f49c086673ac9d08bafbc9527ebb05dd9aa35a36ab9"
+    },
+    {
+      "path": "vectors.json",
+      "bytes": 366842,
+      "sha256": "5bdc93cb1aede620607bc4ada73d650a54024feca32c8f0dfc93070c0723336d"
+    }
+  ]
+}

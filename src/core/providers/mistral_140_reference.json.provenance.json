@@ -1,0 +1,39 @@
+{
+  "schema": "mistral-140-writer-provenance-v1",
+  "fixture": "mistral_140_reference.json",
+  "fixtureSha256": "ad1b5a140ffb50b4a1c49b558aa146f95d8546fa4d8e581a87c34a055270f4cc",
+  "owner": "P-25, the mistral-conversations writer",
+  "package": {
+    "name": "@earendil-works/pi-ai",
+    "version": "1.4.0",
+    "source": ".pi-ref/1.4.0/pi-ai (read with `git show integ-1.4:…`; never checked out, never merged)"
+  },
+  "oracle": "tools/mistral_oracle/mistral_oracle.mjs",
+  "how": [
+    "The oracle imports Pi's own dist/api/mistral-conversations.js and calls its `streamSimple` for each case.",
+    "The model, the transcript, the tools and the options are the interface a Pi profile run hands the writer.",
+    "`options.fetch` is a stub that records `init.body` and answers with a fixed SSE stream; the recorded body is the wire payload `JSON.stringify` produced, so the fixture carries Pi's bytes and key order verbatim.",
+    "Normalization: none. The body text is what Pi sent, not a re-serialization."
+  ],
+  "network": "none: the fetch stub is the only transport, and it never leaves the process",
+  "node": "v24.14.1",
+  "stub": {
+    "package": "partial-json",
+    "version": "0.1.7",
+    "why": "pi-ai's utils/json-parse.js imports `parse` from partial-json. The mistral writer only calls it while parsing *streamed* tool-call arguments, never while building the request body, so the oracle supplies a parse-only stand-in and the fixture is unaffected by it."
+  },
+  "cases": [
+    "effort-mapped: a model whose thinkingLevelMap names the requested level, a mid-conversation system update, a transcript tool removal and addition, a same-model tool call, and a session cache key",
+    "effort-fallback: a supported level the map does not name (reasoning_effort falls back to \"high\") and a caller reply cap under the model's own maxTokens",
+    "prompt-mode: a reasoning model with no level map (prompt_mode \"reasoning\"), an image the model cannot see, a tool error result, an empty user prompt, and a foreign turn whose tool-call id is rewritten to Mistral's nine alphanumerics",
+    "collapsed-update: the same transcript without compat.supportsMidConvoSystemMessages, so every system message replays into the leading prompt"
+  ],
+  "sourceSha256": {
+    "api/mistral-conversations.js": "9870c5bd8b92f1dc3a17af42a2e42e737e10d8d1a8c1e8c579db5f2ef1dfb92f",
+    "api/simple-options.js": "ff234becff46a6c25c1e437c86d72fbe7aeb4e107266d1bf6951622d223b0ae0",
+    "api/transform-messages.js": "5654d81fdacdf3f3e9ca9eb89c4dfa71b742b852163ecd49ba38307f876db63e",
+    "utils/hash.js": "7dd6b602e479f30b32d1babeacb1fcb96bd234b13355991caa169013f7885d57",
+    "utils/text.js": "95037d5b787075ffb951cdeaf3b93aeb89735d10b31b82e19d2921f505ac2b04",
+    "utils/transcript.js": "c14b3b49d72cf18f62e99398c6f75d289899efdc2d187c3596dbd05dd6e0698c"
+  }
+}

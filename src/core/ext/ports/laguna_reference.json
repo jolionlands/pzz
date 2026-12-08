@@ -1,0 +1,2034 @@
+{
+  "schema": "pz-laguna-oracle/v1",
+  "node": "v25.9.0",
+  "source": ".parity-notes/plugins/extensions/laguna-sampling.ts",
+  "sourceSha256": "16346caebe7387b5bfa63dce699e370c2c113dec88953ca8438636a5efb0e017",
+  "caseCount": 71,
+  "cases": [
+    {
+      "id": "base",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\" \"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": " ",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"﻿ \"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "﻿ ",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"0\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "0",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"-0\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "-0",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"+0\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "+0",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\".5\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": ".5",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0.5,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"5.\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "5.",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"2\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "2",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 2,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\" 1 \"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": " 1 ",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 1,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"0x1\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "0x1",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 1,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"0X2\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "0X2",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 2,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"0o1\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "0o1",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 1,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"0b10\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "0b10",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 2,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"1e0\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "1e0",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 1,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"2e-99999999\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "2e-99999999",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"0e99999999\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "0e99999999",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"-0e99999999\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "-0e99999999",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"1.0000000000000001\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "1.0000000000000001",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 1,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"2.0000000000000001\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "2.0000000000000001",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 2,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"1e-999999999\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "1e-999999999",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "temperature-\"NaN\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "NaN",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"Infinity\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "Infinity",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"-Infinity\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "-Infinity",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"+Infinity\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "+Infinity",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"2.01\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "2.01",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"-0.01\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "-0.01",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"true\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "true",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"false\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "false",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"1n\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "1n",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"01n\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "01n",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"0x\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "0x",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"-0x1\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "-0x1",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"+0x1\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "+0x1",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"0b2\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "0b2",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"1_0\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "1_0",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"1e\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "1e",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\".\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": ".",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"1 0\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "1 0",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"０\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "０",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    },
+    {
+      "id": "temperature-\"1\\u0000\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "1",
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "temperature": 1,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-null",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": null
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-false",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": false
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-0",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": 0
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-\"str\"",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": "str"
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-[]",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": []
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-[\"a\",{\"nested\":1}]",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": [
+            "a",
+            {
+              "nested": 1
+            }
+          ]
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "0": "a",
+          "1": {
+            "nested": 1
+          },
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-{}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": {}
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-{\"enable_thinking\":false,\"preserve_thinking\":false,\"nested\":{\"a\":1}}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": {
+            "enable_thinking": false,
+            "preserve_thinking": false,
+            "nested": {
+              "a": 1
+            }
+          }
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true,
+          "nested": {
+            "a": 1
+          }
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "kwargs-{\"2\":2,\"10\":false,\"01\":1,\"z\":0,\"enable_thinking\":false}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384,
+          "chat_template_kwargs": {
+            "2": 2,
+            "10": false,
+            "01": 1,
+            "z": 0,
+            "enable_thinking": false
+          }
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "none"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 8192,
+        "chat_template_kwargs": {
+          "2": 2,
+          "10": false,
+          "01": 1,
+          "z": 0,
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false
+      },
+      "replaced": true
+    },
+    {
+      "id": "extra-{}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4"
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "max_tokens": 8192
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":0}\n"
+    },
+    {
+      "id": "extra-{\"max_tokens\":null}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "max_tokens": null
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "max_tokens": 8192,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":0}\n"
+    },
+    {
+      "id": "extra-{\"max_completion_tokens\":0}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "max_completion_tokens": 0
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "max_completion_tokens": 8192,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_completion_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":0}\n"
+    },
+    {
+      "id": "extra-{\"max_tokens\":1,\"max_completion_tokens\":null}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "max_tokens": 1,
+          "max_completion_tokens": null
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "max_tokens": 1,
+        "max_completion_tokens": 8192,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        }
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_tokens\":1,\"max_completion_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":0}\n"
+    },
+    {
+      "id": "extra-{\"temperature\":0,\"top_p\":0,\"top_k\":1,\"parallel_tool_calls\":true}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "temperature": 0,
+          "top_p": 0,
+          "top_k": 1,
+          "parallel_tool_calls": true
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "max_tokens": 8192
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":0}\n"
+    },
+    {
+      "id": "extra-{\"tools\":[]}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "tools": []
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "tools": [],
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "max_tokens": 8192
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":0}\n"
+    },
+    {
+      "id": "extra-{\"tools\":[{},{}]}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "tools": [
+            {},
+            {}
+          ]
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "tools": [
+          {},
+          {}
+        ],
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "max_tokens": 8192
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":2}\n"
+    },
+    {
+      "id": "extra-{\"tools\":{\"length\":10}}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "tools": {
+            "length": 10
+          }
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "tools": {
+          "length": 10
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "max_tokens": 8192
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":0}\n"
+    },
+    {
+      "id": "extra-{\"chat_template_kwargs\":[0,1]}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "chat_template_kwargs": [
+            0,
+            1
+          ]
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "ok"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "chat_template_kwargs": {
+          "0": 0,
+          "1": 1,
+          "enable_thinking": true,
+          "preserve_thinking": true
+        },
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 20,
+        "parallel_tool_calls": false,
+        "max_tokens": 8192
+      },
+      "replaced": true,
+      "traceLine": "{\"model\":\"laguna-s-2.1-int4\",\"temperature\":0.7,\"top_p\":0.95,\"top_k\":20,\"max_tokens\":8192,\"parallel_tool_calls\":false,\"chat_template_kwargs\":{\"0\":0,\"1\":1,\"enable_thinking\":true,\"preserve_thinking\":true},\"toolCount\":0}\n"
+    },
+    {
+      "id": "payload-null",
+      "input": {
+        "payload": null,
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "bad",
+        "trace": "ok"
+      },
+      "output": null,
+      "replaced": false
+    },
+    {
+      "id": "payload-false",
+      "input": {
+        "payload": false,
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "bad",
+        "trace": "ok"
+      },
+      "output": false,
+      "replaced": false
+    },
+    {
+      "id": "payload-0",
+      "input": {
+        "payload": 0,
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "bad",
+        "trace": "ok"
+      },
+      "output": 0,
+      "replaced": false
+    },
+    {
+      "id": "payload-\"x\"",
+      "input": {
+        "payload": "x",
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "bad",
+        "trace": "ok"
+      },
+      "output": "x",
+      "replaced": false
+    },
+    {
+      "id": "payload-[]",
+      "input": {
+        "payload": [],
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "bad",
+        "trace": "ok"
+      },
+      "output": [],
+      "replaced": false
+    },
+    {
+      "id": "gate-undefined",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": null,
+        "temperature": "bad",
+        "trace": "fail"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false
+    },
+    {
+      "id": "gate-{\"provider\":\"other\",\"id\":\"laguna-s-2.1-int4\"}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "other",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "bad",
+        "trace": "fail"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false
+    },
+    {
+      "id": "gate-{\"provider\":\"laguna-lan\",\"id\":\"other\"}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "other"
+        },
+        "temperature": "bad",
+        "trace": "fail"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false
+    },
+    {
+      "id": "gate-{\"provider\":\"LAGUNA-LAN\",\"id\":\"laguna-s-2.1-int4\"}",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "LAGUNA-LAN",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "bad",
+        "trace": "fail"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false
+    },
+    {
+      "id": "trace-failed",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": null,
+        "trace": "fail"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "ENOENT: no such file or directory, open 'tools/ext_oracle/.sandbox/laguna-x0a/missing-parent/trace.jsonl'"
+    },
+    {
+      "id": "bad-temp-before-trace",
+      "input": {
+        "payload": {
+          "model": "laguna-s-2.1-int4",
+          "messages": [],
+          "stream": true,
+          "max_tokens": 16384
+        },
+        "model": {
+          "provider": "laguna-lan",
+          "id": "laguna-s-2.1-int4"
+        },
+        "temperature": "bad",
+        "trace": "fail"
+      },
+      "output": {
+        "model": "laguna-s-2.1-int4",
+        "messages": [],
+        "stream": true,
+        "max_tokens": 16384
+      },
+      "replaced": false,
+      "error": "PI_LAGUNA_TEMPERATURE must be a number between 0 and 2"
+    }
+  ]
+}

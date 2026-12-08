@@ -1,0 +1,44 @@
+waitidle 0.7 15
+snap 01-startup
+typeslow "hello world, this is the composer" 5
+snap 02-typed
+key left left left left left
+snap 03-cursor-left
+key home
+snap 04-home
+key end
+key shift+enter
+type "second line"
+snap 05-multiline-shift-enter
+key alt+enter
+type "third"
+snap 06-multiline-alt-enter
+key ctrl+u
+key ctrl+u
+key ctrl+u
+snap 07-ctrl-u
+paste "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30"
+sleep 0.5
+snap 08-paste30
+key ctrl+u
+key ctrl+u
+key ctrl+u
+key ctrl+u
+key ctrl+u
+key ctrl+u
+snap 09-after-clear
+type "first prompt"
+key enter
+wait "Stub reply" 10
+waitidle 0.5 10
+type "second prompt"
+key enter
+waitidle 0.8 10
+key up
+snap 10-history-up
+key up
+snap 11-history-up2
+key down
+snap 12-history-down
+key down
+snap 13-history-down2

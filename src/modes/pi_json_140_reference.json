@@ -1,0 +1,94 @@
+{
+  "schema": "pi140-json-events-v1",
+  "product": "pi 1.4.0",
+  "mode": "json",
+  "note": "The --mode json record vocabulary and field order, read out of pi 1.4.0's print-mode.js, json-event.js, pi-agent-core/agent-loop.js, core/agent-session.js and docs/json.md (see the provenance sibling).",
+  "header_record": {
+    "field_order": ["type", "version", "id", "timestamp", "cwd"],
+    "type": "session",
+    "version": 3
+  },
+  "record_sequence_text_run": [
+    "session",
+    "agent_start",
+    "turn_start",
+    "message_start",
+    "message_end",
+    "message_start",
+    "message_update",
+    "message_end",
+    "turn_end",
+    "agent_end",
+    "agent_settled"
+  ],
+  "record_sequence_tool_run": [
+    "session",
+    "agent_start",
+    "turn_start",
+    "message_start",
+    "message_end",
+    "message_start",
+    "message_update",
+    "message_end",
+    "tool_execution_start",
+    "tool_execution_end",
+    "message_start",
+    "message_end",
+    "turn_end",
+    "turn_start",
+    "message_start",
+    "message_update",
+    "message_end",
+    "turn_end",
+    "agent_end",
+    "agent_settled"
+  ],
+  "record_field_order": {
+    "agent_start": ["type"],
+    "agent_end": ["type", "messages", "willRetry"],
+    "agent_settled": ["type", "aborted"],
+    "turn_start": ["type"],
+    "turn_end": ["type", "message", "toolResults"],
+    "message_start": ["type", "message"],
+    "message_end": ["type", "message"],
+    "message_update": ["type", "usage", "assistantMessageEvent"],
+    "tool_execution_start": ["type", "toolCallId", "toolName", "args"],
+    "tool_execution_update": ["type", "toolCallId", "toolName", "args", "partialResult"],
+    "tool_execution_end": ["type", "toolCallId", "toolName", "result", "isError", "durationMs"]
+  },
+  "assistant_message_event_field_order": {
+    "text_start": ["type", "contentIndex"],
+    "text_delta": ["type", "contentIndex", "delta"],
+    "text_end": ["type", "contentIndex", "content"],
+    "thinking_start": ["type", "contentIndex"],
+    "thinking_delta": ["type", "contentIndex", "delta"],
+    "thinking_end": ["type", "contentIndex", "content"],
+    "toolcall_start": ["type", "contentIndex", "id", "toolName"],
+    "toolcall_delta": ["type", "contentIndex", "delta"],
+    "toolcall_end": ["type", "contentIndex", "toolCall"]
+  },
+  "message_field_order": {
+    "user": ["role", "content", "timestamp"],
+    "assistant": ["role", "content", "api", "provider", "model", "usage", "stopReason", "timestamp"],
+    "assistant_error": ["role", "content", "api", "provider", "model", "usage", "stopReason", "errorMessage", "timestamp"],
+    "toolResult": ["role", "toolCallId", "toolName", "content", "isError", "timestamp", "details"]
+  },
+  "usage_field_order": ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "cost"],
+  "cost_field_order": ["input", "output", "cacheRead", "cacheWrite", "total"],
+  "content_block_field_order": {
+    "text": ["type", "text"],
+    "thinking": ["type", "thinking"],
+    "toolCall": ["type", "id", "name", "arguments"],
+    "image": ["type", "mimeType", "data"]
+  },
+  "stop_reasons": {
+    "pz:done": "stop",
+    "pz:tool": "toolUse",
+    "pz:max_out": "length",
+    "pz:err": "error",
+    "pz:canceled": "aborted"
+  },
+  "pending_stop_reason": "pending",
+  "agent_settled_aborted_key": "aborted",
+  "rpc_has_header": false
+}

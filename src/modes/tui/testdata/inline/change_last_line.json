@@ -1,0 +1,39 @@
+{
+  "scenario": "change_last_line",
+  "description": "The last line changes: only that row is rewritten (ESC[2K + text).",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 5,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "b",
+        "c"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026ha\u001b[0m\u001b]8;;\u0007\r\nb\u001b[0m\u001b]8;;\u0007\r\nc\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "b",
+        "C"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026h\r\u001b[2KC\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    }
+  ]
+}

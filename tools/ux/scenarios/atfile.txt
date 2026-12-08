@@ -1,0 +1,29 @@
+waitidle 0.7 15
+type "@readme"
+sleep 0.4
+snap 01-at-readme
+key tab
+sleep 0.3
+snap 02-at-tab
+type "look"
+sleep 0.2
+snap 03-at-typed
+key ctrl+u
+type "@pic"
+sleep 0.3
+key tab
+sleep 0.3
+snap 04-at-pic
+type "what is this"
+key enter
+wait "Stub reply" 10
+waitidle 0.5 10
+snap 05-at-sent
+type "@readme"
+sleep 0.4
+key enter
+sleep 0.4
+snap 06-at-enter
+key ctrl+d
+key ctrl+d
+expectexit 3

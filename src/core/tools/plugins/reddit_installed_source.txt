@@ -1,0 +1,287 @@
+/**
+ * reddit tool extension for pi-coding-agent.
+ *
+ * Two actions, both keyless via reddit.com's public *.json endpoints:
+ *
+ *   - search: query Reddit globally or within a subreddit
+ *   - thread: fetch a post + its top comments
+ *
+ * Reddit's public endpoints are unauthenticated but rate-limited (~60 req/min);
+ * supplying a descriptive User-Agent is required by their TOS.
+ */
+
+import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { Container, Spacer, Text } from "@mariozechner/pi-tui";
+import { Type } from "typebox";
+
+const UA = "pi-coding-agent/reddit (+https://github.com/badlogic/pi-mono)";
+const DEFAULT_SEARCH_LIMIT = 10;
+const DEFAULT_COMMENT_LIMIT = 30;
+const MAX_LIMIT = 50;
+
+// ---------------------------------------------------------------------------
+// Schema
+// ---------------------------------------------------------------------------
+
+// NOTE: flattened single-object schema (not a top-level Type.Union) because some
+// providers reject tool schemas whose top level is not `type: "object"`.
+const RedditParamsSchema = Type.Object({
+	action: Type.Union([Type.Literal("search"), Type.Literal("thread")], { description: "Which action to run." }),
+	query: Type.Optional(Type.String({ description: "Search query (required for search)." })),
+	subreddit: Type.Optional(Type.String({ description: "Restrict to a subreddit (without r/ prefix)." })),
+	sort: Type.Optional(
+		Type.Union(
+			[Type.Literal("relevance"), Type.Literal("new"), Type.Literal("hot"), Type.Literal("top"), Type.Literal("comments")],
+			{ description: "Sort order. Default 'relevance'." },
+		),
+	),
+	time: Type.Optional(
+		Type.Union(
+			[Type.Literal("hour"), Type.Literal("day"), Type.Literal("week"), Type.Literal("month"), Type.Literal("year"), Type.Literal("all")],
+			{ description: "Time window for sort=top/relevance. Default 'year'." },
+		),
+	),
+	limit: Type.Optional(Type.Number({ description: `Max posts (default ${DEFAULT_SEARCH_LIMIT}, max ${MAX_LIMIT}).`, minimum: 1, maximum: MAX_LIMIT })),
+	url: Type.Optional(Type.String({ description: "Reddit thread URL or permalink (e.g. https://www.reddit.com/r/X/comments/abc123/title/)." })),
+	id: Type.Optional(Type.String({ description: "Reddit post id (e.g. 'abc123'). Used if 'url' is not provided." })),
+	comment_limit: Type.Optional(Type.Number({ description: `Max comments to include (default ${DEFAULT_COMMENT_LIMIT}, max ${MAX_LIMIT * 4}).`, minimum: 1, maximum: MAX_LIMIT * 4 })),
+});
+
+type RedditParams =
+	| {
+			action: "search";
+			query: string;
+			subreddit?: string;
+			sort?: "relevance" | "new" | "hot" | "top" | "comments";
+			time?: "hour" | "day" | "week" | "month" | "year" | "all";
+			limit?: number;
+	  }
+	| { action: "thread"; url?: string; id?: string; comment_limit?: number };
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+async function rget(url: URL | string, signal?: AbortSignal): Promise<any> {
+	const res = await fetch(url, {
+		signal: signal as RequestInit["signal"],
+		headers: { "User-Agent": UA, "Accept": "application/json" },
+	});
+	if (res.status === 429) throw new Error("Reddit rate limit (HTTP 429). Wait a minute and retry.");
+	if (!res.ok) throw new Error(`Reddit HTTP ${res.status}: ${await res.text().catch(() => "")}`);
+	return res.json();
+}
+
+function parseThreadId(url: string): string | undefined {
+	// /comments/<id>/<slug> or /r/<sub>/comments/<id>/<slug>
+	const m = url.match(/\/comments\/([a-z0-9]+)(?:\/|$)/i);
+	return m ? m[1] : undefined;
+}
+
+function ageRelative(unix: number): string {
+	const ms = Date.now() - unix * 1000;
+	const sec = Math.floor(ms / 1000);
+	if (sec < 60) return `${sec}s ago`;
+	const min = Math.floor(sec / 60);
+	if (min < 60) return `${min}m ago`;
+	const hr = Math.floor(min / 60);
+	if (hr < 48) return `${hr}h ago`;
+	const day = Math.floor(hr / 24);
+	if (day < 30) return `${day}d ago`;
+	const mo = Math.floor(day / 30);
+	if (mo < 12) return `${mo}mo ago`;
+	return `${Math.floor(mo / 12)}y ago`;
+}
+
+function flattenComments(node: any, depth: number, out: { author: string; body: string; score: number; depth: number }[], cap: number): void {
+	if (!node || out.length >= cap) return;
+	const data = node.data ?? {};
+	if (node.kind === "t1" && data.body && data.author !== "[deleted]") {
+		out.push({
+			author: data.author ?? "(unknown)",
+			body: String(data.body),
+			score: data.score ?? 0,
+			depth,
+		});
+	}
+	const replies = data.replies?.data?.children ?? [];
+	for (const r of replies) {
+		if (out.length >= cap) break;
+		flattenComments(r, depth + 1, out, cap);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+async function doSearch(p: Extract<RedditParams, { action: "search" }>, signal?: AbortSignal) {
+	const limit = Math.min(p.limit ?? DEFAULT_SEARCH_LIMIT, MAX_LIMIT);
+	const sort = p.sort ?? "relevance";
+	const time = p.time ?? "year";
+
+	const path = p.subreddit ? `https://www.reddit.com/r/${encodeURIComponent(p.subreddit)}/search.json` : `https://www.reddit.com/search.json`;
+	const url = new URL(path);
+	url.searchParams.set("q", p.query);
+	url.searchParams.set("limit", String(limit));
+	url.searchParams.set("sort", sort);
+	url.searchParams.set("t", time);
+	if (p.subreddit) url.searchParams.set("restrict_sr", "1");
+
+	const data = await rget(url, signal);
+	const children = data?.data?.children ?? [];
+
+	const lines: string[] = [];
+	lines.push(`Query: ${p.query}${p.subreddit ? ` in r/${p.subreddit}` : ""}`);
+	lines.push(`Sort: ${sort} · Time: ${time} · Results: ${children.length}`);
+	lines.push("");
+	children.forEach((c: any, i: number) => {
+		const d = c.data ?? {};
+		lines.push(`${i + 1}. ${d.title}`);
+		lines.push(`   r/${d.subreddit} · u/${d.author} · score ${d.score} · ${d.num_comments} comments · ${d.created_utc ? ageRelative(d.created_utc) : ""}`);
+		lines.push(`   https://www.reddit.com${d.permalink}`);
+		if (d.selftext) {
+			const preview = String(d.selftext).replace(/\s+/g, " ").trim();
+			if (preview) lines.push(`   ${preview.slice(0, 300)}${preview.length > 300 ? "…" : ""}`);
+		} else if (d.url && !d.url.includes("reddit.com")) {
+			lines.push(`   link → ${d.url}`);
+		}
+		lines.push("");
+	});
+
+	return {
+		content: [{ type: "text" as const, text: lines.join("\n").trimEnd() }],
+		details: { action: "search", count: children.length, query: p.query, subreddit: p.subreddit },
+	};
+}
+
+async function doThread(p: Extract<RedditParams, { action: "thread" }>, signal?: AbortSignal) {
+	const cap = Math.min(p.comment_limit ?? DEFAULT_COMMENT_LIMIT, MAX_LIMIT * 4);
+	let id = p.id;
+	if (!id && p.url) id = parseThreadId(p.url);
+	if (!id) {
+		return {
+			content: [{ type: "text" as const, text: "Provide either a Reddit thread `url` or a post `id`." }],
+			isError: true as const,
+		};
+	}
+
+	const data = await rget(`https://www.reddit.com/comments/${encodeURIComponent(id)}.json?limit=${cap}`, signal);
+	const post = data?.[0]?.data?.children?.[0]?.data;
+	if (!post) {
+		return {
+			content: [{ type: "text" as const, text: `No post found for id "${id}".` }],
+			isError: true as const,
+		};
+	}
+	const commentTree = data?.[1]?.data?.children ?? [];
+	const comments: { author: string; body: string; score: number; depth: number }[] = [];
+	for (const c of commentTree) {
+		flattenComments(c, 0, comments, cap);
+	}
+
+	const lines: string[] = [];
+	lines.push(`# ${post.title}`);
+	lines.push(`r/${post.subreddit} · u/${post.author} · score ${post.score} · ${post.num_comments} comments · ${post.created_utc ? ageRelative(post.created_utc) : ""}`);
+	lines.push(`https://www.reddit.com${post.permalink}`);
+	if (post.selftext) {
+		lines.push("");
+		lines.push(post.selftext.trim());
+	} else if (post.url && !post.url.includes("reddit.com")) {
+		lines.push("");
+		lines.push(`Link: ${post.url}`);
+	}
+	lines.push("");
+	lines.push(`---  ${comments.length} comments  ---`);
+	for (const c of comments) {
+		lines.push("");
+		const indent = "  ".repeat(Math.min(c.depth, 6));
+		lines.push(`${indent}• u/${c.author} · ${c.score}`);
+		const body = c.body.replace(/\n{3,}/g, "\n\n").trim();
+		for (const ln of body.split("\n")) lines.push(`${indent}  ${ln}`);
+	}
+
+	return {
+		content: [{ type: "text" as const, text: lines.join("\n").trimEnd() }],
+		details: { action: "thread", id, title: post.title, comments: comments.length },
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Extension
+// ---------------------------------------------------------------------------
+
+export default function (pi: ExtensionAPI) {
+	pi.registerTool({
+		name: "reddit",
+		label: "Reddit",
+		description: [
+			"Read Reddit. Two actions:",
+			"  search — query posts globally or within a subreddit (sort/time supported).",
+			"  thread — fetch a post + its top comments (give 'url' or 'id').",
+			"Keyless via reddit.com's public *.json endpoints. Rate limit ~60/min.",
+			"Useful for discovering opinions and gotchas about libraries, error messages, or design choices.",
+		].join("\n"),
+		parameters: RedditParamsSchema,
+
+		async execute(_toolCallId, params, signal) {
+			const p = params as RedditParams;
+			try {
+				if (p.action === "search") return await doSearch(p, signal);
+				if (p.action === "thread") return await doThread(p, signal);
+				return { content: [{ type: "text", text: `Unknown action.` }], isError: true };
+			} catch (err: any) {
+				return {
+					content: [{ type: "text", text: `reddit ${(p as any).action} failed: ${err?.message ?? String(err)}` }],
+					isError: true,
+				};
+			}
+		},
+
+		renderCall(args, theme) {
+			const a = args as any;
+			let label = "";
+			if (a?.action === "search") {
+				const q = String(a.query ?? "?").slice(0, 80);
+				label = a.subreddit ? `r/${a.subreddit}: ${q}` : q;
+			} else if (a?.action === "thread") {
+				label = a.id ?? a.url ?? "?";
+				if (label.length > 80) label = label.slice(0, 80) + "…";
+			} else {
+				label = "?";
+			}
+			return new Text(
+				theme.fg("toolTitle", theme.bold(`reddit ${a?.action ?? ""} `)) + theme.fg("accent", label),
+				0, 0,
+			);
+		},
+
+		renderResult(result, { expanded }, theme) {
+			if (result.isError) {
+				const t = result.content[0];
+				return new Text(
+					theme.fg("error", "reddit error: ") +
+						theme.fg("toolOutput", t?.type === "text" ? t.text : "(unknown error)"),
+					0, 0,
+				);
+			}
+			const txt = result.content[0];
+			const fullText = txt?.type === "text" ? txt.text : "";
+			const lines = fullText.split("\n");
+			const previewCount = expanded ? lines.length : Math.min(40, lines.length);
+			const preview = lines.slice(0, previewCount).join("\n");
+			const more = !expanded && lines.length > 40
+				? "\n" + theme.fg("muted", `... ${lines.length - 40} more lines (Ctrl+O to expand)`)
+				: "";
+			const details = result.details as { action?: string; count?: number; comments?: number; title?: string } | undefined;
+			const header = details?.action === "search"
+				? theme.fg("success", `${details?.count ?? 0} posts`)
+				: theme.fg("success", `${details?.comments ?? 0} comments`);
+			const c = new Container();
+			c.addChild(new Text(header, 0, 0));
+			c.addChild(new Spacer(1));
+			c.addChild(new Text(theme.fg("toolOutput", preview) + more, 0, 0));
+			return c;
+		},
+	});
+}

@@ -1,0 +1,177 @@
+{
+  "kind": "pi-tool-search-catalogue",
+  "piPackage": "1.4.0",
+  "query": "create a new issue in a repository",
+  "limit": 8,
+  "tools": [
+    {
+      "name": "mcp__github__create_issue",
+      "description": "Create a new issue in a GitHub repository.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "Issue title" },
+          "body": { "type": "string", "description": "Issue body" },
+          "labels": { "type": "array", "items": { "type": "string" }, "description": "Labels to apply" }
+        },
+        "required": ["title"]
+      }
+    },
+    {
+      "name": "mcp__github__list_issues",
+      "description": "List the issues of a repository.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "state": { "type": "string", "description": "Issue state to list", "enum": ["open", "closed"] }
+        }
+      }
+    },
+    {
+      "name": "mcp__github__search_issues",
+      "description": "Search issues and pull requests.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Search query" }
+        }
+      }
+    },
+    {
+      "name": "mcp__github__create_pull_request",
+      "description": "Open a pull request from a branch.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "Pull request title" },
+          "head": { "type": "string", "description": "Branch to merge" },
+          "base": { "type": "string", "description": "Branch to merge into" }
+        }
+      }
+    },
+    {
+      "name": "mcp__jira__create_issue",
+      "description": "Create a Jira issue in a project.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string", "description": "Project key" },
+          "summary": { "type": "string", "description": "Issue summary" },
+          "issueType": { "type": "string", "description": "Type of the issue" }
+        }
+      }
+    },
+    {
+      "name": "mcp__jira__transition_issue",
+      "description": "Move a Jira issue to another status.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "issueKey": { "type": "string", "description": "Key of the issue" }
+        }
+      }
+    },
+    {
+      "name": "mcp__linear__create_issue",
+      "description": "Create a Linear issue.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "Issue title" },
+          "teamId": { "type": "string", "description": "Team the issue belongs to" }
+        }
+      }
+    },
+    {
+      "name": "mcp__slack__post_message",
+      "description": "Post a message to a Slack channel.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "channel": { "type": "string", "description": "Channel to post in" },
+          "text": { "type": "string", "description": "Message text" }
+        }
+      }
+    },
+    {
+      "name": "mcp__slack__list_channels",
+      "description": "List the Slack channels of the workspace.",
+      "parameters": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "mcp__notion__create_page",
+      "description": "Create a page in a Notion database.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "database": { "type": "string", "description": "Database to add the page to" },
+          "title": { "type": "string", "description": "Title of the page" }
+        }
+      }
+    },
+    {
+      "name": "mcp__weather__forecast",
+      "description": "Get the weather forecast for a city.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": { "type": "string", "description": "City to forecast" }
+        }
+      }
+    },
+    {
+      "name": "mcp__files__search_files",
+      "description": "Search files by name or content.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Search query" },
+          "path": { "type": "string", "description": "Directory to search" }
+        }
+      }
+    },
+    {
+      "name": "mcp__github__update_issue",
+      "description": "Update the title or body of an issue.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "number": { "type": "number", "description": "Issue number" },
+          "title": { "type": "string", "description": "New issue title" }
+        }
+      }
+    },
+    {
+      "name": "mcp__jira__add_comment",
+      "description": "Add a comment to an issue.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "issueKey": { "type": "string", "description": "Key of the issue" },
+          "body": { "type": "string", "description": "Comment text" }
+        }
+      }
+    },
+    {
+      "name": "mcp__linear__list_issues",
+      "description": "List the issues of a Linear team.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "teamId": { "type": "string", "description": "Team to list the issues of" }
+        }
+      }
+    },
+    {
+      "name": "mcp__asana__create_task",
+      "description": "Create a task in an Asana project.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string", "description": "Project to add the task to" },
+          "name": { "type": "string", "description": "Name of the task" }
+        }
+      }
+    }
+  ]
+}

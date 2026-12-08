@@ -1,0 +1,1 @@
+export default async (pi: any) => { pi.registerTool({ name: "discarded" }); pi.events.on("discarded", () => { throw new Error("leaked bus handler"); }); await Promise.resolve(); throw new Error("factory exploded"); };

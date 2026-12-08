@@ -1,0 +1,29 @@
+{
+  "schema": "p30-classifier-provenance-v1",
+  "fixture": "p30_classifier_reference.json",
+  "fixtureSha256": "79e7a87bf3f0cad7c9ee5a0f690b14b144e5dbd7c95d1b75e785be210adbf6d8",
+  "packages": {
+    "pi-ai": "1.4.0",
+    "pi-telemetry": "1.4.0"
+  },
+  "node": "v24.14.1",
+  "network": "fetch stub only; every captured request is answered in-process and never leaves it",
+  "normalization": "nothing rewritten: each case records the url, method, header record and body string pi-ai handed to fetch, the JSON value the stub answered with, and the object pi's classify returned with its timestamp dropped so the file is reproducible; the answers are pi's own JSON.stringify bytes",
+  "method": "node harness (tools/p30_oracle/oracle.mjs) imported .pi-ref/1.4.0/pi-ai/dist/api/{openai-decisions,llama-cpp-classify,classifier-shared,system-one-shared,typesafe-system-one,cloudflare-workers-ai-system-one}.js and .pi-ref/1.4.0/pi-telemetry (bytes copied out of integ-1.4 unchanged) and called each adapter's `classify(model, context, options)` once per case with `fetch` overridden to capture `init` and to answer from the case's route. The llama.cpp cases pin a token vocabulary (newline 198, letters 32-34, Yes/No 9642/645, digits 15-17) so the tokenize replies and the completion readout are deterministic, and one case's chat template ends with `<think>` so pi's `renderPrompt` fixup is covered.",
+  "stubs": {},
+  "sourceSha256": {
+    "api/openai-decisions.js": "d901beabd6898c402ea88be7c03dd5a4397911d9cd3734caee0643ec802901f3",
+    "api/llama-cpp-classify.js": "980cb1cc9e98e28f83731ab542dd66fe8c691503869e90a26018cc416ec6ec84",
+    "api/classifier-shared.js": "dfd09ec32e85be2ac1106a274e3eb57ec992617955dddf07d51e09ecfa4a04da",
+    "api/system-one-shared.js": "392c6e7d279b016424ff44f9c1c4b4ce4068f3d132b5243461532c14dd83ed18",
+    "api/typesafe-system-one.js": "0c708b9b8a80a4401d38b131f5d9f359d5e8c1b0d38753a6a808d2d624dc2c2a",
+    "api/cloudflare-workers-ai-system-one.js": "5716639fed706375c8dd9040feb964617edebae16aeae902387682c0da04eb87"
+  },
+  "caseCount": 10,
+  "counts": {
+    "decisions": 3,
+    "typesafe": 3,
+    "cloudflare": 2,
+    "llama": 2
+  }
+}

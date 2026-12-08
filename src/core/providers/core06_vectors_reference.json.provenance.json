@@ -1,0 +1,43 @@
+{
+  "caseCount": 194,
+  "counts": {
+    "F-DELAY": 23,
+    "F-OVERFLOW": 71,
+    "F-RETRY": 100
+  },
+  "fixture": "core06_vectors_reference.json",
+  "fixtureSha256": "c0dcaedd249e99f6fcffe1b860b2583492ba0c7656f8181cb97971db73deec22",
+  "icu": "78.2",
+  "network": "fetch stub only; global fetch and net/tls/http/https/dgram client entry points denied",
+  "node": "v25.9.0",
+  "normalization": "Date.now=0; mock setTimeout only; timestamp/responseId=0; JSON object keys sorted; arrays and all text verbatim",
+  "openai": "6.40.0",
+  "ownerDistManifestSha256": {
+    "pi-agent-core/dist": "554bc8894285b1679104acd6799d1c8f640aa34edda487afcb972e3727af5af1",
+    "pi-ai/dist": "e4f220591b83a9482dd49e3ec80eea0c440c16313fed770a7b9b6b7eb9575217",
+    "pi-coding-agent/dist": "c1bd9d8de38500c6ac8c19049041cc3dd19feb76e1bb03261bc7c363066ca154"
+  },
+  "packages": {
+    "pi-agent-core": "0.85.1",
+    "pi-ai": "0.85.1",
+    "pi-coding-agent": "0.85.1"
+  },
+  "schema": "core06-oracle-provenance-v1",
+  "sourceSha256": {
+    "pi-agent-core/dist/agent-loop.js": "6732a1c65c09577d2ffcb716b48e4f4673e57e3e333f10ebfce5132d82e4d7a2",
+    "pi-agent-core/dist/agent.js": "d84351e451b9fef40fe2532c446aca90d26a4be9038b2d77d3d45dd6eab21d41",
+    "pi-ai/dist/api/openai-completions.js": "1e2097ced37cf0e21aa5711297eecc77916de8a4ed81a9019bc7d97b22825fa3",
+    "pi-ai/dist/api/simple-options.js": "1caf860e028e22639578aba3ec8b79e5be9650c27bd3f19471c78502976555f3",
+    "pi-ai/dist/api/transform-messages.js": "e51975857b2fefa7e9cc108850ddab5a2fd1753a399f3cde00d76cd700ce6d10",
+    "pi-ai/dist/utils/error-body.js": "3fbe4d7fdaa35ef2a65bd8d84f83317d774ad49db9403b00ef663a09ce1d454b",
+    "pi-ai/dist/utils/estimate.js": "36d8bd607a5219f0b10d4e7d0e434f77333407da94c5ce94fde3cb3c8f608d75",
+    "pi-ai/dist/utils/event-stream.js": "44a2498660ca61efa952ad6a3f10cc0491883411bd2b4572c9a392ec4e9553ec",
+    "pi-ai/dist/utils/json-parse.js": "824fa2bf05b37d65b105ac8c07172d19f22f56a4ac66fbffba943933e4fb6d62",
+    "pi-ai/dist/utils/overflow.js": "5537cdf670ea8592a46a48a61c847f47a72dd9cab8505165b8e3abc9cba978d3",
+    "pi-ai/dist/utils/provider-retry.js": "f14a8cfb9a99901a7cde6d588fad11aa8030e409d760d76050e580b6dba5c3f5",
+    "pi-ai/dist/utils/retry.js": "9e344f7662b334de0cbc7e7eccf0faa5f3c645a50b5fd8383495df700841f81e",
+    "pi-coding-agent/dist/core/agent-session.js": "fb8a3981c20c8c0bbd42231b1c99a10335fb3858b659056b341954de9cfa467f",
+    "pi-coding-agent/dist/core/settings-manager.js": "ee4f52d1dd4f1c18d5d814be4ba260ddf7fe40b7b70c2f0732a30a8b287111ad"
+  },
+  "v8": "14.1.146.11-node.25"
+}

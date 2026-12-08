@@ -1,0 +1,31 @@
+# Resume a long fixture session, then scroll.  Use capture_args.sh ... -- --session FIXTURE
+mark launch
+first "stub-1" 120
+waitidle 0.5 120
+snap 00-resumed
+endmark
+mark pgup
+key pgup
+waitidle 0.3 20
+snap 01-pgup
+endmark
+mark pgup5
+key pgup pgup pgup pgup pgup
+waitidle 0.3 30
+snap 02-pgup5
+endmark
+mark pgdn
+key pgdn
+waitidle 0.3 20
+snap 03-pgdn
+endmark
+mark ctrlhome
+key ctrl+home
+waitidle 0.5 30
+snap 04-ctrl-home
+endmark
+mark ctrlend
+key ctrl+end
+waitidle 0.5 30
+snap 05-ctrl-end
+endmark

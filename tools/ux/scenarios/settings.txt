@@ -1,0 +1,12 @@
+waitidle 1.0 20
+snap 01-startup
+type "/settings"
+key enter
+sleep 1.5
+snap 02-settings
+type "think"
+sleep 0.8
+snap 03-settings-filter
+key esc
+sleep 0.8
+snap 04-settings-closed

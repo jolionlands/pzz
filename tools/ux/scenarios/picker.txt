@@ -1,0 +1,26 @@
+waitidle 0.7 15
+type "/"
+sleep 0.4
+snap 01-slash
+type "mo"
+sleep 0.3
+snap 02-mo
+key tab
+sleep 0.3
+snap 03-tab
+key enter
+sleep 0.8
+snap 04-model
+key esc
+sleep 0.3
+type "/s"
+sleep 0.3
+snap 05-s
+key ctrl+u
+type "/nonexistent"
+key enter
+sleep 0.8
+snap 06-unknown
+key ctrl+d
+key ctrl+d
+expectexit 3

@@ -1,0 +1,71 @@
+{
+  "schema": "pi-extension-oracle/index-v1",
+  "provenanceSha256": "bfb7391ccdcc029067c2ff8358dd69be4bb164c5bcf870cf54a26562a525d9fe",
+  "groups": [
+    {
+      "group": "host-order",
+      "cases": 46,
+      "sha256": "496979c8454c65d0f514ed1c9ff04c80203c4ac1fb09216056d29f4193a06e70"
+    },
+    {
+      "group": "host-err",
+      "cases": 52,
+      "sha256": "87e3b131c77f3c6f582fa667edf0765979c635b4fd0464ab328a756f42546967"
+    },
+    {
+      "group": "host-mut",
+      "cases": 14,
+      "sha256": "fae231017622bafbe2b8c7a22c6527665f8bd4bda62e586bb5609c420198b3bf"
+    },
+    {
+      "group": "host-tools",
+      "cases": 11,
+      "sha256": "53dd5f5ba47036287d1dcb642109cd0a63cf565006910bfd08e2647dd7b4125e"
+    },
+    {
+      "group": "host-sess",
+      "cases": 17,
+      "sha256": "3712e6d5026f0b8c9a62102f57a86e64e0997235a894411225ce7ad7c09fd9ae"
+    },
+    {
+      "group": "host-cmd",
+      "cases": 6,
+      "sha256": "d403d4da96b6e583d0ec23c079f9d57fc706ca1adefd3150ebb11250059b1a5e"
+    },
+    {
+      "group": "host-ui",
+      "cases": 6,
+      "sha256": "de700db7aebdede9dd2a1cbaee4951288f0cd670385f1291ddd4e65496383bd2"
+    },
+    {
+      "group": "host-bus",
+      "cases": 1,
+      "sha256": "22794e3afafd02a51711f5f588ede9a720065e9653a7889b4296cb97f6679a28"
+    },
+    {
+      "group": "host-life",
+      "cases": 4,
+      "sha256": "975d2c23eead3f81d5395523d9171c9aae9386502683d33079a7b7af7ccf62ba"
+    },
+    {
+      "group": "host-retry",
+      "cases": 5,
+      "sha256": "d1fd736fc9076f3b9ea12f93c4731389f7aa2e4422a9cf5d4560a03cd1304390"
+    },
+    {
+      "group": "host-loop",
+      "cases": 10,
+      "sha256": "a60d4404052d9aa69a77f1093ecdd7a706446b6526d894bb9c833d156d398c26"
+    },
+    {
+      "group": "host-queue",
+      "cases": 11,
+      "sha256": "0615fb22ff358160f5e28ee52484f8446742ee8b81d5e247a01f268f7ae11972"
+    },
+    {
+      "group": "host-replay",
+      "cases": 7,
+      "sha256": "286f53051c52b016d34b1230f1246e1c5ee63e539d074cb4fc3f464405de58e3"
+    }
+  ]
+}

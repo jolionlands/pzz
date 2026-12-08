@@ -1,0 +1,20 @@
+{
+  "caseCount": 7,
+  "fixture": "pi140_anthropic_messages_reference.json",
+  "fixtureSha256": "69a196d99176c505d6b95b00bd62fa0b30e1dfe1110404eef57ebc4cd8e7aeb7",
+  "harness": "The fixture was produced by tools/pi140_anthropic_oracle/anthropic_oracle.mjs, which runs pi-ai 1.4.0's own request builder (pi-ai/dist/api/anthropic-messages.js, buildParams) over the requests in the fixture. The builder's code is not changed: the harness's ESM loader hook appends one export line so the oracle can call the internal builder. The harness translates pz's request shape into the transcript shape the builder reads: the leading system message declares the tools, and the request's options map to pi-ai's options (thinking=off -> thinkingEnabled=false, thinking=budget -> thinkingEnabled=true with thinkingBudgetTokens, thinking=adaptive -> thinkingEnabled=true with effort=high). Run it with --check to prove the recorded bytes still match pi-ai's writer.",
+  "modelCatalog": "The model objects are Pi 1.4.0's built-in Anthropic models, copied from the generated catalog in pi-coding-agent/dist/bundle/chunks/.",
+  "node": "v24.14.1",
+  "normalization": "None: the body is the JSON the Anthropic SDK sends, verbatim. The SDK moves the `betas` field of the params into the `anthropic-beta` header (@anthropic-ai/sdk: `const {betas, ...body} = params`), so the recorded body has no `betas` field and the recorded header is the comma-joined beta list.",
+  "packages": {
+    "pi-ai": "1.4.0"
+  },
+  "schema": "pi140-anthropic-messages-oracle-provenance-v1",
+  "sourceSha256": {
+    "pi-ai/dist/api/anthropic-messages.js": "360298eff89e8c517c213880088db33c93b56ba737c91e885b22e7e125ca5d55",
+    "pi-ai/dist/api/transform-messages.js": "5654d81fdacdf3f3e9ca9eb89c4dfa71b742b852163ecd49ba38307f876db63e",
+    "pi-ai/dist/utils/text.js": "95037d5b787075ffb951cdeaf3b93aeb89735d10b31b82e19d2921f505ac2b04",
+    "pi-ai/dist/utils/transcript.js": "c14b3b49d72cf18f62e99398c6f75d289899efdc2d187c3596dbd05dd6e0698c",
+    "pi-coding-agent/dist/bundle/chunks/chunk-MM3LKT73.js": "aa4c8b091657bda611f6fd58343561fa44cda1070ae4cd5dbd09ffe1d9a34aab"
+  }
+}

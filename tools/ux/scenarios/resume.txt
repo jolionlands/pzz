@@ -1,0 +1,24 @@
+waitidle 0.7 15
+type "first session message"
+key enter
+waitidle 1 15
+type "/resume"
+key enter
+sleep 1
+snap 01-resume
+key down
+snap 02-resume-down
+key esc
+sleep 0.4
+snap 03-resume-esc
+type "/new"
+key enter
+sleep 0.8
+snap 04-new
+type "/resume"
+key enter
+sleep 1
+snap 05-resume-2
+key enter
+sleep 1.2
+snap 06-resumed

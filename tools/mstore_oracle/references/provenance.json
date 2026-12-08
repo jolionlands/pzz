@@ -1,0 +1,151 @@
+{
+  "formatVersion": 1,
+  "generatedBy": "tools/mstore_oracle/run.mjs",
+  "command": ".parity-notes/oracle/node tools/mstore_oracle/run.mjs",
+  "node": {
+    "version": "v25.9.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "v8": "14.1.146.11-node.25",
+    "uv": "1.51.0",
+    "execPath": "<NODE>",
+    "matchesPin": true,
+    "pinnedVersion": "v25.9.0"
+  },
+  "pi": {
+    "version": "0.85.1",
+    "pinnedVersion": "0.85.1",
+    "packageRoot": "<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent",
+    "agentLoop": "<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js",
+    "systemPrompt": "<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js",
+    "typebox": "1.3.7"
+  },
+  "pluginSources": {
+    "memory": {
+      "path": "tools/mstore_oracle/src/memory.ts",
+      "sha256": "6423ab48185d99415f2cae7cc4363439071fe3b626a56ba9d4dd137322ddfa11",
+      "bytes": 21756,
+      "lines": 575,
+      "matchesPin": true,
+      "pinSha256": "6423ab48185d99415f2cae7cc4363439071fe3b626a56ba9d4dd137322ddfa11",
+      "pinBytes": 21756,
+      "pinLines": 575
+    },
+    "sleep_time": {
+      "path": "tools/mstore_oracle/src/sleep_time.ts",
+      "sha256": "b934b3d7381215362723ce87dd102ca2cfc038e2bf0961c726b9a52a0e3cb901",
+      "bytes": 5926,
+      "lines": 176,
+      "matchesPin": true,
+      "pinSha256": "b934b3d7381215362723ce87dd102ca2cfc038e2bf0961c726b9a52a0e3cb901",
+      "pinBytes": 5926,
+      "pinLines": 176
+    }
+  },
+  "moduleResolution": {
+    "@mariozechner/pi-ai": "file://<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/index.js",
+    "@mariozechner/pi-tui": "file://<REPO>/tools/mstore_oracle/lib/stub-pi-tui.mjs",
+    "@mariozechner/pi-agent-core": "file://<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js",
+    "@mariozechner/pi-coding-agent": "file://<REPO>/tools/mstore_oracle/lib/stub-pi-coding-agent.mjs",
+    "typebox": "file://<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/typebox/build/index.mjs"
+  },
+  "fixture": {
+    "source": "tools/mstore_oracle/lib/fixture.mjs",
+    "description": "the fake `mstore` executable; it replays recorded bytes and never touches the network",
+    "remoteConfig": {
+      "url": "http://127.0.0.1:9/mstore",
+      "token": "oracle-not-a-secret",
+      "note": "synthetic fixture; no service is contacted"
+    }
+  },
+  "sandbox": {
+    "root": "<SANDBOX>",
+    "homes": "<SANDBOX>/homes",
+    "removedAfterRun": true
+  },
+  "external": {
+    "network": "none",
+    "model": "none (the host group uses a stub stream function)",
+    "mstoreDaemon": "none (the fixture executable stands in for the CLI)",
+    "livePiProfile": "untouched",
+    "credentials": "none (the only token is the synthetic placeholder)"
+  },
+  "normalization": {
+    "paths": [
+      {
+        "token": "<SANDBOX>",
+        "path": "tools/mstore_oracle/.sandbox"
+      },
+      {
+        "token": "<REPO>",
+        "path": "<repository root>"
+      }
+    ],
+    "pids": "$PID",
+    "pidRegistry": "only harness-created children and the harness/parent",
+    "note": "only OS-assigned PIDs and the sandbox/checkout paths are normalized; every other value is verbatim"
+  },
+  "references": [
+    {
+      "name": "memory_reference.json",
+      "sha256": "87c36f9ba3ce06e113089b2e925090b3b01496597cfd75e85ca2e5f7180d79bd",
+      "bytes": 488776
+    },
+    {
+      "name": "sleep_time_reference.json",
+      "sha256": "7156223774aadb34dc166991e4752121c11156dcec7a563801bb806d20d06903",
+      "bytes": 116484
+    },
+    {
+      "name": "host_reference.json",
+      "sha256": "6c76eb1b0f2eaeaf7ad493cb7ffa7a1b8b3de35e8f4d1d9092d899b982fe195e",
+      "bytes": 11486
+    },
+    {
+      "name": "index.json",
+      "sha256": "f3b393bd298b2676c8541d37d687bfa262e962252289007fde4eb8ef3b9ba37c",
+      "bytes": 3584
+    }
+  ],
+  "runtimeSourceSha256": {
+    "<NODE>": "4b3fe8b384e30ee917e28a9f5b79a3ca64b72b13b70d9ab2273e6e9a823f4cbf",
+    "<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/package.json": "f1738e4b42203e5f22bcb513f13fb2fb224f1e98d1f129ff042f87048665a94c",
+    "<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js": "6732a1c65c09577d2ffcb716b48e4f4673e57e3e333f10ebfce5132d82e4d7a2",
+    "<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js": "4a57f022a27f2ae22d7d0c0d8f0ef4a63f869b878483699d4102055239bdea0a",
+    "<REPO>/.parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/validation.js": "25448fb499e38cd216b4a47d747ddf3b7750419d379e4bf4ca1578ada48d04d7"
+  },
+  "harnessSourceSha256": {
+    "controls.mjs": "f998145c83f65c58614b48c0928e4b1c714567d0afdd5f0e05f2ab87f8e5493f",
+    "lib/fixture.mjs": "07d7184b2cc8ec9bfcbe3a8cf2628969835c92e8a379693f3efbfa140c93f6dc",
+    "lib/groups/_common.mjs": "3ee9b50bfcb214c9c9fb5189d7b42323b09021a1ce2d27e2e902b0d314820ad9",
+    "lib/groups/h.mjs": "f7c2157ef832cd8cb1eb3878e86524f98a19d755c3587eb5d9e8fe8b77f6422b",
+    "lib/groups/m1.mjs": "d803719648e28eb9120936fcbe643e468f4a681e4ae6a1fe028fb402b1dd55f8",
+    "lib/groups/m2.mjs": "f99915ab79cec2a1b82dfa0d915115ccb869d12de659289400f59018dce131e6",
+    "lib/groups/m4.mjs": "22831e78690d70b74efec41fa5d1990a146076657b9df5405eb73f16b1fc4660",
+    "lib/groups/m6.mjs": "f17fbd1794669776d30083b5487d83b7b4b568748db02915a80d5cdbc72f2039",
+    "lib/groups/s1.mjs": "34a53684fe3ee77b022b9a02a925eb9694d76ba2cf6417f540ed2894a130ed46",
+    "lib/groups/s2.mjs": "6c3acbf8e37888d92344cca42f9040a3e7fbf59f5b9890db64dc6561d4ef8018",
+    "lib/groups/s3.mjs": "e98c56ba54492b2d11db075c00d67c5454ef39f71765a9803cd9346c0c1c72bb",
+    "lib/groups/s4.mjs": "fa23c9457c10faf6468b40583c7ef2b69d67d84f593102b6612049c179bdd7c3",
+    "lib/groups/s5.mjs": "34a1d695997f2bf5c847b8cc3e6baaf8f56ec3cb5cd7c16af07d280750f9e031",
+    "lib/groups/s6.mjs": "7aef8f07f07278518d9fcd4517a7900bb0a02cf36b862be1056e41d09040986c",
+    "lib/groups/s7.mjs": "6f340ab87e465a4f622fe3d412577a1ad314ee1d0cd5e8ccdeafe69710ba8c2e",
+    "lib/groups/s8.mjs": "3374db7a216c3c161ba6085252ff43f2a81b426d17b133ef2b79cec664a13877",
+    "lib/hooks.mjs": "0263e4a3cd4e37240e24d44c9a002ab558ecd968b5912966579694d5ce702b51",
+    "lib/host.mjs": "de21cbedb38977e8a767deec099e55f95a894b4330edbb8ea0f6e093ef9d746a",
+    "lib/normalize-case.mjs": "f0f6d64191b7a8b826d04bd8ac5f638315321b1a1cc31698c31934f784a34821",
+    "lib/normalize.mjs": "b78a6bdfee0215e14e359e831890a0c5bdd22b14a12c06b93f99839f8352723e",
+    "lib/plugin.mjs": "fca030c289ac7c5965ff81281512ade469d6be48bbef627fd5853f8483dc2036",
+    "lib/procs.mjs": "746b88a3d1adb06d6bbdd423e3aeab6019c5de8335cac229b5220943485436c1",
+    "lib/render.mjs": "575bcbb667cbbf171217a8bfc74acce3a0dc0530b7932ab81eb75ba42146c600",
+    "lib/sandbox.mjs": "e456506063ccf93ee859fc4e9555639f0a73313562513ecafb75b5c39428e11a",
+    "lib/spy-child-process.mjs": "e57718db4b44d39c8d56aba25987eb39e0597ab1c7e10a363554513fa1d9724f",
+    "lib/stub-pi-coding-agent.mjs": "6cc08f43c9a041d22784584d9b6f789a529a74ac864c16a82957817953eeda47",
+    "lib/stub-pi-tui.mjs": "05a1ffad37d416ac33e4baba684cbce1b322612f8f3ecfcf330ff1be08b8c366",
+    "lib/theme.mjs": "685d44f841506509aa69db0604f233d7f28005c2d6a62e74590d2ec824211c02",
+    "lib/timeline.mjs": "7ba42eee9892b8fc88073ed3668d81251af59cf8b9c8677f280d9f6fd52913cf",
+    "lib/volatile.mjs": "82de590081f53db5d85dcac726485e7997fbb3068abecdae476c648005d8c0e9",
+    "run.mjs": "abe5267cdbff10e217e63cf6af7d5794eee68a007ca90ad0d4c3d64b3b209766",
+    "verify.mjs": "58787663ede398dbad5b6152aa8fb3ff109338898e84750f4e4f39dbab77a8f5"
+  }
+}

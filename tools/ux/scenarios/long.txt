@@ -1,0 +1,25 @@
+waitidle 0.7 15
+type "long output"
+key enter
+mark long
+waitidle 1.5 30
+endmark
+snap 01-long-done --scroll 60
+key pgup
+sleep 0.4
+snap 02-pgup
+key pgup
+sleep 0.4
+snap 03-pgup2
+key pgdn pgdn
+sleep 0.3
+snap 04-pgdn
+wheel up 10
+sleep 0.4
+snap 05-wheel-up
+resize 80 24
+sleep 0.8
+snap 06-resized-80x24 --scroll 30
+resize 120 40
+sleep 0.8
+snap 07-resized-back

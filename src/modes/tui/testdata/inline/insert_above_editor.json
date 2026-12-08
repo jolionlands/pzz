@@ -1,0 +1,52 @@
+{
+  "scenario": "insert_above_editor",
+  "description": "A chat line is inserted above the editor: the editor row moves down and every row below it is rewritten.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 6,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcXd",
+        "----",
+        "footer"
+      ],
+      "cursor": {
+        "row": 3,
+        "col": 2
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026hchat1\u001b[0m\u001b]8;;\u0007\r\nchat2\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nabcXd\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nfooter\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[2A\u001b[3G\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "chat3",
+        "----",
+        "abcXd",
+        "----",
+        "footer"
+      ],
+      "cursor": {
+        "row": 4,
+        "col": 2
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026h\u001b[1A\r\u001b[2Kchat3\u001b[0m\u001b]8;;\u0007\r\n\u001b[2K----\u001b[0m\u001b]8;;\u0007\r\n\u001b[2KabcXd\u001b[0m\u001b]8;;\u0007\r\n\u001b[2K----\u001b[0m\u001b]8;;\u0007\r\n\u001b[2Kfooter\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[2A\u001b[3G\u001b[?25l"
+    }
+  ]
+}

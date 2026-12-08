@@ -1,0 +1,4 @@
+mark startup
+waitidle 0.7 15
+endmark
+snap 01-startup

@@ -1,0 +1,2945 @@
+{
+  "caseCount": 22,
+  "cases": [
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-01",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "answer"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "stop",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "stop",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "answer",
+              "type": "text"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "stop",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-02",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"end\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "answer"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "end",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "end",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "answer",
+              "type": "text"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "end",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-03",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "answer"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "length",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "length",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "answer",
+              "type": "text"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "length",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-04",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"0.txt\\\"}\"}}]}}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"path\":\"0.txt\"}",
+                        "name": "read"
+                      },
+                      "id": "call1",
+                      "index": 0,
+                      "type": "function"
+                    }
+                  ]
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "tool_calls",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "tool_calls with one call",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "toolcall_start",
+          "toolcall_delta",
+          "toolcall_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "arguments": {
+                "path": "0.txt"
+              },
+              "id": "call1",
+              "name": "read",
+              "type": "toolCall"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "tool_calls",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "toolUse",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-05",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"0.txt\\\"}\"}}]}}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"function_call\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"path\":\"0.txt\"}",
+                        "name": "read"
+                      },
+                      "id": "call1",
+                      "index": 0,
+                      "type": "function"
+                    }
+                  ]
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "function_call",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "function_call mapping",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "toolcall_start",
+          "toolcall_delta",
+          "toolcall_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "arguments": {
+                "path": "0.txt"
+              },
+              "id": "call1",
+              "name": "read",
+              "type": "toolCall"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "function_call",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "toolUse",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-06",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "partial"
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "content_filter",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "content_filter",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "partial",
+              "type": "text"
+            }
+          ],
+          "errorMessage": "Provider finish_reason: content_filter",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "content_filter",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-07",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"network_error\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "partial"
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "network_error",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "network_error",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "partial",
+              "type": "text"
+            }
+          ],
+          "errorMessage": "Provider finish_reason: network_error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "network_error",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-08",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"eos\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "partial"
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "eos",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "eos",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "partial",
+              "type": "text"
+            }
+          ],
+          "errorMessage": "Provider finish_reason: eos",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "eos",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-09",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "partial"
+                },
+                "finish_reason": "",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": false,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "empty finish_reason then EOF",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "partial",
+              "type": "text"
+            }
+          ],
+          "errorMessage": "Stream ended without finish_reason",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-10",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "answer"
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "stop",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "length",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "stop then length overwrites terminal reason",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "answer",
+              "type": "text"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "length",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-11",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"same-chunk-answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "same-chunk-answer"
+                },
+                "finish_reason": "stop",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "text delta in finish chunk",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "same-chunk-answer",
+              "type": "text"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "stop",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-FIN",
+      "id": "P-FIN-12",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"oracle-response\",\"choices\":[],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":3,\"total_tokens\":20}}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "answer"
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "stop",
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          },
+          {
+            "choices": [],
+            "id": "oracle-response",
+            "usage": {
+              "completion_tokens": 3,
+              "prompt_tokens": 17,
+              "total_tokens": 20
+            }
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "usage-only chunk after finish",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "answer",
+              "type": "text"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "rawStopReason": "stop",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 17,
+            "output": 3,
+            "reasoning": 0,
+            "totalTokens": 20
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-01",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "partial"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "null finish_reason and DONE",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "partial",
+              "type": "text"
+            }
+          ],
+          "errorMessage": "Stream ended without finish_reason",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-02",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "partial"
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": false,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "absent finish_reason and clean EOF",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "partial",
+              "type": "text"
+            }
+          ],
+          "errorMessage": "Stream ended without finish_reason",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-03",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"0.txt\\\"}\"}}]}}]}\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"path\":\"0.txt\"}",
+                        "name": "read"
+                      },
+                      "id": "call1",
+                      "index": 0,
+                      "type": "function"
+                    }
+                  ]
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": false,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "one tool call then EOF",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "toolcall_start",
+          "toolcall_delta",
+          "toolcall_end",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "arguments": {
+                "path": "0.txt"
+              },
+              "id": "call1",
+              "name": "read",
+              "type": "toolCall"
+            }
+          ],
+          "errorMessage": "Stream ended without finish_reason",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-04",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"0.txt\\\"}\"}},{\"index\":1,\"id\":\"call2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"1.txt\\\"}\"}}]}}]}\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"path\":\"0.txt\"}",
+                        "name": "read"
+                      },
+                      "id": "call1",
+                      "index": 0,
+                      "type": "function"
+                    },
+                    {
+                      "function": {
+                        "arguments": "{\"path\":\"1.txt\"}",
+                        "name": "read"
+                      },
+                      "id": "call2",
+                      "index": 1,
+                      "type": "function"
+                    }
+                  ]
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": false,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "two tool calls then EOF",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "toolcall_start",
+          "toolcall_delta",
+          "toolcall_start",
+          "toolcall_delta",
+          "toolcall_end",
+          "toolcall_end",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "arguments": {
+                "path": "0.txt"
+              },
+              "id": "call1",
+              "name": "read",
+              "type": "toolCall"
+            },
+            {
+              "arguments": {
+                "path": "1.txt"
+              },
+              "id": "call2",
+              "name": "read",
+              "type": "toolCall"
+            }
+          ],
+          "errorMessage": "Stream ended without finish_reason",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-05",
+      "input": {
+        "body": "",
+        "chunks": [],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": false,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "empty 200 body",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Stream ended without finish_reason",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-06",
+      "input": {
+        "body": "data: [DONE]\n\n",
+        "chunks": [],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "DONE only",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Stream ended without finish_reason",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-07",
+      "input": {
+        "body": "{\"choices\":[{\"message\":{\"content\":\"not SSE\"},\"finish_reason\":\"stop\"}]}",
+        "chunks": [],
+        "contentType": "application/json",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": true,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "non-SSE JSON body",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "error"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Stream ended without finish_reason",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": true
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-08",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"accepted\"}}]}\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "accepted"
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": false,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "compat": {
+            "supportsFinishReason": false
+          },
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "supportsFinishReason false with text",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "text_start",
+          "text_delta",
+          "text_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "text": "accepted",
+              "type": "text"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-09",
+      "input": {
+        "body": "data: {\"id\":\"oracle-response\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"oracle-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"0.txt\\\"}\"}}]}}]}\n\n",
+        "chunks": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"path\":\"0.txt\"}",
+                        "name": "read"
+                      },
+                      "id": "call1",
+                      "index": 0,
+                      "type": "function"
+                    }
+                  ]
+                },
+                "index": 0
+              }
+            ],
+            "created": 0,
+            "id": "oracle-response",
+            "model": "oracle-model",
+            "object": "chat.completion.chunk"
+          }
+        ],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": false,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "compat": {
+            "supportsFinishReason": false
+          },
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "supportsFinishReason false with call",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "toolcall_start",
+          "toolcall_delta",
+          "toolcall_end",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [
+            {
+              "arguments": {
+                "path": "0.txt"
+              },
+              "id": "call1",
+              "name": "read",
+              "type": "toolCall"
+            }
+          ],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "responseId": 0,
+          "role": "assistant",
+          "stopReason": "toolUse",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    },
+    {
+      "evidence": [
+        "pi-ai/dist/api/openai-completions.js:168-219,370-409,485-528,1208-1230,1282,1332",
+        "pi-ai/dist/utils/retry.js:20-77,167-174"
+      ],
+      "group": "P-EOF",
+      "id": "P-EOF-10",
+      "input": {
+        "body": "",
+        "chunks": [],
+        "contentType": "text/event-stream",
+        "context": {
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "go",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "timestamp": 0
+            }
+          ],
+          "systemPrompt": "SYS",
+          "tools": [
+            {
+              "description": "Oracle read",
+              "name": "read",
+              "parameters": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "done": false,
+        "model": {
+          "api": "openai-completions",
+          "baseUrl": "https://core06.invalid/v1",
+          "compat": {
+            "supportsFinishReason": false
+          },
+          "contextWindow": 32000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "oracle-model",
+          "input": [
+            "text"
+          ],
+          "maxTokens": 4096,
+          "name": "CORE-06",
+          "provider": "oracle",
+          "reasoning": false
+        }
+      },
+      "name": "supportsFinishReason false with empty body",
+      "output": {
+        "contextOverflow": false,
+        "eventTypes": [
+          "start",
+          "done"
+        ],
+        "fetchCalls": 1,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        "requestBodySha256": [
+          "64391d89a23920a38cfb27f54f63474b338bc262c7c0c804521d341ea3f53b33"
+        ],
+        "retryable": false
+      }
+    }
+  ],
+  "counts": {
+    "P-EOF": 10,
+    "P-FIN": 12
+  },
+  "schema": "core06-oracle-fixture-v1",
+  "scope": "P-FIN=12 and P-EOF=10 only; P-TOOL/P-ERR/P-HTTP/P-NET/P-ABT/P-RETRY remain increment 0b."
+}

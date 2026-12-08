@@ -1,0 +1,653 @@
+//! Row P20 (`P20-SUBAGENTS`): the `subagent` and `bg_wait` tools of the
+//! owner's `pi-subagents` package, native.
+//!
+//! The tools carry the package's own names, schemas, descriptions and result
+//! texts (`.pi-ref/packages/pi-subagents@0.73.1`); the run model behind them
+//! is pz's. The tests drive the run model with pz's child-agent test
+//! harness, so no provider and no network are involved.
+const std = @import("std");
+const builtin = @import("builtin");
+const iog = @import("iog");
+const subagents = @import("subagents.zig");
+const plugin = @import("tools/plugin.zig");
+const rpc = @import("agent.zig");
+const tools = @import("tools.zig");
+
+/// The policy hash the parent and the child agree on. The harness answers
+/// the handshake with the hash it is given.
+const policy_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The fields of the package's `subagent` schema, in the order the package
+/// declares them (`src/extension/schemas.js`, `SubagentParamProperties`).
+const package_subagent_fields = [_][]const u8{
+    "agent",            "task",              "extensionBindings", "action",
+    "capabilities",     "name",              "id",                "runId",
+    "dir",              "handoffPath",       "repo",              "planId",
+    "laneId",           "merge",             "supersession",      "index",
+    "childId",          "view",              "lines",             "topic",
+    "message",          "mode",              "steeringRecovery",  "additional",
+    "scope",            "target",            "focus",             "thinking",
+    "at",               "every",             "sessionOnly",       "quiet",
+    "on",               "timezone",          "overlap",           "catchUp",
+    "missionId",        "mission",           "missionUpdate",     "missionStatus",
+    "missionScope",     "runMode",           "runStatus",         "summary",
+    "config",           "workflow",          "args",              "workflowScript",
+    "workflowScriptPath", "globalConcurrencyLimit", "maxSubagentSpawnsPerRun",
+    "preflight",        "chatProgress",      "isolation",         "worktree",
+    "baseRef",          "lane",              "context",           "async",
+    "timeoutMs",        "maxRuntimeMs",      "checkpointBeforeDeadlineMs",
+    "toolTimeoutMs",    "toolBudget",        "usageBudget",       "agentScope",
+    "cwd",              "machine",           "artifacts",         "includeProgress",
+    "share",            "sessionDir",        "control",           "output",
+    "outputMode",       "skill",             "model",             "fast",
+    "outputSchema",     "agentContract",     "acceptance",        "gate",
+};
+
+/// The fields of the package's `bg_wait` schema (`SubagentWaitParamsSchema`).
+const package_bg_wait_fields = [_][]const u8{ "id", "nonBlocking", "all", "timeoutMs", "stopOnAttention" };
+
+/// A spawner that starts pz's child-agent test harness, so the run model
+/// can be exercised without a provider.
+const Harness = struct {
+    mode: rpc.ChildMode = .echo,
+    /// The pid of the last child, so a test can prove it is dead.
+    pid: ?i64 = null,
+
+    fn spawn(context: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8) !rpc.ChildProc {
+        const raw: *const anyopaque = context.?;
+        const self: *@This() = @constCast(@ptrCast(@alignCast(raw)));
+        const build_options = @import("build_options");
+        const child = try rpc.ChildProc.spawnHarness(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash);
+        if (builtin.os.tag == .windows) {
+            // The child tree is owned by a job object there; the run's own
+            // cleanup is what the test checks.
+            self.pid = null;
+        } else {
+            self.pid = if (child.proc.id) |id| @intCast(id) else null;
+        }
+        return child;
+    }
+
+    fn spawner(self: *@This()) subagents.Spawner {
+        return .{ .context = self, .spawn_fn = spawn };
+    }
+};
+
+/// A cancel source the test can trip.
+const CancelFlag = struct {
+    canceled: bool = false,
+    cancel_src: tools.CancelSrc = .{ .vt = &Bind.vt },
+
+    const Bind = tools.CancelSrc.Bind(CancelFlag, isCanceled);
+
+    fn isCanceled(self: *CancelFlag) bool {
+        return self.canceled;
+    }
+};
+
+/// Whether the process is still there. A child the run killed and reaped is
+/// gone.
+fn processAlive(pid: i64) bool {
+    if (builtin.os.tag == .windows) {
+        return false;
+    } else {
+        const p: std.posix.pid_t = @intCast(pid);
+        std.posix.kill(p, std.posix.SIG.KILL) catch |err| switch (err) {
+            error.ProcessNotFound => return false,
+            else => return true,
+        };
+        return true;
+    }
+}
+
+/// Waits until the job's output holds the text, or the time is up.
+fn waitForOutput(job: *subagents.Job, alloc: std.mem.Allocator, needle: []const u8, timeout_ms: i64) !bool {
+    const deadline = iog.unixMilli() + timeout_ms;
+    while (true) {
+        const text = try job.outputCopy(alloc);
+        defer alloc.free(text);
+        if (std.mem.indexOf(u8, text, needle) != null) return true;
+        if (iog.unixMilli() >= deadline) return false;
+        iog.sleepNs(5 * std.time.ns_per_ms) catch {};
+    }
+}
+
+/// The pid of the child the worker thread started. The worker starts the
+/// child after the call that queued the job returned, so a test waits for
+/// it.
+fn waitForPid(harness: *Harness, timeout_ms: i64) ?i64 {
+    const deadline = iog.unixMilli() + timeout_ms;
+    while (true) {
+        if (harness.pid) |pid| return pid;
+        if (iog.unixMilli() >= deadline) return null;
+        iog.sleepNs(5 * std.time.ns_per_ms) catch {};
+    }
+}
+
+test "P20 the two tools carry the package's names, schemas and descriptions" {
+    const alloc = std.testing.allocator;
+    // The inventory (the Pi profile inventory, row P20) records the two
+    // tool names of the `pi-subagents` package; the package itself
+    // (`.pi-ref/packages/pi-subagents@0.73.1`) registers them under these
+    // names.
+    try std.testing.expectEqualStrings("subagent", subagents.subagent_name);
+    try std.testing.expectEqualStrings("bg_wait", subagents.bg_wait_name);
+
+    const subagent_at = plugin.indexOf("subagent") orelse return error.TestUnexpectedResult;
+    const bg_wait_at = plugin.indexOf("bg_wait") orelse return error.TestUnexpectedResult;
+    const subagent_spec = plugin.table[subagent_at];
+    const bg_wait_spec = plugin.table[bg_wait_at];
+
+    // The published definition is the one the module declares.
+    try std.testing.expectEqualStrings(subagents.subagent_description, subagent_spec.description);
+    try std.testing.expectEqualStrings(subagents.subagent_schema_json, subagent_spec.schema_json);
+    try std.testing.expectEqualStrings(subagents.bg_wait_description, bg_wait_spec.description);
+    try std.testing.expectEqualStrings(subagents.bg_wait_schema_json, bg_wait_spec.schema_json);
+
+    // The tools belong to the `pi-subagents` package and to no other one.
+    try std.testing.expect(plugin.matchesPackageTool(subagent_spec, "pi-subagents"));
+    try std.testing.expect(plugin.matchesPackageTool(bg_wait_spec, "pi-subagents"));
+    try std.testing.expect(!plugin.matchesPackageTool(subagent_spec, "pi-web-access"));
+    try std.testing.expect(!plugin.matchesPackageTool(subagent_spec, "pi-subagents-2"));
+
+    // The `subagent` schema is the package's: every field it declares, and
+    // no other.
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, subagents.subagent_schema_json, .{});
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value == .object);
+    try std.testing.expectEqualStrings("object", parsed.value.object.get("type").?.string);
+    const properties = parsed.value.object.get("properties").?.object;
+    try std.testing.expectEqual(@as(usize, package_subagent_fields.len), properties.count());
+    for (package_subagent_fields) |field| {
+        try std.testing.expect(properties.contains(field));
+    }
+    // Every field of the package's schema is optional.
+    try std.testing.expect(parsed.value.object.get("required") == null);
+
+    // The `bg_wait` schema is the package's too.
+    var waited = try std.json.parseFromSlice(std.json.Value, alloc, subagents.bg_wait_schema_json, .{});
+    defer waited.deinit();
+    try std.testing.expect(waited.value == .object);
+    const wait_properties = waited.value.object.get("properties").?.object;
+    try std.testing.expectEqual(@as(usize, package_bg_wait_fields.len), wait_properties.count());
+    for (package_bg_wait_fields) |field| {
+        try std.testing.expect(wait_properties.contains(field));
+    }
+    try std.testing.expect(waited.value.object.get("required") == null);
+
+    // The description is the package's own text: its execution guidance and
+    // its safety guidance.
+    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "Delegate one child with {agent,task?};") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "SAFETY-CRITICAL SUBAGENT GUIDANCE:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "Wait for background, provider, or detached work") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "{ all: true }") != null);
+
+    // The prompt snippet and the guidelines are the package's too.
+    try std.testing.expectEqualStrings("For operator-requested delegation, use subagents; compose multi-child work in one workflow call.", subagents.subagent_prompt_snippet);
+    try std.testing.expectEqual(@as(usize, 1), subagents.subagent_prompt_guidelines.len);
+    try std.testing.expectEqualStrings("Do not invoke subagents unless the operator requested delegation directly or through applicable instructions.", subagents.subagent_prompt_guidelines[0]);
+}
+
+test "P20 the arguments of the two tools are the package's fields" {
+    const alloc = std.testing.allocator;
+
+    const good = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"do it\",\"model\":\"m\",\"async\":true,\"timeoutMs\":1000}", .{});
+    defer good.deinit();
+    const parsed_args = try subagents.parseSubagentArgs(good.value);
+    try std.testing.expectEqualStrings("scout", parsed_args.agent);
+    try std.testing.expectEqualStrings("do it", parsed_args.task);
+    try std.testing.expectEqualStrings("m", parsed_args.model.?);
+    try std.testing.expect(parsed_args.background);
+    try std.testing.expectEqual(@as(i64, 1000), parsed_args.timeout_ms);
+    try std.testing.expectEqualStrings("scout", parsed_args.agentId());
+
+    // A shape the schema does not allow is refused.
+    const bad = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\"}", .{});
+    defer bad.deinit();
+    try std.testing.expectError(error.InvalidArgs, subagents.parseSubagentArgs(bad.value));
+    const bad_wait = try std.json.parseFromSlice(std.json.Value, alloc, "{\"timeoutMs\":0}", .{});
+    defer bad_wait.deinit();
+    try std.testing.expectError(error.InvalidArgs, subagents.parseBgWaitArgs(bad_wait.value));
+
+    // The fields pz does not act on are named in the error the tool answers
+    // with.
+    const workflow = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"do it\",\"workflowScript\":\"return 1\"}", .{});
+    defer workflow.deinit();
+    try std.testing.expectEqualStrings("workflowScript", subagents.unsupportedSubagentField(workflow.value).?);
+    const action = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"do it\",\"action\":\"list\"}", .{});
+    defer action.deinit();
+    try std.testing.expectEqualStrings("action", subagents.unsupportedSubagentField(action.value).?);
+    const non_blocking = try std.json.parseFromSlice(std.json.Value, alloc, "{\"id\":\"subagent-1\",\"nonBlocking\":true}", .{});
+    defer non_blocking.deinit();
+    try std.testing.expectEqualStrings("nonBlocking", subagents.unsupportedBgWaitField(non_blocking.value).?);
+}
+
+test "P20 the package's schemas pass pz's own argument check" {
+    const alloc = std.testing.allocator;
+
+    // The model's arguments are checked against the published schema before
+    // the handler sees them: the package's schema has to be one pz can
+    // check, keyword for keyword.
+    const args = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"do it\",\"model\":\"m\"}", .{});
+    defer args.deinit();
+    const checked = try plugin.check(alloc, "subagent", subagents.subagent_schema_json, true, "{\"agent\":\"scout\",\"task\":\"do it\",\"model\":\"m\"}");
+    defer checked.deinit(alloc);
+    switch (checked) {
+        .valid => |json| {
+            try std.testing.expect(std.mem.indexOf(u8, json, "scout") != null);
+        },
+        .invalid => |message| {
+            std.debug.print("the package's schema refused the arguments: {s}\n", .{message});
+            return error.TestUnexpectedResult;
+        },
+    }
+
+    // The wait tool's schema too.
+    const waited = try plugin.check(alloc, "bg_wait", subagents.bg_wait_schema_json, true, "{\"id\":\"subagent-1\",\"timeoutMs\":1000}");
+    defer waited.deinit(alloc);
+    switch (waited) {
+        .valid => {},
+        .invalid => |message| {
+            std.debug.print("the package's wait schema refused the arguments: {s}\n", .{message});
+            return error.TestUnexpectedResult;
+        },
+    }
+}
+
+test "P20 a foreground subagent run returns the child's answer" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    const outcome = try run.runForeground(.{ .agent = "scout", .task = "count the files" }, null);
+    defer alloc.free(outcome.text);
+    defer alloc.free(outcome.output);
+    try std.testing.expectEqualStrings("echo:count the files", outcome.text);
+    try std.testing.expectEqual(subagents.JobState.done, outcome.state);
+
+    // The job is in the run's list, with the id the tool hands out.
+    try std.testing.expectEqual(@as(usize, 1), run.jobList().len);
+    try std.testing.expectEqualStrings("subagent-1", run.jobList()[0].id);
+    try std.testing.expectEqualStrings("scout", run.jobList()[0].agent_id);
+}
+
+test "P20 a background subagent run and bg_wait collect the answer" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    var ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = &run };
+    var start = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"do it\",\"async\":true}", .{});
+    defer start.deinit();
+    var started = try subagents.executeSubagent(&ctx, start.value);
+    defer started.deinit(alloc);
+    try std.testing.expect(!started.is_err);
+    // The package's own text of a run that started in the background.
+    try std.testing.expect(std.mem.indexOf(u8, started.text, "Async: scout [subagent-1]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, started.text, "The async run is detached.") != null);
+
+    // `bg_wait` collects the answer of the job.
+    var wait_args = try std.json.parseFromSlice(std.json.Value, alloc, "{\"id\":\"subagent-1\",\"timeoutMs\":5000}", .{});
+    defer wait_args.deinit();
+    var waited = try subagents.executeBgWait(&ctx, wait_args.value);
+    defer waited.deinit(alloc);
+    try std.testing.expect(!waited.is_err);
+    // The package's shape: the wait, the run, and its outcome.
+    try std.testing.expect(std.mem.indexOf(u8, waited.text, "Waited ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, waited.text, "for run \"subagent-1\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, waited.text, "Outcome: 1 complete.") != null);
+
+    // A job id this run does not know is an error, not an empty answer.
+    var unknown = try std.json.parseFromSlice(std.json.Value, alloc, "{\"id\":\"subagent-99\"}", .{});
+    defer unknown.deinit();
+    var missing = try subagents.executeBgWait(&ctx, unknown.value);
+    defer missing.deinit(alloc);
+    try std.testing.expect(missing.is_err);
+}
+
+test "P20 a cancelled subagent run stops the child and kills it" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    var flag: CancelFlag = .{ .canceled = true };
+    const outcome = try run.runForeground(.{ .agent = "scout", .task = "a long task" }, &flag.cancel_src);
+    defer alloc.free(outcome.text);
+    defer alloc.free(outcome.output);
+    try std.testing.expectEqual(subagents.JobState.canceled, outcome.state);
+
+    // The child is dead: the run killed it before it returned. On Windows the
+    // job object that owns the child tree is closed with the child.
+    if (builtin.os.tag != .windows) {
+        const pid = harness.pid orelse return error.TestUnexpectedResult;
+        try std.testing.expect(!processAlive(pid));
+    }
+}
+
+test "P20 bg_wait reports a running job and a stop ends it" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    const job_id = try run.spawnBackground(.{ .agent = "scout", .task = "a long task" });
+    try std.testing.expectEqualStrings("subagent-1", job_id);
+
+    // The child answers nothing, so the job is still running when the wait is
+    // over.
+    const waited = try run.wait(job_id, 100);
+    try std.testing.expect(waited.timed_out);
+    try std.testing.expectEqual(subagents.JobState.running, waited.state);
+
+    // A stop ends the job and kills the child.
+    try run.stop(job_id);
+    const stopped = try run.wait(job_id, 5000);
+    try std.testing.expect(!stopped.timed_out);
+    try std.testing.expectEqual(subagents.JobState.canceled, stopped.state);
+    if (builtin.os.tag != .windows) {
+        const pid = waitForPid(&harness, 5000) orelse return error.TestUnexpectedResult;
+        try std.testing.expect(!processAlive(pid));
+    }
+}
+
+test "P20 a steer reaches the running child" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    const job_id = try run.spawnBackground(.{ .agent = "scout", .task = "a long task" });
+    const job = run.findJob(job_id) orelse return error.TestUnexpectedResult;
+    try run.steer(job_id, "look here");
+
+    // The child answers the steer with the text it received.
+    try std.testing.expect(try waitForOutput(job, alloc, "steer:look here", 5000));
+
+    // A steer for a job that is not running is refused.
+    try run.stop(job_id);
+    _ = try run.wait(job_id, 5000);
+    try std.testing.expectError(error.NotRunning, run.steer(job_id, "too late"));
+}
+
+test "P20 the run ends every child it started" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+
+    const job_id = try run.spawnBackground(.{ .agent = "scout", .task = "a long task" });
+    try std.testing.expectEqualStrings("subagent-1", job_id);
+    const pid = waitForPid(&harness, 5000);
+
+    // The run ends: the child is stopped and killed with it.
+    run.deinit();
+    if (builtin.os.tag != .windows) {
+        const child_pid = pid orelse return error.TestUnexpectedResult;
+        try std.testing.expect(!processAlive(child_pid));
+    }
+}
+
+/// A foreground call in a thread of its own, the way the agent loop runs a
+/// tool call while the user types a slash command.
+const ForegroundCall = struct {
+    run: *subagents.Run,
+    args: subagents.SubagentArgs,
+    cancel: ?*tools.CancelSrc = null,
+    result: ?subagents.ForegroundResult = null,
+    err: ?anyerror = null,
+    thread: ?std.Thread = null,
+
+    fn main(self: *ForegroundCall) void {
+        self.result = self.run.runForeground(self.args, self.cancel) catch |err| {
+            self.err = err;
+            return;
+        };
+    }
+
+    fn start(self: *ForegroundCall) !void {
+        self.thread = try std.Thread.spawn(.{}, main, .{self});
+    }
+
+    fn join(self: *ForegroundCall) void {
+        if (self.thread) |thread| thread.join();
+        self.thread = null;
+    }
+};
+
+/// Waits until the run holds a running job with this id and its child has
+/// started.
+fn waitForJob(run: *subagents.Run, harness: *Harness, id: []const u8, timeout_ms: i64) !*subagents.Job {
+    const deadline = iog.unixMilli() + timeout_ms;
+    while (true) {
+        if (run.findJob(id)) |job| {
+            if (harness.pid != null or builtin.os.tag == .windows) return job;
+        }
+        if (iog.unixMilli() >= deadline) return error.TestUnexpectedResult;
+        iog.sleepNs(5 * std.time.ns_per_ms) catch {};
+    }
+}
+
+test "P20-A a foreground run detaches: the call returns, the child keeps working and bg_wait collects it" {
+    // `/subagents-detach` (`slash-commands.js:704-736`): the package's
+    // `control.detach()` hands the foreground child over to the background
+    // without terminating it (`execution.js:491-535`).
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    var call: ForegroundCall = .{ .run = &run, .args = .{ .agent = "scout", .task = "a long task" } };
+    try call.start();
+    defer call.join();
+    const job = try waitForJob(&run, &harness, "subagent-1", 10_000);
+    // A foreground run is not a `bg_wait` target.
+    try std.testing.expect(!job.isBackground());
+    try std.testing.expectError(error.NotBackground, run.wait("subagent-1", 10));
+
+    try std.testing.expect(run.detach("subagent-1"));
+    call.join();
+    const outcome = call.result orelse return error.TestUnexpectedResult;
+    defer alloc.free(outcome.text);
+    defer alloc.free(outcome.output);
+    // The tool call returned with the detach receipt, not an answer.
+    try std.testing.expect(outcome.detached);
+    try std.testing.expectEqualStrings("subagent-1", outcome.job_id);
+
+    // The child was not terminated: the job runs on and is a `bg_wait` target.
+    try std.testing.expect(job.isBackground());
+    try std.testing.expectEqual(subagents.JobState.running, job.getState());
+    // The child was not killed: a wait finds the job still working.
+    const waited = try run.wait("subagent-1", 200);
+    try std.testing.expect(waited.timed_out);
+    try std.testing.expectEqual(subagents.JobState.running, waited.state);
+
+    // A second detach finds nothing to detach, and the stop still works.
+    try std.testing.expect(!run.detach("subagent-1"));
+    try run.stop("subagent-1");
+    const stopped = try run.wait("subagent-1", 10_000);
+    try std.testing.expectEqual(subagents.JobState.canceled, stopped.state);
+}
+
+test "P20-A a run that cannot be detached says so" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    // A finished foreground run, a background run and an unknown id.
+    const done = try run.runForeground(.{ .agent = "scout", .task = "quick" }, null);
+    defer alloc.free(done.text);
+    defer alloc.free(done.output);
+    try std.testing.expect(!run.detach("subagent-1"));
+    const background = try run.spawnBackground(.{ .agent = "scout", .task = "bg" });
+    try std.testing.expect(!run.detach(background));
+    try std.testing.expect(!run.detach("subagent-99"));
+    _ = try run.wait(background, 10_000);
+
+    // A run whose tool call was already cancelled stays attached and
+    // abortable (`execution.js:491-493`).
+    var silent: Harness = .{ .mode = .silent };
+    var cancelled_run = subagents.Run.init(alloc, silent.spawner(), policy_hash);
+    defer cancelled_run.deinit();
+    var flag: CancelFlag = .{};
+    var call: ForegroundCall = .{ .run = &cancelled_run, .args = .{ .agent = "scout", .task = "long" }, .cancel = &flag.cancel_src };
+    try call.start();
+    defer call.join();
+    _ = try waitForJob(&cancelled_run, &silent, "subagent-1", 10_000);
+    flag.canceled = true;
+    try std.testing.expect(!cancelled_run.detach("subagent-1"));
+    call.join();
+    const outcome = call.result orelse return error.TestUnexpectedResult;
+    defer alloc.free(outcome.text);
+    defer alloc.free(outcome.output);
+    try std.testing.expectEqual(subagents.JobState.canceled, outcome.state);
+    try std.testing.expect(!outcome.detached);
+}
+
+test "P20-A the subagent tool answers a detached run with the detach receipt" {
+    // The package's receipt for a user detach (`subagent-executor.js:3833`),
+    // with the recovery pz has: `bg_wait` (pz carries neither `nonBlocking`
+    // nor the `status` action).
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+
+    const Caller = struct {
+        run: *subagents.Run,
+        text: ?[]u8 = null,
+        is_err: bool = true,
+        fn main(self: *@This()) void {
+            var ctx: plugin.Ctx = .{ .alloc = std.testing.allocator, .subagents = self.run };
+            var args = std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"agent\":\"scout\",\"task\":\"long\"}", .{}) catch return;
+            defer args.deinit();
+            var outcome = subagents.executeSubagent(&ctx, args.value) catch return;
+            self.text = std.testing.allocator.dupe(u8, outcome.text) catch null;
+            self.is_err = outcome.is_err;
+            outcome.deinit(std.testing.allocator);
+        }
+    };
+    var caller: Caller = .{ .run = &run };
+    const thread = try std.Thread.spawn(.{}, Caller.main, .{&caller});
+    var joined = false;
+    defer if (!joined) thread.join();
+    _ = try waitForJob(&run, &harness, "subagent-1", 10_000);
+    try std.testing.expect(run.detach("subagent-1"));
+    thread.join();
+    joined = true;
+    defer if (caller.text) |text| alloc.free(text);
+    try std.testing.expect(!caller.is_err);
+    try std.testing.expectEqualStrings(
+        "Detached at user request: scout. The child continues independently. Wait for it with bg_wait({ id: \"subagent-1\" }) to recover the result; do not resume or launch a replacement while it remains detached.",
+        caller.text orelse return error.TestUnexpectedResult,
+    );
+    try run.stop("subagent-1");
+    _ = try run.wait("subagent-1", 10_000);
+}
+
+/// One lock site of the run model, called from a canceled task while the test holds its lock.
+/// A site that fails records the error instead of stopping the test, so a red run names every
+/// site that came back.
+const LockProbe = struct {
+    run: *subagents.Run,
+    job: *subagents.Job,
+    err: ?anyerror = null,
+
+    fn addUsage(self: *LockProbe) void {
+        self.job.addUsage(.{});
+    }
+    fn usageSnapshot(self: *LockProbe) void {
+        _ = self.job.usageSnapshot();
+    }
+    fn usageReport(self: *LockProbe) void {
+        _ = self.job.usageReport();
+    }
+    fn takeRuleVerdict(self: *LockProbe) void {
+        _ = self.run.takeRuleVerdict();
+    }
+    fn snapshotJobs(self: *LockProbe) void {
+        const jobs = self.run.snapshotJobs(std.testing.allocator) catch |err| {
+            self.err = err;
+            return;
+        };
+        std.testing.allocator.free(jobs);
+    }
+    fn findJob(self: *LockProbe) void {
+        _ = self.run.findJob("subagent-1");
+    }
+    fn spawnCount(self: *LockProbe) void {
+        _ = self.run.spawnCount();
+    }
+    fn activeAsync(self: *LockProbe) void {
+        _ = self.run.activeAsync();
+    }
+    fn detach(self: *LockProbe) void {
+        _ = self.run.detach("subagent-1");
+    }
+};
+
+test "P3-lock subagents: a canceled task waits for each lock of the run model" {
+    // Each of these sites takes a lock for a short section. One that gives up on a cancel goes on
+    // with a made-up answer (no usage, no job, nothing to detach, out of memory) while the holder
+    // changes what it reads.
+    const lock_cancel = @import("../test/lock_cancel.zig");
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    var job: subagents.Job = .{
+        .id = @constCast("subagent-1"),
+        .agent_id = @constCast("scout"),
+        .prompt = @constCast("task"),
+        .request_id = @constCast("request-1"),
+    };
+    try run.jobs.append(alloc, &job);
+    // The job lives on this stack, not in the run's allocator.
+    defer run.jobs.clearRetainingCapacity();
+    var probe: LockProbe = .{ .run = &run, .job = &job };
+    const Site = struct { name: []const u8, mu: *std.Io.Mutex, call: *const fn (*LockProbe) void };
+    var rows: std.ArrayList(u8) = .empty;
+    defer rows.deinit(alloc);
+    for ([_]Site{
+        .{ .name = "Job.addUsage", .mu = &job.output_mu, .call = LockProbe.addUsage },
+        .{ .name = "Job.usageSnapshot", .mu = &job.output_mu, .call = LockProbe.usageSnapshot },
+        .{ .name = "Job.usageReport", .mu = &job.output_mu, .call = LockProbe.usageReport },
+        .{ .name = "Run.takeRuleVerdict", .mu = &run.mu, .call = LockProbe.takeRuleVerdict },
+        .{ .name = "Run.snapshotJobs", .mu = &run.mu, .call = LockProbe.snapshotJobs },
+        .{ .name = "Run.findJob", .mu = &run.mu, .call = LockProbe.findJob },
+        .{ .name = "Run.spawnCount", .mu = &run.mu, .call = LockProbe.spawnCount },
+        .{ .name = "Run.activeAsync", .mu = &run.mu, .call = LockProbe.activeAsync },
+        .{ .name = "Run.detach", .mu = &job.fg_mu, .call = LockProbe.detach },
+    }) |site| {
+        probe.err = null;
+        const early = try lock_cancel.returnsWhileHeld(site.mu, Call.run, .{ site.call, &probe });
+        try rows.print(alloc, "{s}: {s}{s}{s}\n", .{
+            site.name,
+            if (early) "returned while the lock was held" else "waited",
+            if (probe.err != null) ", failed with " else "",
+            if (probe.err) |err| @errorName(err) else "",
+        });
+    }
+    try (@import("ohsnap"){}).snap(@src(),
+        \\[]u8
+        \\  "Job.addUsage: waited
+        \\Job.usageSnapshot: waited
+        \\Job.usageReport: waited
+        \\Run.takeRuleVerdict: waited
+        \\Run.snapshotJobs: waited
+        \\Run.findJob: waited
+        \\Run.spawnCount: waited
+        \\Run.activeAsync: waited
+        \\Run.detach: waited
+        \\"
+    ).expectEqual(rows.items);
+}
+
+/// `lock_cancel.returnsWhileHeld` takes a comptime function; this one calls the site it is given.
+const Call = struct {
+    fn run(call: *const fn (*LockProbe) void, probe: *LockProbe) void {
+        call(probe);
+    }
+};

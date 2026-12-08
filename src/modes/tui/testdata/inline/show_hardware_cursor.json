@@ -1,0 +1,51 @@
+{
+  "scenario": "show_hardware_cursor",
+  "description": "With the hardware cursor shown, an unchanged frame writes ESC[3G and shows the cursor.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 6,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcd",
+        "----",
+        "footer"
+      ],
+      "cursor": {
+        "row": 3,
+        "col": 2
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026hchat1\u001b[0m\u001b]8;;\u0007\r\nchat2\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nabcd\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nfooter\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[2A\u001b[3G\u001b[?25l"
+    },
+    {
+      "op": "hardware_cursor",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcd",
+        "----",
+        "footer"
+      ],
+      "cursor": {
+        "row": 3,
+        "col": 2
+      },
+      "show_hardware_cursor": true,
+      "full_redraws": 1,
+      "out": "\u001b[3G\u001b[?25h"
+    }
+  ]
+}

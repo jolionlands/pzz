@@ -1,0 +1,7 @@
+# The curator page template is vendored byte for byte (a CRLF checkout would change its SHA-256).
+src/core/tools/plugins/curator_page_template.html -text
+# The installed Pi extension sources are vendored byte for byte: pz pins them by SHA-256.
+src/core/tools/plugins/todo_installed_source.txt -text
+src/core/tools/plugins/web_fetch_installed_source.txt -text
+# Run by bash on Linux and by Git Bash on Windows: a CRLF checkout does not start.
+tools/ci/full_gate.sh text eol=lf

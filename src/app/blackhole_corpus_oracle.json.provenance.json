@@ -1,0 +1,24 @@
+{
+  "schema": "p17d-corpus-oracle-provenance-v1",
+  "fixture": "blackhole_corpus_oracle.json",
+  "fixtureSha256": "7e2315015fcea2b6c3bc68d6e0f844ad8f2f481bbffc395a249f3ce2928edcd3",
+  "product": "pi-blackhole 0.5.3 (the owner's npm package)",
+  "readFrom": "git show 7613250:.pi-ref/packages/pi-blackhole@0.5.3/src/project-recall/corpus.ts",
+  "sourceSha256": {
+    "src/project-recall/corpus.ts": "6af420c71678c033f1bfd2a2478ae805364f57a22e30d092c8664f6a8e80ece4"
+  },
+  "generator": {
+    "runtime": "node v25.9.0 (native TypeScript type stripping)",
+    "how": "The package's own corpus.ts is imported unchanged; `@earendil-works/pi-coding-agent` (it imports getAgentDir) resolves to a one-line stub and the agent directory is passed explicitly. The generator (untracked, sha256 aa21df212a18819563cbe358bc1269e96048f54332df36b6caac9d10f8a57121) writes the directory tree recorded under `files` into a temporary agent directory, runs buildProjectMemoryCorpus on it with an active session file, and records the corpus it returns. The temporary directory is deleted.",
+    "timezone": "Etc/GMT+5, as for the ranking fixture: a pending reflection takes the newest observation's time, and a local stamp is read in the local zone."
+  },
+  "contents": "A project scope with a session of every kind of ledger entry (observations with and without id, timestamp, tier and content, a legacy om.observation marker, reflections with a non-string id and a blank content, the dropper's ids, a corrupt line, a null and an absent data field, an unrelated custom type), a session without a header id and without markers, the active session (skipped), a git-root scope (a session, and a file whose name the project scope already used), a foreign project's session, a file with no header; pending buffers of a known session (batched), of a session known only by a stale copy, of a foreign session (ignored), of two lost sessions (one in the legacy singular form, one only stale), of the active session (the package counts it lost), an empty one and a corrupt one.",
+  "howVerified": "src/app/blackhole_corpus_test.zig writes the tree into a temporary directory and the port's corpus must equal the package's: the counters, the dropped ids in order, every observation and every reflection (content, id, tier, timestamp, session, source).",
+  "knownGaps": [
+    "A session id comes from the file's header `id`, or the file name; the package compares file paths to find the active session, the port compares ids.",
+    "The files of a directory are read in name order; readdirSync returns the order of the file system.",
+    "The git root is the nearest ancestor holding a `.git` entry; the package runs `git rev-parse --show-toplevel`.",
+    "A reflection's supporting ids keep only the strings; the package keeps whatever the file held, and a non-string cannot match an observation id.",
+    "A timestamp string V8's legacy parser reads leniently (`????-??-??:00Z`, 2000-01-01) is no timestamp here; the observer never stores one (`src/om/agents/observer/agent.ts:93-110` skips placeholders)."
+  ]
+}

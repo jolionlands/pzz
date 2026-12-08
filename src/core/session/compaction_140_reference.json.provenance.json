@@ -1,0 +1,31 @@
+{
+  "schema": "pi140-compaction-oracle-provenance-v1",
+  "fixture": "compaction_140_reference.json",
+  "fixtureSha256": "50a9d6f8d7889326f14ae20e706e7a750d9aeb69bc8d9147e3fbaf9a812384f9",
+  "generator": "tools/pi140_compaction_oracle/compaction_140_oracle.mjs",
+  "generatorInputs": "the fixture's own `model`, `summaryRows` and `serializeRows`, replayed through pi 1.4.0's `compact()` and `serializeConversation()`",
+  "harness": {
+    "extraction": "the import closure of `dist/core/compaction/compaction.js` is read read-only out of git with `git show integ-1.4:.pi-ref/1.4.0/pi-coding-agent/<path>`; the tree is not checked out or merged",
+    "piAiTree": "integ-1.4 .pi-ref/1.4.0/pi-ai",
+    "piAiStub": "`contentText`, `getSystemMessageText`, `normalizeContext` and `getCurrentSystemMessage` are pi-ai 1.4.0's own files (extracted from git); `retryAssistantCall` (one attempt) and `uuidv7` (a fixed uuid) are stubs",
+    "providerReply": "not used: the recording `streamFn` captures the request before it answers one text block, so what is recorded is pi's request, not the stub's"
+  },
+  "node": "v24.14.1",
+  "packages": {
+    "pi-coding-agent": "1.4.0"
+  },
+  "sourceSha256": {
+    ".pi-ref/1.4.0/pi-coding-agent/dist/core/compaction/utils.js": "c7e234cf33528670658080b0c2f599f40a70459565c6c2a71d4a27cb0e4c5cfb",
+    ".pi-ref/1.4.0/pi-coding-agent/dist/core/compaction/compaction.js": "f51e78ef1da66b5803fc91e185f07b968f8f989ab9326b7744958416aad3f6f6",
+    ".pi-ref/1.4.0/pi-coding-agent/dist/core/usage-totals.js": "aa324545a6bdc16293380b8b0d09dd960356b99c2f5d4870f1bc2046e590c465",
+    ".pi-ref/1.4.0/pi-coding-agent/dist/core/session-manager.js": "046b6a1109ac3f0ed893bb85bf0648709362fa926a5da75761216cf2fcf9d926",
+    ".pi-ref/1.4.0/pi-coding-agent/dist/core/messages.js": "8688b3f6eb28865f779cac998bd4754d1a4f08703200dfe0dd5a799aa0d42ef6",
+    ".pi-ref/1.4.0/pi-coding-agent/dist/utils/paths.js": "d5d48c2b2b2442c7e72aee6e98a79d828a52dce9526b152288186834c1dcf4a5",
+    ".pi-ref/1.4.0/pi-coding-agent/dist/utils/child-process.js": "cfc7b3361e42b61ee75aecc2b436ff7462f7e4431b4b646da7166f3c5706c9b8",
+    ".pi-ref/1.4.0/pi-coding-agent/dist/config.js": "b53418ca3bc54b70e18ccb192eb471696f5211c5aa2e80d68fe6fe3851ff23ae",
+    ".pi-ref/1.4.0/pi-coding-agent/dist/utils/text.js": "e5520be5740ddb7d67ebd09ef33ea2aee2e360925593ad3a7842b6534304a0f3",
+    ".pi-ref/1.4.0/pi-ai/dist/utils/text.js": "95037d5b787075ffb951cdeaf3b93aeb89735d10b31b82e19d2921f505ac2b04",
+    ".pi-ref/1.4.0/pi-ai/dist/utils/transcript.js": "c14b3b49d72cf18f62e99398c6f75d289899efdc2d187c3596dbd05dd6e0698c"
+  },
+  "why": "P-36/P-37/P-38 pin the summary request's output limit, the turn-prefix prompt and the dropped thinking blocks against pi 1.4.0's own compaction code, not a hand-written expectation"
+}

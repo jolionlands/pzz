@@ -1,0 +1,20 @@
+{
+  "schema": "pz-ext-registry-oracle-pins/v1",
+  "note": "Expected digests of the exact bytes this oracle was written against. The oracle fails loudly when the installed Pi package, the Node runtime or the Node binary differ; it never proceeds on a mismatch and never rewrites a pin.",
+  "node": {
+    "version": "v25.9.0",
+    "execPathSha256": "98843732431bad6c2c165908bb7dde6fe2a221ddbc491a955d548a2e6ab9ebff"
+  },
+  "pi": {
+    "packageVersion": "0.85.1",
+    "files": {
+      "dist/core/extensions/loader.js": "a1393de916487a2c47107ac7239f3139dcdb938705f88ba1ea5a954b3c8bb483",
+      "dist/core/extensions/runner.js": "0de12ed1275e02595f92476eec3f61ae1f2e54fd2225ced721ddc90af58a5e61",
+      "dist/core/agent-session.js": "fb8a3981c20c8c0bbd42231b1c99a10335fb3858b659056b341954de9cfa467f",
+      "dist/core/resource-loader.js": "8e8a1bc1c5bc9e955f6a2314dd1db02071be56d48b1fea7b8b2cacb4fc9a0628",
+      "dist/core/sdk.js": "6969bd56ba8e1628cd033bb15cb15fe38299f00b5ad84f4f8ef37a33a98681c9",
+      "dist/main.js": "f0b7e5a8419af8d149ffe367af2992c76ce70b73484c15492bd50787d4f4962a",
+      "package.json": "f1738e4b42203e5f22bcb513f13fb2fb224f1e98d1f129ff042f87048665a94c"
+    }
+  }
+}

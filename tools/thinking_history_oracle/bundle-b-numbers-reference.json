@@ -1,0 +1,1296 @@
+{
+  "runtime": "v25.9.0",
+  "package": "0.85.1",
+  "authority": [
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js",
+      "sha256": "ccace64949db25379a43971ecea750c1b7ec6344e1bc31b9d5fe596ac2f1c9f3"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/messages.js",
+      "sha256": "a4e4865e343bf87f8078f75ff179a2a77cd7c2700cf8473476bd4dc5ed36adb6"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js",
+      "sha256": "3d5f1f2a3e801c965214717b6abad1839239b4a030517bffdf0c8eff25df5c2a"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/estimate.js",
+      "sha256": "36d8bd607a5219f0b10d4e7d0e434f77333407da94c5ce94fde3cb3c8f608d75"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/api/simple-options.js",
+      "sha256": "1caf860e028e22639578aba3ec8b79e5be9650c27bd3f19471c78502976555f3"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js",
+      "sha256": "1e2097ced37cf0e21aa5711297eecc77916de8a4ed81a9019bc7d97b22825fa3"
+    }
+  ],
+  "model": {
+    "id": "fixture",
+    "name": "fixture",
+    "api": "openai-completions",
+    "provider": "fixture",
+    "baseUrl": "https://offline.invalid/v1",
+    "reasoning": true,
+    "input": [
+      "text"
+    ],
+    "contextWindow": 5000,
+    "maxTokens": 1000,
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0
+    }
+  },
+  "numeric": [
+    {
+      "id": "total-authoritative",
+      "input": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            }
+          ],
+          "usage": {
+            "input": 10,
+            "output": 2,
+            "cacheRead": 3,
+            "cacheWrite": 4,
+            "totalTokens": 700
+          },
+          "stopReason": "stop",
+          "timestamp": 0
+        },
+        {
+          "role": "user",
+          "content": "z",
+          "timestamp": 0
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "701",
+            "f64": "4085e80000000000"
+          },
+          "usageTokens": {
+            "text": "700",
+            "f64": "4085e00000000000"
+          },
+          "trailingTokens": {
+            "text": "1",
+            "f64": "3ff0000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "701",
+            "f64": "4085e80000000000"
+          },
+          "usageTokens": {
+            "text": "700",
+            "f64": "4085e00000000000"
+          },
+          "trailingTokens": {
+            "text": "1",
+            "f64": "3ff0000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "203",
+          "f64": "4069600000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "assistant",
+            "content": "answer"
+          },
+          {
+            "role": "user",
+            "content": "z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "zero-total-fallback",
+      "input": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            }
+          ],
+          "usage": {
+            "input": 10,
+            "output": 2,
+            "cacheRead": 3,
+            "cacheWrite": 4,
+            "totalTokens": 0
+          },
+          "stopReason": "stop",
+          "timestamp": 0
+        },
+        {
+          "role": "user",
+          "content": "z",
+          "timestamp": 0
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "20",
+            "f64": "4034000000000000"
+          },
+          "usageTokens": {
+            "text": "19",
+            "f64": "4033000000000000"
+          },
+          "trailingTokens": {
+            "text": "1",
+            "f64": "3ff0000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "20",
+            "f64": "4034000000000000"
+          },
+          "usageTokens": {
+            "text": "19",
+            "f64": "4033000000000000"
+          },
+          "trailingTokens": {
+            "text": "1",
+            "f64": "3ff0000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "884",
+          "f64": "408ba00000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "assistant",
+            "content": "answer"
+          },
+          {
+            "role": "user",
+            "content": "z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing-total-fallback",
+      "input": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            }
+          ],
+          "usage": {
+            "input": 10,
+            "output": 2,
+            "cacheRead": 3,
+            "cacheWrite": 4
+          },
+          "stopReason": "stop",
+          "timestamp": 0
+        },
+        {
+          "role": "user",
+          "content": "z",
+          "timestamp": 0
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "20",
+            "f64": "4034000000000000"
+          },
+          "usageTokens": {
+            "text": "19",
+            "f64": "4033000000000000"
+          },
+          "trailingTokens": {
+            "text": "1",
+            "f64": "3ff0000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "20",
+            "f64": "4034000000000000"
+          },
+          "usageTokens": {
+            "text": "19",
+            "f64": "4033000000000000"
+          },
+          "trailingTokens": {
+            "text": "1",
+            "f64": "3ff0000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "884",
+          "f64": "408ba00000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "assistant",
+            "content": "answer"
+          },
+          {
+            "role": "user",
+            "content": "z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "total-avoids-component-overflow",
+      "input": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            }
+          ],
+          "usage": {
+            "input": 18446744073709550000,
+            "output": 18446744073709550000,
+            "cacheRead": 3,
+            "cacheWrite": 4,
+            "totalTokens": 700
+          },
+          "stopReason": "stop",
+          "timestamp": 0
+        },
+        {
+          "role": "user",
+          "content": "z",
+          "timestamp": 0
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "701",
+            "f64": "4085e80000000000"
+          },
+          "usageTokens": {
+            "text": "700",
+            "f64": "4085e00000000000"
+          },
+          "trailingTokens": {
+            "text": "1",
+            "f64": "3ff0000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "701",
+            "f64": "4085e80000000000"
+          },
+          "usageTokens": {
+            "text": "700",
+            "f64": "4085e00000000000"
+          },
+          "trailingTokens": {
+            "text": "1",
+            "f64": "3ff0000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "203",
+          "f64": "4069600000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "assistant",
+            "content": "answer"
+          },
+          {
+            "role": "user",
+            "content": "z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "error-overflow-after-anchor",
+      "input": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            }
+          ],
+          "usage": {
+            "input": 17,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 17
+          },
+          "stopReason": "stop",
+          "timestamp": 0
+        },
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "abcd",
+              "thinkingSignature": "reasoning"
+            }
+          ],
+          "usage": {
+            "input": 18446744073709550000,
+            "output": 18446744073709550000,
+            "cacheRead": 3,
+            "cacheWrite": 4,
+            "totalTokens": 0
+          },
+          "stopReason": "error",
+          "timestamp": 0,
+          "errorMessage": "fixture failure"
+        },
+        {
+          "role": "user",
+          "content": "z",
+          "timestamp": 0
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "19",
+            "f64": "4033000000000000"
+          },
+          "usageTokens": {
+            "text": "17",
+            "f64": "4031000000000000"
+          },
+          "trailingTokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "19",
+            "f64": "4033000000000000"
+          },
+          "usageTokens": {
+            "text": "17",
+            "f64": "4031000000000000"
+          },
+          "trailingTokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "885",
+          "f64": "408ba80000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "assistant",
+            "content": "answer"
+          },
+          {
+            "role": "user",
+            "content": "z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "error-overflow-without-anchor",
+      "input": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "abcd",
+              "thinkingSignature": "reasoning"
+            }
+          ],
+          "usage": {
+            "input": 18446744073709550000,
+            "output": 18446744073709550000,
+            "cacheRead": 3,
+            "cacheWrite": 4,
+            "totalTokens": 0
+          },
+          "stopReason": "error",
+          "timestamp": 0,
+          "errorMessage": "fixture failure"
+        },
+        {
+          "role": "user",
+          "content": "z",
+          "timestamp": 0
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "902",
+          "f64": "408c300000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "user",
+            "content": "z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "aborted-overflow-after-anchor",
+      "input": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            }
+          ],
+          "usage": {
+            "input": 17,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 17
+          },
+          "stopReason": "stop",
+          "timestamp": 0
+        },
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "abcd",
+              "thinkingSignature": "reasoning"
+            }
+          ],
+          "usage": {
+            "input": 18446744073709550000,
+            "output": 18446744073709550000,
+            "cacheRead": 3,
+            "cacheWrite": 4,
+            "totalTokens": 0
+          },
+          "stopReason": "aborted",
+          "timestamp": 0,
+          "errorMessage": "fixture failure"
+        },
+        {
+          "role": "user",
+          "content": "z",
+          "timestamp": 0
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "19",
+            "f64": "4033000000000000"
+          },
+          "usageTokens": {
+            "text": "17",
+            "f64": "4031000000000000"
+          },
+          "trailingTokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "19",
+            "f64": "4033000000000000"
+          },
+          "usageTokens": {
+            "text": "17",
+            "f64": "4031000000000000"
+          },
+          "trailingTokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "lastUsageIndex": 0
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "885",
+          "f64": "408ba80000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "assistant",
+            "content": "answer"
+          },
+          {
+            "role": "user",
+            "content": "z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "aborted-overflow-without-anchor",
+      "input": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "abcd",
+              "thinkingSignature": "reasoning"
+            }
+          ],
+          "usage": {
+            "input": 18446744073709550000,
+            "output": 18446744073709550000,
+            "cacheRead": 3,
+            "cacheWrite": 4,
+            "totalTokens": 0
+          },
+          "stopReason": "aborted",
+          "timestamp": 0,
+          "errorMessage": "fixture failure"
+        },
+        {
+          "role": "user",
+          "content": "z",
+          "timestamp": 0
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "2",
+            "f64": "4000000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "902",
+          "f64": "408c300000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "user",
+            "content": "z"
+          }
+        ]
+      }
+    }
+  ],
+  "nullUsage": [
+    {
+      "stopReason": "stop",
+      "context": {
+        "messages": [
+          {
+            "role": "assistant",
+            "api": "openai-completions",
+            "provider": "fixture",
+            "model": "fixture",
+            "content": [
+              {
+                "type": "text",
+                "text": "answer"
+              },
+              {
+                "type": "thinking",
+                "thinking": "thought",
+                "thinkingSignature": "reasoning"
+              },
+              {
+                "type": "toolCall",
+                "id": "c",
+                "name": "read",
+                "arguments": {
+                  "path": "safe"
+                }
+              }
+            ],
+            "usage": null,
+            "stopReason": "stop",
+            "timestamp": 0,
+            "errorMessage": "retained diagnostic"
+          }
+        ],
+        "thinkingLevel": "off",
+        "model": {
+          "provider": "fixture",
+          "modelId": "fixture"
+        }
+      },
+      "llm": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            },
+            {
+              "type": "thinking",
+              "thinking": "thought",
+              "thinkingSignature": "reasoning"
+            },
+            {
+              "type": "toolCall",
+              "id": "c",
+              "name": "read",
+              "arguments": {
+                "path": "safe"
+              }
+            }
+          ],
+          "usage": null,
+          "stopReason": "stop",
+          "timestamp": 0,
+          "errorMessage": "retained diagnostic"
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "provider": {
+        "ok": false,
+        "name": "TypeError",
+        "message": "Cannot read properties of null (reading 'totalTokens')"
+      },
+      "replyLimit": {
+        "ok": false,
+        "name": "TypeError",
+        "message": "Cannot read properties of null (reading 'totalTokens')"
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "assistant",
+            "content": "answer",
+            "reasoning": "thought",
+            "tool_calls": [
+              {
+                "id": "c",
+                "type": "function",
+                "function": {
+                  "name": "read",
+                  "arguments": "{\"path\":\"safe\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "No result provided",
+            "tool_call_id": "c"
+          }
+        ]
+      }
+    },
+    {
+      "stopReason": "length",
+      "context": {
+        "messages": [
+          {
+            "role": "assistant",
+            "api": "openai-completions",
+            "provider": "fixture",
+            "model": "fixture",
+            "content": [
+              {
+                "type": "text",
+                "text": "answer"
+              },
+              {
+                "type": "thinking",
+                "thinking": "thought",
+                "thinkingSignature": "reasoning"
+              },
+              {
+                "type": "toolCall",
+                "id": "c",
+                "name": "read",
+                "arguments": {
+                  "path": "safe"
+                }
+              }
+            ],
+            "usage": null,
+            "stopReason": "length",
+            "timestamp": 0,
+            "errorMessage": "retained diagnostic"
+          }
+        ],
+        "thinkingLevel": "off",
+        "model": {
+          "provider": "fixture",
+          "modelId": "fixture"
+        }
+      },
+      "llm": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            },
+            {
+              "type": "thinking",
+              "thinking": "thought",
+              "thinkingSignature": "reasoning"
+            },
+            {
+              "type": "toolCall",
+              "id": "c",
+              "name": "read",
+              "arguments": {
+                "path": "safe"
+              }
+            }
+          ],
+          "usage": null,
+          "stopReason": "length",
+          "timestamp": 0,
+          "errorMessage": "retained diagnostic"
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "provider": {
+        "ok": false,
+        "name": "TypeError",
+        "message": "Cannot read properties of null (reading 'totalTokens')"
+      },
+      "replyLimit": {
+        "ok": false,
+        "name": "TypeError",
+        "message": "Cannot read properties of null (reading 'totalTokens')"
+      },
+      "wire": {
+        "ok": true,
+        "result": [
+          {
+            "role": "assistant",
+            "content": "answer",
+            "reasoning": "thought",
+            "tool_calls": [
+              {
+                "id": "c",
+                "type": "function",
+                "function": {
+                  "name": "read",
+                  "arguments": "{\"path\":\"safe\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "No result provided",
+            "tool_call_id": "c"
+          }
+        ]
+      }
+    },
+    {
+      "stopReason": "error",
+      "context": {
+        "messages": [
+          {
+            "role": "assistant",
+            "api": "openai-completions",
+            "provider": "fixture",
+            "model": "fixture",
+            "content": [
+              {
+                "type": "text",
+                "text": "answer"
+              },
+              {
+                "type": "thinking",
+                "thinking": "thought",
+                "thinkingSignature": "reasoning"
+              },
+              {
+                "type": "toolCall",
+                "id": "c",
+                "name": "read",
+                "arguments": {
+                  "path": "safe"
+                }
+              }
+            ],
+            "usage": null,
+            "stopReason": "error",
+            "timestamp": 0,
+            "errorMessage": "retained diagnostic"
+          }
+        ],
+        "thinkingLevel": "off",
+        "model": {
+          "provider": "fixture",
+          "modelId": "fixture"
+        }
+      },
+      "llm": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            },
+            {
+              "type": "thinking",
+              "thinking": "thought",
+              "thinkingSignature": "reasoning"
+            },
+            {
+              "type": "toolCall",
+              "id": "c",
+              "name": "read",
+              "arguments": {
+                "path": "safe"
+              }
+            }
+          ],
+          "usage": null,
+          "stopReason": "error",
+          "timestamp": 0,
+          "errorMessage": "retained diagnostic"
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "896",
+          "f64": "408c000000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": []
+      }
+    },
+    {
+      "stopReason": "aborted",
+      "context": {
+        "messages": [
+          {
+            "role": "assistant",
+            "api": "openai-completions",
+            "provider": "fixture",
+            "model": "fixture",
+            "content": [
+              {
+                "type": "text",
+                "text": "answer"
+              },
+              {
+                "type": "thinking",
+                "thinking": "thought",
+                "thinkingSignature": "reasoning"
+              },
+              {
+                "type": "toolCall",
+                "id": "c",
+                "name": "read",
+                "arguments": {
+                  "path": "safe"
+                }
+              }
+            ],
+            "usage": null,
+            "stopReason": "aborted",
+            "timestamp": 0,
+            "errorMessage": "retained diagnostic"
+          }
+        ],
+        "thinkingLevel": "off",
+        "model": {
+          "provider": "fixture",
+          "modelId": "fixture"
+        }
+      },
+      "llm": [
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "fixture",
+          "model": "fixture",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer"
+            },
+            {
+              "type": "thinking",
+              "thinking": "thought",
+              "thinkingSignature": "reasoning"
+            },
+            {
+              "type": "toolCall",
+              "id": "c",
+              "name": "read",
+              "arguments": {
+                "path": "safe"
+              }
+            }
+          ],
+          "usage": null,
+          "stopReason": "aborted",
+          "timestamp": 0,
+          "errorMessage": "retained diagnostic"
+        }
+      ],
+      "compaction": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "provider": {
+        "ok": true,
+        "result": {
+          "tokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "usageTokens": {
+            "text": "0",
+            "f64": "0000000000000000"
+          },
+          "trailingTokens": {
+            "text": "8",
+            "f64": "4020000000000000"
+          },
+          "lastUsageIndex": null
+        }
+      },
+      "replyLimit": {
+        "ok": true,
+        "result": {
+          "text": "896",
+          "f64": "408c000000000000"
+        }
+      },
+      "wire": {
+        "ok": true,
+        "result": []
+      }
+    }
+  ],
+  "u64max": [
+    {
+      "lexeme": "18446744073709549568",
+      "parsed": {
+        "text": "18446744073709550000",
+        "f64": "43efffffffffffff"
+      },
+      "stringified": "18446744073709550000"
+    },
+    {
+      "lexeme": "18446744073709551615",
+      "parsed": {
+        "text": "18446744073709552000",
+        "f64": "43f0000000000000"
+      },
+      "stringified": "18446744073709552000"
+    }
+  ]
+}

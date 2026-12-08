@@ -1,0 +1,20 @@
+.{
+    .name = .pz,
+    .version = "0.1.8",
+    .fingerprint = 0xde36f32b1b6b5635, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .ohsnap = .{
+            .path = "vendor/ohsnap",
+        },
+        .zcheck = .{
+            .path = "vendor/zcheck",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "vendor",
+    },
+}

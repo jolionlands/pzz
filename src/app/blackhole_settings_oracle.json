@@ -1,0 +1,1578 @@
+{
+ "schema": "p17d-settings-oracle-v1",
+ "tz": "Etc/GMT+5",
+ "catalogue": [
+  {
+   "key": "compaction",
+   "type": "enum",
+   "label": "Compaction mode",
+   "description": "auto=trigger on threshold, manual=only /blackhole, off=auto:Pi handles, /blackhole:blackhole pipeline",
+   "value": "auto",
+   "options": [
+    "auto",
+    "manual",
+    "off"
+   ],
+   "optionLabels": {
+    "auto": "auto — trigger on threshold",
+    "manual": "manual — only /blackhole",
+    "off": "off — auto:Pi handles, /blackhole:blackhole pipeline"
+   }
+  },
+  {
+   "key": "compactionEngine",
+   "type": "enum",
+   "label": "Compaction engine",
+   "description": "blackhole=structured summary+OM, pi-default=built-in Pi summarization",
+   "value": "blackhole",
+   "options": [
+    "blackhole",
+    "pi-default"
+   ],
+   "optionLabels": {
+    "blackhole": "blackhole — structured summary + OM",
+    "pi-default": "pi-default — built-in Pi summarization"
+   }
+  },
+  {
+   "key": "compactionSummaryMode",
+   "type": "enum",
+   "label": "Summary history",
+   "description": "default=replace one complete summary, append=freeze automatic segments and rebase on /blackhole",
+   "value": "default",
+   "options": [
+    "default",
+    "append"
+   ],
+   "optionLabels": {
+    "default": "default — one complete replacement summary",
+    "append": "append — immutable auto segments; /blackhole rebases"
+   }
+  },
+  {
+   "key": "tailBehavior",
+   "type": "enum",
+   "label": "Visible tail",
+   "description": "minimal=keep last user message only (default), pi-default=keep Pi's preserved visible context",
+   "value": "minimal",
+   "options": [
+    "minimal",
+    "pi-default"
+   ],
+   "optionLabels": {
+    "minimal": "minimal — keep last user message only (default)",
+    "pi-default": "pi-default — keep Pi's preserved visible context"
+   }
+  },
+  {
+   "key": "midRunCompaction",
+   "type": "enum",
+   "label": "Mid-run compaction",
+   "description": "resume=compact transparently and continue the same run, pause=interrupt and stop, off=only check when run ends (default)",
+   "value": "off",
+   "options": [
+    "resume",
+    "pause",
+    "off"
+   ],
+   "optionLabels": {
+    "resume": "resume — transparent compact, same run (experimental)",
+    "pause": "pause — interrupt, compact, and stop",
+    "off": "off — only check when run ends (default)"
+   }
+  },
+  {
+   "key": "compactAfterTokens",
+   "type": "number",
+   "label": "Auto-compact threshold (tokens)",
+   "description": "Explicit fixed token threshold; wins over the window-derived knobs and the preset curve. 0 = not set (a preset curve, ratio, or reserve governs).",
+   "value": 0,
+   "min": 0,
+   "max": 500000,
+   "step": 1000
+  },
+  {
+   "key": "retainedToolOutputMaxTokens",
+   "type": "number",
+   "label": "Retained tool outputs",
+   "description": "Token budget for historical tool-output text; newest is retained first and older text remains available via recall",
+   "value": 20000,
+   "min": 1000,
+   "max": 200000,
+   "step": 1000
+  },
+  {
+   "key": "compactAfterRatio",
+   "type": "number",
+   "label": "Auto-compact ratio (of context window)",
+   "description": "Compact when the session reaches this fraction of the active model's context window (e.g. 0.65 on a 200k model fires at ~130k). 0 = not set. An explicit token threshold wins; beats the reserve knob and the preset curve.",
+   "value": 0,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "key": "compactReserveTokens",
+   "type": "number",
+   "label": "Auto-compact headroom reserve",
+   "description": "Alternative window-derived knob: compact when only this many tokens of headroom remain (threshold = window − reserve). 0 = not set. An explicit token threshold wins; ratio wins when both are set.",
+   "value": 0,
+   "integer": true,
+   "min": 0,
+   "max": 2000000
+  },
+  {
+   "key": "compactAfterPreset",
+   "type": "enum",
+   "label": "Compaction threshold preset",
+   "description": "Window-scaled curve that sets the threshold when no numeric knob above is set (default: compact at 90% of a 32k window, falling to 40% at 1M). To edit the curve or add presets, hand-edit compactAfterPresets in the config file.",
+   "value": "default",
+   "options": [
+    "default"
+   ],
+   "optionLabels": {
+    "default": "default — falling curve (0.90 @ 32k → 0.40 @ 1M)"
+   }
+  },
+  {
+   "key": "memory",
+   "type": "boolean",
+   "label": "Observational memory",
+   "description": "Enable OM workers (observer, reflector, dropper) and content injection",
+   "value": true,
+   "valueDescriptions": {
+    "on": "Active — OM workers + content injection enabled",
+    "off": "Suspended — OM disabled"
+   }
+  },
+  {
+   "key": "sessionFallback",
+   "type": "boolean",
+   "label": "Session model fallback",
+   "description": "off=skip stage when all OM models fail, instead of falling back to the main coding model",
+   "value": true
+  },
+  {
+   "key": "observeAfterTokens",
+   "type": "number",
+   "label": "Observer threshold",
+   "description": "Tokens accumulated since last observer run before triggering next observe",
+   "value": 15000,
+   "min": 1000,
+   "max": 200000,
+   "step": 1000
+  },
+  {
+   "key": "reflectAfterTokens",
+   "type": "number",
+   "label": "Reflect + dropper threshold",
+   "description": "Tokens accumulated since last reflect before triggering reflector and dropper",
+   "value": 25000,
+   "min": 1000,
+   "max": 200000,
+   "step": 1000
+  },
+  {
+   "key": "observationsPoolMaxTokens",
+   "type": "number",
+   "label": "Observation pool max",
+   "description": "Full-fold pressure and max estimated rendered observation-line tokens in compaction output",
+   "value": 20000,
+   "min": 1000,
+   "max": 200000,
+   "step": 1000
+  },
+  {
+   "key": "reflectionsPoolMaxTokens",
+   "type": "number",
+   "label": "Reflection output max",
+   "description": "Max estimated rendered reflection-line tokens in compaction output. 0 disables the cap. Full source records remain available through recall.",
+   "value": 8000,
+   "min": 0,
+   "max": 200000,
+   "step": 1000
+  },
+  {
+   "key": "observationsPoolTargetTokens",
+   "type": "number",
+   "label": "Observation pool target",
+   "description": "Target tokens after dropper prunes (defaults to half of pool max)",
+   "value": 10000,
+   "min": 500,
+   "max": 200000,
+   "step": 500
+  },
+  {
+   "key": "reflectorInputMaxTokens",
+   "type": "number",
+   "label": "Reflector input max",
+   "description": "Max prompt tokens for reflector model input (rolling window cap)",
+   "value": 80000,
+   "min": 1000,
+   "max": 500000,
+   "step": 1000
+  },
+  {
+   "key": "dropperInputMaxTokens",
+   "type": "number",
+   "label": "Dropper input max",
+   "description": "Max prompt tokens for dropper model input (rolling window cap)",
+   "value": 80000,
+   "min": 1000,
+   "max": 500000,
+   "step": 1000
+  },
+  {
+   "key": "observerChunkMaxTokens",
+   "type": "number",
+   "label": "Observer chunk max",
+   "description": "Max source entry tokens sent to observer per chunk",
+   "value": 40000,
+   "min": 1000,
+   "max": 200000,
+   "step": 1000
+  },
+  {
+   "key": "observerPreambleMaxTokens",
+   "type": "number",
+   "label": "Observer preamble max",
+   "description": "Preamble budget in manual compaction mode (0=auto-compute 30% of chunk)",
+   "value": 0,
+   "min": 0,
+   "max": 100000,
+   "step": 500
+  },
+  {
+   "key": "dropperPressureThreshold",
+   "type": "number",
+   "label": "Dropper pressure threshold",
+   "description": "Fraction of reflectorInputMaxTokens that triggers pressure-driven dropper (0-1, default 0.70)",
+   "value": 0.7,
+   "min": 0.01,
+   "max": 1,
+   "step": 0.01
+  },
+  {
+   "key": "dropperPoolFullnessThreshold",
+   "type": "number",
+   "label": "Dropper pool fullness threshold",
+   "description": "Min observation-pool fullness (fraction of pool max) before the dropper runs (0-1, default 0.10)",
+   "value": 0.1,
+   "min": 0.01,
+   "max": 1,
+   "step": 0.01
+  },
+  {
+   "key": "agentMaxTurns",
+   "type": "number",
+   "label": "Max turns per agent",
+   "description": "Shared turn cap for background memory agents",
+   "value": 16,
+   "min": 1,
+   "max": 100,
+   "step": 1
+  },
+  {
+   "key": "providerIdleTimeoutMs",
+   "type": "number",
+   "label": "Provider idle timeout (ms)",
+   "description": "Body-idle timeout for background provider streams; 0 = disabled, unset = inherit pi's default",
+   "value": 0,
+   "min": 0,
+   "max": 3600000,
+   "step": 1000
+  },
+  {
+   "key": "fullFoldAlways",
+   "type": "boolean",
+   "label": "Preserve OM on first compaction",
+   "description": "When true, early reflections/drops survive the first compaction in a fresh session",
+   "value": true
+  },
+  {
+   "key": "debug",
+   "type": "boolean",
+   "label": "Debug snapshots",
+   "description": "Write detailed debug snapshots to /tmp/pi-blackhole-debug.json",
+   "value": false
+  },
+  {
+   "key": "debugLog",
+   "type": "boolean",
+   "label": "Debug JSONL logging",
+   "description": "Write structured JSONL debug logs to agent directory",
+   "value": false
+  }
+ ],
+ "presetOptions": {
+  "key": "compactAfterPreset",
+  "type": "enum",
+  "label": "Compaction threshold preset",
+  "description": "Window-scaled curve that sets the threshold when no numeric knob above is set (default: compact at 90% of a 32k window, falling to 40% at 1M). To edit the curve or add presets, hand-edit compactAfterPresets in the config file.",
+  "value": "default",
+  "options": [
+   "default",
+   "fast",
+   "aaa"
+  ],
+  "optionLabels": {
+   "default": "default — falling curve (0.90 @ 32k → 0.40 @ 1M)",
+   "fast": "fast (custom preset)",
+   "aaa": "aaa (custom preset)"
+  }
+ },
+ "defaultsKeys": [
+  "debug",
+  "sessionFallback",
+  "compaction",
+  "compactionEngine",
+  "compactionSummaryMode",
+  "skipForProviders",
+  "tailBehavior",
+  "retainedToolOutputMaxTokens",
+  "recallResponseMaxChars",
+  "midRunCompaction",
+  "observeAfterTokens",
+  "reflectAfterTokens",
+  "compactAfterTokens",
+  "compactAfterRatio",
+  "compactReserveTokens",
+  "compactAfterPreset",
+  "observationsPoolMaxTokens",
+  "reflectionsPoolMaxTokens",
+  "fullFoldAlways",
+  "observationsPoolTargetTokens",
+  "reflectorInputMaxTokens",
+  "dropperInputMaxTokens",
+  "dropperPressureThreshold",
+  "dropperPoolFullnessThreshold",
+  "observerChunkMaxTokens",
+  "observerPreambleMaxTokens",
+  "agentMaxTurns",
+  "memory",
+  "debugLog"
+ ],
+ "defaults": {
+  "debug": false,
+  "sessionFallback": true,
+  "compaction": "auto",
+  "compactionEngine": "blackhole",
+  "compactionSummaryMode": "default",
+  "skipForProviders": [],
+  "tailBehavior": "minimal",
+  "retainedToolOutputMaxTokens": 20000,
+  "recallResponseMaxChars": 48000,
+  "midRunCompaction": "off",
+  "observeAfterTokens": 15000,
+  "reflectAfterTokens": 25000,
+  "compactAfterPreset": "default",
+  "observationsPoolMaxTokens": 20000,
+  "reflectionsPoolMaxTokens": 8000,
+  "fullFoldAlways": true,
+  "observationsPoolTargetTokens": 10000,
+  "reflectorInputMaxTokens": 80000,
+  "dropperInputMaxTokens": 80000,
+  "dropperPressureThreshold": 0.7,
+  "dropperPoolFullnessThreshold": 0.1,
+  "observerChunkMaxTokens": 40000,
+  "observerPreambleMaxTokens": 0,
+  "agentMaxTurns": 16,
+  "memory": true,
+  "debugLog": false
+ },
+ "envMap": {
+  "memory": "PI_BLACKHOLE_MEMORY",
+  "debug": "PI_BLACKHOLE_DEBUG",
+  "debugLog": "PI_BLACKHOLE_DEBUG_LOG",
+  "sessionFallback": "PI_BLACKHOLE_SESSION_FALLBACK",
+  "fullFoldAlways": "PI_BLACKHOLE_FULL_FOLD_ALWAYS",
+  "compactAfterTokens": "PI_BLACKHOLE_COMPACT_AFTER_TOKENS",
+  "compactAfterRatio": "PI_BLACKHOLE_COMPACT_AFTER_RATIO",
+  "compactReserveTokens": "PI_BLACKHOLE_COMPACT_RESERVE_TOKENS",
+  "compactAfterPreset": "PI_BLACKHOLE_COMPACT_AFTER_PRESET",
+  "retainedToolOutputMaxTokens": "PI_BLACKHOLE_RETAINED_TOOL_OUTPUT_MAX_TOKENS",
+  "recallResponseMaxChars": "PI_BLACKHOLE_RECALL_RESPONSE_MAX_CHARS",
+  "observeAfterTokens": "PI_BLACKHOLE_OBSERVE_AFTER_TOKENS",
+  "reflectAfterTokens": "PI_BLACKHOLE_REFLECT_AFTER_TOKENS",
+  "observationsPoolMaxTokens": "PI_BLACKHOLE_OBSERVATIONS_POOL_MAX_TOKENS",
+  "reflectionsPoolMaxTokens": "PI_BLACKHOLE_REFLECTIONS_POOL_MAX_TOKENS",
+  "observationsPoolTargetTokens": "PI_BLACKHOLE_OBSERVATIONS_POOL_TARGET_TOKENS",
+  "reflectorInputMaxTokens": "PI_BLACKHOLE_REFLECTOR_INPUT_MAX_TOKENS",
+  "dropperInputMaxTokens": "PI_BLACKHOLE_DROPPER_INPUT_MAX_TOKENS",
+  "observerChunkMaxTokens": "PI_BLACKHOLE_OBSERVER_CHUNK_MAX_TOKENS",
+  "observerPreambleMaxTokens": "PI_BLACKHOLE_OBSERVER_PREAMBLE_MAX_TOKENS",
+  "agentMaxTurns": "PI_BLACKHOLE_AGENT_MAX_TURNS",
+  "providerIdleTimeoutMs": "PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS",
+  "dropperPressureThreshold": "PI_BLACKHOLE_DROPPER_PRESSURE_THRESHOLD",
+  "dropperPoolFullnessThreshold": "PI_BLACKHOLE_DROPPER_POOL_FULLNESS_THRESHOLD",
+  "skipForProviders": "PI_BLACKHOLE_SKIP_PROVIDERS",
+  "compaction": "PI_BLACKHOLE_COMPACTION",
+  "compactionEngine": "PI_BLACKHOLE_COMPACTION_ENGINE",
+  "compactionSummaryMode": "PI_BLACKHOLE_COMPACTION_SUMMARY_MODE",
+  "midRunCompaction": "PI_BLACKHOLE_MID_RUN_COMPACTION"
+ },
+ "scenarios": [
+  {
+   "name": "no files",
+   "global": null,
+   "project": null,
+   "env": {},
+   "steps": [
+    {
+     "op": "load",
+     "config": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     },
+     "warnings": []
+    },
+    {
+     "op": "layer",
+     "scope": "global",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     }
+    },
+    {
+     "op": "layer",
+     "scope": "project",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     }
+    },
+    {
+     "op": "layer",
+     "scope": "env",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     }
+    },
+    {
+     "op": "inspect",
+     "winners": {
+      "debug": "defaults",
+      "sessionFallback": "defaults",
+      "compaction": "defaults",
+      "compactionEngine": "defaults",
+      "compactionSummaryMode": "defaults",
+      "skipForProviders": "defaults",
+      "tailBehavior": "defaults",
+      "retainedToolOutputMaxTokens": "defaults",
+      "recallResponseMaxChars": "defaults",
+      "midRunCompaction": "defaults",
+      "observeAfterTokens": "defaults",
+      "reflectAfterTokens": "defaults",
+      "compactAfterTokens": "defaults",
+      "compactAfterRatio": "defaults",
+      "compactReserveTokens": "defaults",
+      "compactAfterPreset": "defaults",
+      "observationsPoolMaxTokens": "defaults",
+      "reflectionsPoolMaxTokens": "defaults",
+      "fullFoldAlways": "defaults",
+      "observationsPoolTargetTokens": "defaults",
+      "reflectorInputMaxTokens": "defaults",
+      "dropperInputMaxTokens": "defaults",
+      "dropperPressureThreshold": "defaults",
+      "dropperPoolFullnessThreshold": "defaults",
+      "observerChunkMaxTokens": "defaults",
+      "observerPreambleMaxTokens": "defaults",
+      "agentMaxTurns": "defaults",
+      "memory": "defaults",
+      "debugLog": "defaults"
+     },
+     "layers": {
+      "defaults": [
+       "agentMaxTurns",
+       "compactAfterPreset",
+       "compaction",
+       "compactionEngine",
+       "compactionSummaryMode",
+       "debug",
+       "debugLog",
+       "dropperInputMaxTokens",
+       "dropperPoolFullnessThreshold",
+       "dropperPressureThreshold",
+       "fullFoldAlways",
+       "memory",
+       "midRunCompaction",
+       "observationsPoolMaxTokens",
+       "observationsPoolTargetTokens",
+       "observeAfterTokens",
+       "observerChunkMaxTokens",
+       "observerPreambleMaxTokens",
+       "recallResponseMaxChars",
+       "reflectAfterTokens",
+       "reflectionsPoolMaxTokens",
+       "reflectorInputMaxTokens",
+       "retainedToolOutputMaxTokens",
+       "sessionFallback",
+       "skipForProviders",
+       "tailBehavior"
+      ],
+      "global": [],
+      "project": [],
+      "env": [],
+      "session": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "global and project files",
+   "global": "{\n  \"compaction\": \"manual\",\n  \"observeAfterTokens\": 20000,\n  \"compactAfterTokens\": 81000,\n  \"memory\": false,\n  \"midRunCompaction\": \"bogus\",\n  \"reflectAfterTokens\": \"x\",\n  \"unknownKey\": {\n    \"a\": 1\n  },\n  \"compactAfterPresets\": {\n    \"fast\": [\n      {\n        \"window\": 4000,\n        \"ratio\": 0.5\n      },\n      {\n        \"window\": 1000,\n        \"ratio\": 0.9\n      },\n      {\n        \"window\": 1000,\n        \"ratio\": 0.8\n      }\n    ],\n    \"broken\": \"no\",\n    \"empty\": [\n      {\n        \"window\": -1,\n        \"ratio\": 2\n      }\n    ]\n  },\n  \"compactAfterPreset\": \"fast\",\n  \"observationsPoolTargetTokens\": 99999,\n  \"observationsPoolMaxTokens\": 20000,\n  \"dropperPressureThreshold\": 5,\n  \"agentMaxTurns\": 0,\n  \"retainedToolOutputMaxTokens\": 1500.5,\n  \"providerIdleTimeoutMs\": -1,\n  \"compactAfterRatio\": 0.65,\n  \"compactReserveTokens\": 1.5\n}",
+   "project": "{\n  \"compaction\": \"off\",\n  \"memory\": true,\n  \"debugLog\": true,\n  \"compactAfterTokens\": 50000,\n  \"sessionFallback\": null,\n  \"observerChunkMaxTokens\": 30000\n}",
+   "env": {},
+   "steps": [
+    {
+     "op": "load",
+     "config": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "off",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "bogus",
+      "observeAfterTokens": 20000,
+      "reflectAfterTokens": 25000,
+      "compactAfterTokens": 50000,
+      "compactAfterRatio": 0.65,
+      "compactAfterPreset": "fast",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 30000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": true,
+      "unknownKey": {
+       "a": 1
+      },
+      "compactAfterPresets": {
+       "fast": [
+        {
+         "window": 1000,
+         "ratio": 0.8
+        },
+        {
+         "window": 4000,
+         "ratio": 0.5
+        }
+       ]
+      }
+     },
+     "warnings": [
+      {
+       "scope": "global",
+       "key": "midRunCompaction",
+       "message": "\"Mid-run compaction\": Must be one of: resume, pause, off"
+      }
+     ]
+    },
+    {
+     "op": "layer",
+     "scope": "global",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "manual",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "bogus",
+      "observeAfterTokens": 20000,
+      "reflectAfterTokens": 25000,
+      "compactAfterRatio": 0.65,
+      "compactAfterPreset": "fast",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": false,
+      "debugLog": false,
+      "unknownKey": {
+       "a": 1
+      },
+      "compactAfterPresets": {
+       "fast": [
+        {
+         "window": 1000,
+         "ratio": 0.8
+        },
+        {
+         "window": 4000,
+         "ratio": 0.5
+        }
+       ]
+      }
+     }
+    },
+    {
+     "op": "layer",
+     "scope": "project",
+     "values": {
+      "debug": false,
+      "sessionFallback": null,
+      "compaction": "off",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "bogus",
+      "observeAfterTokens": 20000,
+      "reflectAfterTokens": 25000,
+      "compactAfterTokens": 50000,
+      "compactAfterRatio": 0.65,
+      "compactAfterPreset": "fast",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 30000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": true,
+      "unknownKey": {
+       "a": 1
+      },
+      "compactAfterPresets": {
+       "fast": [
+        {
+         "window": 1000,
+         "ratio": 0.8
+        },
+        {
+         "window": 4000,
+         "ratio": 0.5
+        }
+       ]
+      }
+     }
+    },
+    {
+     "op": "layer",
+     "scope": "env",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "off",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "bogus",
+      "observeAfterTokens": 20000,
+      "reflectAfterTokens": 25000,
+      "compactAfterTokens": 50000,
+      "compactAfterRatio": 0.65,
+      "compactAfterPreset": "fast",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 30000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": true,
+      "unknownKey": {
+       "a": 1
+      },
+      "compactAfterPresets": {
+       "fast": [
+        {
+         "window": 1000,
+         "ratio": 0.8
+        },
+        {
+         "window": 4000,
+         "ratio": 0.5
+        }
+       ]
+      }
+     }
+    },
+    {
+     "op": "inspect",
+     "winners": {
+      "debug": "defaults",
+      "sessionFallback": "project",
+      "compaction": "project",
+      "compactionEngine": "defaults",
+      "compactionSummaryMode": "defaults",
+      "skipForProviders": "defaults",
+      "tailBehavior": "defaults",
+      "retainedToolOutputMaxTokens": "global",
+      "recallResponseMaxChars": "defaults",
+      "midRunCompaction": "global",
+      "observeAfterTokens": "global",
+      "reflectAfterTokens": "global",
+      "compactAfterTokens": "project",
+      "compactAfterRatio": "global",
+      "compactReserveTokens": "global",
+      "compactAfterPreset": "global",
+      "observationsPoolMaxTokens": "global",
+      "reflectionsPoolMaxTokens": "defaults",
+      "fullFoldAlways": "defaults",
+      "observationsPoolTargetTokens": "global",
+      "reflectorInputMaxTokens": "defaults",
+      "dropperInputMaxTokens": "defaults",
+      "dropperPressureThreshold": "global",
+      "dropperPoolFullnessThreshold": "defaults",
+      "observerChunkMaxTokens": "project",
+      "observerPreambleMaxTokens": "defaults",
+      "agentMaxTurns": "global",
+      "memory": "project",
+      "debugLog": "project",
+      "unknownKey": "global",
+      "compactAfterPresets": "global",
+      "providerIdleTimeoutMs": "global"
+     },
+     "layers": {
+      "defaults": [
+       "agentMaxTurns",
+       "compactAfterPreset",
+       "compaction",
+       "compactionEngine",
+       "compactionSummaryMode",
+       "debug",
+       "debugLog",
+       "dropperInputMaxTokens",
+       "dropperPoolFullnessThreshold",
+       "dropperPressureThreshold",
+       "fullFoldAlways",
+       "memory",
+       "midRunCompaction",
+       "observationsPoolMaxTokens",
+       "observationsPoolTargetTokens",
+       "observeAfterTokens",
+       "observerChunkMaxTokens",
+       "observerPreambleMaxTokens",
+       "recallResponseMaxChars",
+       "reflectAfterTokens",
+       "reflectionsPoolMaxTokens",
+       "reflectorInputMaxTokens",
+       "retainedToolOutputMaxTokens",
+       "sessionFallback",
+       "skipForProviders",
+       "tailBehavior"
+      ],
+      "global": [
+       "agentMaxTurns",
+       "compactAfterPreset",
+       "compactAfterPresets",
+       "compactAfterRatio",
+       "compactAfterTokens",
+       "compactReserveTokens",
+       "compaction",
+       "dropperPressureThreshold",
+       "memory",
+       "midRunCompaction",
+       "observationsPoolMaxTokens",
+       "observationsPoolTargetTokens",
+       "observeAfterTokens",
+       "providerIdleTimeoutMs",
+       "reflectAfterTokens",
+       "retainedToolOutputMaxTokens",
+       "unknownKey"
+      ],
+      "project": [
+       "compactAfterTokens",
+       "compaction",
+       "debugLog",
+       "memory",
+       "observerChunkMaxTokens",
+       "sessionFallback"
+      ],
+      "env": [],
+      "session": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "environment overrides",
+   "global": "{\"compaction\":\"auto\",\"memory\":true,\"observeAfterTokens\":16000}",
+   "project": null,
+   "env": {
+    "PI_BLACKHOLE_MEMORY": "0",
+    "PI_BLACKHOLE_COMPACT_AFTER_TOKENS": "60000",
+    "PI_BLACKHOLE_COMPACTION": " Manual ",
+    "PI_BLACKHOLE_DROPPER_PRESSURE_THRESHOLD": "0.5",
+    "PI_BLACKHOLE_OBSERVE_AFTER_TOKENS": "20000",
+    "PI_BLACKHOLE_AGENT_MAX_TURNS": "abc",
+    "PI_BLACKHOLE_OBSERVER_CHUNK_MAX_TOKENS": "0",
+    "PI_BLACKHOLE_REFLECTIONS_POOL_MAX_TOKENS": "0",
+    "PI_BLACKHOLE_COMPACT_AFTER_RATIO": "2",
+    "PI_BLACKHOLE_COMPACT_AFTER_PRESET": "  fast ",
+    "PI_BLACKHOLE_DEBUG": "yes",
+    "PI_BLACKHOLE_OBSERVER_PREAMBLE_MAX_TOKENS": "250.5",
+    "PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS": "0"
+   },
+   "steps": [
+    {
+     "op": "load",
+     "config": {
+      "debug": true,
+      "sessionFallback": true,
+      "compaction": "manual",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 20000,
+      "reflectAfterTokens": 25000,
+      "compactAfterTokens": 60000,
+      "compactAfterPreset": "fast",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 0,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.5,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 250.5,
+      "agentMaxTurns": 16,
+      "memory": false,
+      "debugLog": false,
+      "providerIdleTimeoutMs": 0
+     },
+     "warnings": []
+    },
+    {
+     "op": "layer",
+     "scope": "project",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 16000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     }
+    },
+    {
+     "op": "layer",
+     "scope": "env",
+     "values": {
+      "debug": true,
+      "sessionFallback": true,
+      "compaction": "manual",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 20000,
+      "reflectAfterTokens": 25000,
+      "compactAfterTokens": 60000,
+      "compactAfterPreset": "fast",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 0,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.5,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 250.5,
+      "agentMaxTurns": 16,
+      "memory": false,
+      "debugLog": false,
+      "providerIdleTimeoutMs": 0
+     }
+    },
+    {
+     "op": "inspect",
+     "winners": {
+      "debug": "env",
+      "sessionFallback": "defaults",
+      "compaction": "env",
+      "compactionEngine": "defaults",
+      "compactionSummaryMode": "defaults",
+      "skipForProviders": "defaults",
+      "tailBehavior": "defaults",
+      "retainedToolOutputMaxTokens": "defaults",
+      "recallResponseMaxChars": "defaults",
+      "midRunCompaction": "defaults",
+      "observeAfterTokens": "env",
+      "reflectAfterTokens": "defaults",
+      "compactAfterTokens": "env",
+      "compactAfterRatio": "defaults",
+      "compactReserveTokens": "defaults",
+      "compactAfterPreset": "env",
+      "observationsPoolMaxTokens": "defaults",
+      "reflectionsPoolMaxTokens": "env",
+      "fullFoldAlways": "defaults",
+      "observationsPoolTargetTokens": "defaults",
+      "reflectorInputMaxTokens": "defaults",
+      "dropperInputMaxTokens": "defaults",
+      "dropperPressureThreshold": "env",
+      "dropperPoolFullnessThreshold": "defaults",
+      "observerChunkMaxTokens": "defaults",
+      "observerPreambleMaxTokens": "env",
+      "agentMaxTurns": "defaults",
+      "memory": "env",
+      "debugLog": "defaults",
+      "providerIdleTimeoutMs": "env"
+     },
+     "layers": {
+      "defaults": [
+       "agentMaxTurns",
+       "compactAfterPreset",
+       "compaction",
+       "compactionEngine",
+       "compactionSummaryMode",
+       "debug",
+       "debugLog",
+       "dropperInputMaxTokens",
+       "dropperPoolFullnessThreshold",
+       "dropperPressureThreshold",
+       "fullFoldAlways",
+       "memory",
+       "midRunCompaction",
+       "observationsPoolMaxTokens",
+       "observationsPoolTargetTokens",
+       "observeAfterTokens",
+       "observerChunkMaxTokens",
+       "observerPreambleMaxTokens",
+       "recallResponseMaxChars",
+       "reflectAfterTokens",
+       "reflectionsPoolMaxTokens",
+       "reflectorInputMaxTokens",
+       "retainedToolOutputMaxTokens",
+       "sessionFallback",
+       "skipForProviders",
+       "tailBehavior"
+      ],
+      "global": [
+       "compaction",
+       "memory",
+       "observeAfterTokens"
+      ],
+      "project": [],
+      "env": [
+       "compactAfterPreset",
+       "compactAfterTokens",
+       "compaction",
+       "debug",
+       "dropperPressureThreshold",
+       "memory",
+       "observeAfterTokens",
+       "observerPreambleMaxTokens",
+       "providerIdleTimeoutMs",
+       "reflectionsPoolMaxTokens"
+      ],
+      "session": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "pool target equal to its maximum",
+   "global": "{\"observationsPoolMaxTokens\":30000,\"observationsPoolTargetTokens\":30000}",
+   "project": "{\"observationsPoolMaxTokens\":6000,\"observationsPoolTargetTokens\":7000}",
+   "env": {},
+   "steps": [
+    {
+     "op": "layer",
+     "scope": "global",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 30000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 15000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     }
+    },
+    {
+     "op": "layer",
+     "scope": "project",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 6000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 3000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     }
+    },
+    {
+     "op": "load",
+     "config": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 6000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 3000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     },
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "passive environment",
+   "global": "{\"compaction\":\"auto\",\"memory\":true}",
+   "project": null,
+   "env": {
+    "PI_BLACKHOLE_PASSIVE": "true"
+   },
+   "steps": [
+    {
+     "op": "load",
+     "config": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "off",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": false,
+      "debugLog": false
+     },
+     "warnings": []
+    },
+    {
+     "op": "layer",
+     "scope": "global",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "off",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": false,
+      "debugLog": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "save, reset and delete",
+   "global": "{\n  \"compaction\": \"manual\",\n  \"someFutureKey\": [\n    1,\n    2\n  ],\n  \"compactAfterTokens\": 70000\n}",
+   "project": null,
+   "env": {},
+   "steps": [
+    {
+     "op": "save",
+     "scope": "global",
+     "edits": {
+      "observeAfterTokens": 20000,
+      "compactAfterTokens": 0,
+      "memory": false
+     },
+     "result": {
+      "created": false,
+      "changed": true
+     },
+     "file": "{\n  \"compaction\": \"manual\",\n  \"someFutureKey\": [\n    1,\n    2\n  ],\n  \"debug\": false,\n  \"sessionFallback\": true,\n  \"compactionEngine\": \"blackhole\",\n  \"compactionSummaryMode\": \"default\",\n  \"skipForProviders\": [],\n  \"tailBehavior\": \"minimal\",\n  \"retainedToolOutputMaxTokens\": 20000,\n  \"recallResponseMaxChars\": 48000,\n  \"midRunCompaction\": \"off\",\n  \"observeAfterTokens\": 20000,\n  \"reflectAfterTokens\": 25000,\n  \"compactAfterPreset\": \"default\",\n  \"observationsPoolMaxTokens\": 20000,\n  \"reflectionsPoolMaxTokens\": 8000,\n  \"fullFoldAlways\": true,\n  \"observationsPoolTargetTokens\": 10000,\n  \"reflectorInputMaxTokens\": 80000,\n  \"dropperInputMaxTokens\": 80000,\n  \"dropperPressureThreshold\": 0.7,\n  \"dropperPoolFullnessThreshold\": 0.1,\n  \"observerChunkMaxTokens\": 40000,\n  \"observerPreambleMaxTokens\": 0,\n  \"agentMaxTurns\": 16,\n  \"memory\": false,\n  \"debugLog\": false\n}\n",
+     "existed": true
+    },
+    {
+     "op": "save",
+     "scope": "global",
+     "edits": {},
+     "result": {
+      "created": false,
+      "changed": true
+     },
+     "file": "{\n  \"compaction\": \"manual\",\n  \"someFutureKey\": [\n    1,\n    2\n  ],\n  \"debug\": false,\n  \"sessionFallback\": true,\n  \"compactionEngine\": \"blackhole\",\n  \"compactionSummaryMode\": \"default\",\n  \"skipForProviders\": [],\n  \"tailBehavior\": \"minimal\",\n  \"retainedToolOutputMaxTokens\": 20000,\n  \"recallResponseMaxChars\": 48000,\n  \"midRunCompaction\": \"off\",\n  \"observeAfterTokens\": 20000,\n  \"reflectAfterTokens\": 25000,\n  \"compactAfterPreset\": \"default\",\n  \"observationsPoolMaxTokens\": 20000,\n  \"reflectionsPoolMaxTokens\": 8000,\n  \"fullFoldAlways\": true,\n  \"observationsPoolTargetTokens\": 10000,\n  \"reflectorInputMaxTokens\": 80000,\n  \"dropperInputMaxTokens\": 80000,\n  \"dropperPressureThreshold\": 0.7,\n  \"dropperPoolFullnessThreshold\": 0.1,\n  \"observerChunkMaxTokens\": 40000,\n  \"observerPreambleMaxTokens\": 0,\n  \"agentMaxTurns\": 16,\n  \"memory\": false,\n  \"debugLog\": false\n}\n",
+     "existed": true
+    },
+    {
+     "op": "save",
+     "scope": "project",
+     "edits": {
+      "compaction": "off",
+      "agentMaxTurns": 8,
+      "dropperPressureThreshold": 0.4
+     },
+     "result": {
+      "created": true,
+      "changed": true
+     },
+     "file": "{\n  \"debug\": false,\n  \"sessionFallback\": true,\n  \"compaction\": \"off\",\n  \"compactionEngine\": \"blackhole\",\n  \"compactionSummaryMode\": \"default\",\n  \"skipForProviders\": [],\n  \"tailBehavior\": \"minimal\",\n  \"retainedToolOutputMaxTokens\": 20000,\n  \"recallResponseMaxChars\": 48000,\n  \"midRunCompaction\": \"off\",\n  \"observeAfterTokens\": 20000,\n  \"reflectAfterTokens\": 25000,\n  \"compactAfterPreset\": \"default\",\n  \"observationsPoolMaxTokens\": 20000,\n  \"reflectionsPoolMaxTokens\": 8000,\n  \"fullFoldAlways\": true,\n  \"observationsPoolTargetTokens\": 10000,\n  \"reflectorInputMaxTokens\": 80000,\n  \"dropperInputMaxTokens\": 80000,\n  \"dropperPressureThreshold\": 0.4,\n  \"dropperPoolFullnessThreshold\": 0.1,\n  \"observerChunkMaxTokens\": 40000,\n  \"observerPreambleMaxTokens\": 0,\n  \"agentMaxTurns\": 8,\n  \"memory\": false,\n  \"debugLog\": false\n}\n",
+     "existed": false
+    },
+    {
+     "op": "save",
+     "scope": "project",
+     "edits": {
+      "observationsPoolMaxTokens": 4000
+     },
+     "result": {
+      "created": false,
+      "changed": true
+     },
+     "file": "{\n  \"debug\": false,\n  \"sessionFallback\": true,\n  \"compaction\": \"off\",\n  \"compactionEngine\": \"blackhole\",\n  \"compactionSummaryMode\": \"default\",\n  \"skipForProviders\": [],\n  \"tailBehavior\": \"minimal\",\n  \"retainedToolOutputMaxTokens\": 20000,\n  \"recallResponseMaxChars\": 48000,\n  \"midRunCompaction\": \"off\",\n  \"observeAfterTokens\": 20000,\n  \"reflectAfterTokens\": 25000,\n  \"compactAfterPreset\": \"default\",\n  \"observationsPoolMaxTokens\": 4000,\n  \"reflectionsPoolMaxTokens\": 8000,\n  \"fullFoldAlways\": true,\n  \"observationsPoolTargetTokens\": 2000,\n  \"reflectorInputMaxTokens\": 80000,\n  \"dropperInputMaxTokens\": 80000,\n  \"dropperPressureThreshold\": 0.4,\n  \"dropperPoolFullnessThreshold\": 0.1,\n  \"observerChunkMaxTokens\": 40000,\n  \"observerPreambleMaxTokens\": 0,\n  \"agentMaxTurns\": 8,\n  \"memory\": false,\n  \"debugLog\": false\n}\n",
+     "existed": true
+    },
+    {
+     "op": "save",
+     "scope": "global",
+     "edits": {
+      "observeAfterTokens": 15500
+     },
+     "result": {
+      "created": false,
+      "changed": true
+     },
+     "file": "{\n  \"compaction\": \"manual\",\n  \"someFutureKey\": [\n    1,\n    2\n  ],\n  \"debug\": false,\n  \"sessionFallback\": true,\n  \"compactionEngine\": \"blackhole\",\n  \"compactionSummaryMode\": \"default\",\n  \"skipForProviders\": [],\n  \"tailBehavior\": \"minimal\",\n  \"retainedToolOutputMaxTokens\": 20000,\n  \"recallResponseMaxChars\": 48000,\n  \"midRunCompaction\": \"off\",\n  \"observeAfterTokens\": 20000,\n  \"reflectAfterTokens\": 25000,\n  \"compactAfterPreset\": \"default\",\n  \"observationsPoolMaxTokens\": 20000,\n  \"reflectionsPoolMaxTokens\": 8000,\n  \"fullFoldAlways\": true,\n  \"observationsPoolTargetTokens\": 10000,\n  \"reflectorInputMaxTokens\": 80000,\n  \"dropperInputMaxTokens\": 80000,\n  \"dropperPressureThreshold\": 0.7,\n  \"dropperPoolFullnessThreshold\": 0.1,\n  \"observerChunkMaxTokens\": 40000,\n  \"observerPreambleMaxTokens\": 0,\n  \"agentMaxTurns\": 16,\n  \"memory\": false,\n  \"debugLog\": false\n}\n",
+     "existed": true
+    },
+    {
+     "op": "save",
+     "scope": "global",
+     "edits": {
+      "compactAfterTokens": 120000,
+      "compactAfterRatio": 0.5,
+      "compactAfterPreset": "default"
+     },
+     "result": {
+      "created": false,
+      "changed": true
+     },
+     "file": "{\n  \"compaction\": \"manual\",\n  \"someFutureKey\": [\n    1,\n    2\n  ],\n  \"debug\": false,\n  \"sessionFallback\": true,\n  \"compactionEngine\": \"blackhole\",\n  \"compactionSummaryMode\": \"default\",\n  \"skipForProviders\": [],\n  \"tailBehavior\": \"minimal\",\n  \"retainedToolOutputMaxTokens\": 20000,\n  \"recallResponseMaxChars\": 48000,\n  \"midRunCompaction\": \"off\",\n  \"observeAfterTokens\": 20000,\n  \"reflectAfterTokens\": 25000,\n  \"compactAfterPreset\": \"default\",\n  \"observationsPoolMaxTokens\": 20000,\n  \"reflectionsPoolMaxTokens\": 8000,\n  \"fullFoldAlways\": true,\n  \"observationsPoolTargetTokens\": 10000,\n  \"reflectorInputMaxTokens\": 80000,\n  \"dropperInputMaxTokens\": 80000,\n  \"dropperPressureThreshold\": 0.7,\n  \"dropperPoolFullnessThreshold\": 0.1,\n  \"observerChunkMaxTokens\": 40000,\n  \"observerPreambleMaxTokens\": 0,\n  \"agentMaxTurns\": 16,\n  \"memory\": false,\n  \"debugLog\": false,\n  \"compactAfterTokens\": 120000,\n  \"compactAfterRatio\": 0.5\n}\n",
+     "existed": true
+    },
+    {
+     "op": "layer",
+     "scope": "project",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "off",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 20000,
+      "reflectAfterTokens": 25000,
+      "compactAfterTokens": 120000,
+      "compactAfterRatio": 0.5,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 4000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 2000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.4,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 8,
+      "memory": false,
+      "debugLog": false,
+      "someFutureKey": [
+       1,
+       2
+      ]
+     }
+    },
+    {
+     "op": "reset",
+     "scope": "project",
+     "file": null
+    },
+    {
+     "op": "reset",
+     "scope": "global",
+     "file": "{\n  \"someFutureKey\": [\n    1,\n    2\n  ]\n}\n"
+    },
+    {
+     "op": "delete",
+     "scope": "global",
+     "file": null
+    },
+    {
+     "op": "delete",
+     "scope": "project",
+     "file": null
+    }
+   ]
+  },
+  {
+   "name": "malformed and empty files",
+   "global": "{ not json",
+   "project": "[1,2]",
+   "env": {},
+   "steps": [
+    {
+     "op": "load",
+     "config": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     },
+     "warnings": []
+    },
+    {
+     "op": "layer",
+     "scope": "global",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     }
+    },
+    {
+     "op": "layer",
+     "scope": "project",
+     "values": {
+      "debug": false,
+      "sessionFallback": true,
+      "compaction": "auto",
+      "compactionEngine": "blackhole",
+      "compactionSummaryMode": "default",
+      "skipForProviders": [],
+      "tailBehavior": "minimal",
+      "retainedToolOutputMaxTokens": 20000,
+      "recallResponseMaxChars": 48000,
+      "midRunCompaction": "off",
+      "observeAfterTokens": 15000,
+      "reflectAfterTokens": 25000,
+      "compactAfterPreset": "default",
+      "observationsPoolMaxTokens": 20000,
+      "reflectionsPoolMaxTokens": 8000,
+      "fullFoldAlways": true,
+      "observationsPoolTargetTokens": 10000,
+      "reflectorInputMaxTokens": 80000,
+      "dropperInputMaxTokens": 80000,
+      "dropperPressureThreshold": 0.7,
+      "dropperPoolFullnessThreshold": 0.1,
+      "observerChunkMaxTokens": 40000,
+      "observerPreambleMaxTokens": 0,
+      "agentMaxTurns": 16,
+      "memory": true,
+      "debugLog": false
+     }
+    },
+    {
+     "op": "save",
+     "scope": "global",
+     "edits": {
+      "compaction": "manual"
+     },
+     "result": {
+      "created": false,
+      "changed": true
+     },
+     "file": "{\n  \"debug\": false,\n  \"sessionFallback\": true,\n  \"compaction\": \"manual\",\n  \"compactionEngine\": \"blackhole\",\n  \"compactionSummaryMode\": \"default\",\n  \"skipForProviders\": [],\n  \"tailBehavior\": \"minimal\",\n  \"retainedToolOutputMaxTokens\": 20000,\n  \"recallResponseMaxChars\": 48000,\n  \"midRunCompaction\": \"off\",\n  \"observeAfterTokens\": 15000,\n  \"reflectAfterTokens\": 25000,\n  \"compactAfterPreset\": \"default\",\n  \"observationsPoolMaxTokens\": 20000,\n  \"reflectionsPoolMaxTokens\": 8000,\n  \"fullFoldAlways\": true,\n  \"observationsPoolTargetTokens\": 10000,\n  \"reflectorInputMaxTokens\": 80000,\n  \"dropperInputMaxTokens\": 80000,\n  \"dropperPressureThreshold\": 0.7,\n  \"dropperPoolFullnessThreshold\": 0.1,\n  \"observerChunkMaxTokens\": 40000,\n  \"observerPreambleMaxTokens\": 0,\n  \"agentMaxTurns\": 16,\n  \"memory\": true,\n  \"debugLog\": false\n}\n",
+     "existed": true
+    },
+    {
+     "op": "reset",
+     "scope": "project",
+     "file": null
+    }
+   ]
+  }
+ ]
+}

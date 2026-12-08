@@ -1,0 +1,49 @@
+{
+  "scenario": "change_above_viewport",
+  "description": "A line above the viewport changes: Pi cannot touch scrollback, so it clears the screen (ESC[2J ESC[H ESC[3J) and replays the whole document.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 5,
+  "show_hardware_cursor": false,
+  "full_redraws": 2,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "b",
+        "C",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026ha\u001b[0m\u001b]8;;\u0007\r\nb\u001b[0m\u001b]8;;\u0007\r\nC\u001b[0m\u001b]8;;\u0007\r\nd\u001b[0m\u001b]8;;\u0007\r\ne\u001b[0m\u001b]8;;\u0007\r\nf\u001b[0m\u001b]8;;\u0007\r\ng\u001b[0m\u001b]8;;\u0007\r\nh\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "X",
+        "C",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 2,
+      "out": "\u001b[?2026h\u001b[2J\u001b[H\u001b[3Ja\u001b[0m\u001b]8;;\u0007\r\nX\u001b[0m\u001b]8;;\u0007\r\nC\u001b[0m\u001b]8;;\u0007\r\nd\u001b[0m\u001b]8;;\u0007\r\ne\u001b[0m\u001b]8;;\u0007\r\nf\u001b[0m\u001b]8;;\u0007\r\ng\u001b[0m\u001b]8;;\u0007\r\nh\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    }
+  ]
+}

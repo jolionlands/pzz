@@ -1,0 +1,7608 @@
+{
+  "schema": "core06-f-json-typed-v1",
+  "cases": [
+    {
+      "id": "F-JSON-strict-001",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          110,
+          117,
+          108,
+          108
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "null"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            110,
+            117,
+            108,
+            108
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-002",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          116,
+          114,
+          117,
+          101
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "boolean",
+          "value": true
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            116,
+            114,
+            117,
+            101
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "boolean",
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-003",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          102,
+          97,
+          108,
+          115,
+          101
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "boolean",
+          "value": false
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            102,
+            97,
+            108,
+            115,
+            101
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "boolean",
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-004",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          48
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "0"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            48
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "0"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-005",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          45,
+          48
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "-0"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            45,
+            48
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "-0"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-006",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          46,
+          50,
+          53
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "1.25"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            46,
+            50,
+            53
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "1.25"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-007",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          101,
+          51
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "1000"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            101,
+            51
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "1000"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-008",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          69,
+          51
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "1000"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            69,
+            51
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "1000"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-009",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          101,
+          52,
+          48,
+          48
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "Infinity"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            101,
+            52,
+            48,
+            48
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "Infinity"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-010",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          45,
+          49,
+          101,
+          52,
+          48,
+          48
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "-Infinity"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            45,
+            49,
+            101,
+            52,
+            48,
+            48
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "-Infinity"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-011",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-012",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          104,
+          101,
+          108,
+          108,
+          111,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            104,
+            101,
+            108,
+            108,
+            111
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            104,
+            101,
+            108,
+            108,
+            111,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            104,
+            101,
+            108,
+            108,
+            111
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-013",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-014",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          91,
+          93
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91,
+            93
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-015",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          91,
+          49,
+          44,
+          116,
+          114,
+          117,
+          101,
+          44,
+          110,
+          117,
+          108,
+          108,
+          44,
+          34,
+          120,
+          34,
+          93
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": [
+            {
+              "type": "number",
+              "value": "1"
+            },
+            {
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "units": [
+                120
+              ]
+            }
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91,
+            49,
+            44,
+            116,
+            114,
+            117,
+            101,
+            44,
+            110,
+            117,
+            108,
+            108,
+            44,
+            34,
+            120,
+            34,
+            93
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": [
+            {
+              "type": "number",
+              "value": "1"
+            },
+            {
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "units": [
+                120
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-016",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          49,
+          44,
+          34,
+          98,
+          34,
+          58,
+          91,
+          50,
+          93,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "number",
+                "value": "1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "units": [
+                  98
+                ]
+              },
+              {
+                "type": "array",
+                "items": [
+                  {
+                    "type": "number",
+                    "value": "2"
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            49,
+            44,
+            34,
+            98,
+            34,
+            58,
+            91,
+            50,
+            93,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "number",
+                "value": "1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "units": [
+                  98
+                ]
+              },
+              {
+                "type": "array",
+                "items": [
+                  {
+                    "type": "number",
+                    "value": "2"
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-017",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          95,
+          95,
+          112,
+          114,
+          111,
+          116,
+          111,
+          95,
+          95,
+          34,
+          58,
+          123,
+          34,
+          112,
+          111,
+          108,
+          108,
+          117,
+          116,
+          101,
+          100,
+          34,
+          58,
+          116,
+          114,
+          117,
+          101,
+          125,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  95,
+                  95,
+                  112,
+                  114,
+                  111,
+                  116,
+                  111,
+                  95,
+                  95
+                ]
+              },
+              {
+                "type": "object",
+                "entries": [
+                  [
+                    {
+                      "type": "string",
+                      "units": [
+                        112,
+                        111,
+                        108,
+                        108,
+                        117,
+                        116,
+                        101,
+                        100
+                      ]
+                    },
+                    {
+                      "type": "boolean",
+                      "value": true
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            95,
+            95,
+            112,
+            114,
+            111,
+            116,
+            111,
+            95,
+            95,
+            34,
+            58,
+            123,
+            34,
+            112,
+            111,
+            108,
+            108,
+            117,
+            116,
+            101,
+            100,
+            34,
+            58,
+            116,
+            114,
+            117,
+            101,
+            125,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-018",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          99,
+          111,
+          110,
+          115,
+          116,
+          114,
+          117,
+          99,
+          116,
+          111,
+          114,
+          34,
+          58,
+          49,
+          44,
+          34,
+          112,
+          114,
+          111,
+          116,
+          111,
+          116,
+          121,
+          112,
+          101,
+          34,
+          58,
+          50,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  99,
+                  111,
+                  110,
+                  115,
+                  116,
+                  114,
+                  117,
+                  99,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "type": "number",
+                "value": "1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "units": [
+                  112,
+                  114,
+                  111,
+                  116,
+                  111,
+                  116,
+                  121,
+                  112,
+                  101
+                ]
+              },
+              {
+                "type": "number",
+                "value": "2"
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            99,
+            111,
+            110,
+            115,
+            116,
+            114,
+            117,
+            99,
+            116,
+            111,
+            114,
+            34,
+            58,
+            49,
+            44,
+            34,
+            112,
+            114,
+            111,
+            116,
+            111,
+            116,
+            121,
+            112,
+            101,
+            34,
+            58,
+            50,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  99,
+                  111,
+                  110,
+                  115,
+                  116,
+                  114,
+                  117,
+                  99,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "type": "number",
+                "value": "1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "units": [
+                  112,
+                  114,
+                  111,
+                  116,
+                  111,
+                  116,
+                  121,
+                  112,
+                  101
+                ]
+              },
+              {
+                "type": "number",
+                "value": "2"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-strict-019",
+      "group": "strict",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          49,
+          44,
+          34,
+          97,
+          34,
+          58,
+          50,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "number",
+                "value": "2"
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            49,
+            44,
+            34,
+            97,
+            34,
+            58,
+            50,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "number",
+                "value": "2"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-001",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": []
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": []
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              32,
+              105,
+              115,
+              32,
+              101,
+              109,
+              112,
+              116,
+              121
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-002",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          32
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            32
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              32,
+              32,
+              105,
+              115,
+              32,
+              101,
+              109,
+              112,
+              116,
+              121
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-003",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          9,
+          13,
+          10
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            9,
+            13,
+            10
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              9,
+              13,
+              10,
+              32,
+              105,
+              115,
+              32,
+              101,
+              109,
+              112,
+              116,
+              121
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-004",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-005",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          91
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-006",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-007",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          107,
+          101,
+          121
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            107,
+            101,
+            121
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-008",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          107,
+          101,
+          121,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            107,
+            101,
+            121,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-009",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          107,
+          101,
+          121,
+          34,
+          58
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            107,
+            101,
+            121,
+            34,
+            58
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-010",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          107,
+          101,
+          121,
+          34,
+          58,
+          49,
+          44
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "type": "number",
+                "value": "1"
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            107,
+            101,
+            121,
+            34,
+            58,
+            49,
+            44
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "type": "number",
+                "value": "1"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-011",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          107,
+          101,
+          121,
+          34,
+          58,
+          34,
+          118,
+          97,
+          108,
+          117,
+          101
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  118,
+                  97,
+                  108,
+                  117,
+                  101
+                ]
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            107,
+            101,
+            121,
+            34,
+            58,
+            34,
+            118,
+            97,
+            108,
+            117,
+            101
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  118,
+                  97,
+                  108,
+                  117,
+                  101
+                ]
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-012",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          91,
+          49,
+          44
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": [
+            {
+              "type": "number",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91,
+            49,
+            44
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": [
+            {
+              "type": "number",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-013",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          91,
+          49,
+          44,
+          50
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": [
+            {
+              "type": "number",
+              "value": "1"
+            },
+            {
+              "type": "number",
+              "value": "2"
+            }
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91,
+            49,
+            44,
+            50
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": [
+            {
+              "type": "number",
+              "value": "1"
+            },
+            {
+              "type": "number",
+              "value": "2"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-014",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          91,
+          123,
+          34,
+          98,
+          34,
+          58,
+          116,
+          114,
+          117,
+          101
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "array",
+                "items": [
+                  {
+                    "type": "object",
+                    "entries": [
+                      [
+                        {
+                          "type": "string",
+                          "units": [
+                            98
+                          ]
+                        },
+                        {
+                          "type": "boolean",
+                          "value": true
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            91,
+            123,
+            34,
+            98,
+            34,
+            58,
+            116,
+            114,
+            117,
+            101
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "array",
+                "items": [
+                  {
+                    "type": "object",
+                    "entries": [
+                      [
+                        {
+                          "type": "string",
+                          "units": [
+                            98
+                          ]
+                        },
+                        {
+                          "type": "boolean",
+                          "value": true
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-015",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          116
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "boolean",
+          "value": true
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            116
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "boolean",
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-016",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          116,
+          114,
+          117
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "boolean",
+          "value": true
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            116,
+            114,
+            117
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "boolean",
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-017",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          102,
+          97,
+          108,
+          115
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "boolean",
+          "value": false
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            102,
+            97,
+            108,
+            115
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "boolean",
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-018",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          110,
+          117,
+          108
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            110,
+            117,
+            108
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-019",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          116,
+          114,
+          117,
+          101,
+          32,
+          116,
+          114,
+          97,
+          105,
+          108,
+          105,
+          110,
+          103
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "boolean",
+          "value": true
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            116,
+            114,
+            117,
+            101,
+            32,
+            116,
+            114,
+            97,
+            105,
+            108,
+            105,
+            110,
+            103
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "boolean",
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-020",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          125,
+          123,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            125,
+            123,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-021",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          98,
+          97,
+          100,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            98,
+            97,
+            100,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-022",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          91,
+          44,
+          93
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91,
+            44,
+            93
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-023",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          117,
+          110,
+          100,
+          101,
+          102,
+          105,
+          110,
+          101,
+          100,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            117,
+            110,
+            100,
+            101,
+            102,
+            105,
+            110,
+            101,
+            100,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-truncated-024",
+      "group": "truncated",
+      "input": {
+        "type": "string",
+        "units": [
+          117,
+          110,
+          100,
+          101,
+          102,
+          105,
+          110,
+          101,
+          100
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            117,
+            110,
+            100,
+            101,
+            102,
+            105,
+            110,
+            101,
+            100
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              34,
+              117,
+              110,
+              100,
+              101,
+              102,
+              105,
+              110,
+              101,
+              100,
+              34,
+              32,
+              105,
+              115,
+              32,
+              110,
+              111,
+              116,
+              32,
+              118,
+              97,
+              108,
+              105,
+              100,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-001",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          45
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            45
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              78,
+              111,
+              116,
+              32,
+              115,
+              117,
+              114,
+              101,
+              32,
+              119,
+              104,
+              97,
+              116,
+              32,
+              39,
+              45,
+              39,
+              32,
+              105,
+              115,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-002",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          43,
+          49
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            43,
+            49
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              85,
+              110,
+              101,
+              120,
+              112,
+              101,
+              99,
+              116,
+              101,
+              100,
+              32,
+              116,
+              111,
+              107,
+              101,
+              110,
+              32,
+              39,
+              43,
+              39,
+              44,
+              32,
+              34,
+              43,
+              49,
+              34,
+              32,
+              105,
+              115,
+              32,
+              110,
+              111,
+              116,
+              32,
+              118,
+              97,
+              108,
+              105,
+              100,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-003",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          46,
+          53
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            46,
+            53
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              85,
+              110,
+              101,
+              120,
+              112,
+              101,
+              99,
+              116,
+              101,
+              100,
+              32,
+              116,
+              111,
+              107,
+              101,
+              110,
+              32,
+              39,
+              46,
+              39,
+              44,
+              32,
+              34,
+              46,
+              53,
+              34,
+              32,
+              105,
+              115,
+              32,
+              110,
+              111,
+              116,
+              32,
+              118,
+              97,
+              108,
+              105,
+              100,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-004",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          46
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            46
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              85,
+              110,
+              116,
+              101,
+              114,
+              109,
+              105,
+              110,
+              97,
+              116,
+              101,
+              100,
+              32,
+              102,
+              114,
+              97,
+              99,
+              116,
+              105,
+              111,
+              110,
+              97,
+              108,
+              32,
+              110,
+              117,
+              109,
+              98,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-005",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          48,
+          49
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            48,
+            49
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              85,
+              110,
+              101,
+              120,
+              112,
+              101,
+              99,
+              116,
+              101,
+              100,
+              32,
+              110,
+              117,
+              109,
+              98,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              49,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              50,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-006",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          101
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            101
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-007",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          101,
+          45
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            101,
+            45
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-008",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          101,
+          43
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            101,
+            43
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-009",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          69
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            69
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              69,
+              120,
+              112,
+              111,
+              110,
+              101,
+              110,
+              116,
+              32,
+              112,
+              97,
+              114,
+              116,
+              32,
+              105,
+              115,
+              32,
+              109,
+              105,
+              115,
+              115,
+              105,
+              110,
+              103,
+              32,
+              97,
+              32,
+              110,
+              117,
+              109,
+              98,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-010",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          69,
+          45
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            69,
+            45
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              69,
+              120,
+              112,
+              111,
+              110,
+              101,
+              110,
+              116,
+              32,
+              112,
+              97,
+              114,
+              116,
+              32,
+              105,
+              115,
+              32,
+              109,
+              105,
+              115,
+              115,
+              105,
+              110,
+              103,
+              32,
+              97,
+              32,
+              110,
+              117,
+              109,
+              98,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              51,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              52,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-011",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          69,
+          43
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            69,
+            43
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              69,
+              120,
+              112,
+              111,
+              110,
+              101,
+              110,
+              116,
+              32,
+              112,
+              97,
+              114,
+              116,
+              32,
+              105,
+              115,
+              32,
+              109,
+              105,
+              115,
+              115,
+              105,
+              110,
+              103,
+              32,
+              97,
+              32,
+              110,
+              117,
+              109,
+              98,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              51,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              52,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-012",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          73,
+          110,
+          102,
+          105,
+          110,
+          105,
+          116,
+          121
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "Infinity"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            73,
+            110,
+            102,
+            105,
+            110,
+            105,
+            116,
+            121
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "Infinity"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-013",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          45,
+          73,
+          110,
+          102,
+          105,
+          110,
+          105,
+          116,
+          121
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "-Infinity"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            45,
+            73,
+            110,
+            102,
+            105,
+            110,
+            105,
+            116,
+            121
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "-Infinity"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-014",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          78,
+          97,
+          78
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "NaN"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            78,
+            97,
+            78
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "NaN"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-015",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          91,
+          49,
+          101,
+          93
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": [
+            {
+              "type": "number",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91,
+            49,
+            101,
+            93
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": [
+            {
+              "type": "number",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-016",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          91,
+          49,
+          69,
+          93
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91,
+            49,
+            69,
+            93
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-017",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          49,
+          101,
+          44,
+          34,
+          98,
+          34,
+          58,
+          50,
+          101,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            49,
+            101,
+            44,
+            34,
+            98,
+            34,
+            58,
+            50,
+            101,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-018",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          49,
+          69,
+          44,
+          34,
+          98,
+          34,
+          58,
+          50,
+          69,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            49,
+            69,
+            44,
+            34,
+            98,
+            34,
+            58,
+            50,
+            69,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-019",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          49,
+          101,
+          50,
+          101,
+          51
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "100"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            49,
+            101,
+            50,
+            101,
+            51
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "100"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-020",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          32,
+          52,
+          50,
+          32,
+          10
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "42"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            32,
+            52,
+            50,
+            32,
+            10
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "42"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-021",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          160,
+          49
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            160,
+            49
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-number-022",
+      "group": "number",
+      "input": {
+        "type": "string",
+        "units": [
+          65279,
+          49
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            65279,
+            49
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "number",
+          "value": "1"
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-001",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          98,
+          99
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            98,
+            99
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            98,
+            99
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            98,
+            99
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-002",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          98,
+          99,
+          92
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            98,
+            99
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            98,
+            99,
+            92,
+            92
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            98,
+            99
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-003",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          113,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            92,
+            113
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            92,
+            113,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              101,
+              115,
+              99,
+              97,
+              112,
+              101,
+              100,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              52
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-004",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              85,
+              110,
+              105,
+              99,
+              111,
+              100,
+              101,
+              32,
+              101,
+              115,
+              99,
+              97,
+              112,
+              101,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              51,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              52,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              52
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-005",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          49,
+          50,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            49,
+            50,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              85,
+              110,
+              105,
+              99,
+              111,
+              100,
+              101,
+              32,
+              101,
+              115,
+              99,
+              97,
+              112,
+              101,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              54,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              54
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-006",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          49,
+          50,
+          51,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            49,
+            50,
+            51,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              85,
+              110,
+              105,
+              99,
+              111,
+              100,
+              101,
+              32,
+              101,
+              115,
+              99,
+              97,
+              112,
+              101,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              54,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              55,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              55
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-007",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          49,
+          50,
+          51,
+          52,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            4660
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            49,
+            50,
+            51,
+            52,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            4660
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-008",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          49,
+          50,
+          120,
+          52,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            49,
+            50,
+            120,
+            52,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              85,
+              110,
+              105,
+              99,
+              111,
+              100,
+              101,
+              32,
+              101,
+              115,
+              99,
+              97,
+              112,
+              101,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              54,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              56
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-009",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          68,
+          56,
+          51,
+          68,
+          92,
+          117,
+          68,
+          69,
+          48,
+          48,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55357,
+            56832
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            68,
+            56,
+            51,
+            68,
+            92,
+            117,
+            68,
+            69,
+            48,
+            48,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55357,
+            56832
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-010",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          68,
+          56,
+          48,
+          48,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55296
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            68,
+            56,
+            48,
+            48,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55296
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-011",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          68,
+          67,
+          48,
+          48,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            56320
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            68,
+            67,
+            48,
+            48,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            56320
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-012",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          117,
+          68,
+          69,
+          48,
+          48,
+          92,
+          117,
+          68,
+          56,
+          51,
+          68,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            56832,
+            55357
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            117,
+            68,
+            69,
+            48,
+            48,
+            92,
+            117,
+            68,
+            56,
+            51,
+            68,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            56832,
+            55357
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-013",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          55357,
+          56832,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55357,
+            56832
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            55357,
+            56832,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55357,
+            56832
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-014",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          55296,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55296
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            55296,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55296
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-015",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          56320,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            56320
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            56320,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            56320
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-016",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          55357,
+          56832,
+          92,
+          113,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55357,
+            56832,
+            92,
+            113
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            55357,
+            56832,
+            92,
+            92,
+            113,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              101,
+              115,
+              99,
+              97,
+              112,
+              101,
+              100,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              52,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              53,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              54
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-017",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          55357,
+          56832,
+          92
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55357,
+            56832
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            55357,
+            56832,
+            92,
+            92
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55357,
+            56832
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-018",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          55357,
+          56832,
+          34,
+          58,
+          34,
+          120,
+          92,
+          113,
+          34,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  55357,
+                  56832
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  120,
+                  92,
+                  113
+                ]
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            55357,
+            56832,
+            34,
+            58,
+            34,
+            120,
+            92,
+            92,
+            113,
+            34,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-019",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          55296,
+          34,
+          58,
+          34,
+          56320,
+          34,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  55296
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  56320
+                ]
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            55296,
+            34,
+            58,
+            34,
+            56320,
+            34,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  55296
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  56320
+                ]
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-020",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          92,
+          34,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            34,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            34,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            34,
+            98
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-021",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          92,
+          92,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            92
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            92,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            92
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-escape-022",
+      "group": "escape",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          92,
+          47,
+          92,
+          98,
+          92,
+          102,
+          92,
+          110,
+          92,
+          114,
+          92,
+          116,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            47,
+            8,
+            12,
+            10,
+            13,
+            9
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            92,
+            47,
+            92,
+            98,
+            92,
+            102,
+            92,
+            110,
+            92,
+            114,
+            92,
+            116,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            47,
+            8,
+            12,
+            10,
+            13,
+            9
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-001",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          10,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            10,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            110,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-002",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          9,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            9,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            116,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-003",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          13,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            13,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            114,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-004",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          8,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            8,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            98,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-005",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          12,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            12,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            102,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-006",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          0,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            0,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            117,
+            48,
+            48,
+            48,
+            48,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-007",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          31,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            31,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            117,
+            48,
+            48,
+            49,
+            102,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              50,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              51,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              53
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-008",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          0,
+          123,
+          34,
+          97,
+          34,
+          58,
+          49,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            0,
+            123,
+            34,
+            97,
+            34,
+            58,
+            49,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              85,
+              110,
+              101,
+              120,
+              112,
+              101,
+              99,
+              116,
+              101,
+              100,
+              32,
+              116,
+              111,
+              107,
+              101,
+              110,
+              32,
+              39,
+              0,
+              39,
+              44,
+              32,
+              34,
+              0,
+              123,
+              34,
+              97,
+              34,
+              58,
+              49,
+              125,
+              34,
+              32,
+              105,
+              115,
+              32,
+              110,
+              111,
+              116,
+              32,
+              118,
+              97,
+              108,
+              105,
+              100,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              48
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-009",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          34,
+          120,
+          10,
+          121,
+          34,
+          44,
+          32,
+          34,
+          98,
+          34,
+          58,
+          34,
+          122,
+          92,
+          113,
+          34,
+          125
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  120,
+                  10,
+                  121
+                ]
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "units": [
+                  98
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  122,
+                  92,
+                  113
+                ]
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            34,
+            120,
+            92,
+            110,
+            121,
+            34,
+            44,
+            32,
+            34,
+            98,
+            34,
+            58,
+            34,
+            122,
+            92,
+            92,
+            113,
+            34,
+            125
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-010",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          34,
+          120,
+          10,
+          121,
+          34,
+          44
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            34,
+            120,
+            92,
+            110,
+            121,
+            34,
+            44
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-011",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          91,
+          34,
+          98,
+          97,
+          100,
+          92,
+          113,
+          34,
+          44
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            91,
+            34,
+            98,
+            97,
+            100,
+            92,
+            92,
+            113,
+            34,
+            44
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "array",
+          "items": []
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-012",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          92,
+          34,
+          10,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97,
+            34,
+            10,
+            98
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            92,
+            34,
+            92,
+            110,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              52,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              53,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              55
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-013",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          97,
+          34,
+          10,
+          34,
+          98,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            97,
+            34,
+            10,
+            34,
+            98,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "string",
+          "units": [
+            97
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-014",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          34,
+          120,
+          92
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  120
+                ]
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            34,
+            120,
+            92,
+            92
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "string",
+                "units": [
+                  120
+                ]
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-015",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          123,
+          34,
+          97,
+          34,
+          58,
+          34,
+          92,
+          117,
+          49,
+          50
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "string",
+                "units": []
+              }
+            ]
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            123,
+            34,
+            97,
+            34,
+            58,
+            34,
+            92,
+            117,
+            49,
+            50
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "returned": {
+          "type": "object",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "units": [
+                  97
+                ]
+              },
+              {
+                "type": "string",
+                "units": []
+              }
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "F-JSON-repair-016",
+      "group": "repair",
+      "input": {
+        "type": "string",
+        "units": [
+          34,
+          55357,
+          56832,
+          1,
+          92,
+          113,
+          34
+        ]
+      },
+      "parseStreamingJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            55357,
+            56832,
+            1,
+            92,
+            113
+          ]
+        }
+      },
+      "repairJson": {
+        "returned": {
+          "type": "string",
+          "units": [
+            34,
+            55357,
+            56832,
+            92,
+            117,
+            48,
+            48,
+            48,
+            49,
+            92,
+            92,
+            113,
+            34
+          ]
+        }
+      },
+      "partialParseDiagnostic": {
+        "threw": {
+          "name": {
+            "type": "string",
+            "units": [
+              69,
+              114,
+              114,
+              111,
+              114
+            ]
+          },
+          "message": {
+            "type": "string",
+            "units": [
+              83,
+              121,
+              110,
+              116,
+              97,
+              120,
+              69,
+              114,
+              114,
+              111,
+              114,
+              58,
+              32,
+              66,
+              97,
+              100,
+              32,
+              99,
+              111,
+              110,
+              116,
+              114,
+              111,
+              108,
+              32,
+              99,
+              104,
+              97,
+              114,
+              97,
+              99,
+              116,
+              101,
+              114,
+              32,
+              105,
+              110,
+              32,
+              115,
+              116,
+              114,
+              105,
+              110,
+              103,
+              32,
+              108,
+              105,
+              116,
+              101,
+              114,
+              97,
+              108,
+              32,
+              105,
+              110,
+              32,
+              74,
+              83,
+              79,
+              78,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              51,
+              32,
+              40,
+              108,
+              105,
+              110,
+              101,
+              32,
+              49,
+              32,
+              99,
+              111,
+              108,
+              117,
+              109,
+              110,
+              32,
+              52,
+              41,
+              32,
+              97,
+              116,
+              32,
+              112,
+              111,
+              115,
+              105,
+              116,
+              105,
+              111,
+              110,
+              32,
+              55
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

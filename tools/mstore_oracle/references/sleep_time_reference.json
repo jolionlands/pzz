@@ -1,0 +1,4349 @@
+{
+  "formatVersion": 1,
+  "reference": "sleep_time",
+  "generatedBy": "tools/mstore_oracle/run.mjs",
+  "node": "v25.9.0",
+  "pi": "0.85.1",
+  "pluginSourceSha256": {
+    "memory": "6423ab48185d99415f2cae7cc4363439071fe3b626a56ba9d4dd137322ddfa11",
+    "sleep_time": "b934b3d7381215362723ce87dd102ca2cfc038e2bf0961c726b9a52a0e3cb901"
+  },
+  "groupCounts": {
+    "S1": 4,
+    "S2": 40,
+    "S3": 12,
+    "S4": 40,
+    "S5": 20,
+    "S6": 26,
+    "S7": 6,
+    "S8": 15
+  },
+  "caseCount": 163,
+  "cases": [
+    {
+      "id": "S1-schema-vs-pz-argument-corpus",
+      "group": "S1",
+      "layer": "registration",
+      "input": {
+        "plugin": "sleep_time",
+        "corpusEntry": "plugin-sleep_time"
+      },
+      "observed": {
+        "schemaJson": "{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"status\",\"kick\"],\"description\":\"status=show daemon PID + liveness; kick=run mstore consolidate immediately.\"}}}",
+        "schemaSha256": "88ba75aaa166dc572778c45b3a2a6a570ada050b32523e397baf3a3303e85e89",
+        "corpusSchemaSha256": "88ba75aaa166dc572778c45b3a2a6a570ada050b32523e397baf3a3303e85e89",
+        "schemaEqualsCorpus": true
+      }
+    },
+    {
+      "id": "S1-description-and-label",
+      "group": "S1",
+      "layer": "registration",
+      "input": {
+        "plugin": "sleep_time"
+      },
+      "observed": {
+        "name": "sleep_time",
+        "label": "Sleep-time",
+        "description": "Manage the mstore background consolidation daemon. action=status: check if daemon is alive (PID from ~/.pi/agent/memory/mstore/daemon.pid). action=kick: run a one-off `mstore consolidate` right now (blocking, returns output).",
+        "descriptionSha256": "4523125d40504c667e867afa88adbe9cbdfc0dd07a0eaffbb43d61a5091cbdc6",
+        "definitionKeys": [
+          "description",
+          "execute",
+          "label",
+          "name",
+          "parameters",
+          "renderCall",
+          "renderResult"
+        ]
+      }
+    },
+    {
+      "id": "S1-load-side-effect",
+      "group": "S1",
+      "layer": "load",
+      "input": {
+        "plugin": "sleep_time",
+        "note": "the factory starts the daemon before it registers the tool"
+      },
+      "observed": {
+        "invocationCountAtLoad": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "registrationMethods": [
+          "registerTool"
+        ],
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S1-registration-surface",
+      "group": "S1",
+      "layer": "load",
+      "input": {
+        "plugin": "sleep_time"
+      },
+      "observed": {
+        "registrations": [
+          {
+            "method": "registerTool",
+            "argCount": 1
+          }
+        ],
+        "registeredToolCount": 1,
+        "toolNames": [
+          "sleep_time"
+        ]
+      }
+    },
+    {
+      "id": "S2-missing-file",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "missing",
+        "pidFileBytes": null
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-empty-file",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": ""
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-whitespace-only",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "   \n\t  "
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-newline-only",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "\n"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-crlf-only",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "\r\n"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-123",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "123"
+      },
+      "observed": {
+        "pid": 123,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 123 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-with-newline",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "123\n"
+      },
+      "observed": {
+        "pid": 123,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 123 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-with-crlf",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "123\r\n"
+      },
+      "observed": {
+        "pid": 123,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 123 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-spaces",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "  42  "
+      },
+      "observed": {
+        "pid": 42,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 42 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-plus-sign",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "+7"
+      },
+      "observed": {
+        "pid": 7,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 7 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-negative",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "-5"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-zero",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "0"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-plus-zero",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "+0"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-negative-zero",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "-0"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-leading-zeros",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "007"
+      },
+      "observed": {
+        "pid": 7,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 7 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-not-a-number",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "abc"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-digits-then-letters",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "12abc"
+      },
+      "observed": {
+        "pid": 12,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 12 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-hex-literal",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "0x10"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-exponent",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "1e3"
+      },
+      "observed": {
+        "pid": 1,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 1 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-float",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "12.5"
+      },
+      "observed": {
+        "pid": 12,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 12 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-float-exponent",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "1.5e3"
+      },
+      "observed": {
+        "pid": 1,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 1 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-underscore",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "1_000"
+      },
+      "observed": {
+        "pid": 1,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 1 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-20-digits",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "12345678901234567890"
+      },
+      "observed": {
+        "pid": 12345678901234567000,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 12345678901234567000 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-int32-max",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "2147483647"
+      },
+      "observed": {
+        "pid": 2147483647,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 2147483647 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-int32-max-plus-one",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "2147483648"
+      },
+      "observed": {
+        "pid": 2147483648,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 2147483648 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-uint32-max",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "4294967295"
+      },
+      "observed": {
+        "pid": 4294967295,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 4294967295 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-uint32-max-plus-one",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "4294967296"
+      },
+      "observed": {
+        "pid": 4294967296,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 4294967296 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-above-2-53",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "9007199254740993"
+      },
+      "observed": {
+        "pid": 9007199254740992,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 9007199254740992 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-bom-prefix",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "﻿123"
+      },
+      "observed": {
+        "pid": 123,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 123 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-nul-prefix",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "\u0000123"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-nul-suffix",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "123\u0000"
+      },
+      "observed": {
+        "pid": 123,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 123 in <SANDBOX>/homes/s2-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-replacement-char",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "�123"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-invalid-utf8",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "��123"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-arabic-indic-digit",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "٣"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-vulgar-fraction",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "½"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-one-mib-digits",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": {
+          "length": 1048576,
+          "sha256": "5290361f834f9e1e389f06838e7fe4b0504f30e032e6bbeab6c591b5ffa1d8fe"
+        }
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-one-mib-zeros",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": {
+          "length": 1048576,
+          "sha256": "bf79be0c21a100565100d16b31deee78ce5391f66c0774405d484ce38b6076e0"
+        }
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-one-mib-spaces",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": {
+          "length": 1048576,
+          "sha256": "f954ac8b009f965c052519c4e1e395a9f15328596a2b1eaf373d74fe7e169a5f"
+        }
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-infinity",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "bytes",
+        "pidFileBytes": "Infinity"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S2-pid-directory-instead-of-file",
+      "group": "S2",
+      "layer": "pid-parse",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidFileKind": "directory",
+        "pidFileBytes": null
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-self",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "self"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-parent",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "parent"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-live-child",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "live-child"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-exited-child",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "exited-child"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "text": "daemon NOT running — stale PID $PID in <SANDBOX>/homes/s3-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-never-used-pid",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "never-used-pid"
+      },
+      "observed": {
+        "pid": 999999,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 999999 in <SANDBOX>/homes/s3-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-system-pid-4",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "system-pid-4"
+      },
+      "observed": {
+        "pid": 4,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 4 in <SANDBOX>/homes/s3-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-system-pid-1",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "system-pid-1"
+      },
+      "observed": {
+        "pid": 1,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 1 in <SANDBOX>/homes/s3-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-system-pid-2",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "system-pid-2"
+      },
+      "observed": {
+        "pid": 2,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 2 in <SANDBOX>/homes/s3-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-pid-zero",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "pid-zero"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-pid-negative",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "pid-negative"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-pid-above-int32",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "pid-above-int32"
+      },
+      "observed": {
+        "pid": 2147483648,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 2147483648 in <SANDBOX>/homes/s3-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S3-pid-above-uint32",
+      "group": "S3",
+      "layer": "liveness",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "pidSource": "pid-above-uint32"
+      },
+      "observed": {
+        "pid": 4294967296,
+        "alive": false,
+        "text": "daemon NOT running — stale PID 4294967296 in <SANDBOX>/homes/s3-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-plain-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "plain",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-plain/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-plain-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "plain",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "<SANDBOX>/homes/s4-plain/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-plain-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "plain",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-plain/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in <SANDBOX>/homes/s4-plain/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-plain-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "plain",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-plain/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-trailing-slash-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "trailing-slash",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-trailing/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-trailing-slash-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "trailing-slash",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "<SANDBOX>/homes/s4-trailing/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-trailing-slash-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "trailing-slash",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-trailing/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in <SANDBOX>/homes/s4-trailing/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-trailing-slash-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "trailing-slash",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-trailing/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-double-slash-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "double-slash",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-double/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-double-slash-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "double-slash",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "<SANDBOX>/homes/s4-double/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-double-slash-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "double-slash",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-double/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in <SANDBOX>/homes/s4-double/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-double-slash-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "double-slash",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-double/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-backslash-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "backslash",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-back\\sub/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-backslash-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "backslash",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "<SANDBOX>/homes/s4-back\\sub/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-backslash-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "backslash",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-back\\sub/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in <SANDBOX>/homes/s4-back\\sub/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-backslash-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "backslash",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-back\\sub/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-forward-slash-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "forward-slash",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-forward/nested/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-forward-slash-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "forward-slash",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "<SANDBOX>/homes/s4-forward/nested/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-forward-slash-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "forward-slash",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-forward/nested/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in <SANDBOX>/homes/s4-forward/nested/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-forward-slash-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "forward-slash",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-forward/nested/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-dot-dot-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "dot-dot",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-dotdot/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-dot-dot-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "dot-dot",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "<SANDBOX>/homes/s4-dotdot/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-dot-dot-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "dot-dot",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-dotdot/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in <SANDBOX>/homes/s4-dotdot/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-dot-dot-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "dot-dot",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4-dotdot/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-lowercase-drive-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "lowercase-drive",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "c:\\users\\alice/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-lowercase-drive-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "lowercase-drive",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "c:\\users\\alice/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-lowercase-drive-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "lowercase-drive",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "c:\\users\\alice/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in c:\\users\\alice/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-lowercase-drive-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "lowercase-drive",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "c:\\users\\alice/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-unc-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "unc",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "\\\\server\\share\\home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-unc-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "unc",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "\\\\server\\share\\home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-unc-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "unc",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "\\\\server\\share\\home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in \\\\server\\share\\home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-unc-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "unc",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "\\\\server\\share\\home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-relative-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "relative",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "s4-relative-home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-relative-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "relative",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "s4-relative-home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-relative-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "relative",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "s4-relative-home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in s4-relative-home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-relative-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "relative",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "s4-relative-home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-with-space-no-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "with-space",
+        "state": "no-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4 home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-with-space-alive-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "with-space",
+        "state": "alive-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": true,
+        "pidFile": "<SANDBOX>/homes/s4 home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon alive (PID $PID)",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-with-space-stale-pid",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "with-space",
+        "state": "stale-pid"
+      },
+      "observed": {
+        "pid": "$PID",
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4 home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "daemon NOT running — stale PID $PID in <SANDBOX>/homes/s4 home/.pi/agent/memory/mstore/daemon.pid",
+        "threw": false
+      }
+    },
+    {
+      "id": "S4-with-space-empty-pid-file",
+      "group": "S4",
+      "layer": "status",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "status",
+        "homeForm": "with-space",
+        "state": "empty-pid-file"
+      },
+      "observed": {
+        "pid": null,
+        "alive": false,
+        "pidFile": "<SANDBOX>/homes/s4 home/.pi/agent/memory/mstore/daemon.pid",
+        "text": "no PID file found — daemon may not be running",
+        "threw": false
+      }
+    },
+    {
+      "id": "S5-empty-pid-spawns",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "empty-pid-spawns",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": ""
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-whitespace-pid-spawns",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "whitespace-pid-spawns",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": " \r\n"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-nonnumeric-pid-spawns",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "nonnumeric-pid-spawns",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": "abc"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-zero-pid-spawns",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "zero-pid-spawns",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": "0"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-negative-pid-spawns",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "negative-pid-spawns",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": "-5"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-overflow-pid-spawns",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "overflow-pid-spawns",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": "99999999999999999999"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-alive-pid-with-suffix-no-spawn",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "alive-pid-with-suffix-no-spawn",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": "<live-child-pid>junk"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 0,
+        "invocationArgv": null,
+        "spawnCalls": [],
+        "pidFileExists": true,
+        "pidFileContent": "<live-child-pid>junk",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-alive-pid-no-spawn",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "alive-pid-no-spawn",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": "$PID"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 0,
+        "invocationArgv": null,
+        "spawnCalls": [],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-stale-pid-spawns",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "stale-pid-spawns",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": "$PID"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-missing-pid-file-spawns",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "missing-pid-file-spawns",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-spawn-failure-no-pid-file",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "spawn-failure-no-pid-file",
+        "mstoreBin": "<SANDBOX>/bin/does-not-exist",
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/does-not-exist",
+        "loadError": null,
+        "invocationCount": 0,
+        "invocationArgv": null,
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/does-not-exist",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": null
+          }
+        ],
+        "pidFileExists": false,
+        "pidFileContent": null,
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-write-failure-is-swallowed",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "write-failure-is-swallowed",
+        "mstoreBin": "<fixture>",
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": false,
+        "pidFileContent": null,
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-mstore-bin-unset",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "mstore-bin-unset",
+        "mstoreBin": null,
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": null,
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "mstore",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-mstore-bin-empty-string",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "mstore-bin-empty-string",
+        "mstoreBin": "<empty string>",
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": "",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "mstore",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-mstore-bin-absolute",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "mstore-bin-absolute",
+        "mstoreBin": "<SANDBOX>/bin/mstore_fixture",
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-mstore-bin-with-extension",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "mstore-bin-with-extension",
+        "mstoreBin": "<SANDBOX>/bin/mstore_fixture.exe",
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture.exe",
+        "loadError": null,
+        "invocationCount": 0,
+        "invocationArgv": null,
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture.exe",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": null
+          }
+        ],
+        "pidFileExists": false,
+        "pidFileContent": null,
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-mstore-bin-is-a-directory",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "mstore-bin-is-a-directory",
+        "mstoreBin": "<SANDBOX>/bin",
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin",
+        "loadError": null,
+        "invocationCount": 0,
+        "invocationArgv": null,
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": null
+          }
+        ],
+        "pidFileExists": false,
+        "pidFileContent": null,
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-mstore-bin-not-executable",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "mstore-bin-not-executable",
+        "mstoreBin": "<SANDBOX>/bin/not-executable",
+        "pidFileContent": null
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/not-executable",
+        "loadError": null,
+        "invocationCount": 0,
+        "invocationArgv": null,
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/not-executable",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": null
+          }
+        ],
+        "pidFileExists": false,
+        "pidFileContent": null,
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-mstore-bin-bare-name-on-path",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "bare name resolved through PATH"
+      },
+      "observed": {
+        "mstoreBinEnv": "mstore",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "mstore",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S5-pid-file-rewritten",
+      "group": "S5",
+      "layer": "daemon-lifecycle",
+      "input": {
+        "plugin": "sleep_time",
+        "scenario": "stale PID file is replaced with the daemon PID"
+      },
+      "observed": {
+        "mstoreBinEnv": "<SANDBOX>/bin/mstore_fixture",
+        "loadError": null,
+        "invocationCount": 1,
+        "invocationArgv": [
+          "daemon",
+          "--interval-s",
+          "3600"
+        ],
+        "spawnCalls": [
+          {
+            "kind": "spawn",
+            "command": "<SANDBOX>/bin/mstore_fixture",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ],
+            "options": {
+              "detached": true,
+              "stdio": "ignore",
+              "shell": false,
+              "windowsHide": true
+            },
+            "order": [
+              "on:error",
+              "unref"
+            ],
+            "pid": "$PID"
+          }
+        ],
+        "pidFileExists": true,
+        "pidFileContent": "$PID",
+        "registeredToolCount": 1,
+        "pidFileRewritten": true
+      }
+    },
+    {
+      "id": "S6-exit-1-empty-streams",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-1-empty-streams"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 1)\nstdout: (empty)\nstderr: (empty)",
+        "details": {
+          "exitCode": 1,
+          "stdout": "",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-1-whitespace-raw",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-1-whitespace-raw"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 1)\nstdout:  \r\n\t \nstderr:  \n ",
+        "details": {
+          "exitCode": 1,
+          "stdout": " \r\n\t ",
+          "stderr": " \n "
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-1-stdout-only",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-1-stdout-only"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 1)\nstdout: partial\n\nstderr: (empty)",
+        "details": {
+          "exitCode": 1,
+          "stdout": "partial\n",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-1-stderr-only",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-1-stderr-only"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 1)\nstdout: (empty)\nstderr: failure\n",
+        "details": {
+          "exitCode": 1,
+          "stdout": "",
+          "stderr": "failure\n"
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-bom-trim",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-bom-trim"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\nhello",
+        "details": {
+          "exitCode": 0,
+          "stdout": "﻿ hello  ",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-nul-preserved",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-nul-preserved"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\na\u0000b",
+        "details": {
+          "exitCode": 0,
+          "stdout": "a\u0000b",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-invalid-utf8",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-invalid-utf8"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\n�a",
+        "details": {
+          "exitCode": 0,
+          "stdout": "�a",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-1-invalid-stderr",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-1-invalid-stderr"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 1)\nstdout: (empty)\nstderr: �",
+        "details": {
+          "exitCode": 1,
+          "stdout": "",
+          "stderr": "�"
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-json-is-text",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-json-is-text"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\n{\"ok\":true}",
+        "details": {
+          "exitCode": 0,
+          "stdout": "{\"ok\":true}",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-chunked-ascii",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-chunked-ascii"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\nfirst second",
+        "details": {
+          "exitCode": 0,
+          "stdout": "first second",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-1-utf8-both",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-1-utf8-both"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 1)\nstdout: 🌍\nstderr: é",
+        "details": {
+          "exitCode": 1,
+          "stdout": "🌍",
+          "stderr": "é"
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-crlf-trim",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-crlf-trim"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\nhello",
+        "details": {
+          "exitCode": 0,
+          "stdout": "\r\n hello\r\n",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-stdout",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-stdout"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\nconsolidated 3 nodes",
+        "details": {
+          "exitCode": 0,
+          "stdout": "consolidated 3 nodes",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-empty-stdout",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-empty-stdout"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\n(no output)",
+        "details": {
+          "exitCode": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-whitespace-stdout",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-whitespace-stdout"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\n(no output)",
+        "details": {
+          "exitCode": 0,
+          "stdout": "   \n\t ",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-trailing-newline",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-trailing-newline"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\nline1\nline2",
+        "details": {
+          "exitCode": 0,
+          "stdout": "line1\nline2\n",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-stderr-only",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-stderr-only"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\n(no output)",
+        "details": {
+          "exitCode": 0,
+          "stdout": "",
+          "stderr": "warning\n"
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-stdout-and-stderr",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-stdout-and-stderr"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\nout",
+        "details": {
+          "exitCode": 0,
+          "stdout": "out",
+          "stderr": "err"
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-1",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-1"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 1)\nstdout: partial\nstderr: boom",
+        "details": {
+          "exitCode": 1,
+          "stdout": "partial",
+          "stderr": "boom"
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-2",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-2"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 2)\nstdout: (empty)\nstderr: boom",
+        "details": {
+          "exitCode": 2,
+          "stdout": "",
+          "stderr": "boom"
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-127",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-127"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 127)\nstdout: (empty)\nstderr: (empty)",
+        "details": {
+          "exitCode": 127,
+          "stdout": "",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-255",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-255"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "hasDetails": true,
+        "text": "consolidate failed (exit 255)\nstdout: (empty)\nstderr: (empty)",
+        "details": {
+          "exitCode": 255,
+          "stdout": "",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-multiline",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-multiline"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\na\nb\nc",
+        "details": {
+          "exitCode": 0,
+          "stdout": "a\nb\nc\n",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-exit-0-utf8",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "exit-0-utf8"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": false,
+        "hasDetails": true,
+        "text": "consolidate OK\ngrüß dich 🌍",
+        "details": {
+          "exitCode": 0,
+          "stdout": "grüß dich 🌍\n",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S6-spawn-error",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "MSTORE_BIN points at a missing file"
+      },
+      "observed": {
+        "threw": false,
+        "errorMessage": null,
+        "resultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "hasIsError": true,
+        "isError": true,
+        "text": "consolidate failed (exit 127)\nstdout: (empty)\nstderr: Error: spawn <SANDBOX>/bin/does-not-exist ENOENT",
+        "details": {
+          "exitCode": 127,
+          "stdout": "",
+          "stderr": "Error: spawn <SANDBOX>/bin/does-not-exist ENOENT"
+        }
+      }
+    },
+    {
+      "id": "S6-abort-mid-run",
+      "group": "S6",
+      "layer": "kick",
+      "input": {
+        "plugin": "sleep_time",
+        "action": "kick",
+        "scenario": "fixture hangs; the call is aborted after the ready file appears"
+      },
+      "observed": {
+        "fixtureSignalledReady": true,
+        "threw": false,
+        "errorMessage": null,
+        "hasIsError": true,
+        "isError": true,
+        "text": "consolidate failed (exit 1)\nstdout: partial output\nstderr: (empty)",
+        "details": {
+          "exitCode": 1,
+          "stdout": "partial output",
+          "stderr": ""
+        },
+        "invocationArgv": [
+          "consolidate"
+        ]
+      }
+    },
+    {
+      "id": "S7-same-url-same-factory",
+      "group": "S7",
+      "layer": "factory",
+      "input": {
+        "plugin": "memory",
+        "note": "the module cache returns the same factory for the same URL"
+      },
+      "observed": {
+        "sameFactoryObject": true,
+        "sameModuleNamespace": true,
+        "registeredToolCounts": [
+          1,
+          1
+        ],
+        "toolDefinitionEqual": true
+      }
+    },
+    {
+      "id": "S7-new-url-new-generation",
+      "group": "S7",
+      "layer": "factory",
+      "input": {
+        "plugin": "memory",
+        "note": "a new module URL re-evaluates the module-level constants"
+      },
+      "observed": {
+        "differentFactoryObject": true,
+        "localDescription": "Persistent semantic + graph + temporal memory across pi sessions. Uses the local Mstore binary. Use action=index to browse existing memories without a model call; use recall for semantic retrieval. USE THIS at the end with action=store to persist key findings (kind=fact|decision|rationale). Prefer standard recall; hybrid, PPR, HyDE and reranking are experimental and can add cost or reduce quality. For knowledge that supersedes prior facts, use singleton:true on store. Shared service operations include index, recall, store, link, walk, stats, dump and set_status. Other local maintenance actions require an explicit dir. Edge kinds: related, caused, refines, contradicts, follows, answers, justifies, supports, supersedes, derived-from, similar (auto), cooccurred (auto). Node kinds: observation, fact, event, summary, entity, decision, question, rationale.",
+        "sharedDescription": "Persistent semantic + graph + temporal memory across pi sessions. Uses the AI Stack shared Mstore service across computers. An explicit dir selects a local store. Use action=index to browse existing memories without a model call; use recall for semantic retrieval. USE THIS at the end with action=store to persist key findings (kind=fact|decision|rationale). Prefer standard recall; hybrid, PPR, HyDE and reranking are experimental and can add cost or reduce quality. For knowledge that supersedes prior facts, use singleton:true on store. Shared service operations include index, recall, store, link, walk, stats, dump and set_status. Other local maintenance actions require an explicit dir. Edge kinds: related, caused, refines, contradicts, follows, answers, justifies, supports, supersedes, derived-from, similar (auto), cooccurred (auto). Node kinds: observation, fact, event, summary, entity, decision, question, rationale.",
+        "descriptionDiffers": true
+      }
+    },
+    {
+      "id": "S7-constants-frozen-after-load",
+      "group": "S7",
+      "layer": "factory",
+      "input": {
+        "plugin": "memory",
+        "note": "MSTORE_BIN is resolved at module load; a later env change is ignored"
+      },
+      "observed": {
+        "invocationCount": 1,
+        "spawnedDespiteChangedEnv": true
+      }
+    },
+    {
+      "id": "S7-factory-throw-propagates",
+      "group": "S7",
+      "layer": "factory",
+      "input": {
+        "plugin": "memory",
+        "note": "the memory factory does not catch a failing registerTool"
+      },
+      "observed": {
+        "thrown": "registration refused"
+      }
+    },
+    {
+      "id": "S7-sleep-time-load-never-throws",
+      "group": "S7",
+      "layer": "factory",
+      "input": {
+        "plugin": "sleep_time",
+        "note": "a failing daemon spawn does not break the extension load"
+      },
+      "observed": {
+        "thrown": null,
+        "registeredToolCount": 1
+      }
+    },
+    {
+      "id": "S7-daemon-spawn-before-registration",
+      "group": "S7",
+      "layer": "factory",
+      "input": {
+        "plugin": "sleep_time",
+        "note": "ensureDaemon() runs before pi.registerTool()"
+      },
+      "observed": {
+        "timeline": [
+          {
+            "kind": "spawn",
+            "args": [
+              "daemon",
+              "--interval-s",
+              "3600"
+            ]
+          },
+          {
+            "kind": "registerTool",
+            "name": "sleep_time"
+          }
+        ],
+        "spawnIndex": 0,
+        "registerIndex": 1
+      }
+    },
+    {
+      "id": "S8-memory-render-call-recall",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "memory",
+        "method": "renderCall",
+        "args": {
+          "action": "recall",
+          "query": "hello world",
+          "k": 5,
+          "hybrid": true
+        },
+        "result": null,
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}recall{/fg}{fg:dim} \"hello world\" k=5 hybrid{/fg}",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}recall{/fg}{fg:dim} \"hello    ",
+                "world\" k=5 hybrid{/fg}                                                          "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}recall{/fg}{fg:dim} \"hello world\" k=5 hybrid{/fg}                     "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-memory-render-call-store",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "memory",
+        "method": "renderCall",
+        "args": {
+          "action": "store",
+          "kind": "fact",
+          "topic": "topic"
+        },
+        "result": null,
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}store{/fg}{fg:dim} fact {fg:dim}·{/fg} \"topic\"{/fg}",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}store{/fg}{fg:dim} fact       ",
+                "{fg:dim}·{/fg} \"topic\"{/fg}                                                     "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}store{/fg}{fg:dim} fact {fg:dim}·{/fg} \"topic\"{/fg}                   "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-memory-render-call-link",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "memory",
+        "method": "renderCall",
+        "args": {
+          "action": "link",
+          "from": 1,
+          "edge_kind": "related",
+          "to": 2
+        },
+        "result": null,
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}link{/fg}{fg:dim} 1 -[related]-> 2{/fg}",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}link{/fg}{fg:dim} 1           ",
+                "-[related]-> 2{/fg}                                                             "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}link{/fg}{fg:dim} 1 -[related]-> 2{/fg}                               "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-memory-render-call-walk",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "memory",
+        "method": "renderCall",
+        "args": {
+          "action": "walk",
+          "from": 3
+        },
+        "result": null,
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}walk{/fg}{fg:dim} from 3 depth 2{/fg}",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}walk{/fg}{fg:dim} from 3 depth",
+                "2{/fg}                                                                          "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}walk{/fg}{fg:dim} from 3 depth 2{/fg}                                 "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-memory-render-call-set-status",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "memory",
+        "method": "renderCall",
+        "args": {
+          "action": "set_status",
+          "id": 7,
+          "status": "open"
+        },
+        "result": null,
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}set_status{/fg}{fg:dim} 7 -> open{/fg}",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}set_status{/fg}{fg:dim} 7 ->  ",
+                "open{/fg}                                                                       "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}memory {/bold}{/fg}{fg:accent}set_status{/fg}{fg:dim} 7 -> open{/fg}                                "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-memory-render-result-results",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "memory",
+        "method": "renderResult",
+        "args": {},
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "[1] (0.500) topic-a\nbody-a"
+            }
+          ],
+          "details": {
+            "results": [
+              {
+                "id": 1,
+                "score": 0.5,
+                "topic": "topic-a",
+                "content": "body-a",
+                "kind": "fact",
+                "importance": 2
+              },
+              {
+                "id": 2,
+                "score": 0.25,
+                "topic": "topic-b",
+                "content": "body-b",
+                "kind": "decision"
+              }
+            ]
+          }
+        },
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Container",
+            "children": [
+              {
+                "type": "Text",
+                "text": "{fg:success}✓ {/fg}{fg:toolTitle}2 matches{/fg}",
+                "paddingX": 0,
+                "paddingY": 0
+              },
+              {
+                "type": "Spacer",
+                "lines": 1
+              },
+              {
+                "type": "Text",
+                "text": "{fg:muted}[1] {/fg}{fg:accent}topic-a{/fg}{fg:dim} fact score=0.500 imp=2.0{/fg}",
+                "paddingX": 0,
+                "paddingY": 0
+              },
+              {
+                "type": "Text",
+                "text": "{fg:toolOutput}body-a{/fg}",
+                "paddingX": 0,
+                "paddingY": 0
+              },
+              {
+                "type": "Spacer",
+                "lines": 1
+              },
+              {
+                "type": "Text",
+                "text": "{fg:muted}[2] {/fg}{fg:accent}topic-b{/fg}{fg:dim} decision score=0.250 imp=1.0{/fg}",
+                "paddingX": 0,
+                "paddingY": 0
+              },
+              {
+                "type": "Text",
+                "text": "{fg:toolOutput}body-b{/fg}",
+                "paddingX": 0,
+                "paddingY": 0
+              }
+            ]
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Container",
+              "children": [
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:success}✓ {/fg}{fg:toolTitle}2 matches{/fg}                                 "
+                  ]
+                },
+                {
+                  "type": "Spacer",
+                  "lines": [
+                    ""
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:muted}[1] {/fg}{fg:accent}topic-a{/fg}{fg:dim} fact score=0.500 imp=2.0{/fg}"
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:toolOutput}body-a{/fg}                                                      "
+                  ]
+                },
+                {
+                  "type": "Spacer",
+                  "lines": [
+                    ""
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:muted}[2] {/fg}{fg:accent}topic-b{/fg}{fg:dim} decision score=0.250         ",
+                    "imp=1.0{/fg}                                                                    "
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:toolOutput}body-b{/fg}                                                      "
+                  ]
+                }
+              ]
+            },
+            "width120": {
+              "type": "Container",
+              "children": [
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:success}✓ {/fg}{fg:toolTitle}2 matches{/fg}                                                                         "
+                  ]
+                },
+                {
+                  "type": "Spacer",
+                  "lines": [
+                    ""
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:muted}[1] {/fg}{fg:accent}topic-a{/fg}{fg:dim} fact score=0.500 imp=2.0{/fg}                                        "
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:toolOutput}body-a{/fg}                                                                                              "
+                  ]
+                },
+                {
+                  "type": "Spacer",
+                  "lines": [
+                    ""
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:muted}[2] {/fg}{fg:accent}topic-b{/fg}{fg:dim} decision score=0.250 imp=1.0{/fg}                                    "
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:toolOutput}body-b{/fg}                                                                                              "
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-memory-render-result-walk",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "memory",
+        "method": "renderResult",
+        "args": {},
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "walk"
+            }
+          ],
+          "details": {
+            "walk": [
+              {
+                "depth": 0,
+                "id": 1,
+                "via_kind": "related",
+                "topic": "root",
+                "kind": "fact",
+                "score": 0.5
+              },
+              {
+                "depth": 1,
+                "id": 2,
+                "via_kind": "caused",
+                "topic": "child",
+                "kind": "fact",
+                "score": 0.25
+              }
+            ]
+          }
+        },
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Container",
+            "children": [
+              {
+                "type": "Text",
+                "text": "{fg:success}✓ {/fg}{fg:toolTitle}walk: 2 nodes{/fg}",
+                "paddingX": 0,
+                "paddingY": 0
+              },
+              {
+                "type": "Text",
+                "text": "{fg:muted}{/fg}{fg:accent}[1] {/fg}{fg:toolTitle}root{/fg}{fg:dim} fact via=related s=0.500{/fg}",
+                "paddingX": 0,
+                "paddingY": 0
+              },
+              {
+                "type": "Text",
+                "text": "{fg:muted}  {/fg}{fg:accent}[2] {/fg}{fg:toolTitle}child{/fg}{fg:dim} fact via=caused s=0.250{/fg}",
+                "paddingX": 0,
+                "paddingY": 0
+              }
+            ]
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Container",
+              "children": [
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:success}✓ {/fg}{fg:toolTitle}walk: 2 nodes{/fg}                             "
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:muted}{/fg}{fg:accent}[1] {/fg}{fg:toolTitle}root{/fg}{fg:dim} fact         ",
+                    "via=related s=0.500{/fg}                                                        "
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:muted}  {/fg}{fg:accent}[2] {/fg}{fg:toolTitle}child{/fg}{fg:dim} fact      ",
+                    "via=caused s=0.250{/fg}                                                         "
+                  ]
+                }
+              ]
+            },
+            "width120": {
+              "type": "Container",
+              "children": [
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:success}✓ {/fg}{fg:toolTitle}walk: 2 nodes{/fg}                                                                     "
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:muted}{/fg}{fg:accent}[1] {/fg}{fg:toolTitle}root{/fg}{fg:dim} fact via=related s=0.500{/fg}                        "
+                  ]
+                },
+                {
+                  "type": "Text",
+                  "lines": [
+                    "{fg:muted}  {/fg}{fg:accent}[2] {/fg}{fg:toolTitle}child{/fg}{fg:dim} fact via=caused s=0.250{/fg}                      "
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-sleep-time-render-call-status",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "sleep_time",
+        "method": "renderCall",
+        "args": {
+          "action": "status"
+        },
+        "result": null,
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}status{/fg}",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}status{/fg}               "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}status{/fg}                                                       "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-sleep-time-render-result-ok",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "sleep_time",
+        "method": "renderResult",
+        "args": {},
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "daemon alive (PID 42)"
+            }
+          ],
+          "details": {
+            "pid": 42,
+            "alive": true
+          }
+        },
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:success}✓ {/fg}daemon alive (PID 42)",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:success}✓ {/fg}daemon alive (PID 42)                                        "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:success}✓ {/fg}daemon alive (PID 42)                                                                                "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-sleep-time-render-call-kick",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "sleep_time",
+        "method": "renderCall",
+        "args": {
+          "action": "kick"
+        },
+        "result": null,
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}kick{/fg}",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}kick{/fg}                 "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}kick{/fg}                                                         "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-sleep-time-render-call-missing",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "sleep_time",
+        "method": "renderCall",
+        "args": {},
+        "result": null,
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}?{/fg}",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}?{/fg}                    "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:toolTitle}{bold}sleep_time {/bold}{/fg}{fg:accent}?{/fg}                                                            "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-sleep-time-render-result-error",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "sleep_time",
+        "method": "renderResult",
+        "args": {},
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "consolidate failed (exit 1)"
+            }
+          ],
+          "isError": true
+        },
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:error}✗ {/fg}consolidate failed (exit 1)",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:error}✗ {/fg}consolidate failed (exit 1)                                    "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:error}✗ {/fg}consolidate failed (exit 1)                                                                            "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-sleep-time-render-result-empty",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "sleep_time",
+        "method": "renderResult",
+        "args": {},
+        "result": {
+          "content": []
+        },
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:success}✓ {/fg}(no output)",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:success}✓ {/fg}(no output)                                                  "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:success}✓ {/fg}(no output)                                                                                          "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-sleep-time-render-result-nontext",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "sleep_time",
+        "method": "renderResult",
+        "args": {},
+        "result": {
+          "content": [
+            {
+              "type": "image",
+              "data": "",
+              "mimeType": "image/png"
+            }
+          ]
+        },
+        "options": null
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:success}✓ {/fg}(no output)",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:success}✓ {/fg}(no output)                                                  "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:success}✓ {/fg}(no output)                                                                                          "
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "S8-sleep-time-render-result-expanded-long",
+      "group": "S8",
+      "layer": "render",
+      "input": {
+        "plugin": "sleep_time",
+        "method": "renderResult",
+        "args": {},
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "consolidate OK\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+            }
+          ]
+        },
+        "options": {
+          "expanded": true
+        }
+      },
+      "observed": {
+        "recordingPass": {
+          "error": null,
+          "tree": {
+            "type": "Text",
+            "text": "{fg:success}✓ {/fg}consolidate OK\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+            "paddingX": 0,
+            "paddingY": 0
+          }
+        },
+        "realPass": {
+          "error": null,
+          "tree": {
+            "width80": {
+              "type": "Text",
+              "lines": [
+                "{fg:success}✓ {/fg}consolidate OK                                               ",
+                "word word word word word word word word word word word word word word word word ",
+                "word word word word word word word word word word word word word word word word ",
+                "word word word word word word word word                                         "
+              ]
+            },
+            "width120": {
+              "type": "Text",
+              "lines": [
+                "{fg:success}✓ {/fg}consolidate OK                                                                                       ",
+                "word word word word word word word word word word word word word word word word word word word word word word word word ",
+                "word word word word word word word word word word word word word word word word                                         "
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

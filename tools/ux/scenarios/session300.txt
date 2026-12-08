@@ -1,0 +1,625 @@
+waitidle 0.7 15
+type "turn 0"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 1"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 2"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 3"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 4"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 5"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 6"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 7"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 8"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 9"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 10"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 11"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 12"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 13"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 14"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 15"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 16"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 17"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 18"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 19"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 20"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 21"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 22"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 23"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 24"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 25"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 26"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 27"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 28"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 29"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 30"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 31"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 32"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 33"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 34"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 35"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 36"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 37"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 38"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 39"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 40"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 41"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 42"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 43"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 44"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 45"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 46"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 47"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 48"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 49"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 50"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 51"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 52"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 53"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 54"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 55"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 56"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 57"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 58"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 59"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 60"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 61"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 62"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 63"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 64"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 65"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 66"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 67"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 68"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 69"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 70"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 71"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 72"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 73"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 74"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 75"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 76"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 77"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 78"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 79"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 80"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 81"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 82"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 83"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 84"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 85"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 86"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 87"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 88"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 89"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 90"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 91"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 92"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 93"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 94"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 95"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 96"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 97"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 98"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 99"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 100"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 101"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 102"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 103"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 104"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 105"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 106"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 107"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 108"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 109"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 110"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 111"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 112"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 113"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 114"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 115"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 116"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 117"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 118"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 119"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 120"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 121"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 122"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 123"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 124"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 125"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 126"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 127"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 128"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 129"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 130"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 131"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 132"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 133"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 134"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 135"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 136"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 137"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 138"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 139"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 140"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 141"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 142"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 143"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 144"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 145"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 146"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 147"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 148"
+key enter
+sleep 0.15
+waitidle 0.3 10
+type "turn 149"
+key enter
+sleep 0.15
+waitidle 0.3 10
+snap 00-after-300
+mark scroll
+key pgup
+sleep 0.3
+snap 01-pgup
+key pgup pgup pgup
+sleep 0.3
+snap 02-pgup3
+key pgdn
+sleep 0.3
+snap 03-pgdn
+key ctrl+home
+sleep 0.5
+snap 04-ctrl-home
+key ctrl+end
+sleep 0.5
+snap 05-ctrl-end
+wheel up 5
+sleep 0.3
+snap 06-wheel
+endmark
+type "typing after long"
+sleep 0.3
+snap 07-type

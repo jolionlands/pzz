@@ -1,0 +1,30 @@
+{
+  "schema": "p17d-export-oracle-provenance-v1",
+  "fixture": "blackhole_export_oracle.json",
+  "fixtureSha256": "dbb131aac27036b8805b27f4e130b653917332415f6623c1f35e02767f9c165c",
+  "product": "pi-blackhole 0.5.3 (the owner's npm package)",
+  "readFrom": "git show 7613250:.pi-ref/packages/pi-blackhole@0.5.3/<path>",
+  "sourceSha256": {
+    "src/project-recall/dedup.ts": "750d0437b4d3de219553a0010190947435e119dbac1a5ed513024ac37fa0b8fd",
+    "src/project-recall/format-export.ts": "4c6e2c5c2c7dcd9dea7a32d6c25ec57e43a0010e1471ef48b83a64baea6651b5"
+  },
+  "generator": {
+    "runtime": "node v25.9.0 (native TypeScript type stripping)",
+    "how": "The package's own dedup.ts and format-export.ts are imported unchanged; a module-resolution hook maps the package's `./x.js` specifiers to the `.ts` files next to them. The generator (untracked, sha256 ce30f6b46e049cd01e4878f63269db04af587fb1410f60628c78d5ca98c32d11) feeds them 10 corpora and a list of unit inputs and records what they return.",
+    "timezone": "Etc/GMT+5 (a fixed UTC-5, no daylight saving), set in the generator with process.env.TZ before any Date is read. V8 reads a zoneless timestamp such as the observer's `YYYY-MM-DD HH:MM` in the local zone, so the fixture is only valid read in the same zone (the tests pass Zone{ .fixed_minutes = -300 }).",
+    "locale": "en-US (ICU root collation for String.prototype.localeCompare)",
+    "randomness": "mulberry32 with the fixed seed 20261104; every corpus is deterministic"
+  },
+  "contents": {
+    "units": "tokenize (surface tokens, stems, normalized text and SimHash of 22 texts), stems (322 rows, every TECHNICAL_ROOTS key included), dice, hamming, density (technicalDensityFactor of 22 texts and 5 long inputs), relative_time, date_parse (Date.parse of 54 strings, NaN as null), collate (4472 localeCompare signs over ASCII strings), and the word lists (STOP_WORDS, TECHNICAL_ROOTS parsed from the source, TOPIC_STOP_WORDS parsed from the source)",
+    "corpora": "handcrafted (exact, case and punctuation duplicates, fuzzy and Sørensen merges, a drift chain the guard stops, the viability gate including a UTF-16 length case, reflection tiers, tombstones, NBSP/ideographic spaces, five timestamp forms), topics (reflection-led topics, a component of 46 that splits, bigram and c-TF-IDF labels), orphans (pending and orphaned memory), ties (equal scores broken by localeCompare, equal reflections kept in arrival order), deep-split (an 80-cluster component that never fragments, a 34-cluster component that splits to the depth limit, a label whose two best tokens share a prefix), topic-ties (equal-sized topics and a competing citation), scale (520 observations), reflections-only, few-observations, dropped-only"
+  },
+  "coverage": "The package's two modules were copied with branch counters and run over the same corpora (untracked instrumentation): the bigram label, the c-TF-IDF label, the prefix-duplicate rule, a split, a component that does not fragment, the depth limit, the size-ratio prune, the exact and near suppression, the short-observation skip, the fuzzy pass, the Sørensen pass with its Levenshtein floor, its SimHash prune and its drift guard all run. Fourteen single-line mutations of the port (a tier exponent, the first-of-max bigram choice, a stable sort replaced by heap sort, NBSP as a space, the collation case order, UTF-16 versus byte length, the consensus weight, the drift guard, the first topic label, the zone, the document frequency, the topic sort, the SimHash prune, the burst threshold) each fail at least one test.",
+  "howVerified": "src/core/tools/plugins/blackhole_export_test.zig replays every row: tokens, stems, fingerprints, Dice, Hamming, ages and dates must be equal, densities equal to 1e-12 relative, and each corpus's artifact must match the package's byte for byte with the same counters.",
+  "knownGaps": [
+    "localeCompare is ICU's root collation for ASCII; a non-ASCII code point compares by code point after the ASCII letters. The comparison decides only score ties of the tier sections and the display form of a topic label.",
+    "Date.parse is the ISO 8601 forms and `YYYY-MM-DD HH:MM[:SS]` the package's corpus holds. A free-form date (RFC 2822, `May 11, 2026`) or the lenient legacy reading V8 gives junk such as `????-??-??:00Z` (2000-01-01) is no timestamp here.",
+    "Math.pow, Math.log and Math.log2 are V8's; the port uses Zig's. A score only orders; two scores within an ulp of each other would be ordered by the platform's libm. Every recorded corpus passes.",
+    "A token the package cuts at 40 UTF-16 units is always ASCII (a token is lowercase letters and digits), so the cut is a byte cut."
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "node": "v25.9.0",
+  "pi": "0.85.1",
+  "sessionManagerSha256": "ccace64949db25379a43971ecea750c1b7ec6344e1bc31b9d5fe596ac2f1c9f3",
+  "cases": [
+    { "depth": 60, "stored": "object", "serialized": "object" },
+    { "depth": 61, "stored": "object", "serialized": "object" },
+    { "depth": 300, "stored": "object", "serialized": "object" },
+    { "depth": 100000, "stored": "object", "serialized": "object" }
+  ]
+}

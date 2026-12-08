@@ -1,0 +1,2050 @@
+{
+  "schema": "pi140-codemode-render-v1",
+  "constants": {
+    "defaultMaxOutputTokens": 10000,
+    "charsPerToken": 4
+  },
+  "wallTimes": [
+    {
+      "ms": 0,
+      "text": "0.0"
+    },
+    {
+      "ms": 4,
+      "text": "0.0"
+    },
+    {
+      "ms": 50,
+      "text": "0.1"
+    },
+    {
+      "ms": 999,
+      "text": "1.0"
+    },
+    {
+      "ms": 1234,
+      "text": "1.2"
+    },
+    {
+      "ms": 1250,
+      "text": "1.3"
+    },
+    {
+      "ms": 9999,
+      "text": "10.0"
+    },
+    {
+      "ms": 60000,
+      "text": "60.0"
+    },
+    {
+      "ms": 99999,
+      "text": "100.0"
+    }
+  ],
+  "sizes": [
+    {
+      "bytes": 0,
+      "text": "0B"
+    },
+    {
+      "bytes": 1,
+      "text": "1B"
+    },
+    {
+      "bytes": 12,
+      "text": "12B"
+    },
+    {
+      "bytes": 1023,
+      "text": "1023B"
+    },
+    {
+      "bytes": 1024,
+      "text": "1.0KB"
+    },
+    {
+      "bytes": 1536,
+      "text": "1.5KB"
+    },
+    {
+      "bytes": 2048,
+      "text": "2.0KB"
+    },
+    {
+      "bytes": 1048575,
+      "text": "1024.0KB"
+    },
+    {
+      "bytes": 1048576,
+      "text": "1.0MB"
+    },
+    {
+      "bytes": 2621440,
+      "text": "2.5MB"
+    },
+    {
+      "bytes": 10485760,
+      "text": "10.0MB"
+    }
+  ],
+  "valueTexts": [
+    {
+      "label": "string",
+      "value": "hi",
+      "text": "hi"
+    },
+    {
+      "label": "string-empty",
+      "value": "",
+      "text": ""
+    },
+    {
+      "label": "string-multiline",
+      "value": "a\nb",
+      "text": "a\nb"
+    },
+    {
+      "label": "number",
+      "value": 42,
+      "text": "42"
+    },
+    {
+      "label": "number-float",
+      "value": 1.5,
+      "text": "1.5"
+    },
+    {
+      "label": "boolean",
+      "value": true,
+      "text": "true"
+    },
+    {
+      "label": "null",
+      "value": null,
+      "text": "null"
+    },
+    {
+      "label": "array",
+      "value": [
+        "a",
+        "b"
+      ],
+      "text": "[\"a\",\"b\"]"
+    },
+    {
+      "label": "object",
+      "value": {
+        "b": [
+          1,
+          2
+        ],
+        "a": "x"
+      },
+      "text": "{\"b\":[1,2],\"a\":\"x\"}"
+    },
+    {
+      "label": "integer-keys",
+      "value": {
+        "1": "one",
+        "2": "two",
+        "a": 0
+      },
+      "text": "{\"1\":\"one\",\"2\":\"two\",\"a\":0}"
+    }
+  ],
+  "callSummaries": [
+    {
+      "label": "none",
+      "calls": [],
+      "text": "No tool calls were made."
+    },
+    {
+      "label": "one-ok",
+      "calls": [
+        {
+          "id": "call/read",
+          "name": "read",
+          "args": "{}",
+          "status": "ok",
+          "durationMs": 3
+        }
+      ],
+      "text": "Tool calls made before the failure (they are not undone): read (ok)"
+    },
+    {
+      "label": "two-statuses",
+      "calls": [
+        {
+          "id": "call/read",
+          "name": "read",
+          "args": "{}",
+          "status": "ok",
+          "durationMs": 3
+        },
+        {
+          "id": "call/bash",
+          "name": "bash",
+          "args": "{}",
+          "status": "cancelled",
+          "durationMs": 3
+        }
+      ],
+      "text": "Tool calls made before the failure (they are not undone): read (ok), bash (cancelled)"
+    },
+    {
+      "label": "failed-call",
+      "calls": [
+        {
+          "id": "call/bash",
+          "name": "bash",
+          "args": "{}",
+          "status": "error",
+          "durationMs": 3,
+          "error": "exit 1"
+        },
+        {
+          "id": "call/read",
+          "name": "read",
+          "args": "{}",
+          "status": "ok",
+          "durationMs": 3
+        }
+      ],
+      "text": "Tool calls made before the failure (they are not undone): bash (error), read (ok)"
+    },
+    {
+      "label": "running",
+      "calls": [
+        {
+          "id": "call/read",
+          "name": "read",
+          "args": "{}",
+          "status": "running",
+          "durationMs": 3
+        }
+      ],
+      "text": "Tool calls made before the failure (they are not undone): read (running)"
+    }
+  ],
+  "formatErrors": [
+    {
+      "label": "script-stack",
+      "error": {
+        "kind": "script",
+        "name": "TypeError",
+        "message": "boom",
+        "stack": "TypeError: boom\n    at script:2:3"
+      },
+      "calls": [
+        {
+          "id": "call/read",
+          "name": "read",
+          "args": "{}",
+          "status": "ok",
+          "durationMs": 3
+        }
+      ],
+      "text": "TypeError: boom\n    at script:2:3\n\nTool calls made before the failure (they are not undone): read (ok)"
+    },
+    {
+      "label": "script-no-stack",
+      "error": {
+        "kind": "script",
+        "name": "RangeError",
+        "message": "nope"
+      },
+      "calls": [],
+      "text": "RangeError: nope\n\nNo tool calls were made."
+    },
+    {
+      "label": "script-no-name",
+      "error": {
+        "kind": "script",
+        "message": "plain"
+      },
+      "calls": [],
+      "text": "Error: plain\n\nNo tool calls were made."
+    },
+    {
+      "label": "timeout",
+      "error": {
+        "kind": "timeout",
+        "message": "Execution timed out after 1000 ms"
+      },
+      "calls": [
+        {
+          "id": "call/bash",
+          "name": "bash",
+          "args": "{}",
+          "status": "cancelled",
+          "durationMs": 3
+        }
+      ],
+      "text": "Script timed out: Execution timed out after 1000 ms\n\nTool calls made before the failure (they are not undone): bash (cancelled)"
+    },
+    {
+      "label": "aborted",
+      "error": {
+        "kind": "aborted",
+        "message": "Execution aborted"
+      },
+      "calls": [],
+      "text": "Script aborted: Execution aborted\n\nNo tool calls were made."
+    },
+    {
+      "label": "sandbox",
+      "error": {
+        "kind": "sandbox",
+        "message": "InternalError: out of memory"
+      },
+      "calls": [],
+      "text": "Script sandbox failed: InternalError: out of memory\n\nNo tool calls were made."
+    }
+  ],
+  "scriptErrors": [
+    {
+      "label": "with-stack",
+      "json": "{\"name\":\"TypeError\",\"message\":\"boom\",\"stack\":\"TypeError: boom\\n    at script:1:1\"}",
+      "failure": {
+        "kind": "script",
+        "name": "TypeError",
+        "message": "boom",
+        "stack": "TypeError: boom\n    at script:1:1"
+      }
+    },
+    {
+      "label": "without-stack",
+      "json": "{\"name\":\"Error\",\"message\":\"plain\"}",
+      "failure": {
+        "kind": "script",
+        "name": "Error",
+        "message": "plain"
+      }
+    },
+    {
+      "label": "without-name",
+      "json": "{\"message\":\"plain\"}",
+      "failure": {
+        "kind": "script",
+        "message": "plain"
+      }
+    },
+    {
+      "label": "not-json",
+      "json": "{",
+      "error": "script error is not valid JSON"
+    },
+    {
+      "label": "not-an-object",
+      "json": "[]",
+      "error": "script error is malformed"
+    },
+    {
+      "label": "missing-message",
+      "json": "{\"name\":\"Error\"}",
+      "error": "script error is malformed"
+    },
+    {
+      "label": "bad-name",
+      "json": "{\"name\":1,\"message\":\"x\"}",
+      "error": "script error is malformed"
+    }
+  ],
+  "outputs": [
+    {
+      "label": "single-text",
+      "input": [
+        {
+          "type": "text",
+          "text": "a"
+        }
+      ],
+      "items": [
+        {
+          "type": "text",
+          "text": "a"
+        }
+      ],
+      "units": 1
+    },
+    {
+      "label": "three-texts",
+      "input": [
+        {
+          "type": "text",
+          "text": "a"
+        },
+        {
+          "type": "text",
+          "text": "b"
+        },
+        {
+          "type": "text",
+          "text": "c"
+        }
+      ],
+      "items": [
+        {
+          "type": "text",
+          "text": "==> text 1/3 <==\na"
+        },
+        {
+          "type": "text",
+          "text": "==> text 2/3 <==\nb"
+        },
+        {
+          "type": "text",
+          "text": "==> text 3/3 <==\nc"
+        }
+      ],
+      "units": 3
+    },
+    {
+      "label": "console-then-text",
+      "input": [
+        {
+          "type": "text",
+          "text": "a b",
+          "console": true
+        },
+        {
+          "type": "text",
+          "text": "x"
+        }
+      ],
+      "items": [
+        {
+          "type": "text",
+          "text": "x"
+        },
+        {
+          "type": "text",
+          "text": "<console_output>\na b\n</console_output>"
+        }
+      ],
+      "units": 2
+    },
+    {
+      "label": "text-console-text",
+      "input": [
+        {
+          "type": "text",
+          "text": "x"
+        },
+        {
+          "type": "text",
+          "text": "c",
+          "console": true
+        },
+        {
+          "type": "text",
+          "text": "y"
+        }
+      ],
+      "items": [
+        {
+          "type": "text",
+          "text": "==> text 1/2 <==\nx"
+        },
+        {
+          "type": "text",
+          "text": "==> text 2/2 <==\ny"
+        },
+        {
+          "type": "text",
+          "text": "<console_output>\nc\n</console_output>"
+        }
+      ],
+      "units": 3
+    },
+    {
+      "label": "console-only",
+      "input": [
+        {
+          "type": "text",
+          "text": "a",
+          "console": true
+        },
+        {
+          "type": "text",
+          "text": "b",
+          "console": true
+        }
+      ],
+      "items": [
+        {
+          "type": "text",
+          "text": "<console_output>\na\nb\n</console_output>"
+        }
+      ],
+      "units": 1
+    },
+    {
+      "label": "image-only",
+      "input": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "items": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "units": 0
+    },
+    {
+      "label": "image-between-texts",
+      "input": [
+        {
+          "type": "text",
+          "text": "a"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "text",
+          "text": "b"
+        }
+      ],
+      "items": [
+        {
+          "type": "text",
+          "text": "==> text 1/2 <==\na"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "text",
+          "text": "==> text 2/2 <==\nb"
+        }
+      ],
+      "units": 2
+    },
+    {
+      "label": "empty-text",
+      "input": [
+        {
+          "type": "text",
+          "text": ""
+        }
+      ],
+      "items": [
+        {
+          "type": "text",
+          "text": ""
+        }
+      ],
+      "units": 1
+    }
+  ],
+  "joins": [
+    {
+      "label": "two-texts",
+      "input": [
+        {
+          "type": "text",
+          "text": "a"
+        },
+        {
+          "type": "text",
+          "text": "b"
+        }
+      ],
+      "joined": [
+        {
+          "type": "text",
+          "text": "a\nb"
+        }
+      ]
+    },
+    {
+      "label": "text-ends-with-newline",
+      "input": [
+        {
+          "type": "text",
+          "text": "a\n"
+        },
+        {
+          "type": "text",
+          "text": "b"
+        }
+      ],
+      "joined": [
+        {
+          "type": "text",
+          "text": "a\nb"
+        }
+      ]
+    },
+    {
+      "label": "image-breaks",
+      "input": [
+        {
+          "type": "text",
+          "text": "a"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "text",
+          "text": "b"
+        }
+      ],
+      "joined": [
+        {
+          "type": "text",
+          "text": "a"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "text",
+          "text": "b"
+        }
+      ]
+    },
+    {
+      "label": "empty-item",
+      "input": [
+        {
+          "type": "text",
+          "text": "a"
+        },
+        {
+          "type": "text",
+          "text": ""
+        },
+        {
+          "type": "text",
+          "text": "b"
+        }
+      ],
+      "joined": [
+        {
+          "type": "text",
+          "text": "a\nb"
+        }
+      ]
+    },
+    {
+      "label": "no-items",
+      "input": [],
+      "joined": []
+    },
+    {
+      "label": "label-then-image",
+      "input": [
+        {
+          "type": "text",
+          "text": "a"
+        },
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/x.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "joined": [
+        {
+          "type": "text",
+          "text": "a\n[Image saved to /tmp/x.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ]
+    },
+    {
+      "label": "three-texts",
+      "input": [
+        {
+          "type": "text",
+          "text": "1"
+        },
+        {
+          "type": "text",
+          "text": "2"
+        },
+        {
+          "type": "text",
+          "text": "3"
+        }
+      ],
+      "joined": [
+        {
+          "type": "text",
+          "text": "1\n2\n3"
+        }
+      ]
+    }
+  ],
+  "images": [
+    {
+      "label": "one-png",
+      "input": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "writeFailure": null,
+      "saved": [
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/pi-codemode-0.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "files": [
+        {
+          "extension": ".png",
+          "bytes": 70,
+          "text": null,
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "label": "two-mime-types",
+      "input": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "image",
+          "data": "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+          "mimeType": "image/gif"
+        }
+      ],
+      "writeFailure": null,
+      "saved": [
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/pi-codemode-0.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/pi-codemode-1.gif (image/gif, 42B)]"
+        },
+        {
+          "type": "image",
+          "data": "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+          "mimeType": "image/gif"
+        }
+      ],
+      "files": [
+        {
+          "extension": ".png",
+          "bytes": 70,
+          "text": null,
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        },
+        {
+          "extension": ".gif",
+          "bytes": 42,
+          "text": null,
+          "base64": "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        }
+      ]
+    },
+    {
+      "label": "same-image-twice",
+      "input": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "text",
+          "text": "between"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "writeFailure": null,
+      "saved": [
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/pi-codemode-0.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "text",
+          "text": "between"
+        },
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/pi-codemode-0.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "files": [
+        {
+          "extension": ".png",
+          "bytes": 70,
+          "text": null,
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "label": "write-fails",
+      "input": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "writeFailure": "no space left on device",
+      "saved": [
+        {
+          "type": "text",
+          "text": "[Image (image/png, 70B) could not be saved: no space left on device]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "files": [
+        {
+          "extension": ".png",
+          "bytes": 70,
+          "text": null,
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "label": "unknown-mime-type",
+      "input": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/x-icon"
+        }
+      ],
+      "writeFailure": null,
+      "error": "No file extension for image type image/x-icon",
+      "files": []
+    },
+    {
+      "label": "no-images",
+      "input": [
+        {
+          "type": "text",
+          "text": "a"
+        }
+      ],
+      "writeFailure": null,
+      "saved": [
+        {
+          "type": "text",
+          "text": "a"
+        }
+      ],
+      "files": []
+    }
+  ],
+  "truncations": [
+    {
+      "label": "under-budget",
+      "input": [
+        {
+          "type": "text",
+          "text": "short"
+        }
+      ],
+      "maxTokens": 10,
+      "items": [
+        {
+          "type": "text",
+          "text": "short"
+        }
+      ],
+      "fullOutputPath": null,
+      "files": []
+    },
+    {
+      "label": "no-text",
+      "input": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "maxTokens": 1,
+      "items": [
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "fullOutputPath": null,
+      "files": []
+    },
+    {
+      "label": "over-budget",
+      "input": [
+        {
+          "type": "text",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "maxTokens": 20,
+      "items": [
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 50)\nTotal output lines: 1\n\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…30 tokens truncated…xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 200,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "base64": null
+        }
+      ]
+    },
+    {
+      "label": "exactly-at-budget",
+      "input": [
+        {
+          "type": "text",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "maxTokens": 20,
+      "items": [
+        {
+          "type": "text",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "fullOutputPath": null,
+      "files": []
+    },
+    {
+      "label": "one-over-budget",
+      "input": [
+        {
+          "type": "text",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "maxTokens": 20,
+      "items": [
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 21)\nTotal output lines: 1\n\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…1 tokens truncated…xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 81,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "base64": null
+        }
+      ]
+    },
+    {
+      "label": "zero-budget",
+      "input": [
+        {
+          "type": "text",
+          "text": "abc"
+        }
+      ],
+      "maxTokens": 0,
+      "items": [
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 1)\nTotal output lines: 1\n\n…1 tokens truncated…\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 3,
+          "text": "abc",
+          "base64": null
+        }
+      ]
+    },
+    {
+      "label": "two-items-join",
+      "input": [
+        {
+          "type": "text",
+          "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "type": "text",
+          "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "maxTokens": 20,
+      "items": [
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 51)\nTotal output lines: 2\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…31 tokens truncated…bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 201,
+          "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "base64": null
+        }
+      ]
+    },
+    {
+      "label": "multiline",
+      "input": [
+        {
+          "type": "text",
+          "text": "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\nline 38\nline 39"
+        }
+      ],
+      "maxTokens": 20,
+      "items": [
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 78)\nTotal output lines: 40\n\nline 0\nline 1\nline 2\nline 3\nline 4\nline …58 tokens truncated…\nline 35\nline 36\nline 37\nline 38\nline 39\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 309,
+          "text": "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\nline 38\nline 39",
+          "base64": null
+        }
+      ]
+    },
+    {
+      "label": "images-move-after-the-text",
+      "input": [
+        {
+          "type": "text",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "maxTokens": 20,
+      "items": [
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 50)\nTotal output lines: 1\n\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…30 tokens truncated…xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 200,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "base64": null
+        }
+      ]
+    },
+    {
+      "label": "console-kept-in-the-text",
+      "input": [
+        {
+          "type": "text",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        {
+          "type": "text",
+          "text": "log line",
+          "console": true
+        }
+      ],
+      "maxTokens": 20,
+      "items": [
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 53)\nTotal output lines: 2\n\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…33 tokens truncated…xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nlog line\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 209,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nlog line",
+          "base64": null
+        }
+      ]
+    },
+    {
+      "label": "spill-fails",
+      "input": [
+        {
+          "type": "text",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "maxTokens": 20,
+      "items": [
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 50)\nTotal output lines: 1\n\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…30 tokens truncated…xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n[Could not save the full output: the disk is full]"
+        }
+      ],
+      "fullOutputPath": null,
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 200,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "base64": null
+        }
+      ]
+    }
+  ],
+  "scripts": [
+    {
+      "label": "completed-single-text",
+      "code": "text('hello')",
+      "wallMs": 1234,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "text",
+            "text": "hello"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 1.2 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "hello"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "completed-no-output",
+      "code": "text('hello')",
+      "wallMs": 0,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "completed-three-texts",
+      "code": "text('hello')",
+      "wallMs": 1,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "text",
+            "text": "a"
+          },
+          {
+            "type": "text",
+            "text": "b"
+          },
+          {
+            "type": "text",
+            "text": "c"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "==> text 1/3 <==\na\n==> text 2/3 <==\nb\n==> text 3/3 <==\nc"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "completed-console-and-text",
+      "code": "text('hello')",
+      "wallMs": 20,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "text",
+            "text": "a b",
+            "console": true
+          },
+          {
+            "type": "text",
+            "text": "x"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "x\n<console_output>\na b\n</console_output>"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "completed-returned-object",
+      "code": "text('hello')",
+      "wallMs": 34,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "value": {
+          "b": [
+            1,
+            2
+          ],
+          "a": "x"
+        },
+        "output": [],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": "{\"b\":[1,2],\"a\":\"x\"}",
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "{\"b\":[1,2],\"a\":\"x\"}"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "completed-returned-string",
+      "code": "text('hello')",
+      "wallMs": 34,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "value": "hi",
+        "output": [],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": "\"hi\"",
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "hi"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "completed-returned-null",
+      "code": "text('hello')",
+      "wallMs": 34,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "value": null,
+        "output": [],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": "null",
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "null"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "completed-image",
+      "code": "text('hello')",
+      "wallMs": 12,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "image",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            "mimeType": "image/png"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/pi-codemode-0.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [
+        {
+          "extension": ".png",
+          "bytes": 70,
+          "text": null,
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }
+      ],
+      "writeFailure": null
+    },
+    {
+      "label": "completed-same-image-twice",
+      "code": "text('hello')",
+      "wallMs": 12,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "image",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            "mimeType": "image/png"
+          },
+          {
+            "type": "image",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            "mimeType": "image/png"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/pi-codemode-0.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        },
+        {
+          "type": "text",
+          "text": "[Image saved to /tmp/pi-codemode-0.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [
+        {
+          "extension": ".png",
+          "bytes": 70,
+          "text": null,
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }
+      ],
+      "writeFailure": null
+    },
+    {
+      "label": "failed-with-output",
+      "code": "text('hello')",
+      "wallMs": 4321,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": false,
+        "error": {
+          "kind": "script",
+          "name": "Error",
+          "message": "boom",
+          "stack": "Error: boom\n    at script:1:7"
+        },
+        "output": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "calls": []
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script failed\nWall time 4.3 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "partial\nScript error:\nError: boom\n    at script:1:7\n\nNo tool calls were made."
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": true,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "failed-timeout",
+      "code": "text('hello')",
+      "wallMs": 60000,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": false,
+        "error": {
+          "kind": "timeout",
+          "message": "Execution timed out after 1000 ms"
+        },
+        "output": [],
+        "calls": []
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script failed\nWall time 60.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "Script error:\nScript timed out: Execution timed out after 1000 ms\n\nNo tool calls were made."
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": true,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "failed-aborted",
+      "code": "text('hello')",
+      "wallMs": 100,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": false,
+        "error": {
+          "kind": "aborted",
+          "message": "Execution aborted"
+        },
+        "output": [],
+        "calls": []
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "Script error:\nScript aborted: Execution aborted\n\nNo tool calls were made."
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": true,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "failed-sandbox",
+      "code": "text('hello')",
+      "wallMs": 100,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": false,
+        "error": {
+          "kind": "sandbox",
+          "message": "InternalError: out of memory"
+        },
+        "output": [
+          {
+            "type": "text",
+            "text": "before"
+          }
+        ],
+        "calls": []
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "before\nScript error:\nScript sandbox failed: InternalError: out of memory\n\nNo tool calls were made."
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": true,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "failed-bridge",
+      "code": "text('hello')",
+      "wallMs": 100,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": false,
+        "error": {
+          "kind": "sandbox",
+          "message": "Sandbox bridge broken: output is not valid JSON."
+        },
+        "output": [],
+        "calls": []
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "Script error:\nScript sandbox failed: Sandbox bridge broken: output is not valid JSON.\n\nNo tool calls were made."
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": true,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "truncated",
+      "code": "// @options: {\"max_output_tokens\": 20}\ntext('x'.repeat(200))",
+      "wallMs": 250,
+      "maxOutputTokens": 20,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "text",
+            "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.3 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 50)\nTotal output lines: 1\n\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…30 tokens truncated…xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "isError": false,
+      "calls": [],
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 200,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "base64": null
+        }
+      ],
+      "writeFailure": null
+    },
+    {
+      "label": "truncated-with-image",
+      "code": "// @options: {\"max_output_tokens\": 20}\ntext('x'.repeat(200))",
+      "wallMs": 250,
+      "maxOutputTokens": 20,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "text",
+            "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          {
+            "type": "image",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            "mimeType": "image/png"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.3 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 50)\nTotal output lines: 1\n\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…30 tokens truncated…xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n[Full output: /tmp/pi-codemode-0.txt (read with offset/limit)]\n[Image saved to /tmp/pi-codemode-1.png (image/png, 70B)]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "fullOutputPath": "/tmp/pi-codemode-0.txt",
+      "isError": false,
+      "calls": [],
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 200,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "base64": null
+        },
+        {
+          "extension": ".png",
+          "bytes": 70,
+          "text": null,
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }
+      ],
+      "writeFailure": null
+    },
+    {
+      "label": "spill-fails",
+      "code": "// @options: {\"max_output_tokens\": 20}\ntext('x'.repeat(200))",
+      "wallMs": 250,
+      "maxOutputTokens": 20,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "text",
+            "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.3 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "Warning: truncated output (original token count: 50)\nTotal output lines: 1\n\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…30 tokens truncated…xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n[Could not save the full output: the disk is full]"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [
+        {
+          "extension": ".txt",
+          "bytes": 200,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "base64": null
+        }
+      ],
+      "writeFailure": "the disk is full"
+    },
+    {
+      "label": "image-write-fails",
+      "code": "text('hello')",
+      "wallMs": 5,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "image",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            "mimeType": "image/png"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "[Image (image/png, 70B) could not be saved: no space left on device]"
+        },
+        {
+          "type": "image",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mimeType": "image/png"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [
+        {
+          "extension": ".png",
+          "bytes": 70,
+          "text": null,
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }
+      ],
+      "writeFailure": "no space left on device"
+    },
+    {
+      "label": "console-trailing",
+      "code": "text('hello')",
+      "wallMs": 7,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "text",
+            "text": "a"
+          },
+          {
+            "type": "text",
+            "text": "1",
+            "console": true
+          },
+          {
+            "type": "text",
+            "text": "2",
+            "console": true
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "a\n<console_output>\n1\n2\n</console_output>"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "value-and-console",
+      "code": "text('hello')",
+      "wallMs": 7,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "value": {
+          "ok": true
+        },
+        "output": [
+          {
+            "type": "text",
+            "text": "c",
+            "console": true
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": "{\"ok\":true}",
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "{\"ok\":true}\n<console_output>\nc\n</console_output>"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "empty-script-output",
+      "code": "text('hello')",
+      "wallMs": 0,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    },
+    {
+      "label": "default-budget-keeps-short-text",
+      "code": "text('hello')",
+      "wallMs": 3,
+      "maxOutputTokens": null,
+      "result": {
+        "ok": true,
+        "output": [
+          {
+            "type": "text",
+            "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+          }
+        ],
+        "calls": [],
+        "storeWrites": {
+          "set": {},
+          "delete": []
+        }
+      },
+      "valueJson": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+        }
+      ],
+      "fullOutputPath": null,
+      "isError": false,
+      "calls": [],
+      "files": [],
+      "writeFailure": null
+    }
+  ]
+}

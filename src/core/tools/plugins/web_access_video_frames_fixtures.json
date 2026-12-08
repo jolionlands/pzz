@@ -1,0 +1,453 @@
+[
+  {
+    "name": "duration_error",
+    "input": {
+      "op": "duration",
+      "replies": [
+        {
+          "stderr": " \t bad\n file  ",
+          "exit": 1
+        }
+      ],
+      "path": "/public fixtures/clip.mp4"
+    },
+    "expected": "{\"result\":{\"error\":\"ffprobe failed: bad file\"},\"trace\":[{\"program\":\"ffprobe\",\"args\":[\"-v\",\"quiet\",\"-show_entries\",\"format=duration\",\"-of\",\"csv=p=0\",\"/public fixtures/clip.mp4\"],\"timeout_ms\":10000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "duration_infinity",
+    "input": {
+      "op": "duration",
+      "replies": [
+        {
+          "stdout": "Infinity"
+        }
+      ],
+      "path": "/public fixtures/clip.mp4"
+    },
+    "expected": "{\"result\":{\"error\":\"ffprobe failed: invalid duration output\"},\"trace\":[{\"program\":\"ffprobe\",\"args\":[\"-v\",\"quiet\",\"-show_entries\",\"format=duration\",\"-of\",\"csv=p=0\",\"/public fixtures/clip.mp4\"],\"timeout_ms\":10000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "duration_invalid",
+    "input": {
+      "op": "duration",
+      "replies": [
+        {
+          "stdout": "duration=12"
+        }
+      ],
+      "path": "/public fixtures/clip.mp4"
+    },
+    "expected": "{\"result\":{\"error\":\"ffprobe failed: invalid duration output\"},\"trace\":[{\"program\":\"ffprobe\",\"args\":[\"-v\",\"quiet\",\"-show_entries\",\"format=duration\",\"-of\",\"csv=p=0\",\"/public fixtures/clip.mp4\"],\"timeout_ms\":10000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "duration_missing_tool",
+    "input": {
+      "op": "duration",
+      "replies": [
+        {
+          "throw": "ENOENT",
+          "message": "spawnSync ffprobe ENOENT"
+        }
+      ],
+      "path": "/public fixtures/clip.mp4"
+    },
+    "expected": "{\"result\":{\"error\":\"ffprobe is not installed. Install ffmpeg which includes ffprobe\"},\"trace\":[{\"program\":\"ffprobe\",\"args\":[\"-v\",\"quiet\",\"-show_entries\",\"format=duration\",\"-of\",\"csv=p=0\",\"/public fixtures/clip.mp4\"],\"timeout_ms\":10000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "duration_prefix",
+    "input": {
+      "op": "duration",
+      "replies": [
+        {
+          "stdout": " \ufeff12.375seconds\n"
+        }
+      ],
+      "path": "/public fixtures/clip.mp4"
+    },
+    "expected": "{\"result\":12.375,\"trace\":[{\"program\":\"ffprobe\",\"args\":[\"-v\",\"quiet\",\"-show_entries\",\"format=duration\",\"-of\",\"csv=p=0\",\"/public fixtures/clip.mp4\"],\"timeout_ms\":10000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "frame_403",
+    "input": {
+      "op": "youtube_frame",
+      "replies": [
+        {
+          "stderr": "HTTP 403 Forbidden",
+          "exit": 1
+        }
+      ],
+      "seconds": 10,
+      "info": {
+        "streamUrl": "https://stream.invalid/v",
+        "duration": 20
+      }
+    },
+    "expected": "{\"result\":{\"error\":\"Stream URL returned 403 \u2014 may have expired, try again\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"10\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "frame_empty",
+    "input": {
+      "op": "youtube_frame",
+      "replies": [
+        {
+          "stdout": ""
+        }
+      ],
+      "seconds": 0,
+      "info": {
+        "streamUrl": "https://stream.invalid/v",
+        "duration": null
+      }
+    },
+    "expected": "{\"result\":{\"error\":\"ffmpeg failed: empty output\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"0\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "frame_error_decodes_utf8",
+    "input": {
+      "op": "youtube_frame",
+      "replies": [
+        {
+          "exit": 1,
+          "stderrBase64": "cHVibGljIP+AwK8="
+        }
+      ],
+      "seconds": 10,
+      "info": {
+        "streamUrl": "https://stream.invalid/v",
+        "duration": 20
+      }
+    },
+    "expected": "{\"result\":{\"error\":\"ffmpeg failed: public \ufffd\ufffd\ufffd\ufffd\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"10\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "frame_fetches_info",
+    "input": {
+      "op": "youtube_frame",
+      "replies": [
+        {
+          "stdout": "90\nhttps://stream.invalid/video"
+        },
+        {
+          "stdoutBase64": "AQIDBA=="
+        }
+      ],
+      "seconds": 1
+    },
+    "expected": "{\"result\":{\"data\":\"AQIDBA==\",\"mimeType\":\"image/jpeg\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576},{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"1\",\"-i\",\"https://stream.invalid/video\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "frame_missing_tool",
+    "input": {
+      "op": "youtube_frame",
+      "replies": [
+        {
+          "throw": "ENOENT",
+          "message": "spawnSync ffmpeg ENOENT"
+        }
+      ],
+      "seconds": 10,
+      "info": {
+        "streamUrl": "https://stream.invalid/v",
+        "duration": 20
+      }
+    },
+    "expected": "{\"result\":{\"error\":\"ffmpeg is not installed. Install with: brew install ffmpeg\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"10\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "frame_supplied_info",
+    "input": {
+      "op": "youtube_frame",
+      "replies": [
+        {
+          "stdoutBase64": "/9gAAf/Z"
+        }
+      ],
+      "seconds": 85.25,
+      "info": {
+        "streamUrl": "https://stream.invalid/video?public=1",
+        "duration": 90
+      }
+    },
+    "expected": "{\"result\":{\"data\":\"/9gAAf/Z\",\"mimeType\":\"image/jpeg\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"85.25\",\"-i\",\"https://stream.invalid/video?public=1\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "frame_timeout",
+    "input": {
+      "op": "youtube_frame",
+      "replies": [
+        {
+          "throw": "ETIMEDOUT",
+          "message": "spawnSync ffmpeg ETIMEDOUT"
+        }
+      ],
+      "seconds": 10,
+      "info": {
+        "streamUrl": "https://stream.invalid/v",
+        "duration": 20
+      }
+    },
+    "expected": "{\"result\":{\"error\":\"ffmpeg timed out extracting frame\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"10\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "frames_all_failed",
+    "input": {
+      "op": "youtube_frames",
+      "replies": [
+        {
+          "stderr": "first failure",
+          "exit": 1
+        },
+        {
+          "stderr": "second failure",
+          "exit": 1
+        }
+      ],
+      "timestamps": [
+        1,
+        6
+      ],
+      "info": {
+        "streamUrl": "https://stream.invalid/v",
+        "duration": 10
+      }
+    },
+    "expected": "{\"result\":{\"frames\":[],\"duration\":10,\"error\":\"ffmpeg failed: first failure\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"1\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880},{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"6\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "frames_empty_request",
+    "input": {
+      "op": "youtube_frames",
+      "replies": [],
+      "timestamps": [],
+      "info": {
+        "streamUrl": "https://stream.invalid/v",
+        "duration": 10
+      }
+    },
+    "expected": "{\"result\":{\"frames\":[],\"duration\":10,\"error\":null},\"trace\":[]}"
+  },
+  {
+    "name": "frames_info_error",
+    "input": {
+      "op": "youtube_frames",
+      "replies": [
+        {
+          "stderr": "private content",
+          "exit": 1
+        }
+      ],
+      "timestamps": [
+        1,
+        6
+      ]
+    },
+    "expected": "{\"result\":{\"frames\":[],\"duration\":null,\"error\":\"Video is private or unavailable\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "frames_order_partial",
+    "input": {
+      "op": "youtube_frames",
+      "replies": [
+        {
+          "stdoutBase64": "AQ=="
+        },
+        {
+          "stderr": "public middle failure",
+          "exit": 1
+        },
+        {
+          "stdoutBase64": "Aw=="
+        }
+      ],
+      "timestamps": [
+        3661,
+        0.25,
+        61
+      ],
+      "info": {
+        "streamUrl": "https://stream.invalid/v",
+        "duration": 4000.5
+      }
+    },
+    "expected": "{\"result\":{\"frames\":[{\"data\":\"AQ==\",\"mimeType\":\"image/jpeg\",\"timestamp\":\"1:01:01\"},{\"data\":\"Aw==\",\"mimeType\":\"image/jpeg\",\"timestamp\":\"1:01\"}],\"duration\":4000.5,\"error\":null},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"3661\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880},{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"0.25\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880},{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"61\",\"-i\",\"https://stream.invalid/v\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":30000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "info_error_utf16",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stderr": " \tpublic\u0085\n\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00 tail",
+          "exit": 1
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"error\":\"yt-dlp failed: public\u0085 \ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_exponent",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stdout": "1.25e2junk\nhttps://stream.invalid/video"
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"streamUrl\":\"https://stream.invalid/video\",\"duration\":125},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_fraction_prefix",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stdout": "\ufeff 12.75seconds\r\n https://stream.invalid/video \r\nignored "
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"streamUrl\":\"https://stream.invalid/video\",\"duration\":12.75},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_infinity",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stdout": "Infinity\nhttps://stream.invalid/live"
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"streamUrl\":\"https://stream.invalid/live\",\"duration\":null},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_live",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stderr": "unsupported live stream",
+          "exit": 1
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"error\":\"Cannot extract frames from a live stream\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_missing_tool",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "throw": "ENOENT",
+          "message": "spawnSync yt-dlp ENOENT"
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"error\":\"yt-dlp is not installed. Install with: brew install yt-dlp\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_missing_url",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stdout": "42\n   "
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"error\":\"yt-dlp failed: missing stream URL\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_na",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stdout": "NA\nhttps://stream.invalid/live"
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"streamUrl\":\"https://stream.invalid/live\",\"duration\":null},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_private",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stderr": "ERROR: PRIVATE video",
+          "exit": 1
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"error\":\"Video is private or unavailable\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_region",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stderr": "This video is NOT AVAILABLE",
+          "exit": 1
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"error\":\"Video is unavailable in your region or has been removed\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_sign_in",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "stderr": "Please SIGN IN to proceed",
+          "exit": 1
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"error\":\"Video is age-restricted and requires authentication\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "info_timeout",
+    "input": {
+      "op": "info",
+      "replies": [
+        {
+          "throw": "ETIMEDOUT",
+          "message": "spawnSync yt-dlp ETIMEDOUT"
+        }
+      ]
+    },
+    "expected": "{\"result\":{\"error\":\"yt-dlp timed out fetching video info\"},\"trace\":[{\"program\":\"yt-dlp\",\"args\":[\"--print\",\"duration\",\"-g\",\"https://www.youtube.com/watch?v=abcdefghijk\"],\"timeout_ms\":15000,\"stdout_limit\":1048576,\"stderr_limit\":1048576}]}"
+  },
+  {
+    "name": "local_frame",
+    "input": {
+      "op": "local_frame",
+      "replies": [
+        {
+          "stdoutBase64": "AQID"
+        }
+      ],
+      "path": "/public fixtures/clip.mp4",
+      "seconds": 1
+    },
+    "expected": "{\"result\":{\"data\":\"AQID\",\"mimeType\":\"image/jpeg\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"1\",\"-i\",\"/public fixtures/clip.mp4\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":10000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  },
+  {
+    "name": "local_frame_exponent",
+    "input": {
+      "op": "local_frame",
+      "replies": [
+        {
+          "stdoutBase64": "AQID"
+        }
+      ],
+      "path": "/public fixtures/clip.mp4",
+      "seconds": 1e-07
+    },
+    "expected": "{\"result\":{\"data\":\"AQID\",\"mimeType\":\"image/jpeg\"},\"trace\":[{\"program\":\"ffmpeg\",\"args\":[\"-ss\",\"1e-7\",\"-i\",\"/public fixtures/clip.mp4\",\"-frames:v\",\"1\",\"-f\",\"image2pipe\",\"-vcodec\",\"mjpeg\",\"pipe:1\"],\"timeout_ms\":10000,\"stdout_limit\":5242880,\"stderr_limit\":5242880}]}"
+  }
+]

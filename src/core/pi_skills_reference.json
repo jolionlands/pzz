@@ -1,0 +1,352 @@
+{
+ "source": {
+  "skills.js": "3b7cc3997c630553eb88931de978e0db623ce51fbf7356e0ab922183885e208c",
+  "yaml": "2.9.0"
+ },
+ "fixtureRoot": "C:/tmp/pzwf/core-a1-skills-oracle",
+ "files": {
+  "pi/plain/SKILL.md": "---\nname: plain\ndescription: Use this when things happen & stuff <x>\n---\n\nBody.\n",
+  "pi/dq/SKILL.md": "---\nname: dq\ndescription: \"Double \\\"inner\\\" quoted\\tTab \\u00e9 \\\\ end\"\n---\n\nBody.\n",
+  "pi/sq/SKILL.md": "---\nname: sq\ndescription: 'It''s single: quoted'\n---\n\nBody.\n",
+  "pi/folded/SKILL.md": "---\nname: folded\ndescription: >-\n  Folded text that\n  spans lines.\n\n  New paragraph.\n---\n\nBody.\n",
+  "pi/literal/SKILL.md": "---\nname: literal\ndescription: |\n  Line one\n  Line two\n---\n\nBody.\n",
+  "pi/literal-strip/SKILL.md": "---\nname: literal-strip\ndescription: |-\n  Line one\n    indented\n  Line three\n---\n\nBody.\n",
+  "pi/folded-clip/SKILL.md": "---\nname: folded-clip\ndescription: >\n  Clip chomp\n  keeps one newline\n---\n\nBody.\n",
+  "pi/multiline-plain/SKILL.md": "---\nname: multiline-plain\ndescription: first part\n  second part\n  third part\n---\n\nBody.\n",
+  "pi/next-line/SKILL.md": "---\nname: next-line\ndescription:\n  Value on the next line\n---\n\nBody.\n",
+  "pi/comment/SKILL.md": "---\nname: comment\ndescription: has comment # not part\n---\n\nBody.\n",
+  "pi/hash-inside/SKILL.md": "---\nname: hash-inside\ndescription: C# and F#\n---\n\nBody.\n",
+  "pi/numeric/SKILL.md": "---\nname: numeric\ndescription: 123\n---\n\nBody.\n",
+  "pi/bool-desc/SKILL.md": "---\nname: bool-desc\ndescription: true\n---\n\nBody.\n",
+  "pi/null-desc/SKILL.md": "---\nname: null-desc\ndescription: ~\n---\n\nBody.\n",
+  "pi/flow-desc/SKILL.md": "---\nname: flow-desc\ndescription: [a, b]\n---\n\nBody.\n",
+  "pi/hidden-true/SKILL.md": "---\nname: hidden-true\ndescription: Hidden by true\ndisable-model-invocation: true\n---\n\nBody.\n",
+  "pi/hidden-cap/SKILL.md": "---\nname: hidden-cap\ndescription: Hidden by True\ndisable-model-invocation: True\n---\n\nBody.\n",
+  "pi/hidden-comment/SKILL.md": "---\nname: hidden-comment\ndescription: Hidden with comment\ndisable-model-invocation: true # reason\n---\n\nBody.\n",
+  "pi/hidden-quoted/SKILL.md": "---\nname: hidden-quoted\ndescription: Quoted bool is a string\ndisable-model-invocation: \"true\"\n---\n\nBody.\n",
+  "pi/hidden-underscore/SKILL.md": "---\nname: hidden-underscore\ndescription: Underscore spelling is unknown\ndisable_model_invocation: true\n---\n\nBody.\n",
+  "pi/hidden-yes/SKILL.md": "---\nname: hidden-yes\ndescription: yes is a string in YAML 1.2\ndisable-model-invocation: yes\n---\n\nBody.\n",
+  "pi/hidden-false/SKILL.md": "---\nname: hidden-false\ndescription: Explicit false\ndisable-model-invocation: false\n---\n\nBody.\n",
+  "pi/name-quoted/SKILL.md": "---\nname: \"name-quoted\"\ndescription: Quoted name\n---\n\nBody.\n",
+  "pi/name-missing/SKILL.md": "---\ndescription: Name falls back to the directory\n---\n\nBody.\n",
+  "pi/name-numeric/SKILL.md": "---\nname: 123\ndescription: Numeric name is not a string\n---\n\nBody.\n",
+  "pi/name-bad Chars/SKILL.md": "---\nname: Bad_Name\ndescription: Invalid name still loads\n---\n\nBody.\n",
+  "pi/order/SKILL.md": "---\ndescription: Description first\nname: order\n---\n\nBody.\n",
+  "pi/nested/SKILL.md": "---\nname: nested\ndescription: Other keys are skipped\nmetadata:\n  author: someone\n  tags: [a, b]\nallowed-tools:\n  - read\n  - bash\n---\n\nBody.\n",
+  "pi/crlf/SKILL.md": "---\r\nname: crlf\r\ndescription: Windows line endings\r\n---\r\n\r\nBody.\r\n",
+  "pi/bom/SKILL.md": "﻿---\nname: bom\ndescription: Starts with a BOM\n---\n\nBody.\n",
+  "pi/no-frontmatter/SKILL.md": "# Just markdown\n\nNo front matter.\n",
+  "pi/empty-frontmatter/SKILL.md": "---\n---\n\nBody.\n",
+  "pi/unterminated/SKILL.md": "---\nname: unterminated\ndescription: Never closed\n\nBody.\n",
+  "pi/dup-key/SKILL.md": "---\nname: dup-key\ndescription: first\ndescription: second\n---\n\nBody.\n",
+  "pi/colon-plain/SKILL.md": "---\nname: colon-plain\ndescription: a: b\n---\n\nBody.\n",
+  "pi/unclosed-flow/SKILL.md": "---\nname: unclosed-flow\ndescription: [unclosed\n---\n\nBody.\n",
+  "pi/unclosed-quote/SKILL.md": "---\nname: unclosed-quote\ndescription: \"never closed\n---\n\nBody.\n",
+  "pi/long/SKILL.md": "---\nname: long\ndescription: LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL\n---\n\nBody.\n",
+  "pi/unicode/SKILL.md": "---\nname: unicode\ndescription: Café 日本語 😀 emoji\n---\n\nBody.\n",
+  "pi/loose.md": "---\nname: loose\ndescription: A loose markdown file at the root\n---\n\nBody.\n",
+  "pi/loose-nodesc.md": "# Notes\n\nNo front matter.\n",
+  "pi/Zeta/SKILL.md": "---\nname: Zeta\ndescription: Upper case directory\n---\n\nBody.\n",
+  "pi/alpha/SKILL.md": "---\nname: alpha\ndescription: Lower case directory\n---\n\nBody.\n",
+  "pi/.hidden/SKILL.md": "---\nname: hidden-dir\ndescription: Dot directories are skipped\n---\n\nBody.\n",
+  "pi/node_modules/dep/SKILL.md": "---\nname: dep\ndescription: node_modules is skipped\n---\n\nBody.\n",
+  "pi/deep/one/two/SKILL.md": "---\nname: deep-two\ndescription: Found by recursion\n---\n\nBody.\n",
+  "pi/deep/skip.md": "---\nname: deep-skip\ndescription: A non-root md file is not a skill\n---\n\nBody.\n",
+  "pi/stop/SKILL.md": "---\nname: stop\ndescription: A SKILL.md ends the search\n---\n\nBody.\n",
+  "pi/stop/inner/SKILL.md": "---\nname: stop-inner\ndescription: Never reached\n---\n\nBody.\n",
+  "pi/stop/sibling.md": "---\nname: stop-sibling\ndescription: Never reached either\n---\n\nBody.\n",
+  "dup/one/SKILL.md": "---\nname: same\ndescription: First one\n---\n\nBody.\n",
+  "dup/two/SKILL.md": "---\nname: same\ndescription: Second one\n---\n\nBody.\n"
+ },
+ "walk": {
+  "skills": [
+   {
+    "name": "alpha",
+    "description": "Lower case directory",
+    "file": "pi/alpha/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "bom",
+    "description": "Starts with a BOM",
+    "file": "pi/bom/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "comment",
+    "description": "has comment",
+    "file": "pi/comment/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "crlf",
+    "description": "Windows line endings",
+    "file": "pi/crlf/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "deep-two",
+    "description": "Found by recursion",
+    "file": "pi/deep/one/two/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "dq",
+    "description": "Double \"inner\" quoted\tTab é \\ end",
+    "file": "pi/dq/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "folded",
+    "description": "Folded text that spans lines.\nNew paragraph.",
+    "file": "pi/folded/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "folded-clip",
+    "description": "Clip chomp keeps one newline\n",
+    "file": "pi/folded-clip/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "hash-inside",
+    "description": "C# and F#",
+    "file": "pi/hash-inside/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "hidden-cap",
+    "description": "Hidden by True",
+    "file": "pi/hidden-cap/SKILL.md",
+    "hidden": true
+   },
+   {
+    "name": "hidden-comment",
+    "description": "Hidden with comment",
+    "file": "pi/hidden-comment/SKILL.md",
+    "hidden": true
+   },
+   {
+    "name": "hidden-false",
+    "description": "Explicit false",
+    "file": "pi/hidden-false/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "hidden-quoted",
+    "description": "Quoted bool is a string",
+    "file": "pi/hidden-quoted/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "hidden-true",
+    "description": "Hidden by true",
+    "file": "pi/hidden-true/SKILL.md",
+    "hidden": true
+   },
+   {
+    "name": "hidden-underscore",
+    "description": "Underscore spelling is unknown",
+    "file": "pi/hidden-underscore/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "hidden-yes",
+    "description": "yes is a string in YAML 1.2",
+    "file": "pi/hidden-yes/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "literal",
+    "description": "Line one\nLine two\n",
+    "file": "pi/literal/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "literal-strip",
+    "description": "Line one\n  indented\nLine three",
+    "file": "pi/literal-strip/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "long",
+    "description": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+    "file": "pi/long/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "loose",
+    "description": "A loose markdown file at the root",
+    "file": "pi/loose.md",
+    "hidden": false
+   },
+   {
+    "name": "multiline-plain",
+    "description": "first part second part third part",
+    "file": "pi/multiline-plain/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "Bad_Name",
+    "description": "Invalid name still loads",
+    "file": "pi/name-bad Chars/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "name-missing",
+    "description": "Name falls back to the directory",
+    "file": "pi/name-missing/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "name-numeric",
+    "description": "Numeric name is not a string",
+    "file": "pi/name-numeric/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "name-quoted",
+    "description": "Quoted name",
+    "file": "pi/name-quoted/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "nested",
+    "description": "Other keys are skipped",
+    "file": "pi/nested/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "next-line",
+    "description": "Value on the next line",
+    "file": "pi/next-line/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "order",
+    "description": "Description first",
+    "file": "pi/order/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "plain",
+    "description": "Use this when things happen & stuff <x>",
+    "file": "pi/plain/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "sq",
+    "description": "It's single: quoted",
+    "file": "pi/sq/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "stop",
+    "description": "A SKILL.md ends the search",
+    "file": "pi/stop/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "unicode",
+    "description": "Café 日本語 😀 emoji",
+    "file": "pi/unicode/SKILL.md",
+    "hidden": false
+   },
+   {
+    "name": "Zeta",
+    "description": "Upper case directory",
+    "file": "pi/Zeta/SKILL.md",
+    "hidden": false
+   }
+  ],
+  "diagnostics": [
+   {
+    "type": "warning",
+    "message": "description is required",
+    "file": "pi/bool-desc/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "Nested mappings are not allowed in compact mappings at line 2, column 14:\n\ndescription: a: b\n             ^\n",
+    "file": "pi/colon-plain/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "Map keys must be unique at line 3, column 1:\n\ndescription: first\ndescription: second\n^\n",
+    "file": "pi/dup-key/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "description is required",
+    "file": "pi/empty-frontmatter/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "description is required",
+    "file": "pi/flow-desc/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "description exceeds 1024 characters (1100)",
+    "file": "pi/long/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+    "file": "pi/name-bad Chars/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "description is required",
+    "file": "pi/no-frontmatter/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "description is required",
+    "file": "pi/null-desc/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "description is required",
+    "file": "pi/numeric/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 23:\n\ndescription: [unclosed\n                      ^\n",
+    "file": "pi/unclosed-flow/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "Missing closing \"quote at line 2, column 27:\n\ndescription: \"never closed\n                          ^\n",
+    "file": "pi/unclosed-quote/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "description is required",
+    "file": "pi/unterminated/SKILL.md"
+   },
+   {
+    "type": "warning",
+    "message": "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+    "file": "pi/Zeta/SKILL.md"
+   }
+  ]
+ },
+ "collision": {
+  "skills": [
+   {
+    "name": "same",
+    "description": "First one",
+    "file": "dup/one/SKILL.md",
+    "hidden": false
+   }
+  ],
+  "diagnostics": [
+   {
+    "type": "collision",
+    "message": "name \"same\" collision",
+    "file": "dup/two/SKILL.md"
+   }
+  ]
+ }
+}

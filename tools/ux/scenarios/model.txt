@@ -1,0 +1,11 @@
+mark startup
+waitidle 0.7 15
+endmark
+snap 01-startup
+type "/model"
+key enter
+sleep 1.2
+snap 02-model
+key esc
+sleep 0.3
+snap 03-model-esc

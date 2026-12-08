@@ -1,0 +1,802 @@
+{
+  "source": {
+    "pi-codemode/dist/runtime/prelude-source.js": "2fc2886529c0a7e8a7c9ac16b7c96fb2bbf8d2dce562801c5a09d723a57ea6ca",
+    "pi-codemode/dist/runtime/execution.js": "38d8b4965c7a3ffc8526aa83c03224ae18c06fe7359dde4171563bbb9af99ac9",
+    "pi-codemode/dist/identifier.js": "079ed84f0ff010a0208aa0d94ccdd18cc60ba93aa54c3dbd9995ec80b32eaa1b",
+    "pi-codemode/dist/declarations.js": "8dec9ee126b1deb523b7337efe136e0cf68716969b105706d8f9fdf3599bed13",
+    "pi-coding-agent/dist/extensions/tool-search/tool.js": "cade8ab411b7490a4c223db20ab2ac7e6496600382fd98a6ba0a068b37381343",
+    "pi-coding-agent/dist/extensions/codemode/execute.js": "8eeffb5184f5129e84258f7e9861097f8cae5cc8850c8058f267e4683d13b10a",
+    "pi-coding-agent/dist/extensions/codemode/tool.js": "8915e8f8b04444018bd8a97161c8c5c0b289a24793701b94362395c0249bd814"
+  },
+  "caps": {
+    "store_value": 262144,
+    "store_total": 1048576,
+    "output_chars": 16777216,
+    "output_items": 100000
+  },
+  "prelude_body_matches_pi": true,
+  "prelude_cases": [
+    {
+      "name": "text",
+      "code": "\nvar returned = text(1);\ntext(undefined); text(null); text(true); text(3.5); text({ a: 1 }); text([1, 2]); text(\"s\");\nreturn returned === undefined;\n",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [
+        {
+          "kind": "text",
+          "text": "1"
+        },
+        {
+          "kind": "text",
+          "text": "undefined"
+        },
+        {
+          "kind": "text",
+          "text": "null"
+        },
+        {
+          "kind": "text",
+          "text": "true"
+        },
+        {
+          "kind": "text",
+          "text": "3.5"
+        },
+        {
+          "kind": "text",
+          "text": "{\"a\":1}"
+        },
+        {
+          "kind": "text",
+          "text": "[1,2]"
+        },
+        {
+          "kind": "text",
+          "text": "s"
+        }
+      ],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": "true",
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "console",
+      "code": "\ntext(\"first\");\nfunction makeError(Ctor, message) { var error = new Ctor(message); error.stack = \"\"; return error; }\nconsole.log(\"a\", 1, { b: 2 });\nconsole.info(\"info\");\nconsole.warn(makeError(TypeError, \"bad\"));\nconsole.error(makeError(Error, \"boom\"));\nconsole.debug(\"debug\");\n",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [
+        {
+          "kind": "text",
+          "text": "first"
+        },
+        {
+          "kind": "console",
+          "text": "a 1 {\"b\":2}"
+        },
+        {
+          "kind": "console",
+          "text": "info"
+        },
+        {
+          "kind": "console",
+          "text": "TypeError: bad"
+        },
+        {
+          "kind": "console",
+          "text": "Error: boom"
+        },
+        {
+          "kind": "console",
+          "text": "debug"
+        }
+      ],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": null,
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "exit",
+      "code": "text(\"before\"); store(\"k\", { a: 1 }); exit(); text(\"after\");",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [
+        {
+          "kind": "text",
+          "text": "before"
+        }
+      ],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": null,
+        "writes": "[[\"k\",\"{\\\"a\\\":1}\"]]"
+      }
+    },
+    {
+      "name": "exit-caught",
+      "code": "text(\"before\"); try { exit(); } catch (error) { text(\"caught\"); } text(\"after\");",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [
+        {
+          "kind": "text",
+          "text": "before"
+        }
+      ],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": null,
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "store-round-trip",
+      "code": "\nstore(\"a\", { x: 1 });\nvar value = load(\"a\");\nstore(\"a\", undefined);\nreturn { value: value, gone: load(\"a\") === undefined, seeded: load(\"seeded\") };\n",
+      "tools": [],
+      "globals": [],
+      "store": {
+        "seeded": "{\"n\":1}"
+      },
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": "{\"value\":{\"x\":1},\"gone\":true,\"seeded\":{\"n\":1}}",
+        "writes": "[[\"a\"]]"
+      }
+    },
+    {
+      "name": "store-value-limit",
+      "code": "store(\"k\", \"x\".repeat(100));",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "caps": {
+        "store_value": 100
+      },
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": false,
+        "error": {
+          "name": "RangeError",
+          "message": "store(\"k\") value has 102 characters of JSON, more than the limit of 100. store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool."
+        }
+      }
+    },
+    {
+      "name": "store-total-limit",
+      "code": "store(\"a\", \"x\".repeat(40)); store(\"b\", \"y\".repeat(40)); store(\"c\", \"z\".repeat(40));",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "caps": {
+        "store_total": 100
+      },
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": false,
+        "error": {
+          "name": "RangeError",
+          "message": "store is full: stored values would exceed 100 characters of JSON. Delete keys with store(key, undefined). store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool."
+        }
+      }
+    },
+    {
+      "name": "store-name-error",
+      "code": "try { store(1, \"x\"); } catch (error) { return error.name + \": \" + error.message; }",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": "\"TypeError: store() key must be a string\"",
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "store-not-serializable",
+      "code": "\nvar out = [];\nfunction attempt(run) { try { run(); out.push(\"ok\"); } catch (error) { out.push(error.name + \": \" + error.message); } }\nattempt(function () { store(\"k\", function () {}); });\nattempt(function () { store(\"k\", { toJSON: function () { var error = new Error(\"boom\"); error.stack = \"\"; throw error; } }); });\nreturn out;\n",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": "[\"TypeError: store(\\\"k\\\") value is not JSON-serializable\",\"TypeError: store(\\\"k\\\") value is not JSON-serializable: Error: boom\"]",
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "image-detected",
+      "code": "\nimage(\"data:image/jpeg;base64,iVBORw0KGgo=\");\nimage(\"data:image/png;base64,/9j/4AAQSkZJRg==\");\nimage(\"data:image/webp;base64,R0lGODlhAAAA\");\nimage(\"data:;base64,UklGAAAAAAAARUJQ\");\n",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [
+        {
+          "kind": "image",
+          "data": "iVBORw0KGgo=",
+          "mimeType": "image/png"
+        },
+        {
+          "kind": "image",
+          "data": "/9j/4AAQSkZJRg==",
+          "mimeType": "image/jpeg"
+        },
+        {
+          "kind": "image",
+          "data": "R0lGODlhAAAA",
+          "mimeType": "image/gif"
+        },
+        {
+          "kind": "image",
+          "data": "UklGAAAAAAAARUJQ",
+          "mimeType": "image/webp"
+        }
+      ],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": null,
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "image-blocks",
+      "code": "\nimage({ image_url: \"data:image/png;base64,UklGAAAAAAAARUJQ\" });\nimage({ type: \"image\", data: \"iVBORw0KGgo=\", mimeType: \"image/jpeg\" });\nimage({ type: \"image\", data: \"data:image/gif;base64,R0lGODlhAAAA\", mimeType: \"image/png\" });\n",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [
+        {
+          "kind": "image",
+          "data": "UklGAAAAAAAARUJQ",
+          "mimeType": "image/webp"
+        },
+        {
+          "kind": "image",
+          "data": "iVBORw0KGgo=",
+          "mimeType": "image/png"
+        },
+        {
+          "kind": "image",
+          "data": "R0lGODlhAAAA",
+          "mimeType": "image/gif"
+        }
+      ],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": null,
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "image-errors",
+      "code": "\nvar out = [];\nfunction attempt(run) { try { run(); out.push(\"ok\"); } catch (error) { out.push(error.name + \": \" + error.message); } }\nattempt(function () { image(\"http://example.test/a.png\"); });\nattempt(function () { image(\"https://example.test/a.png\"); });\nattempt(function () { image(\"notadataurl\"); });\nattempt(function () { image(\"data:image/png;base64,abc\"); });\nattempt(function () { image(\"data:image/png;base64,AAAAAAAA\"); });\nattempt(function () { image(\"\"); });\nattempt(function () { image(42); });\nattempt(function () { image({}); });\nattempt(function () { image({ type: \"text\" }); });\nattempt(function () { image({ type: \"image\", data: \"\" }); });\nreturn out;\n",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": "[\"TypeError: remote image URLs are not supported in tool outputs. Pass a base64 data URI instead\",\"TypeError: remote image URLs are not supported in tool outputs. Pass a base64 data URI instead\",\"TypeError: invalid image output. Pass a base64 data URI instead\",\"TypeError: invalid image output. The image data is not valid base64 (truncated or corrupted?)\",\"TypeError: invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image\",\"TypeError: image expects a non-empty image URL string, an object with image_url, or an image block { type: \\\"image\\\", data, mimeType }\",\"TypeError: image expects a non-empty image URL string, an object with image_url, or an image block { type: \\\"image\\\", data, mimeType }\",\"TypeError: image expects a non-empty image URL string, an object with image_url, or an image block { type: \\\"image\\\", data, mimeType }\",\"TypeError: image only accepts image blocks, got \\\"text\\\"\",\"TypeError: image expected image block data\"]",
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "output-chars",
+      "code": "text(\"x\".repeat(60)); text(\"y\".repeat(60));",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "caps": {
+        "output_chars": 100
+      },
+      "items": [
+        {
+          "kind": "text",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "calls": [],
+      "done": {
+        "ok": false,
+        "error": {
+          "name": "RangeError",
+          "message": "script output exceeded the limit of 100 characters or 100000 text(), image(), and console calls. Print a summary instead, or write large data to a file with a tool."
+        }
+      }
+    },
+    {
+      "name": "output-items",
+      "code": "text(\"a\"); text(\"b\"); text(\"c\"); text(\"d\");",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "caps": {
+        "output_items": 3
+      },
+      "items": [
+        {
+          "kind": "text",
+          "text": "a"
+        },
+        {
+          "kind": "text",
+          "text": "b"
+        },
+        {
+          "kind": "text",
+          "text": "c"
+        }
+      ],
+      "calls": [],
+      "done": {
+        "ok": false,
+        "error": {
+          "name": "RangeError",
+          "message": "script output exceeded the limit of 16777216 characters or 3 text(), image(), and console calls. Print a summary instead, or write large data to a file with a tool."
+        }
+      }
+    },
+    {
+      "name": "output-capped-caught",
+      "code": "try { text(\"0123456789X\"); } catch (error) { } text(\"after\"); return \"returned\";",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "caps": {
+        "output_chars": 10
+      },
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": false,
+        "error": {
+          "name": "RangeError",
+          "message": "script output exceeded the limit of 10 characters or 100000 text(), image(), and console calls. Print a summary instead, or write large data to a file with a tool."
+        }
+      }
+    },
+    {
+      "name": "lockdown",
+      "code": "\nvar out = {};\ntry { Array.prototype.toJSON = function () { return 1; }; out.arrayToJSON = typeof Array.prototype.toJSON; }\ncatch (error) { out.arrayToJSON = error.name; }\ntry { Object.prototype.toString = function () { return \"x\"; }; out.objectToString = \"assigned\"; }\ncatch (error) { out.objectToString = error.name + \": \" + error.message; }\nglobalThis.Array = 1;\nout.array = typeof Array;\nclass MyError extends Error {\n    constructor(message) { super(message); this.name = \"MyError\"; }\n}\nvar custom = new MyError(\"x\");\nout.errorName = custom.name;\nout.ownName = Object.prototype.hasOwnProperty.call(custom, \"name\");\nout.frozen = Object.isFrozen(Array.prototype);\nreturn out;\n",
+      "tools": [],
+      "globals": [],
+      "store": {},
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": "{\"arrayToJSON\":\"undefined\",\"objectToString\":\"TypeError: Cannot assign to read only property 'toString' of a built-in\",\"array\":\"function\",\"errorName\":\"MyError\",\"ownName\":true,\"frozen\":true}",
+        "writes": "[]"
+      }
+    },
+    {
+      "name": "namespaced-global",
+      "code": "\nvar out = {};\ntry { models.missing; } catch (error) { out.missing = error.name + \": \" + error.message; }\nout.frozen = Object.isFrozen(models);\nout.member = typeof models.getModel;\nout.keys = Object.keys(models).join(\",\");\nout.then = \"then\" in models;\nreturn out;\n",
+      "tools": [],
+      "globals": [
+        {
+          "name": "models.getModel",
+          "spread": true
+        }
+      ],
+      "store": {},
+      "items": [],
+      "calls": [],
+      "done": {
+        "ok": true,
+        "value": "{\"missing\":\"TypeError: models.missing does not exist. Available: getModel. Check for a member with \\\"missing\\\" in models.\",\"frozen\":true,\"member\":\"function\",\"keys\":\"getModel\",\"then\":false}",
+        "writes": "[]"
+      }
+    }
+  ],
+  "store_limits": {
+    "value": {
+      "code": "store(\"k\", \"x\".repeat(262143));",
+      "error": {
+        "name": "RangeError",
+        "message": "store(\"k\") value has 262145 characters of JSON, more than the limit of 262144. store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool."
+      }
+    },
+    "total": {
+      "code": "store(\"k0\", \"a\".repeat(262142)); store(\"k1\", \"b\".repeat(262142)); store(\"k2\", \"c\".repeat(262142)); store(\"k3\", \"d\".repeat(262142));",
+      "error": {
+        "name": "RangeError",
+        "message": "store is full: stored values would exceed 1048576 characters of JSON. Delete keys with store(key, undefined). store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool."
+      }
+    }
+  },
+  "output_limits": {
+    "chars": {
+      "code": "text(\"x\".repeat(16777216)); text(\"y\");",
+      "error": {
+        "name": "RangeError",
+        "message": "script output exceeded the limit of 16777216 characters or 100000 text(), image(), and console calls. Print a summary instead, or write large data to a file with a tool."
+      }
+    },
+    "items": {
+      "code": "for (var i = 0; i < 100000; i++) text(\"\"); text(\"over\");",
+      "error": {
+        "name": "RangeError",
+        "message": "script output exceeded the limit of 16777216 characters or 100000 text(), image(), and console calls. Print a summary instead, or write large data to a file with a tool."
+      }
+    }
+  },
+  "checks": [
+    {
+      "definitions": [
+        {
+          "name": "a.b.c"
+        }
+      ],
+      "error": "Invalid global name \"a.b.c\""
+    },
+    {
+      "definitions": [
+        {
+          "name": "store"
+        }
+      ],
+      "error": "Invalid global name \"store\""
+    },
+    {
+      "definitions": [
+        {
+          "name": "tools.search"
+        }
+      ],
+      "error": "Invalid global name \"tools.search\""
+    },
+    {
+      "definitions": [
+        {
+          "name": "1bad"
+        }
+      ],
+      "error": "Invalid global name \"1bad\""
+    },
+    {
+      "definitions": [
+        {
+          "name": "a..b"
+        }
+      ],
+      "error": "Invalid global name \"a..b\""
+    },
+    {
+      "definitions": [
+        {
+          "name": ""
+        }
+      ],
+      "error": "Invalid global name \"\""
+    },
+    {
+      "definitions": [
+        {
+          "name": "a.b"
+        },
+        {
+          "name": "a.b"
+        }
+      ],
+      "error": "Global \"a.b\" is already registered"
+    },
+    {
+      "definitions": [
+        {
+          "name": "x"
+        },
+        {
+          "name": "x.y"
+        }
+      ],
+      "error": "Global \"x\" conflicts with the namespace \"x\""
+    },
+    {
+      "definitions": [
+        {
+          "name": "ok"
+        },
+        {
+          "name": "ns.member"
+        }
+      ],
+      "error": null
+    },
+    {
+      "definitions": [
+        {
+          "name": "searchTools",
+          "spread": true
+        },
+        {
+          "name": "describeTool",
+          "spread": true
+        }
+      ],
+      "error": null
+    }
+  ],
+  "discovery": {
+    "tools": [
+      {
+        "name": "read_file",
+        "description": "Read a text file from disk",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "File path"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        },
+        "outputSchema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "mcp__docs__search",
+        "description": "Search the documentation index",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Words to search for"
+            }
+          }
+        },
+        "namespace": {
+          "name": "mcp__docs",
+          "description": "Documentation server",
+          "instructions": "Prefer search before fetch."
+        }
+      },
+      {
+        "name": "mcp__docs__fetch",
+        "description": "Fetch one documentation page",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "slug": {
+              "type": "string",
+              "description": "Page slug"
+            }
+          }
+        },
+        "namespace": {
+          "name": "mcp__docs",
+          "description": "Documentation server",
+          "instructions": "Prefer search before fetch."
+        }
+      },
+      {
+        "name": "mcp__git__status",
+        "description": "Show the working tree status",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "namespace": {
+          "name": "mcp__git",
+          "description": "Git server"
+        }
+      },
+      {
+        "name": "mcp__dev-radius__ping",
+        "description": "Ping the radius service",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string",
+              "description": "Host name"
+            }
+          }
+        },
+        "namespace": {
+          "name": "mcp__dev-radius",
+          "description": "Radius server"
+        }
+      }
+    ],
+    "cases": [
+      {
+        "global": "searchTools",
+        "args": [
+          "documentation"
+        ],
+        "result": "[{\"name\":\"mcp__docs__search\",\"description\":\"Search the documentation index\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__docs__search(args: {\\n  // Words to search for\\n  query?: string;\\n}): Promise<string>; };\\n```\"},{\"name\":\"mcp__docs__fetch\",\"description\":\"Fetch one documentation page\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__docs__fetch(args: {\\n  // Page slug\\n  slug?: string;\\n}): Promise<string>; };\\n```\"}]"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "docs search",
+          {
+            "limit": 1
+          }
+        ],
+        "result": "[{\"name\":\"mcp__docs__search\",\"description\":\"Search the documentation index\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__docs__search(args: {\\n  // Words to search for\\n  query?: string;\\n}): Promise<string>; };\\n```\"}]"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "search",
+          {
+            "namespace": "mcp__docs"
+          }
+        ],
+        "result": "[{\"name\":\"mcp__docs__search\",\"description\":\"Search the documentation index\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__docs__search(args: {\\n  // Words to search for\\n  query?: string;\\n}): Promise<string>; };\\n```\"},{\"name\":\"mcp__docs__fetch\",\"description\":\"Fetch one documentation page\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__docs__fetch(args: {\\n  // Page slug\\n  slug?: string;\\n}): Promise<string>; };\\n```\"}]"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "status",
+          {
+            "namespace": "mcp__git"
+          }
+        ],
+        "result": "[{\"name\":\"mcp__git__status\",\"description\":\"Show the working tree status\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__git__status(args: { [key: string]: unknown; }): Promise<string>; };\\n```\"}]"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "ping",
+          {
+            "namespace": "mcp__dev_radius"
+          }
+        ],
+        "result": "[{\"name\":\"mcp__dev_radius__ping\",\"description\":\"Ping the radius service\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__dev_radius__ping(args: {\\n  // Host name\\n  host?: string;\\n}): Promise<string>; };\\n```\"}]"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "radius"
+        ],
+        "result": "[{\"name\":\"mcp__dev_radius__ping\",\"description\":\"Ping the radius service\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__dev_radius__ping(args: {\\n  // Host name\\n  host?: string;\\n}): Promise<string>; };\\n```\"}]"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          ""
+        ],
+        "result": "[]"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          1
+        ],
+        "error": "searchTools() expects a query string"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "x",
+          {
+            "limit": 0
+          }
+        ],
+        "error": "searchTools() limit must be a positive integer"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "x",
+          {
+            "limit": 1.5
+          }
+        ],
+        "error": "searchTools() limit must be a positive integer"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "x",
+          {
+            "limit": "2"
+          }
+        ],
+        "error": "searchTools() limit must be a positive integer"
+      },
+      {
+        "global": "searchTools",
+        "args": [
+          "x",
+          {
+            "namespace": 5
+          }
+        ],
+        "error": "searchTools() namespace must be a string"
+      },
+      {
+        "global": "describeTool",
+        "args": [
+          "mcp__docs__search"
+        ],
+        "result": "\"Search the documentation index\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { mcp__docs__search(args: {\\n  // Words to search for\\n  query?: string;\\n}): Promise<string>; };\\n```\""
+      },
+      {
+        "global": "describeTool",
+        "args": [
+          "read_file"
+        ],
+        "result": "\"Read a text file from disk\\n\\ncodemode tool declaration:\\n```ts\\ndeclare const tools: { read_file(args: {\\n  // File path\\n  path: string;\\n}): Promise<string>; };\\n```\""
+      },
+      {
+        "global": "describeTool",
+        "args": [
+          "nope"
+        ],
+        "result": null
+      },
+      {
+        "global": "describeTool",
+        "args": [
+          5
+        ],
+        "error": "describeTool() expects a tool name"
+      },
+      {
+        "global": "describeNamespace",
+        "args": [
+          "mcp__docs"
+        ],
+        "result": "{\"name\":\"mcp__docs\",\"description\":\"Documentation server\",\"instructions\":\"Prefer search before fetch.\",\"tools\":[\"mcp__docs__search\",\"mcp__docs__fetch\"]}"
+      },
+      {
+        "global": "describeNamespace",
+        "args": [
+          "mcp__dev_radius"
+        ],
+        "result": "{\"name\":\"mcp__dev-radius\",\"description\":\"Radius server\",\"tools\":[\"mcp__dev_radius__ping\"]}"
+      },
+      {
+        "global": "describeNamespace",
+        "args": [
+          "mcp__git"
+        ],
+        "result": "{\"name\":\"mcp__git\",\"description\":\"Git server\",\"tools\":[\"mcp__git__status\"]}"
+      },
+      {
+        "global": "describeNamespace",
+        "args": [
+          "nope"
+        ],
+        "result": null
+      },
+      {
+        "global": "describeNamespace",
+        "args": [
+          5
+        ],
+        "error": "describeNamespace() expects a namespace name"
+      }
+    ]
+  }
+}

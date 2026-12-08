@@ -1,0 +1,1656 @@
+{
+ "cases": [
+  {
+   "name": "openrouter-affinity",
+   "provider": {
+    "provider": "openrouter",
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "api": "openai-completions"
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     {
+      "name": "edit",
+      "description": "Edit a file",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path",
+        "edits"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "edits": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "oldText",
+           "newText"
+          ],
+          "properties": {
+           "oldText": {
+            "type": "string"
+           },
+           "newText": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {
+    "sessionId": "oracle-session"
+   },
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read file contents",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit",
+       "description": "Edit a file",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path",
+         "edits"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "edits": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "oldText",
+            "newText"
+           ],
+           "properties": {
+            "oldText": {
+             "type": "string"
+            },
+            "newText": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "headers": {
+    "x-session-id": "oracle-session"
+   }
+  },
+  {
+   "name": "custom-no-affinity",
+   "provider": {
+    "provider": "custom",
+    "baseUrl": "http://127.0.0.1:9/v1",
+    "api": "openai-completions"
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     {
+      "name": "edit",
+      "description": "Edit a file",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path",
+        "edits"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "edits": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "oldText",
+           "newText"
+          ],
+          "properties": {
+           "oldText": {
+            "type": "string"
+           },
+           "newText": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {
+    "sessionId": "oracle-session"
+   },
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read file contents",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit",
+       "description": "Edit a file",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path",
+         "edits"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "edits": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "oldText",
+            "newText"
+           ],
+           "properties": {
+            "oldText": {
+             "type": "string"
+            },
+            "newText": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "headers": {}
+  },
+  {
+   "name": "openrouter-affinity-off",
+   "provider": {
+    "provider": "openrouter",
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "api": "openai-completions",
+    "compat": {
+     "sendSessionAffinityHeaders": false
+    }
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     {
+      "name": "edit",
+      "description": "Edit a file",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path",
+        "edits"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "edits": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "oldText",
+           "newText"
+          ],
+          "properties": {
+           "oldText": {
+            "type": "string"
+           },
+           "newText": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {
+    "sessionId": "oracle-session"
+   },
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read file contents",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit",
+       "description": "Edit a file",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path",
+         "edits"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "edits": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "oldText",
+            "newText"
+           ],
+           "properties": {
+            "oldText": {
+             "type": "string"
+            },
+            "newText": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "headers": {}
+  },
+  {
+   "name": "custom-affinity-openai-format",
+   "provider": {
+    "provider": "custom",
+    "baseUrl": "http://127.0.0.1:9/v1",
+    "api": "openai-completions",
+    "compat": {
+     "sendSessionAffinityHeaders": true,
+     "sessionAffinityFormat": "openai"
+    }
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     {
+      "name": "edit",
+      "description": "Edit a file",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path",
+        "edits"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "edits": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "oldText",
+           "newText"
+          ],
+          "properties": {
+           "oldText": {
+            "type": "string"
+           },
+           "newText": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {
+    "sessionId": "oracle-session"
+   },
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read file contents",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit",
+       "description": "Edit a file",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path",
+         "edits"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "edits": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "oldText",
+            "newText"
+           ],
+           "properties": {
+            "oldText": {
+             "type": "string"
+            },
+            "newText": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "headers": {
+    "session_id": "oracle-session",
+    "x-client-request-id": "oracle-session",
+    "x-session-affinity": "oracle-session"
+   }
+  },
+  {
+   "name": "nvidia-tools-no-strict",
+   "provider": {
+    "provider": "nvidia",
+    "baseUrl": "https://integrate.api.nvidia.com/v1",
+    "api": "openai-completions"
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     {
+      "name": "edit",
+      "description": "Edit a file",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path",
+        "edits"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "edits": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "oldText",
+           "newText"
+          ],
+          "properties": {
+           "oldText": {
+            "type": "string"
+           },
+           "newText": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {},
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read file contents",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit",
+       "description": "Edit a file",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path",
+         "edits"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "edits": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "oldText",
+            "newText"
+           ],
+           "properties": {
+            "oldText": {
+             "type": "string"
+            },
+            "newText": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "headers": {}
+  },
+  {
+   "name": "custom-strict-declared-on",
+   "provider": {
+    "provider": "custom",
+    "baseUrl": "http://127.0.0.1:9/v1",
+    "api": "openai-completions",
+    "compat": {
+     "supportsStrictMode": true
+    }
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     {
+      "name": "edit",
+      "description": "Edit a file",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path",
+        "edits"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "edits": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "oldText",
+           "newText"
+          ],
+          "properties": {
+           "oldText": {
+            "type": "string"
+           },
+           "newText": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {},
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read file contents",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        }
+       },
+       "strict": false
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit",
+       "description": "Edit a file",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path",
+         "edits"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "edits": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "oldText",
+            "newText"
+           ],
+           "properties": {
+            "oldText": {
+             "type": "string"
+            },
+            "newText": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       },
+       "strict": false
+      }
+     }
+    ]
+   },
+   "headers": {}
+  },
+  {
+   "name": "leading-system-sections",
+   "provider": {
+    "provider": "custom",
+    "baseUrl": "http://127.0.0.1:9/v1",
+    "api": "openai-completions"
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "",
+      "sections": {
+       "preamble": "P",
+       "rules": "R"
+      },
+      "timestamp": 0
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {},
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "P\n\nR"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096
+   },
+   "headers": {}
+  },
+  {
+   "name": "mid-convo-default-collapses",
+   "provider": {
+    "provider": "custom",
+    "baseUrl": "http://127.0.0.1:9/v1",
+    "api": "openai-completions"
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "one"
+       }
+      ],
+      "timestamp": 1
+     },
+     {
+      "role": "system",
+      "content": "",
+      "sections": {
+       "docs": "D2",
+       "gone": null
+      },
+      "timestamp": 2
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "two"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {},
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "SYS\n\nD2"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "one"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "two"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096
+   },
+   "headers": {}
+  },
+  {
+   "name": "mid-convo-supported",
+   "provider": {
+    "provider": "custom",
+    "baseUrl": "http://127.0.0.1:9/v1",
+    "api": "openai-completions",
+    "compat": {
+     "supportsMidConvoSystemMessages": true
+    }
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model"
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     {
+      "name": "edit",
+      "description": "Edit a file",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path",
+        "edits"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "edits": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "oldText",
+           "newText"
+          ],
+          "properties": {
+           "oldText": {
+            "type": "string"
+           },
+           "newText": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "one"
+       }
+      ],
+      "timestamp": 1
+     },
+     {
+      "role": "system",
+      "content": "",
+      "sections": {
+       "docs": "D2",
+       "gone": null
+      },
+      "timestamp": 2
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "two"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {},
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "one"
+       }
+      ]
+     },
+     {
+      "role": "system",
+      "content": "Updated system prompt section \"docs\":\n\nD2\n\nRemoved system prompt section \"gone\"."
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "two"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read file contents",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit",
+       "description": "Edit a file",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path",
+         "edits"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "edits": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "oldText",
+            "newText"
+           ],
+           "properties": {
+            "oldText": {
+             "type": "string"
+            },
+            "newText": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "headers": {}
+  },
+  {
+   "name": "mid-convo-developer-role",
+   "provider": {
+    "provider": "custom",
+    "baseUrl": "http://127.0.0.1:9/v1",
+    "api": "openai-completions",
+    "compat": {
+     "supportsMidConvoSystemMessages": true
+    }
+   },
+   "model": {
+    "name": "Test",
+    "api": "openai-completions",
+    "input": [
+     "text"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "id": "test-model",
+    "reasoning": true
+   },
+   "contextInput": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     {
+      "name": "edit",
+      "description": "Edit a file",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path",
+        "edits"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "edits": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "oldText",
+           "newText"
+          ],
+          "properties": {
+           "oldText": {
+            "type": "string"
+           },
+           "newText": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "one"
+       }
+      ],
+      "timestamp": 1
+     },
+     {
+      "role": "system",
+      "content": "",
+      "sections": {
+       "docs": "D2"
+      },
+      "timestamp": 2
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "two"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {
+    "reasoning": "low"
+   },
+   "body": {
+    "model": "test-model",
+    "messages": [
+     {
+      "role": "developer",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "one"
+       }
+      ]
+     },
+     {
+      "role": "developer",
+      "content": "Updated system prompt section \"docs\":\n\nD2"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "two"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "store": false,
+    "max_completion_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read file contents",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit",
+       "description": "Edit a file",
+       "parameters": {
+        "type": "object",
+        "required": [
+         "path",
+         "edits"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "edits": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "oldText",
+            "newText"
+           ],
+           "properties": {
+            "oldText": {
+             "type": "string"
+            },
+            "newText": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "reasoning_effort": "low"
+   },
+   "headers": {}
+  }
+ ],
+ "caseCount": 10,
+ "module": ".pi-ref/1.4.0/pi-ai/dist/api/openai-completions.js",
+ "moduleSha256": "106eb312121137abbe9ad8050e2c9baa1ea27315233c7b8bee8c7820c8b3a6cf",
+ "node": "v24"
+}

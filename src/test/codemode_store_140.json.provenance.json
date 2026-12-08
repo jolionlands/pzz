@@ -1,0 +1,18 @@
+{
+  "schema": "pi140-codemode-store-provenance-v1",
+  "fixture": "codemode_store_140.json",
+  "fixtureSha256": "decf32efe546dcf1a28029b3cf1e6fb8f65606baa0c82d7adfa94a4426f574f7",
+  "generator": "node tools/codemode_result_oracle.mjs <pi-ref-dir> <out-dir>",
+  "generatorSha256": "829ad5d2410528fcb335f157133fd946b5426f62b60024ee6caafa5d9a846dec",
+  "normalization": "every expected string is Pi's own code: formatOutput, joinAdjacentText, formatCallSummary, formatError, truncateOutput, saveImages, valueText, formatSize, readCodemodeStore, parseStoreWrites and parseScriptError are called directly, and the scripts section calls the real executeCodemode with only CodemodeSandbox (a canned result plus a fake clock) and writeOutputFile (deterministic paths) as stand-ins",
+  "packages": {
+    "pi-coding-agent": "1.4.0",
+    "pi-codemode": "1.4.0"
+  },
+  "sourceSha256": {
+    "pi-coding-agent/dist/core/tools/truncate.js": "24c5350761b487c154f950acf56a995dc1acdeac0c5d0f096efdaac71c8c231e",
+    "pi-coding-agent/dist/extensions/codemode/execute.js": "8eeffb5184f5129e84258f7e9861097f8cae5cc8850c8058f267e4683d13b10a",
+    "pi-codemode/dist/runtime/execution.js": "38d8b4965c7a3ffc8526aa83c03224ae18c06fe7359dde4171563bbb9af99ac9",
+    "pi-codemode/dist/source.js": "d663e1052d683a6a698cce4a53cd9d829577c112e8080ee011ad1aad34be82b9"
+  }
+}

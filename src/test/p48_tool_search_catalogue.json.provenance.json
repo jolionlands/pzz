@@ -1,0 +1,15 @@
+{
+  "caseCount": 16,
+  "fixture": "p48_tool_search_catalogue.json",
+  "fixtureSha256": "6d6d419dab7ae5a936fa1a4dd82f4530991611632a05c28e47e17a7361788953",
+  "generator": "node tools/p48_bm25.mjs src/test/p48_tool_search_catalogue.json",
+  "normalization": "the tools are the catalogue; the query and the limit are the fixture's; the expected order is Pi's own Bm25Ranker output, verbatim",
+  "packages": {
+    "pi-coding-agent": "1.4.0"
+  },
+  "query": "create a new issue in a repository",
+  "schema": "pi-tool-search-catalogue-provenance-v1",
+  "sourceSha256": {
+    "pi-coding-agent/dist/extensions/tool-search/tool.js": "187336777248b8b5cce52a904d7c341e10be9842543cac4a98992027a8d39aa5"
+  }
+}

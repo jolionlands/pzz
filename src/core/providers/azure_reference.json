@@ -1,0 +1,2157 @@
+{
+ "module": "pi-ai dist/api/azure-openai-responses.js",
+ "moduleSha256": "b07688947caf0dea5a6e7907b8aa7a3a35bd34c3c5406cf0c9050788df4e9695",
+ "node": "v24.14.1",
+ "total": 15,
+ "cases": [
+  {
+   "name": "basic",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "You are pz.",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "reading it now"
+       },
+       {
+        "type": "toolCall",
+        "id": "call-1",
+        "name": "read",
+        "arguments": {
+         "path": "src/a.zig"
+        }
+       }
+      ],
+      "api": "azure-openai-responses",
+      "provider": "azure",
+      "model": "gpt-5.2-deploy",
+      "usage": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "totalTokens": 0,
+       "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+       }
+      },
+      "stopReason": "toolUse",
+      "timestamp": 3
+     },
+     {
+      "role": "toolResult",
+      "toolCallId": "call-1",
+      "toolName": "read",
+      "content": [
+       {
+        "type": "text",
+        "text": "file contents"
+       }
+      ],
+      "isError": false,
+      "timestamp": 4
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "thanks"
+       }
+      ],
+      "timestamp": 1
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "done"
+       }
+      ],
+      "api": "azure-openai-responses",
+      "provider": "azure",
+      "model": "gpt-5.2-deploy",
+      "usage": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "totalTokens": 0,
+       "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+       }
+      },
+      "stopReason": "stop",
+      "timestamp": 3
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "temperature": 0.25,
+    "reasoning": "off",
+    "sessionId": "sess-1"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"You are pz.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"reading it now\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_pi_1\"},{\"type\":\"function_call\",\"call_id\":\"call-1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"src/a.zig\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call-1\",\"output\":\"file contents\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"thanks\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"done\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_pi_4\"}],\"stream\":true,\"prompt_cache_key\":\"sess-1\",\"store\":false,\"max_output_tokens\":4096,\"temperature\":0.25,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "You are pz."
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hello"
+       }
+      ]
+     },
+     {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "output_text",
+        "text": "reading it now",
+        "annotations": []
+       }
+      ],
+      "status": "completed",
+      "id": "msg_pi_1"
+     },
+     {
+      "type": "function_call",
+      "call_id": "call-1",
+      "name": "read",
+      "arguments": "{\"path\":\"src/a.zig\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call-1",
+      "output": "file contents"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "thanks"
+       }
+      ]
+     },
+     {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "output_text",
+        "text": "done",
+        "annotations": []
+       }
+      ],
+      "status": "completed",
+      "id": "msg_pi_4"
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-1",
+    "store": false,
+    "max_output_tokens": 4096,
+    "temperature": 0.25,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "min-output-floor",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 8,
+    "reasoning": "off",
+    "sessionId": "sess-2"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 8,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-2\",\"store\":false,\"max_output_tokens\":16,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-2",
+    "store": false,
+    "max_output_tokens": 16,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "summary-only",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 1024,
+    "reasoning": "off",
+    "reasoningSummary": "concise",
+    "sessionId": "sess-3"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 1024,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-3\",\"store\":false,\"max_output_tokens\":1024,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}],\"reasoning\":{\"effort\":\"medium\",\"summary\":\"concise\"},\"include\":[\"reasoning.encrypted_content\"]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "developer",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-3",
+    "store": false,
+    "max_output_tokens": 1024,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ],
+    "reasoning": {
+     "effort": "medium",
+     "summary": "concise"
+    },
+    "include": [
+     "reasoning.encrypted_content"
+    ]
+   }
+  },
+  {
+   "name": "off-map-null",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "thinkingLevelMap": {
+     "off": null
+    }
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 1024,
+    "reasoning": "off",
+    "sessionId": "sess-4"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 1024,
+    "reasoningEffort": "minimal"
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-4\",\"store\":false,\"max_output_tokens\":1024,\"reasoning\":{\"effort\":\"minimal\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "developer",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-4",
+    "store": false,
+    "max_output_tokens": 1024,
+    "reasoning": {
+     "effort": "minimal",
+     "summary": "auto"
+    },
+    "include": [
+     "reasoning.encrypted_content"
+    ]
+   }
+  },
+  {
+   "name": "off-map-absent",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 1024,
+    "reasoning": "off",
+    "sessionId": "sess-5"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 1024,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-5\",\"store\":false,\"max_output_tokens\":1024,\"reasoning\":{\"effort\":\"none\"}}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "developer",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-5",
+    "store": false,
+    "max_output_tokens": 1024,
+    "reasoning": {
+     "effort": "none"
+    }
+   }
+  },
+  {
+   "name": "mapped-effort",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "thinkingLevelMap": {
+     "high": "xhigh"
+    }
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 2048,
+    "reasoning": "high",
+    "sessionId": "sess-6"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 2048,
+    "reasoningEffort": "high"
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-6\",\"store\":false,\"max_output_tokens\":2048,\"reasoning\":{\"effort\":\"xhigh\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "developer",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-6",
+    "store": false,
+    "max_output_tokens": 2048,
+    "reasoning": {
+     "effort": "xhigh",
+     "summary": "auto"
+    },
+    "include": [
+     "reasoning.encrypted_content"
+    ]
+   }
+  },
+  {
+   "name": "resource-name",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {
+    "env": {
+     "AZURE_OPENAI_RESOURCE_NAME": "my-res",
+     "AZURE_OPENAI_DEPLOYMENT_NAME_MAP": "gpt-5.2-deploy=prod-deploy,other=other-deploy"
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "off",
+    "sessionId": "sess-7"
+   },
+   "resolved": {
+    "deploymentName": "prod-deploy",
+    "baseUrl": "https://my-res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"prod-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-7\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]}",
+   "body": {
+    "model": "prod-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-7",
+    "store": false,
+    "max_output_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "base-url-normalized",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {
+    "azureBaseUrl": "https://res.openai.azure.com/"
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "off",
+    "sessionId": "sess-8"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-8\",\"store\":false,\"max_output_tokens\":4096}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-8",
+    "store": false,
+    "max_output_tokens": 4096
+   }
+  },
+  {
+   "name": "sampling-params",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "samplingParams": {
+     "temperature": 0.3,
+     "top_p": 0.9
+    },
+    "samplingParamsByThinkingLevel": {
+     "medium": {
+      "temperature": 0.1
+     }
+    }
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "medium",
+    "sessionId": "sess-9"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": "medium"
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-9\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}],\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"],\"temperature\":0.1,\"top_p\":0.9}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "developer",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-9",
+    "store": false,
+    "max_output_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ],
+    "reasoning": {
+     "effort": "medium",
+     "summary": "auto"
+    },
+    "include": [
+     "reasoning.encrypted_content"
+    ],
+    "temperature": 0.1,
+    "top_p": 0.9
+   }
+  },
+  {
+   "name": "clamped-window",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 1000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "off",
+    "sessionId": "sess-a"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 1,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-a\",\"store\":false,\"max_output_tokens\":16,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-a",
+    "store": false,
+    "max_output_tokens": 16,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "image-and-tool-images",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is this?"
+       },
+       {
+        "type": "image",
+        "mimeType": "image/png",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+       }
+      ],
+      "timestamp": 2
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "off",
+    "sessionId": "sess-b"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"what is this?\"},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-b\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "what is this?"
+       },
+       {
+        "type": "input_image",
+        "detail": "auto",
+        "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-b",
+    "store": false,
+    "max_output_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "tool-choice",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "off",
+    "sessionId": "sess-c",
+    "toolChoice": "auto"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-c\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}],\"tool_choice\":\"auto\"}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-c",
+    "store": false,
+    "max_output_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ],
+    "tool_choice": "auto"
+   }
+  },
+  {
+   "name": "sections",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "systemSections": {
+     "preamble": "P",
+     "rules": "R1\nR2",
+     "empty": ""
+    },
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "off",
+    "sessionId": "sess-d"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\\n\\nP\\n\\nR1\\nR2\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-d\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS\n\nP\n\nR1\nR2"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-d",
+    "store": false,
+    "max_output_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "mid-convo-system",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096,
+    "compat": {
+     "supportsMidConvoSystemMessages": true
+    }
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     },
+     {
+      "role": "system",
+      "content": "",
+      "sections": {
+       "rules": "R3"
+      },
+      "timestamp": 5
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go on"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "off",
+    "sessionId": "sess-e"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"role\":\"system\",\"content\":\"Updated system prompt section \\\"rules\\\":\\n\\nR3\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"go on\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-e\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     },
+     {
+      "role": "system",
+      "content": "Updated system prompt section \"rules\":\n\nR3"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go on"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-e",
+    "store": false,
+    "max_output_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "collapsed-system",
+   "model": {
+    "id": "gpt-5.2-deploy",
+    "name": "GPT-5.2",
+    "api": "azure-openai-responses",
+    "provider": "azure",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 32000,
+    "maxTokens": 4096
+   },
+   "azure": {},
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ],
+      "timestamp": 1
+     },
+     {
+      "role": "system",
+      "content": "",
+      "sections": {
+       "rules": "R3"
+      },
+      "timestamp": 5
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go on"
+       }
+      ],
+      "timestamp": 1
+     }
+    ],
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    ]
+   },
+   "request": {
+    "maxTokens": 4096,
+    "reasoning": "off",
+    "sessionId": "sess-f"
+   },
+   "resolved": {
+    "deploymentName": "gpt-5.2-deploy",
+    "baseUrl": "https://res.openai.azure.com/openai/v1",
+    "apiVersion": "v1",
+    "clampedMaxTokens": 4096,
+    "reasoningEffort": null
+   },
+   "bodyText": "{\"model\":\"gpt-5.2-deploy\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\\n\\nR3\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"go on\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-f\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}},\"required\":[\"path\"]},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]}",
+   "body": {
+    "model": "gpt-5.2-deploy",
+    "input": [
+     {
+      "role": "system",
+      "content": "SYS\n\nR3"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "hi"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go on"
+       }
+      ]
+     }
+    ],
+    "stream": true,
+    "prompt_cache_key": "sess-f",
+    "store": false,
+    "max_output_tokens": 4096,
+    "tools": [
+     {
+      "type": "function",
+      "name": "read",
+      "description": "Read a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      },
+      "strict": false
+     }
+    ]
+   }
+  }
+ ]
+}

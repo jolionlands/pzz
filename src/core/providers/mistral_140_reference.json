@@ -1,0 +1,545 @@
+{
+  "schema": "mistral-140-writer-v1",
+  "pi": {
+    "package": "@earendil-works/pi-ai",
+    "version": "1.4.0",
+    "dist": ".pi-ref/1.4.0/pi-ai/dist"
+  },
+  "nodes": "v24.14.1",
+  "sourceSha256": {
+    "api/mistral-conversations.js": "9870c5bd8b92f1dc3a17af42a2e42e737e10d8d1a8c1e8c579db5f2ef1dfb92f",
+    "api/simple-options.js": "ff234becff46a6c25c1e437c86d72fbe7aeb4e107266d1bf6951622d223b0ae0",
+    "api/transform-messages.js": "5654d81fdacdf3f3e9ca9eb89c4dfa71b742b852163ecd49ba38307f876db63e",
+    "utils/text.js": "95037d5b787075ffb951cdeaf3b93aeb89735d10b31b82e19d2921f505ac2b04",
+    "utils/transcript.js": "c14b3b49d72cf18f62e99398c6f75d289899efdc2d187c3596dbd05dd6e0698c",
+    "utils/hash.js": "7dd6b602e479f30b32d1babeacb1fcb96bd234b13355991caa169013f7885d57"
+  },
+  "cases": [
+    {
+      "name": "effort-mapped",
+      "model": {
+        "id": "mistral-small-latest",
+        "name": "Mistral Small",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://api.mistral.ai",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "contextWindow": 32000,
+        "maxTokens": 4096,
+        "compat": {
+          "supportsMidConvoSystemMessages": true
+        },
+        "thinkingLevelMap": {
+          "low": "low",
+          "medium": "medium",
+          "high": "high"
+        }
+      },
+      "options": {
+        "reasoning": "high",
+        "sessionId": "sess-1f2e",
+        "temperature": 0.2
+      },
+      "systemPrompt": "You are pz, a coding agent.",
+      "initialSections": {
+        "rule_a": "Be terse.",
+        "rule_b": "No em dashes."
+      },
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read a file",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "File path"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "bash",
+          "description": "Run a command",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "",
+          "sections": {
+            "thinking": "Think before you answer.",
+            "house_style": null
+          },
+          "toolsRemoved": [
+            {
+              "name": "bash"
+            }
+          ],
+          "toolsAdded": [
+            {
+              "name": "grep",
+              "description": "Search files",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ]
+              }
+            }
+          ],
+          "timestamp": 10
+        },
+        {
+          "role": "user",
+          "content": "Read main.zig and tell me what it does.",
+          "timestamp": 20
+        },
+        {
+          "role": "assistant",
+          "api": "mistral-conversations",
+          "provider": "mistral",
+          "model": "mistral-small-latest",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "I should read the file first."
+            },
+            {
+              "type": "text",
+              "text": "Reading it now."
+            },
+            {
+              "type": "toolCall",
+              "id": "call_abcdefg",
+              "name": "read",
+              "arguments": {
+                "path": "main.zig"
+              }
+            }
+          ],
+          "usage": {
+            "input": 1200,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 1200,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          },
+          "stopReason": "toolUse",
+          "timestamp": 30
+        },
+        {
+          "role": "toolResult",
+          "toolCallId": "call_abcdefg",
+          "toolName": "read",
+          "content": [
+            {
+              "type": "text",
+              "text": "pub fn main() void {}\n"
+            }
+          ],
+          "isError": false,
+          "timestamp": 40
+        },
+        {
+          "role": "user",
+          "content": "Thanks. Summarize it in one line.",
+          "timestamp": 50
+        }
+      ],
+      "body": "{\"model\":\"mistral-small-latest\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"You are pz, a coding agent.\\n\\nBe terse.\\n\\nNo em dashes.\"},{\"role\":\"system\",\"content\":\"Updated system prompt section \\\"thinking\\\":\\n\\nThink before you answer.\\n\\nRemoved system prompt section \\\"house_style\\\".\"},{\"role\":\"user\",\"content\":\"Read main.zig and tell me what it does.\"},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"I should read the file first.\"}]},{\"type\":\"text\",\"text\":\"Reading it now.\"}],\"tool_calls\":[{\"id\":\"call_abcdefg\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"main.zig\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"pub fn main() void {}\"}],\"tool_call_id\":\"call_abcdefg\"},{\"role\":\"user\",\"content\":\"Thanks. Summarize it in one line.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"File path\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"grep\",\"description\":\"Search files\",\"parameters\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"}},\"required\":[\"pattern\"]},\"strict\":false}}],\"temperature\":0.2,\"max_tokens\":4096,\"reasoning_effort\":\"high\",\"prompt_cache_key\":\"sess-1f2e\"}"
+    },
+    {
+      "name": "effort-fallback",
+      "model": {
+        "id": "mistral-small-latest",
+        "name": "Mistral Small",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://api.mistral.ai",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "contextWindow": 32000,
+        "maxTokens": 2048,
+        "compat": {
+          "supportsMidConvoSystemMessages": true
+        },
+        "thinkingLevelMap": {
+          "low": "low"
+        }
+      },
+      "options": {
+        "reasoning": "medium",
+        "sessionId": "sess-fallback",
+        "maxTokens": 1024
+      },
+      "systemPrompt": "You are pz.",
+      "initialSections": null,
+      "tools": [],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Say hi.",
+          "timestamp": 20
+        },
+        {
+          "role": "assistant",
+          "api": "mistral-conversations",
+          "provider": "mistral",
+          "model": "mistral-small-latest",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hi."
+            }
+          ],
+          "usage": {
+            "input": 40,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 40,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          },
+          "stopReason": "stop",
+          "timestamp": 30
+        },
+        {
+          "role": "user",
+          "content": "Again, but in French.",
+          "timestamp": 40
+        }
+      ],
+      "body": "{\"model\":\"mistral-small-latest\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"You are pz.\"},{\"role\":\"user\",\"content\":\"Say hi.\"},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"text\",\"text\":\"Hi.\"}]},{\"role\":\"user\",\"content\":\"Again, but in French.\"}],\"max_tokens\":1024,\"reasoning_effort\":\"high\",\"prompt_cache_key\":\"sess-fallback\"}"
+    },
+    {
+      "name": "prompt-mode",
+      "model": {
+        "id": "mistral-small-latest",
+        "name": "Mistral Small",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://api.mistral.ai",
+        "reasoning": true,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "contextWindow": 32000,
+        "maxTokens": 4096,
+        "compat": {
+          "supportsMidConvoSystemMessages": true
+        }
+      },
+      "options": {
+        "reasoning": "medium"
+      },
+      "systemPrompt": null,
+      "initialSections": null,
+      "tools": [],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "What is in this screenshot?"
+            },
+            {
+              "type": "image",
+              "mimeType": "image/png",
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            },
+            {
+              "type": "text",
+              "text": "Answer in one word."
+            }
+          ],
+          "timestamp": 20
+        },
+        {
+          "role": "assistant",
+          "api": "openai-completions",
+          "provider": "openai",
+          "model": "gpt-4o",
+          "content": [
+            {
+              "type": "text",
+              "text": "Looking."
+            },
+            {
+              "type": "toolCall",
+              "id": "call_abcdefghijklmnop",
+              "name": "grep",
+              "arguments": {
+                "pattern": "pz"
+              }
+            }
+          ],
+          "usage": {
+            "input": 300,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 300,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          },
+          "stopReason": "toolUse",
+          "timestamp": 30
+        },
+        {
+          "role": "toolResult",
+          "toolCallId": "call_abcdefghijklmnop",
+          "toolName": "grep",
+          "content": [
+            {
+              "type": "text",
+              "text": "no matches"
+            }
+          ],
+          "isError": true,
+          "timestamp": 40
+        },
+        {
+          "role": "user",
+          "content": "",
+          "timestamp": 50
+        }
+      ],
+      "body": "{\"model\":\"mistral-small-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"What is in this screenshot?\"},{\"type\":\"text\",\"text\":\"(image omitted: model does not support images)\"},{\"type\":\"text\",\"text\":\"Answer in one word.\"}]},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"}],\"tool_calls\":[{\"id\":\"g8vyt41bj\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"pattern\\\":\\\"pz\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"grep\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] no matches\"}],\"tool_call_id\":\"g8vyt41bj\"},{\"role\":\"user\",\"content\":\"\"}],\"max_tokens\":4096,\"prompt_mode\":\"reasoning\"}"
+    },
+    {
+      "name": "collapsed-update",
+      "model": {
+        "id": "mistral-small-latest",
+        "name": "Mistral Small",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://api.mistral.ai",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "contextWindow": 32000,
+        "maxTokens": 4096,
+        "compat": {},
+        "thinkingLevelMap": {
+          "low": "low",
+          "medium": "medium",
+          "high": "high"
+        }
+      },
+      "options": {
+        "reasoning": "high",
+        "sessionId": "sess-collapsed"
+      },
+      "systemPrompt": "You are pz, a coding agent.",
+      "initialSections": {
+        "rule_a": "Be terse.",
+        "rule_b": "No em dashes."
+      },
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read a file",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "File path"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "bash",
+          "description": "Run a command",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "",
+          "sections": {
+            "thinking": "Think before you answer.",
+            "house_style": null
+          },
+          "toolsRemoved": [
+            {
+              "name": "bash"
+            }
+          ],
+          "toolsAdded": [
+            {
+              "name": "grep",
+              "description": "Search files",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ]
+              }
+            }
+          ],
+          "timestamp": 10
+        },
+        {
+          "role": "user",
+          "content": "Read main.zig and tell me what it does.",
+          "timestamp": 20
+        },
+        {
+          "role": "assistant",
+          "api": "mistral-conversations",
+          "provider": "mistral",
+          "model": "mistral-small-latest",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "I should read the file first."
+            },
+            {
+              "type": "text",
+              "text": "Reading it now."
+            },
+            {
+              "type": "toolCall",
+              "id": "call_abcdefg",
+              "name": "read",
+              "arguments": {
+                "path": "main.zig"
+              }
+            }
+          ],
+          "usage": {
+            "input": 1200,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 1200,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          },
+          "stopReason": "toolUse",
+          "timestamp": 30
+        },
+        {
+          "role": "toolResult",
+          "toolCallId": "call_abcdefg",
+          "toolName": "read",
+          "content": [
+            {
+              "type": "text",
+              "text": "pub fn main() void {}\n"
+            }
+          ],
+          "isError": false,
+          "timestamp": 40
+        },
+        {
+          "role": "user",
+          "content": "Thanks. Summarize it in one line.",
+          "timestamp": 50
+        }
+      ],
+      "body": "{\"model\":\"mistral-small-latest\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"You are pz, a coding agent.\\n\\nBe terse.\\n\\nNo em dashes.\\n\\nThink before you answer.\"},{\"role\":\"user\",\"content\":\"Read main.zig and tell me what it does.\"},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"I should read the file first.\"}]},{\"type\":\"text\",\"text\":\"Reading it now.\"}],\"tool_calls\":[{\"id\":\"call_abcdefg\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"main.zig\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"pub fn main() void {}\"}],\"tool_call_id\":\"call_abcdefg\"},{\"role\":\"user\",\"content\":\"Thanks. Summarize it in one line.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"File path\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"grep\",\"description\":\"Search files\",\"parameters\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"}},\"required\":[\"pattern\"]},\"strict\":false}}],\"max_tokens\":4096,\"reasoning_effort\":\"high\",\"prompt_cache_key\":\"sess-collapsed\"}"
+    }
+  ]
+}

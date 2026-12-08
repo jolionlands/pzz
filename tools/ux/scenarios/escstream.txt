@@ -1,0 +1,12 @@
+waitidle 0.7 15
+type "slow stream"
+key enter
+first "tok" 10
+sleep 1
+snap 01-before-esc
+key esc
+sleep 3
+snap 02-three-seconds-after-esc
+key esc
+sleep 0.5
+snap 03-second-esc

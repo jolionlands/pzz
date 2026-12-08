@@ -1,0 +1,58 @@
+{
+  "schema": "pi140-json-events-provenance-v1",
+  "fixture": "pi_json_140_reference.json",
+  "product": "pi 1.4.0",
+  "read_from": "git show integ-1.4:.pi-ref/1.4.0/<path>",
+  "sources": [
+    {
+      "path": ".pi-ref/1.4.0/pi-coding-agent/dist/modes/print-mode.js",
+      "lines": "72-95",
+      "gives": "the json stream: the session header first (JSON.stringify(session.sessionManager.getHeader())), then one JSON.stringify(toJsonEvent(event)) line per session event; rpc mode has no header because it is long-lived"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-coding-agent/dist/modes/json-event.js",
+      "lines": "1-30",
+      "gives": "toJsonEvent: every event passes through unchanged except message_update, which becomes {type:'message_update', usage: event.message.usage, assistantMessageEvent: <event without partial>}; toolcall_start gains id and toolName"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-coding-agent/dist/modes/rpc/rpc-mode.js",
+      "lines": "265-275",
+      "gives": "rpc mode writes output(toJsonEvent(event)) for the same session events, so json and rpc share the vocabulary"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-agent-core/dist/agent-loop.js",
+      "lines": "55-56, 118-125, 156-157, 185-187, 212, 380-410, 677-680",
+      "gives": "the record order: agent_start, turn_start, message_start/message_end for the queued (user) message, message_start/update/end for the assistant response, tool_execution_start ... tool_execution_end, message_start/message_end for each toolResult message, turn_end {message, toolResults}, agent_end {messages}, and agent_settled after it"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-coding-agent/dist/core/agent-session.js",
+      "lines": "689-690, 753, 799-813",
+      "gives": "agent_settled carries aborted; agent_end is re-emitted with willRetry"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-coding-agent/docs/json.md",
+      "lines": "1-200",
+      "gives": "the canonical record tables: the field list of every event, the message_update delta-only rule, the content-block update types and their fields, and the header shape"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-coding-agent/docs/message-types.md",
+      "lines": "20-200",
+      "gives": "the message and content-block field names (role/content/api/provider/model/usage/stopReason/timestamp, toolCallId/toolName/isError, the Usage and cost members)"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-coding-agent/docs/session-format.md",
+      "lines": "43-95",
+      "gives": "the field order of a persisted user/assistant/toolResult message, which is the same object the message_end record carries; the nested message timestamp is unix milliseconds"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-coding-agent/dist/modes/rpc/rpc-client.js",
+      "lines": "120-160",
+      "gives": "the client side: response.data.disposition for prompt/steer/follow_up (P-52)"
+    }
+  ],
+  "how_verified": "Each entry was read with `git show integ-1.4:<path>` in this worktree; the fixture records only names, order and types that appear there.",
+  "known_gaps": [
+    "compaction_end: pz's loop sink carries {reason, compacted, aborted, willRetry, errorMessage} but not pi's `result` {summary, firstKeptEntryId, tokensBefore, estimatedTokensAfter, usage, details}.",
+    "agent_end is emitted once per pz spin; pz retries inside one spin, so willRetry is false and a retry shows as auto_retry_start/auto_retry_end between runs."
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pi-extension-oracle:trace-v1",
+  "title": "Pi 0.85.1 extension operation trace",
+  "type": "object",
+  "required": ["schema", "group", "provenanceSha256", "caseCount", "negativeControl", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "pi-extension-oracle/trace-v1" },
+    "group": { "type": "string", "pattern": "^host-" },
+    "provenanceSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "caseCount": { "type": "integer", "minimum": 1 },
+    "negativeControl": {
+      "type": "object",
+      "required": ["kind", "case", "deviation", "rejected"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "comparator-mutation" },
+        "case": { "type": "string" },
+        "deviation": { "type": "string" },
+        "rejected": { "const": true }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "layer", "input", "trace"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "layer": { "type": "string" },
+          "input": {},
+          "trace": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["i", "t", "ext"],
+              "properties": {
+                "i": { "type": "integer", "minimum": 0 },
+                "t": { "enum": ["event", "handler", "api", "ui", "req", "entry", "msg", "err", "proc", "fs", "timer", "state"] },
+                "ext": { "type": "string" },
+                "event": {},
+                "phase": { "type": "string" }
+              },
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

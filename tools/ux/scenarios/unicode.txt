@@ -1,0 +1,24 @@
+# NOTE: the `e\u0301` below is a literal 6-character string (the step language does not
+# decode escapes for `type`), so this scenario does NOT exercise a combining cluster.
+# A real e+U+0301 lives in grapheme.txt.
+waitidle 0.7 15
+type "héllo wörld 日本語 你好世界 😀👍🏽 e\u0301"
+sleep 0.4
+snap 01-typed
+key left left left
+sleep 0.2
+snap 02-left3
+key backspace
+sleep 0.2
+snap 03-backspace
+key home
+key ctrl+right
+snap 04-ctrl-right
+key ctrl+u
+type "wide please"
+key enter
+mark wide
+wait "end" 20
+waitidle 0.8 10
+endmark
+snap 05-wide-output

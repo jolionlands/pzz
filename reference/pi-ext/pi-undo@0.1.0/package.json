@@ -1,0 +1,40 @@
+{
+  "name": "pi-undo",
+  "version": "0.1.0",
+  "description": "A pi extension that undoes the last user turn in a session via /undo",
+  "license": "MIT",
+  "author": "Richard Anaya",
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "files": [
+    "index.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "prepublishOnly": "echo 'Ready to publish'"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "dependencies": {},
+  "devDependencies": {},
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "cli",
+    "tui",
+    "undo",
+    "session",
+    "branch",
+    "terminal",
+    "ai"
+  ]
+}

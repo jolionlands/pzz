@@ -1,0 +1,16 @@
+{
+  "schema": "pi140-codemode-decl-provenance-v1",
+  "fixture": "codemode_decl_140.json",
+  "fixtureSha256": "d85599f29510b628dfbb01bae3eb2ba5db480e416af13fcf4aced06b5b220634",
+  "generator": "node tools/codemode_decl_oracle.mjs <pi-ref-dir> <out-dir>",
+  "generatorSha256": "0d528982b456a1351a67486a939f7c3e64f4a9f5853df2dd06c11ace7dc94800",
+  "normalization": "every expected string is Pi's own renderer output: identifier.js and declarations.js are concatenated verbatim (declarations.js's import and re-export of the identifier helper dropped) and evaluated as one module; the schemas are the inputs only. piDefs re-renders the argument and output schemas src/core/tools/pi_defs.zig carries, and mcpEcho is the MCP mock server's echo tool",
+  "packages": {
+    "pi-codemode": "1.4.0"
+  },
+  "caseCount": 114,
+  "sourceSha256": {
+    "pi-codemode/dist/declarations.js": "00ab54f850a7412d029f8d9699fcb51b1346f3cb2c58e47b63f9189292ec260c",
+    "pi-codemode/dist/identifier.js": "079ed84f0ff010a0208aa0d94ccdd18cc60ba93aa54c3dbd9995ec80b32eaa1b"
+  }
+}

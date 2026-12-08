@@ -1,0 +1,5745 @@
+{
+  "caseCount": 170,
+  "cases": [
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-001",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "overloaded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "overloaded: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "overloaded"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-002",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "overloadd",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "overloaded: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "overloaded"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-003",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "server_busy",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "server_busy: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "server_busy"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-004",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "server_bus",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "server_busy: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "server_busy"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-005",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "servers are currently busy",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "servers are currently busy: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "servers are currently busy"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-006",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "servers are currently bus",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "servers are currently busy: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "servers are currently busy"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-007",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "currently experiencing high demand",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "currently experiencing high demand: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "currently experiencing high demand"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-008",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "currently experiencing high deman",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "currently experiencing high demand: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "currently experiencing high demand"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-009",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "model is at capacity",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "model is at capacity: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "model is at capacity"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-010",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "model is at capacit",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "model is at capacity: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "model is at capacity"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-011",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "rate limit",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "rate.?limit: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "rate.?limit"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-012",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "rate--limit",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "rate.?limit: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "rate.?limit"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-013",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "too many requests",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "too many requests: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "too many requests"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-014",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "too many request",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "too many requests: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "too many requests"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-015",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "429",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9]): match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9])"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-016",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "4291",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9]): near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9])"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-017",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "service unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "service.?(?:is.?)?(?:temporarily.?)?unavailable: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "service.?(?:is.?)?(?:temporarily.?)?unavailable"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-018",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "service--unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "service.?(?:is.?)?(?:temporarily.?)?unavailable: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "service.?(?:is.?)?(?:temporarily.?)?unavailable"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-019",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "server error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "server.?error: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "server.?error"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-020",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "server--error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "server.?error: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "server.?error"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-021",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "internal error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "internal.?error: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "internal.?error"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-022",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "internal--error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "internal.?error: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "internal.?error"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-023",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "provider returned error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "provider.?returned.?(?:an.?)?error: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "provider.?returned.?(?:an.?)?error"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-024",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "provider--returned--error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "provider.?returned.?(?:an.?)?error: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "provider.?returned.?(?:an.?)?error"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-025",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "exceeded request buffer limit while retrying upstream",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeded request buffer limit while retrying upstream: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "exceeded request buffer limit while retrying upstream"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-026",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "exceeded request buffer limit while retuning upstream",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeded request buffer limit while retrying upstream: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "exceeded request buffer limit while retrying upstream"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-027",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "unable to forward upstream",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "unable to forward upstream: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "unable to forward upstream"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-028",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "unable to forward upstrea",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "unable to forward upstream: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "unable to forward upstream"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-029",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "upstream request failed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "upstream.?request.?failed: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "upstream.?request.?failed"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-030",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "upstream--request--failed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "upstream.?request.?failed: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "upstream.?request.?failed"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-031",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "upstream_stream_read_error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "upstream_stream_read_error: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "upstream_stream_read_error"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-032",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "upstream_stream_read_errr",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "upstream_stream_read_error: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "upstream_stream_read_error"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-033",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "stream was interrupted",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "stream was interrupted: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "stream was interrupted"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-034",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "stream was interrupte",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "stream was interrupted: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "stream was interrupted"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-035",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "http/2 stream failed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "http/?2 stream failed: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "http/?2 stream failed"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-036",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "http//2 stream failed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "http/?2 stream failed: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "http/?2 stream failed"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-037",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "network error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "network.?error: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "network.?error"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-038",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "network--error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "network.?error: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "network.?error"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-039",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "connection error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "connection.?error: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "connection.?error"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-040",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "connection--error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "connection.?error: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "connection.?error"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-041",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "connection refused",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "connection.?refused: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "connection.?refused"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-042",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "connection--refused",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "connection.?refused: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "connection.?refused"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-043",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "connection lost",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "connection.?lost: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "connection.?lost"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-044",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "connection--lost",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "connection.?lost: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "connection.?lost"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-045",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "other side closed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "other side closed: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "other side closed"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-046",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "other side close",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "other side closed: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "other side closed"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-047",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "fetch failed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "fetch failed: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "fetch failed"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-048",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "fetch faile",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "fetch failed: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "fetch failed"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-049",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "request to https://host failed, reason:",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "request to \\S+ failed, reason:: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "request to \\S+ failed, reason:"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-050",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "request to  failed, reason:",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "request to \\S+ failed, reason:: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "request to \\S+ failed, reason:"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-051",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "getaddrinfo",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "getaddrinfo: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "getaddrinfo"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-052",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "getaddrinf",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "getaddrinfo: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "getaddrinfo"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-053",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "ENOTFOUND",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "ENOTFOUND: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "ENOTFOUND"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-054",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "ENOTFOUN",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "ENOTFOUND: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "ENOTFOUND"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-055",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "EAI_AGAIN",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "EAI_AGAIN: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "EAI_AGAIN"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-056",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "EAI_AGAI",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "EAI_AGAIN: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "EAI_AGAIN"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-057",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "upstream connect",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "upstream.?connect: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "upstream.?connect"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-058",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "upstream--connect",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "upstream.?connect: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "upstream.?connect"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-059",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "reset before headers",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "reset before headers: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "reset before headers"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-060",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "reset before header",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "reset before headers: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "reset before headers"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-061",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "socket hang up",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "socket hang up: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "socket hang up"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-062",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "socket hang u",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "socket hang up: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "socket hang up"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-063",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "socket connection was closed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "socket connection was closed: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "socket connection was closed"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-064",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "socket connection was close",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "socket connection was closed: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "socket connection was closed"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-065",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "timed out",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "timed? out: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "timed? out"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-066",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "timed--out",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "timed? out: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "timed? out"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-067",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "timeout",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "timeout: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "timeout"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-068",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "time-out",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "timeout: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "timeout"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-069",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "terminated",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "terminated: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "terminated"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-070",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "terminatd",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "terminated: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "terminated"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-071",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "websocket closed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "websocket.?closed: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "websocket.?closed"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-072",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "websocket--closed",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "websocket.?closed: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "websocket.?closed"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-073",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "websocket error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "websocket.?error: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "websocket.?error"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-074",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "websocket--error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "websocket.?error: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "websocket.?error"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-075",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "ended without",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "ended without: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "ended without"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-076",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "ended withou",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "ended without: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "ended without"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-077",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "stream ended before message_stop",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "stream ended before message_stop: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "stream ended before message_stop"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-078",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "stream ended before message_sto",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "stream ended before message_stop: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "stream ended before message_stop"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-079",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "stream ended before a terminal response event",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "stream ended before a terminal response event: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "stream ended before a terminal response event"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-080",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "stream ended before a final response event",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "stream ended before a terminal response event: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "stream ended before a terminal response event"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-081",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "http2 request did not get a response",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "http2 request did not get a response: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "http2 request did not get a response"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-082",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "http2 request did not get a respons",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "http2 request did not get a response: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "http2 request did not get a response"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-083",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "stream disconnected before completion",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "stream disconnected before completion: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "stream disconnected before completion"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-084",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "stream disconnected before completio",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "stream disconnected before completion: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "stream disconnected before completion"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-085",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "pending stream has been canceled",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "pending stream has been canceled: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "pending stream has been canceled"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-086",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "pending stream has been cancle",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "pending stream has been canceled: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "pending stream has been canceled"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-087",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "retry delay",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "retry delay: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "retry delay"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-088",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "retry dela",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "retry delay: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "retry delay"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-089",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "you can retry your request",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "you can retry your request: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "you can retry your request"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-090",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "you can retry your reques",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "you can retry your request: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "you can retry your request"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-091",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "try your request again",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "try your request again: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "try your request again"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-092",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "try your request agai",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "try your request again: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "try your request again"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-093",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "please retry your request",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "please retry your request: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "please retry your request"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-094",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "please retry your reques",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "please retry your request: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "please retry your request"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-095",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "ResourceExhausted",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "ResourceExhausted: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "ResourceExhausted"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-096",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "ResourceExhauted",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "ResourceExhausted: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "ResourceExhausted"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-097",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_usage_unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "subscription_sharing_usage_unavailable: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "subscription_sharing_usage_unavailable"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-098",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_usage_unavailabl",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "subscription_sharing_usage_unavailable: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "subscription_sharing_usage_unavailable"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-099",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_user_unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "subscription_sharing_user_unavailable: match",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "subscription_sharing_user_unavailable"
+      },
+      "variant": "match"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-100",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_user_unavailabl",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "subscription_sharing_user_unavailable: near-miss",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "subscription_sharing_user_unavailable"
+      },
+      "variant": "near-miss"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-101",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: GoUsageLimitError",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "GoUsageLimitError: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "GoUsageLimitError"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-102",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: FreeUsageLimitError",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "FreeUsageLimitError: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "FreeUsageLimitError"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-103",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: Monthly usage limit reached",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "Monthly usage limit reached: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "Monthly usage limit reached"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-104",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: available balance",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "available balance: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "available balance"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-105",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: insufficient_quota",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "insufficient_quota: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "insufficient_quota"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-106",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: out of budget",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "out of budget: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "out of budget"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-107",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: quota exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "quota exceeded: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "quota exceeded"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-108",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: billing",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "billing: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "billing"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-109",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: subscription_sharing_usage_limit_exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "subscription_sharing_usage_limit_exceeded: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "subscription_sharing_usage_limit_exceeded"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-110",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: subscription_sharing_workplace_individual_usage_limit_exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "subscription_sharing_workplace_individual_usage_limit_exceeded: exclusion wins over 503",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "pattern": {
+        "flags": "i",
+        "source": "subscription_sharing_workplace_individual_usage_limit_exceeded"
+      },
+      "variant": "exclusion"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-111",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "The service is temporarily unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: The service is temporarily unavailable",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-112",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "service is temporarily unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: service is temporarily unavailable",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-113",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "service is unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: service is unavailable",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-114",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "520",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 520",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-115",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "5200",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 5200",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-116",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "x520",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: x520",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-117",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "520x",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 520x",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-118",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "(520)",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: (520)",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-119",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "id 11057 exceeded 500 bytes",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: id 11057 exceeded 500 bytes",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-120",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "byte count 1500",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: byte count 1500",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-121",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "request id 11057",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: request id 11057",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-122",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "code 500 inside JSON, not actual status",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: code 500 inside JSON, not actual status",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-123",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "provider returned an error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: provider returned an error",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-124",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "provider returned error",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: provider returned error",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-125",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "request to https://host failed, reason:",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: request to https://host failed, reason:",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-126",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "request to failed, reason:",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: request to failed, reason:",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-127",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_usage_unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: subscription_sharing_usage_unavailable",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-128",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_user_unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: subscription_sharing_user_unavailable",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-129",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_usage_limit_exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: subscription_sharing_usage_limit_exceeded",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-130",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_workplace_individual_usage_limit_exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: subscription_sharing_workplace_individual_usage_limit_exceeded",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-131",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "subscription_sharing_usage_unavailable",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: subscription_sharing_usage_unavailable",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-132",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "429 overloaded: quota exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 429 overloaded: quota exceeded",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": true,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-133",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "429 overloaded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 429 overloaded",
+      "output": {
+        "isRetryableAssistantError": true
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-134",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "insufficient_quota",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: insufficient_quota",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "expected": false,
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-135",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "billing",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: billing",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "edge"
+    },
+    {
+      "group": "F-RETRY-140",
+      "id": "F-RETRY-140-136",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "503 overloaded: quota exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "order: a limit inside a transient message is not retryable",
+      "output": {
+        "isRetryableAssistantError": false
+      },
+      "variant": "order"
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-001",
+      "input": {
+        "attempt": 1,
+        "baseDelayMs": 1,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 1
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-002",
+      "input": {
+        "attempt": 2,
+        "baseDelayMs": 1,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 2
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-003",
+      "input": {
+        "attempt": 3,
+        "baseDelayMs": 1,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 4
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-004",
+      "input": {
+        "attempt": 4,
+        "baseDelayMs": 1,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 8
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-005",
+      "input": {
+        "attempt": 5,
+        "baseDelayMs": 1,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 16
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-006",
+      "input": {
+        "attempt": 6,
+        "baseDelayMs": 1,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 32
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-007",
+      "input": {
+        "attempt": 1,
+        "baseDelayMs": 500,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 500
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-008",
+      "input": {
+        "attempt": 2,
+        "baseDelayMs": 500,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 1000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-009",
+      "input": {
+        "attempt": 3,
+        "baseDelayMs": 500,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 2000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-010",
+      "input": {
+        "attempt": 4,
+        "baseDelayMs": 500,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 4000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-011",
+      "input": {
+        "attempt": 5,
+        "baseDelayMs": 500,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 8000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-012",
+      "input": {
+        "attempt": 6,
+        "baseDelayMs": 500,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 16000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-013",
+      "input": {
+        "attempt": 1,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 2000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-014",
+      "input": {
+        "attempt": 2,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 4000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-015",
+      "input": {
+        "attempt": 3,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 8000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-016",
+      "input": {
+        "attempt": 4,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 16000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-017",
+      "input": {
+        "attempt": 5,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 32000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-018",
+      "input": {
+        "attempt": 6,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 60000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-019",
+      "input": {
+        "attempt": 1,
+        "baseDelayMs": 3000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 3000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-020",
+      "input": {
+        "attempt": 2,
+        "baseDelayMs": 3000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 6000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-021",
+      "input": {
+        "attempt": 3,
+        "baseDelayMs": 3000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 12000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-022",
+      "input": {
+        "attempt": 4,
+        "baseDelayMs": 3000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 24000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-023",
+      "input": {
+        "attempt": 5,
+        "baseDelayMs": 3000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 48000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-024",
+      "input": {
+        "attempt": 6,
+        "baseDelayMs": 3000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with the default ceiling",
+      "output": {
+        "delayMs": 60000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-025",
+      "input": {
+        "attempt": 6,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff above the default ceiling",
+      "output": {
+        "delayMs": 60000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-026",
+      "input": {
+        "attempt": 10,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": 5000
+      },
+      "name": "agent backoff with a configured ceiling",
+      "output": {
+        "delayMs": 5000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-027",
+      "input": {
+        "attempt": 1,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": 0
+      },
+      "name": "agent backoff with a zero ceiling",
+      "output": {
+        "delayMs": 0
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-028",
+      "input": {
+        "attempt": 1,
+        "baseDelayMs": 2000,
+        "maxAgentDelayMs": -1
+      },
+      "name": "agent backoff with a negative ceiling",
+      "output": {
+        "delayMs": -1
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-029",
+      "input": {
+        "attempt": 0,
+        "baseDelayMs": 2.5,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with a fractional base",
+      "output": {
+        "delayMs": 60000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-030",
+      "input": {
+        "attempt": 2,
+        "baseDelayMs": 1.5,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with a fractional base",
+      "output": {
+        "delayMs": 3
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-031",
+      "input": {
+        "attempt": 3,
+        "baseDelayMs": -2,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with a negative base",
+      "output": {
+        "delayMs": -8
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-032",
+      "input": {
+        "attempt": 64,
+        "baseDelayMs": 0,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with a zero base",
+      "output": {
+        "delayMs": 0
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-033",
+      "input": {
+        "attempt": 1024,
+        "baseDelayMs": 2,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with an infinite delay",
+      "output": {
+        "delayMs": 60000
+      }
+    },
+    {
+      "group": "F-DELAY-140",
+      "id": "F-DELAY-140-034",
+      "input": {
+        "attempt": 1025,
+        "baseDelayMs": 0,
+        "maxAgentDelayMs": null
+      },
+      "name": "agent backoff with a zero base and an infinite exponent",
+      "output": {
+        "delayMs": 60000
+      }
+    }
+  ],
+  "counts": {
+    "F-DELAY-140": 34,
+    "F-RETRY-140": 136
+  },
+  "nonRetryablePatterns": [
+    "GoUsageLimitError",
+    "FreeUsageLimitError",
+    "Monthly usage limit reached",
+    "available balance",
+    "insufficient_quota",
+    "out of budget",
+    "quota exceeded",
+    "billing",
+    "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_workplace_individual_usage_limit_exceeded"
+  ],
+  "package": "1.4.0",
+  "retryablePatterns": [
+    "overloaded",
+    "server_busy",
+    "servers are currently busy",
+    "currently experiencing high demand",
+    "model is at capacity",
+    "rate.?limit",
+    "too many requests",
+    "(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9])",
+    "service.?(?:is.?)?(?:temporarily.?)?unavailable",
+    "server.?error",
+    "internal.?error",
+    "provider.?returned.?(?:an.?)?error",
+    "exceeded request buffer limit while retrying upstream",
+    "unable to forward upstream",
+    "upstream.?request.?failed",
+    "upstream_stream_read_error",
+    "stream was interrupted",
+    "http/?2 stream failed",
+    "network.?error",
+    "connection.?error",
+    "connection.?refused",
+    "connection.?lost",
+    "other side closed",
+    "fetch failed",
+    "request to \\S+ failed, reason:",
+    "getaddrinfo",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "upstream.?connect",
+    "reset before headers",
+    "socket hang up",
+    "socket connection was closed",
+    "timed? out",
+    "timeout",
+    "terminated",
+    "websocket.?closed",
+    "websocket.?error",
+    "ended without",
+    "stream ended before message_stop",
+    "stream ended before a terminal response event",
+    "http2 request did not get a response",
+    "stream disconnected before completion",
+    "pending stream has been canceled",
+    "retry delay",
+    "you can retry your request",
+    "try your request again",
+    "please retry your request",
+    "ResourceExhausted",
+    "subscription_sharing_usage_unavailable",
+    "subscription_sharing_user_unavailable"
+  ],
+  "schema": "core06-oracle-fixture-v1",
+  "sourceSha256": {
+    "pi-ai/dist/utils/retry.js": "b9b2e6914d6f99f921ddc1b680d24430ec608e26b29a9b1ab9683f8a889d4df0"
+  }
+}

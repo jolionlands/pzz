@@ -1,0 +1,15 @@
+waitidle 0.7 15
+type "think about it"
+key enter
+mark think
+sleep 1.0
+snap 01-thinking-mid
+waitidle 1.0 25
+endmark
+snap 02-think-done
+key shift+tab
+sleep 0.4
+snap 03-shift-tab
+key ctrl+t
+sleep 0.4
+snap 04-ctrl-t

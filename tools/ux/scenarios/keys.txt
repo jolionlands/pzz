@@ -1,0 +1,50 @@
+waitidle 0.7 15
+snap 01-start
+key ctrl+p
+sleep 0.5
+snap 02-ctrl-p
+key ctrl+p
+sleep 0.5
+snap 03-ctrl-p-again
+key ctrl+shift+p
+sleep 0.5
+snap 04-ctrl-shift-p-csiu
+key ctrl+shift+p-mok
+sleep 0.5
+snap 05-ctrl-shift-p-mok
+key shift+tab
+sleep 0.5
+snap 06-shift-tab-1
+key shift+tab
+sleep 0.5
+snap 07-shift-tab-2
+key shift+tab
+sleep 0.5
+snap 08-shift-tab-3
+key shift+tab shift+tab shift+tab shift+tab
+sleep 0.5
+snap 09-shift-tab-wrap
+type "think about it"
+key enter
+mark think
+first "answer is" 20
+waitidle 0.8 10
+endmark
+snap 10-think-done
+key ctrl+t
+sleep 0.5
+snap 11-ctrl-t
+key ctrl+t
+sleep 0.5
+snap 12-ctrl-t-again
+type "use the tool please"
+key enter
+wait "I listed" 25
+waitidle 0.8 10
+snap 13-tool-collapsed
+key ctrl+o
+sleep 0.5
+snap 14-ctrl-o
+key ctrl+o
+sleep 0.5
+snap 15-ctrl-o-again

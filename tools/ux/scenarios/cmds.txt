@@ -1,0 +1,63 @@
+waitidle 0.7 15
+type "hello"
+key enter
+wait "Stub reply" 10
+waitidle 0.5 10
+type "/session"
+key enter
+sleep 0.8
+snap 01-session
+type "/name demo-name"
+key enter
+sleep 0.6
+snap 02-name
+type "/copy"
+key enter
+sleep 0.8
+snap 03-copy
+type "/export out.html"
+key enter
+sleep 1.2
+snap 04-export
+type "/compact"
+key enter
+sleep 2.5
+snap 05-compact
+waitidle 0.8 10
+snap 06-compact-done
+type "/fork"
+key enter
+sleep 1
+snap 07-fork
+key esc
+sleep 0.4
+type "/tree"
+key enter
+sleep 1
+snap 08-tree
+key down
+snap 09-tree-down
+key esc
+sleep 0.4
+snap 10-tree-esc
+type "/hotkeys"
+key enter
+sleep 0.8
+snap 11-hotkeys
+type "/login"
+key enter
+sleep 1
+snap 12-login
+key down
+snap 13-login-down
+key esc
+sleep 0.4
+snap 14-login-esc
+type "/logout"
+key enter
+sleep 0.8
+snap 15-logout
+type "/quit"
+key enter
+expectexit 4
+snap 16-quit

@@ -1,0 +1,14 @@
+{
+  "caseCount": 2807,
+  "fixture": "pi_duration_reference.json",
+  "fixtureSha256": "d1a76d79156f1a0f4df961afc7fe535d7c30803de773f781d228a6b852f5f676",
+  "generator": "node tools/pi_duration_oracle.mjs",
+  "normalization": "ms ascending; the text is Pi's own formatToolDuration output, verbatim",
+  "packages": {
+    "pi-coding-agent": "1.4.0"
+  },
+  "schema": "pi-duration-oracle-provenance-v1",
+  "sourceSha256": {
+    "pi-coding-agent/dist/core/tools/render-utils.js": "c7e09796db181e98e65698ff340c82e74788048cbf63034086189d81623a8ee7"
+  }
+}

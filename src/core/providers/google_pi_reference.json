@@ -1,0 +1,28 @@
+{
+  "provenance": {
+    "schema": "pz-google-pi-reference-v1",
+    "package": "P-23",
+    "piVersion": "1.4.0",
+    "note": "Transcribed, not captured: the three requests are pi-ai 1.4.0's google-generative-ai request shape, written in pz's outer field order (contents, systemInstruction, tools, generationConfig). The field names, the values, the thinkingConfig member order (includeThoughts before thinkingLevel/thinkingBudget) and the omissions are pi's.",
+    "sources": [
+      ".pi-ref/1.4.0/pi-ai/dist/api/google-generative-ai.js:285 (buildParams: generationConfig.temperature/maxOutputTokens, systemInstruction from the leading system message, tools)",
+      ".pi-ref/1.4.0/pi-ai/dist/api/google-generative-ai.js:312-322 (thinkingConfig: includeThoughts first, then level or budget; getDisabledGoogleThinkingConfig when off)",
+      ".pi-ref/1.4.0/pi-ai/dist/api/google-generative-ai.js:337 (getGoogleBudget: 2.5-flash high is 24576, not the session budget)",
+      ".pi-ref/1.4.0/pi-ai/dist/api/google-shared.js:37 (usesGoogleThinkingLevel)",
+      ".pi-ref/1.4.0/pi-ai/dist/api/google-shared.js:50 (toGoogleThinkingLevel: MINIMAL/LOW/MEDIUM/HIGH)",
+      ".pi-ref/1.4.0/pi-ai/dist/api/google-shared.js:65 (getDisabledGoogleThinkingConfig: off -> thinkingBudget 0)",
+      ".pi-ref/1.4.0/pi-ai/dist/utils/transcript.js:96 (collapseSystemMessages)",
+      ".pi-ref/1.4.0/pi-ai/dist/utils/text.js:11 (getSystemMessageText: content, then section values, joined \\n\\n)"
+    ]
+  },
+  "cases": {
+    "gemini-3-pro-sections-high": "gemini-3-pro, a sections-only system message, one tool, level high",
+    "gemini-2.5-flash-flat-high": "gemini-2.5-flash, a flat system prompt, level high (family budget 24576)",
+    "gemini-3-pro-off": "gemini-3-pro with thinking off: a zero budget, never a level"
+  },
+  "bodies": {
+    "gemini-3-pro-sections-high": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hello\"}]}],\"systemInstruction\":{\"parts\":[{\"text\":\"You are pz.\\n\\nBe brief.\"}]},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"Read a file\",\"parametersJsonSchema\":{\"type\":\"object\"}}]}],\"generationConfig\":{\"maxOutputTokens\":512,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"HIGH\"}}}",
+    "gemini-2.5-flash-flat-high": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hello\"}]}],\"systemInstruction\":{\"parts\":[{\"text\":\"be brief\"}]},\"generationConfig\":{\"maxOutputTokens\":512,\"temperature\":0.5,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":24576}}}",
+    "gemini-3-pro-off": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hello\"}]}],\"systemInstruction\":{\"parts\":[{\"text\":\"be brief\"}]},\"generationConfig\":{\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+  }
+}

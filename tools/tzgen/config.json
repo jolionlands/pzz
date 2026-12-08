@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "runtime": { "node": "25.9.0", "icu": "78.2", "tz": "2026a", "cldr": "48.0", "v8": "14.1.146.11-node.25" },
+  "runtimePath": ".parity-notes/oracle/node",
+  "resources": ["icudt78l/zoneinfo64.res", "icudt78l/metaZones.res"],
+  "pluginSha256": "21de94a1e9a3d856d449759e871b6ef741c64ddf8a0d376f6702f60ff5beb170",
+  "locale": "en-US",
+  "options": {
+    "weekday": "long", "year": "numeric", "month": "long", "day": "numeric",
+    "hour": "2-digit", "minute": "2-digit", "second": "2-digit", "timeZoneName": "short"
+  },
+  "start": "1970-01-01T00:00:00.000Z",
+  "end": "2200-01-01T00:00:00.000Z",
+  "randomCount": 128,
+  "seed": 19700101,
+  "vectorZones": [
+    "UTC", "GMT0", "utc", "CST", "US/Eastern", "america/new_york", "Asia/Calcutta",
+    "America/New_York", "America/Los_Angeles", "America/Anchorage", "America/Adak",
+    "America/Coyhaique", "America/Santiago", "America/Asuncion", "America/Nuuk",
+    "Europe/London", "Europe/Dublin", "Africa/Cairo", "Africa/Casablanca", "Africa/Windhoek",
+    "Africa/Monrovia", "Asia/Jerusalem", "Asia/Gaza", "Asia/Tehran", "Asia/Kathmandu",
+    "Australia/Sydney", "Australia/Lord_Howe", "Pacific/Chatham", "Pacific/Apia", "Antarctica/Troll",
+    "Etc/GMT+5", "+05", "+0530", "+05:30", "-2359", "+23:59", "+00", "-00:00"
+  ],
+  "vectorInstants": [
+    "1970-01-01T00:00:00.000Z", "2000-02-29T23:59:59.999Z",
+    "2026-01-01T00:00:00.001Z", "2026-01-01T12:00:00.000Z",
+    "2026-03-08T06:59:59.999Z", "2026-03-08T07:00:00.000Z",
+    "2026-07-15T12:34:56.789Z", "2026-10-21T18:34:56.789Z",
+    "2026-11-01T05:59:59.999Z", "2026-11-01T06:00:00.000Z",
+    "2038-01-19T03:14:08.001Z", "2100-03-01T00:00:00.000Z", "2199-12-31T23:59:59.999Z"
+  ],
+  "vectorCases": [
+    { "zone": "America/Anchorage", "instant": "1983-11-30T08:59:59.999Z" },
+    { "zone": "America/Anchorage", "instant": "1983-11-30T09:00:00.000Z" },
+    { "zone": "America/Anchorage", "instant": "1983-11-30T09:00:00.001Z" },
+    { "zone": "America/Boa_Vista", "instant": "2000-10-01T12:00:00.000Z" },
+    { "zone": "America/Boa_Vista", "instant": "2000-10-10T12:00:00.000Z" },
+    { "zone": "America/Boa_Vista", "instant": "2000-10-20T12:00:00.000Z" },
+    { "zone": "Etc/GMT+0", "instant": "2026-01-01T00:00:00.000Z" },
+    { "zone": "Etc/GMT-0", "instant": "2026-01-01T00:00:00.000Z" },
+    { "zone": "Etc/GMT0", "instant": "2026-01-01T00:00:00.000Z" }
+  ],
+  "invalid": ["", "Invalid/Missing", "America/San_Francisco", "Etc/Unknown", "GMT+05:30", "Z", "+5", "+5:30", "+2400", "+23:60", "+05:30:00", "+053000", "++01", " UTC", "UTC ", "UTC\u0000", "utc/", "🌍", "UTC\n"]
+}

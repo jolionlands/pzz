@@ -1,0 +1,23 @@
+waitidle 0.7 15
+type "slow stream"
+key enter
+first "tok" 10
+sleep 1
+type "steer me"
+sleep 0.4
+snap 01-typed-while-streaming
+key enter
+sleep 0.8
+snap 02-enter-while-streaming
+key alt+enter
+type "follow up"
+key alt+enter
+sleep 0.5
+snap 03-alt-enter
+key alt+up
+sleep 0.5
+snap 04-alt-up-restore
+sleep 6
+snap 05-after-stream
+waitidle 1 20
+snap 06-idle

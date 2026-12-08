@@ -1,0 +1,13 @@
+waitidle 0.7 15
+type "é x"
+sleep 0.4
+snap 01-typed
+key backspace
+sleep 0.3
+snap 02-backspace
+key backspace
+sleep 0.3
+snap 03-backspace2
+key backspace
+sleep 0.3
+snap 04-backspace3

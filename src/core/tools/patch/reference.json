@@ -1,0 +1,1800 @@
+{
+  "schema": 1,
+  "sourceHashes": {
+    "C:/Users/alice/.pi/agent-isolated/npm/node_modules/pi-apply-patch/src/engine.ts": "07bd1babcbbaef81f4908f9e8cfce2f251d24d70305c581b2587d71ecbdee65e",
+    "C:/Users/alice/.pi/agent-isolated/npm/node_modules/pi-apply-patch/src/parse.ts": "8fbc8547bd91e04bb3bd3937b845eb65b1c8e47fe5972ec5fa6d4b144c64392d",
+    "C:/Users/alice/.pi/agent-isolated/npm/node_modules/pi-apply-patch/src/tool.ts": "65a21882f38d952e10b1d3aaec953e7d9680e47768e424a436c820fef940507a",
+    "C:/Users/alice/.pi/agent-isolated/extensions/todo.ts": "a504e18ac5b9fae6b87c07f54996a4b29363fef80549090d398f78e13beaff37"
+  },
+  "todoHostShim": "Schema constructors and unused renderer classes only; original registered execute bodies run unchanged.",
+  "cases": [
+    {
+      "name": "ordered_add_move_delete",
+      "files": {
+        "old.txt": "start\n  hello old  \nend\n",
+        "gone.txt": "gone\n"
+      },
+      "patch": "*** Begin Patch\n*** Add File: new.txt\n+new\n*** Update File: old.txt\n*** Move to: moved.txt\n@@ start\n-hello old\n+hello new\n end\n*** Delete File: gone.txt\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nA new.txt\nM moved.txt\nD gone.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "add",
+              "path": "new.txt"
+            },
+            {
+              "type": "update",
+              "path": "old.txt",
+              "movedTo": "moved.txt"
+            },
+            {
+              "type": "delete",
+              "path": "gone.txt"
+            }
+          ],
+          "deletedPaths": [
+            "gone.txt"
+          ]
+        }
+      },
+      "final": {
+        "moved.txt": "start\nhello new\nend\n",
+        "new.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "exact",
+      "files": {
+        "f.txt": "alpha\nbeta\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n alpha\n-beta\n+beta-updated\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "alpha\nbeta-updated\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "trim_end",
+      "files": {
+        "f.txt": "alpha   \n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+updated\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "updated\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "trim",
+      "files": {
+        "f.txt": "  beta  \n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+updated\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "updated\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "confusable",
+      "files": {
+        "f.txt": "const x = “hello”;\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-const x = \"hello\";\n+const x = \"world\";\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "const x = \"world\";\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "invisible",
+      "files": {
+        "f.txt": "alpha​beta\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-alphabeta\n+alpha-beta\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "alpha-beta\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "unicode_whitespace",
+      "files": {
+        "f.txt": "alpha　 \t beta\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha beta\n+updated\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "updated\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "unescape",
+      "files": {
+        "f.txt": "tab\tvalue\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-tab\\tvalue\n+tab\tupdated\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "tab\tupdated\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "fuzzy",
+      "files": {
+        "f.txt": "const value = 10;\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-const value = 11;\n+const value = 12;\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "const value = 12;\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "fuzzy_best",
+      "files": {
+        "f.txt": "abcdefghijk0\nabcdefghijkx\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-abcdefghijky\n+chosen\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "chosen\nabcdefghijkx\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "context",
+      "files": {
+        "f.txt": "head\nfunction foo() {\n  const x = 1;\n}\ntail\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@ function foo() {\n-  const x = 1;\n+  const x = 2;\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "head\nfunction foo() {\n  const x = 2;\n}\ntail\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "insert_eof",
+      "files": {
+        "f.txt": "alpha\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n+beta\n*** End of File\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "alpha\nbeta\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "insert_context",
+      "files": {
+        "f.txt": "head\ntail\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@ head\n+middle\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "head\nmiddle\ntail\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "trimmed_eof_pattern",
+      "files": {
+        "f.txt": "alpha\nbeta\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n alpha\n beta\n \n+beta-updated\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "alpha\nbeta\n\nbeta-updated\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "missing",
+      "files": {
+        "f.txt": "alpha\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+updated\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to find expected lines in f.txt:\nbeta\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "alpha\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "multiple_chunks",
+      "files": {
+        "f.txt": "a\nb\nc\nd\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-a\n+A\n@@ c\n-d\n+D\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "A\nb\nc\nD\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "missing_first_marker",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n-old\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "empty_add",
+      "files": {},
+      "patch": "*** Begin Patch\n*** Add File: empty.txt\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nA empty.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "add",
+              "path": "empty.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "empty.txt": ""
+      },
+      "os_error": false
+    },
+    {
+      "name": "empty_patch",
+      "files": {},
+      "patch": "*** Begin Patch\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "No files were modified.\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [],
+          "deletedPaths": []
+        }
+      },
+      "final": {},
+      "os_error": false
+    },
+    {
+      "name": "empty_update",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch hunk on line 2: Update file hunk for path 'f.txt' is empty\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "old\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "empty_chunk",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch hunk on line 4: Update hunk does not contain any lines\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "old\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "bad_header",
+      "files": {},
+      "patch": "*** Begin Patch\noops\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch hunk on line 2: 'oops' is not a valid hunk header. Valid hunk headers: '*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [],
+          "deletedPaths": []
+        }
+      },
+      "final": {},
+      "os_error": false
+    },
+    {
+      "name": "bad_chunk_line",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\noops\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch hunk on line 4: Unexpected line found in update hunk: 'oops'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "old\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "bad_first_boundary",
+      "files": {},
+      "patch": "bad\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch: The first line of the patch must be '*** Begin Patch'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [],
+          "deletedPaths": []
+        }
+      },
+      "final": {},
+      "os_error": false
+    },
+    {
+      "name": "bad_last_boundary",
+      "files": {},
+      "patch": "*** Begin Patch\nbad",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch: The last line of the patch must be '*** End Patch'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [],
+          "deletedPaths": []
+        }
+      },
+      "final": {},
+      "os_error": false
+    },
+    {
+      "name": "heredoc",
+      "files": {},
+      "patch": "<<'EOF'\n*** Begin Patch\n*** Add File: h.txt\n+heredoc\n*** End Patch\nEOF",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nA h.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "add",
+              "path": "h.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "h.txt": "heredoc\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "crlf",
+      "files": {
+        "f.txt": "old\r\n"
+      },
+      "patch": "*** Begin Patch\r\n*** Update File: f.txt\r\n@@\r\n-old\r\n+new\r\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "same_move",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n*** Move to: f.txt\n@@\n-old\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt",
+              "movedTo": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "existing_add",
+      "files": {
+        "f.txt": "keep\n"
+      },
+      "patch": "*** Begin Patch\n*** Add File: f.txt\n+replace\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to write file f.txt: EEXIST: file already exists, open '<temporaryRoot>\\28\\f.txt'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "add",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "keep\n"
+      },
+      "os_error": true
+    },
+    {
+      "name": "existing_move",
+      "files": {
+        "f.txt": "old\n",
+        "dest.txt": "keep\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n*** Move to: dest.txt\n@@\n-old\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to write file dest.txt: EEXIST: file already exists, open '<temporaryRoot>\\29\\dest.txt'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt",
+              "movedTo": "dest.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "dest.txt": "keep\n",
+        "f.txt": "old\n"
+      },
+      "os_error": true
+    },
+    {
+      "name": "delete_missing",
+      "files": {},
+      "patch": "*** Begin Patch\n*** Delete File: absent.txt\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to delete file absent.txt: ENOENT: no such file or directory, lstat '<temporaryRoot>\\30\\absent.txt'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "delete",
+              "path": "absent.txt"
+            }
+          ],
+          "deletedPaths": [
+            "absent.txt"
+          ]
+        }
+      },
+      "final": {},
+      "os_error": true
+    },
+    {
+      "name": "fuzzy_unicode_utf16",
+      "files": {
+        "f.txt": "astral 😀 abcdefgX\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-astral 😀 abcdefgY\n+updated\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "updated\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "all_lines_deleted",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-old\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": ""
+      },
+      "os_error": false
+    },
+    {
+      "name": "late_failure",
+      "files": {
+        "second.txt": "keep\n"
+      },
+      "patch": "*** Begin Patch\n*** Add File: first.txt\n+first\n*** Add File: second.txt\n+denied\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to write file second.txt: EEXIST: file already exists, open '<temporaryRoot>\\33\\second.txt'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "add",
+              "path": "first.txt"
+            },
+            {
+              "type": "add",
+              "path": "second.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "first.txt": "first\n",
+        "second.txt": "keep\n"
+      },
+      "os_error": true
+    },
+    {
+      "name": "exact_before_fuzzy",
+      "files": {
+        "f.txt": "abcdefghijkX\nabcdefghijkY\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-abcdefghijkY\n+exact\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "abcdefghijkX\nexact\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "move_alias",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n*** Move to: ./f.txt\n@@\n-old\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt",
+              "movedTo": "./f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "header_whitespace_metadata",
+      "files": {},
+      "patch": "*** Begin Patch\n  *** Add File: spaced.txt  \n+spaced\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nA spaced.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "spaced.txt": "spaced\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "heredoc_plain",
+      "files": {},
+      "patch": "<<EOF\n*** Begin Patch\n*** Add File: h.txt\n+plain\n*** End Patch\nEOF",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nA h.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "add",
+              "path": "h.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "h.txt": "plain\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "heredoc_double",
+      "files": {},
+      "patch": "<<\"EOF\"\n*** Begin Patch\n*** Add File: h.txt\n+double\n*** End Patch\nEOF",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nA h.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "add",
+              "path": "h.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "h.txt": "double\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "end_of_file_only_tail",
+      "files": {
+        "f.txt": "old\nkeep\nold\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-old\n+new\n*** End of File\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "old\nkeep\nnew\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "empty_file_insert",
+      "files": {
+        "f.txt": ""
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "original_no_newline",
+      "files": {
+        "f.txt": "old"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-old\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "update_same_file_twice",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-old\n+new\n*** Update File: f.txt\n@@\n-new\n+newer\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            },
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "newer\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "deleted_metadata_dedup",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Delete File: f.txt\n*** Add File: f.txt\n+again\n*** Delete File: f.txt\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nA f.txt\nD f.txt\nD f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "delete",
+              "path": "f.txt"
+            },
+            {
+              "type": "add",
+              "path": "f.txt"
+            },
+            {
+              "type": "delete",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": [
+            "f.txt"
+          ]
+        }
+      },
+      "final": {},
+      "os_error": false
+    },
+    {
+      "name": "duplicate_insert_offsets",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n+first\n@@\n+second\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "old\nfirst\nsecond\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "context_missing",
+      "files": {
+        "f.txt": "alpha\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@ unrelated\n-alpha\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to find context 'unrelated' in f.txt\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "alpha\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "empty_hunk_eof_marker",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n*** End of File\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch hunk on line 4: Update hunk does not contain any lines\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "old\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "unexpected_second_marker",
+      "files": {
+        "f.txt": "old\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-old\n+new\nunexpected\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch hunk on line 6: Expected update hunk to start with a @@ context marker, got: 'unexpected'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "old\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "blank_line_is_context",
+      "files": {
+        "f.txt": "old\n\ntail\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-old\n+new\n\n tail\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n\ntail\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "fuzzy_under_threshold",
+      "files": {
+        "f.txt": "abcdefghij\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-abcdeXXXXX\n+no\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to find expected lines in f.txt:\nabcdeXXXXX\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "abcdefghij\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "indent_multiline",
+      "files": {
+        "f.txt": "    first\n      second\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-first\n-  second\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "unicode_punctuation",
+      "files": {
+        "f.txt": "“hello” — world， end．\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-\"hello\" - world, end.\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "whitespace_edges",
+      "files": {
+        "f.txt": " alpha \n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "unescape_dollar_quote",
+      "files": {
+        "f.txt": "echo \"$HOME\"\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-echo \\\"\\$HOME\\\"\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "empty_input",
+      "files": {},
+      "patch": "",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch: The last line of the patch must be '*** End Patch'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [],
+          "deletedPaths": []
+        }
+      },
+      "final": {},
+      "os_error": false
+    },
+    {
+      "name": "only_begin",
+      "files": {},
+      "patch": "*** Begin Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Invalid patch: The last line of the patch must be '*** End Patch'\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [],
+          "deletedPaths": []
+        }
+      },
+      "final": {},
+      "os_error": false
+    },
+    {
+      "name": "utf16_fuzzy_below_threshold",
+      "files": {
+        "f.txt": "😀aX\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-😀aY\n+no\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to find expected lines in f.txt:\n😀aY\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "😀aX\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "utf16_fuzzy_at_threshold",
+      "files": {
+        "f.txt": "😀abX\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-😀abY\n+yes\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "yes\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "single_angle_quotes_are_apostrophes",
+      "files": {
+        "f.txt": "‹a›\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-'a'\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 0,
+        "stdout": "Success. Updated the following files:\nM f.txt\n",
+        "stderr": ""
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "new\n"
+      },
+      "os_error": false
+    },
+    {
+      "name": "single_angle_quotes_do_not_match_double_quotes",
+      "files": {
+        "f.txt": "‹a›\n"
+      },
+      "patch": "*** Begin Patch\n*** Update File: f.txt\n@@\n-\"a\"\n+new\n*** End Patch",
+      "result": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": "Failed to find expected lines in f.txt:\n\"a\"\n"
+      },
+      "details": {
+        "v": 1,
+        "parsed": {
+          "ops": [
+            {
+              "type": "update",
+              "path": "f.txt"
+            }
+          ],
+          "deletedPaths": []
+        }
+      },
+      "final": {
+        "f.txt": "‹a›\n"
+      },
+      "os_error": false
+    }
+  ],
+  "todoCases": [
+    {
+      "input": {
+        "todos": []
+      },
+      "write": {
+        "content": [
+          {
+            "type": "text",
+            "text": "0 todos (0 pending, 0 in progress, 0 completed)"
+          }
+        ],
+        "details": {
+          "pending": 0,
+          "in_progress": 0,
+          "completed": 0,
+          "total": 0
+        }
+      },
+      "read": {
+        "content": [
+          {
+            "type": "text",
+            "text": "(no todos)"
+          }
+        ],
+        "details": {
+          "total": 0
+        }
+      }
+    },
+    {
+      "input": {
+        "todos": [
+          {
+            "content": "",
+            "status": "pending"
+          },
+          {
+            "content": "First",
+            "status": "in_progress"
+          },
+          {
+            "content": "Second",
+            "status": "in_progress"
+          },
+          {
+            "content": "Done",
+            "status": "completed"
+          }
+        ]
+      },
+      "write": {
+        "content": [
+          {
+            "type": "text",
+            "text": "4 todos (1 pending, 2 in progress, 1 completed)\n\n[ ] \n[~] First\n[~] Second\n[x] Done"
+          }
+        ],
+        "details": {
+          "pending": 1,
+          "in_progress": 2,
+          "completed": 1,
+          "total": 4
+        }
+      },
+      "read": {
+        "content": [
+          {
+            "type": "text",
+            "text": "[ ] \n[~] First\n[~] Second\n[x] Done"
+          }
+        ],
+        "details": {
+          "total": 4
+        }
+      }
+    },
+    {
+      "input": {
+        "todos": [
+          {
+            "content": "line\nbreak 😀",
+            "status": "pending"
+          }
+        ]
+      },
+      "write": {
+        "content": [
+          {
+            "type": "text",
+            "text": "1 todos (1 pending, 0 in progress, 0 completed)\n\n[ ] line\nbreak 😀"
+          }
+        ],
+        "details": {
+          "pending": 1,
+          "in_progress": 0,
+          "completed": 0,
+          "total": 1
+        }
+      },
+      "read": {
+        "content": [
+          {
+            "type": "text",
+            "text": "[ ] line\nbreak 😀"
+          }
+        ],
+        "details": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "input": {
+        "todos": []
+      },
+      "write": {
+        "content": [
+          {
+            "type": "text",
+            "text": "0 todos (0 pending, 0 in progress, 0 completed)"
+          }
+        ],
+        "details": {
+          "pending": 0,
+          "in_progress": 0,
+          "completed": 0,
+          "total": 0
+        }
+      },
+      "read": {
+        "content": [
+          {
+            "type": "text",
+            "text": "(no todos)"
+          }
+        ],
+        "details": {
+          "total": 0
+        }
+      }
+    }
+  ]
+}

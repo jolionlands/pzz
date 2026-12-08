@@ -1,0 +1,370 @@
+{
+ "oracle": "pi 1.4.0 system-prompt.js diffSystemPromptSections",
+ "cases": [
+  {
+   "name": "unchanged",
+   "previous": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "current": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "patch": null,
+   "keys": []
+  },
+  {
+   "name": "no_previous",
+   "previous": null,
+   "current": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "patch": {
+    "preamble": "You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.",
+    "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement\n- write: Create or overwrite files\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.\n</tools>",
+    "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+    "docs": "<docs>\nPi documentation (read only when the user asks about pi itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi/README.md\n- Additional docs: /pi/docs\n- Examples: /pi/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), pi packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- When working on pi topics, read the docs and examples, and follow .md cross-references before implementing\n- Always read pi .md files completely and follow links to related docs (e.g., tui.md for TUI API details)\n</docs>",
+    "cwd": "<cwd>\n/w\n</cwd>"
+   },
+   "keys": [
+    "preamble",
+    "tools",
+    "rules",
+    "docs",
+    "cwd"
+   ]
+  },
+  {
+   "name": "tools_changed",
+   "previous": {
+    "cwd": "/w",
+    "selectedTools": [
+     "read",
+     "bash"
+    ],
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "current": {
+    "cwd": "/w",
+    "selectedTools": [
+     "read",
+     "bash",
+     "grep"
+    ],
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "patch": {
+    "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- grep: Search file contents\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.\n</tools>",
+    "rules": "<rules>\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>"
+   },
+   "keys": [
+    "tools",
+    "rules"
+   ]
+  },
+  {
+   "name": "section_removed",
+   "previous": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    },
+    "contextFiles": [
+     {
+      "path": "/p/AGENTS.md",
+      "content": "Be <nice> & \"kind\"\n"
+     },
+     {
+      "path": "C:\\p\\CLAUDE.md",
+      "content": "second"
+     }
+    ]
+   },
+   "current": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "patch": {
+    "project_context": null
+   },
+   "keys": [
+    "project_context"
+   ]
+  },
+  {
+   "name": "section_added",
+   "previous": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "current": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    },
+    "skills": [
+     {
+      "name": "alpha",
+      "description": "Does <alpha> & more",
+      "filePath": "/s/alpha/SKILL.md",
+      "disableModelInvocation": false
+     },
+     {
+      "name": "hidden",
+      "description": "Never listed",
+      "filePath": "/s/hidden/SKILL.md",
+      "disableModelInvocation": true
+     },
+     {
+      "name": "beta",
+      "description": "It's \"beta\"",
+      "filePath": "/s/beta/SKILL.md"
+     }
+    ]
+   },
+   "patch": {
+    "skills": "<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.\n\n<available_skills>\n  <skill>\n    <name>alpha</name>\n    <description>Does &lt;alpha&gt; &amp; more</description>\n    <location>/s/alpha/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>beta</name>\n    <description>It&apos;s &quot;beta&quot;</description>\n    <location>/s/beta/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>"
+   },
+   "keys": [
+    "skills"
+   ]
+  },
+  {
+   "name": "preamble_changed",
+   "previous": {
+    "cwd": "/w",
+    "customPrompt": "Be a pirate."
+   },
+   "current": {
+    "cwd": "/w",
+    "customPrompt": "Be a pirate!"
+   },
+   "patch": {
+    "preamble": "Be a pirate!"
+   },
+   "keys": [
+    "preamble"
+   ]
+  },
+  {
+   "name": "cwd_changed",
+   "previous": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "current": {
+    "cwd": "/w2",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "patch": {
+    "cwd": "<cwd>\n/w2\n</cwd>"
+   },
+   "keys": [
+    "cwd"
+   ]
+  },
+  {
+   "name": "addendum_removed",
+   "previous": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    },
+    "appendSystemPrompt": "Extra <text>"
+   },
+   "current": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "patch": {
+    "addendum": null
+   },
+   "keys": [
+    "addendum"
+   ]
+  },
+  {
+   "name": "custom_section_removed",
+   "previous": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    },
+    "sections": {
+     "zeta": "Z"
+    }
+   },
+   "current": {
+    "cwd": "/w",
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    }
+   },
+   "patch": {
+    "zeta": null
+   },
+   "keys": [
+    "zeta"
+   ]
+  },
+  {
+   "name": "skills_reader_changed",
+   "previous": {
+    "cwd": "/w",
+    "selectedTools": [
+     "read"
+    ],
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    },
+    "skills": [
+     {
+      "name": "alpha",
+      "description": "Does <alpha> & more",
+      "filePath": "/s/alpha/SKILL.md",
+      "disableModelInvocation": false
+     },
+     {
+      "name": "hidden",
+      "description": "Never listed",
+      "filePath": "/s/hidden/SKILL.md",
+      "disableModelInvocation": true
+     },
+     {
+      "name": "beta",
+      "description": "It's \"beta\"",
+      "filePath": "/s/beta/SKILL.md"
+     }
+    ]
+   },
+   "current": {
+    "cwd": "/w",
+    "selectedTools": [
+     "bash"
+    ],
+    "toolSnippets": {
+     "read": "Read file contents",
+     "bash": "Execute bash commands (ls, grep, find, etc.)",
+     "edit": "Make precise file edits with exact text replacement",
+     "write": "Create or overwrite files",
+     "grep": "Search file contents"
+    },
+    "skills": [
+     {
+      "name": "alpha",
+      "description": "Does <alpha> & more",
+      "filePath": "/s/alpha/SKILL.md",
+      "disableModelInvocation": false
+     },
+     {
+      "name": "hidden",
+      "description": "Never listed",
+      "filePath": "/s/hidden/SKILL.md",
+      "disableModelInvocation": true
+     },
+     {
+      "name": "beta",
+      "description": "It's \"beta\"",
+      "filePath": "/s/beta/SKILL.md"
+     }
+    ]
+   },
+   "patch": {
+    "tools": "<tools>\n- bash: Execute bash commands (ls, grep, find, etc.)\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.\n</tools>",
+    "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+    "skills": "<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse bash to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.\n\n<available_skills>\n  <skill>\n    <name>alpha</name>\n    <description>Does &lt;alpha&gt; &amp; more</description>\n    <location>/s/alpha/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>beta</name>\n    <description>It&apos;s &quot;beta&quot;</description>\n    <location>/s/beta/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>"
+   },
+   "keys": [
+    "tools",
+    "rules",
+    "skills"
+   ]
+  }
+ ]
+}

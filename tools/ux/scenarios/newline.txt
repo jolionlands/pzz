@@ -1,0 +1,18 @@
+waitidle 0.7 15
+type "line one"
+key shift+enter
+sleep 0.4
+snap 01-shift-enter
+type "line two"
+sleep 0.4
+snap 02-after-two
+key alt+enter
+sleep 0.4
+snap 03-alt-enter
+type "line three"
+sleep 0.4
+snap 04-after-three
+key enter
+wait "Stub reply" 10
+waitidle 0.5 10
+snap 05-sent

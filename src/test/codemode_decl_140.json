@@ -1,0 +1,2181 @@
+{
+  "schema": "pi140-codemode-decl-v1",
+  "defaultInputSchemaMaxChars": 16000,
+  "maxRefExpansions": 32,
+  "maxTagChars": 80,
+  "identifiers": [
+    {
+      "name": "read",
+      "identifier": "read"
+    },
+    {
+      "name": "mcp__docs__search",
+      "identifier": "mcp__docs__search"
+    },
+    {
+      "name": "my-tool",
+      "identifier": "my_tool"
+    },
+    {
+      "name": "2fa",
+      "identifier": "_fa"
+    },
+    {
+      "name": "9lives",
+      "identifier": "_lives"
+    },
+    {
+      "name": "a.b c",
+      "identifier": "a_b_c"
+    },
+    {
+      "name": "a$b",
+      "identifier": "a$b"
+    },
+    {
+      "name": "",
+      "identifier": "_"
+    },
+    {
+      "name": "Ünicode",
+      "identifier": "_nicode"
+    },
+    {
+      "name": "call_me",
+      "identifier": "call_me"
+    },
+    {
+      "name": "$x",
+      "identifier": "$x"
+    },
+    {
+      "name": "_y",
+      "identifier": "_y"
+    },
+    {
+      "name": "日本語",
+      "identifier": "___"
+    },
+    {
+      "name": "😀x",
+      "identifier": "_x"
+    },
+    {
+      "name": "a-b_c d",
+      "identifier": "a_b_c_d"
+    }
+  ],
+  "types": [
+    {
+      "group": "strings",
+      "label": "string",
+      "schema": {
+        "type": "string"
+      },
+      "maxChars": null,
+      "type": "string",
+      "unlimitedType": "string",
+      "units": 6
+    },
+    {
+      "group": "strings",
+      "label": "number",
+      "schema": {
+        "type": "number"
+      },
+      "maxChars": null,
+      "type": "number",
+      "unlimitedType": "number",
+      "units": 6
+    },
+    {
+      "group": "strings",
+      "label": "integer",
+      "schema": {
+        "type": "integer"
+      },
+      "maxChars": null,
+      "type": "number",
+      "unlimitedType": "number",
+      "units": 6
+    },
+    {
+      "group": "strings",
+      "label": "boolean",
+      "schema": {
+        "type": "boolean"
+      },
+      "maxChars": null,
+      "type": "boolean",
+      "unlimitedType": "boolean",
+      "units": 7
+    },
+    {
+      "group": "strings",
+      "label": "null",
+      "schema": {
+        "type": "null"
+      },
+      "maxChars": null,
+      "type": "null",
+      "unlimitedType": "null",
+      "units": 4
+    },
+    {
+      "group": "strings",
+      "label": "true-schema",
+      "schema": true,
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "strings",
+      "label": "false-schema",
+      "schema": false,
+      "maxChars": null,
+      "type": "never",
+      "unlimitedType": "never",
+      "units": 5
+    },
+    {
+      "group": "strings",
+      "label": "empty-schema",
+      "schema": {},
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "strings",
+      "label": "unknown-type",
+      "schema": {
+        "type": "tuple"
+      },
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "strings",
+      "label": "type-union",
+      "schema": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "maxChars": null,
+      "type": "string | null",
+      "unlimitedType": "string | null",
+      "units": 13
+    },
+    {
+      "group": "strings",
+      "label": "type-union-deduped",
+      "schema": {
+        "type": [
+          "integer",
+          "number"
+        ]
+      },
+      "maxChars": null,
+      "type": "number",
+      "unlimitedType": "number",
+      "units": 6
+    },
+    {
+      "group": "strings",
+      "label": "type-union-with-object",
+      "schema": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "a": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "a"
+        ]
+      },
+      "maxChars": null,
+      "type": "{ a: string; } | null",
+      "unlimitedType": "{ a: string; } | null",
+      "units": 21
+    },
+    {
+      "group": "objects",
+      "label": "sorted-required",
+      "schema": {
+        "type": "object",
+        "required": [
+          "b",
+          "a"
+        ],
+        "properties": {
+          "b": {
+            "type": "number"
+          },
+          "a": {
+            "type": "string"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ a: string; b: number; }",
+      "unlimitedType": "{ a: string; b: number; }",
+      "units": 25
+    },
+    {
+      "group": "objects",
+      "label": "all-optional",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string"
+          },
+          "b": {
+            "type": "number"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ a?: string; b?: number; }",
+      "unlimitedType": "{ a?: string; b?: number; }",
+      "units": 27
+    },
+    {
+      "group": "objects",
+      "label": "no-properties",
+      "schema": {
+        "type": "object"
+      },
+      "maxChars": null,
+      "type": "{ [key: string]: unknown; }",
+      "unlimitedType": "{ [key: string]: unknown; }",
+      "units": 27
+    },
+    {
+      "group": "objects",
+      "label": "additional-properties-schema",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "maxChars": null,
+      "type": "{ [key: string]: string; }",
+      "unlimitedType": "{ [key: string]: string; }",
+      "units": 26
+    },
+    {
+      "group": "objects",
+      "label": "additional-properties-true",
+      "schema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "maxChars": null,
+      "type": "{ [key: string]: unknown; }",
+      "unlimitedType": "{ [key: string]: unknown; }",
+      "units": 27
+    },
+    {
+      "group": "objects",
+      "label": "additional-properties-false",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "maxChars": null,
+      "type": "{}",
+      "unlimitedType": "{}",
+      "units": 2
+    },
+    {
+      "group": "objects",
+      "label": "additional-with-members",
+      "schema": {
+        "type": "object",
+        "required": [
+          "a"
+        ],
+        "properties": {
+          "a": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": {
+          "type": "number"
+        }
+      },
+      "maxChars": null,
+      "type": "{ a: string; [key: string]: number; }",
+      "unlimitedType": "{ a: string; [key: string]: number; }",
+      "units": 37
+    },
+    {
+      "group": "objects",
+      "label": "implicit-object",
+      "schema": {
+        "properties": {
+          "a": {
+            "type": "string"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ a?: string; }",
+      "unlimitedType": "{ a?: string; }",
+      "units": 15
+    },
+    {
+      "group": "objects",
+      "label": "quoted-keys",
+      "schema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "a-b"
+        ],
+        "properties": {
+          "ok": {
+            "type": "string"
+          },
+          "a-b": {
+            "type": "number"
+          },
+          "1x": {
+            "type": "boolean"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ \"1x\"?: boolean; \"a-b\": number; ok: string; }",
+      "unlimitedType": "{ \"1x\"?: boolean; \"a-b\": number; ok: string; }",
+      "units": 46
+    },
+    {
+      "group": "objects",
+      "label": "nested",
+      "schema": {
+        "type": "object",
+        "required": [
+          "outer"
+        ],
+        "properties": {
+          "outer": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "inner": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ outer: Array<{ inner?: string; }>; }",
+      "unlimitedType": "{ outer: Array<{ inner?: string; }>; }",
+      "units": 38
+    },
+    {
+      "group": "arrays",
+      "label": "items",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "maxChars": null,
+      "type": "Array<string>",
+      "unlimitedType": "Array<string>",
+      "units": 13
+    },
+    {
+      "group": "arrays",
+      "label": "items-object",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "Array<{ a?: string; }>",
+      "unlimitedType": "Array<{ a?: string; }>",
+      "units": 22
+    },
+    {
+      "group": "arrays",
+      "label": "no-items",
+      "schema": {
+        "type": "array"
+      },
+      "maxChars": null,
+      "type": "unknown[]",
+      "unlimitedType": "unknown[]",
+      "units": 9
+    },
+    {
+      "group": "arrays",
+      "label": "prefix-items",
+      "schema": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          }
+        ]
+      },
+      "maxChars": null,
+      "type": "[string, number]",
+      "unlimitedType": "[string, number]",
+      "units": 16
+    },
+    {
+      "group": "arrays",
+      "label": "items-tuple",
+      "schema": {
+        "type": "array",
+        "items": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          }
+        ]
+      },
+      "maxChars": null,
+      "type": "[string, number]",
+      "unlimitedType": "[string, number]",
+      "units": 16
+    },
+    {
+      "group": "arrays",
+      "label": "prefix-items-with-rest",
+      "schema": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string"
+          }
+        ],
+        "items": {
+          "type": "number"
+        }
+      },
+      "maxChars": null,
+      "type": "Array<number>",
+      "unlimitedType": "Array<number>",
+      "units": 13
+    },
+    {
+      "group": "arrays",
+      "label": "implicit-array",
+      "schema": {
+        "items": {
+          "type": "string"
+        }
+      },
+      "maxChars": null,
+      "type": "Array<string>",
+      "unlimitedType": "Array<string>",
+      "units": 13
+    },
+    {
+      "group": "unions",
+      "label": "enum-mixed",
+      "schema": {
+        "enum": [
+          "a",
+          1,
+          null,
+          true
+        ]
+      },
+      "maxChars": null,
+      "type": "\"a\" | 1 | null | true",
+      "unlimitedType": "\"a\" | 1 | null | true",
+      "units": 21
+    },
+    {
+      "group": "unions",
+      "label": "enum-duplicate",
+      "schema": {
+        "enum": [
+          "a",
+          "a",
+          2
+        ]
+      },
+      "maxChars": null,
+      "type": "\"a\" | 2",
+      "unlimitedType": "\"a\" | 2",
+      "units": 7
+    },
+    {
+      "group": "unions",
+      "label": "enum-empty",
+      "schema": {
+        "enum": []
+      },
+      "maxChars": null,
+      "type": "never",
+      "unlimitedType": "never",
+      "units": 5
+    },
+    {
+      "group": "unions",
+      "label": "const-string",
+      "schema": {
+        "const": "x"
+      },
+      "maxChars": null,
+      "type": "\"x\"",
+      "unlimitedType": "\"x\"",
+      "units": 3
+    },
+    {
+      "group": "unions",
+      "label": "const-object",
+      "schema": {
+        "const": {
+          "b": 1,
+          "a": [
+            2
+          ]
+        }
+      },
+      "maxChars": null,
+      "type": "{\"b\":1,\"a\":[2]}",
+      "unlimitedType": "{\"b\":1,\"a\":[2]}",
+      "units": 15
+    },
+    {
+      "group": "unions",
+      "label": "any-of-duplicate",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "maxChars": null,
+      "type": "string",
+      "unlimitedType": "string",
+      "units": 6
+    },
+    {
+      "group": "unions",
+      "label": "any-of-with-true",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          true
+        ]
+      },
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "unions",
+      "label": "any-of-empty",
+      "schema": {
+        "anyOf": []
+      },
+      "maxChars": null,
+      "type": "never",
+      "unlimitedType": "never",
+      "units": 5
+    },
+    {
+      "group": "unions",
+      "label": "one-of",
+      "schema": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "maxChars": null,
+      "type": "string | null",
+      "unlimitedType": "string | null",
+      "units": 13
+    },
+    {
+      "group": "unions",
+      "label": "all-of-objects",
+      "schema": {
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "a": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "b": {
+                "type": "number"
+              }
+            }
+          }
+        ]
+      },
+      "maxChars": null,
+      "type": "{ a?: string; } & { b?: number; }",
+      "unlimitedType": "{ a?: string; } & { b?: number; }",
+      "units": 33
+    },
+    {
+      "group": "unions",
+      "label": "all-of-parenthesises-unions",
+      "schema": {
+        "allOf": [
+          {
+            "type": "string"
+          },
+          {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          }
+        ]
+      },
+      "maxChars": null,
+      "type": "string & (null | boolean)",
+      "unlimitedType": "string & (null | boolean)",
+      "units": 25
+    },
+    {
+      "group": "unions",
+      "label": "all-of-unknown-parts",
+      "schema": {
+        "allOf": [
+          {
+            "not": {}
+          },
+          {
+            "minLength": 1
+          }
+        ]
+      },
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "unions",
+      "label": "any-of-before-type",
+      "schema": {
+        "type": "string",
+        "anyOf": [
+          {
+            "type": "number"
+          }
+        ]
+      },
+      "maxChars": null,
+      "type": "number",
+      "unlimitedType": "number",
+      "units": 6
+    },
+    {
+      "group": "refs",
+      "label": "local-defs",
+      "schema": {
+        "$ref": "#/$defs/x",
+        "$defs": {
+          "x": {
+            "type": "string"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "string",
+      "unlimitedType": "string",
+      "units": 6
+    },
+    {
+      "group": "refs",
+      "label": "local-definitions",
+      "schema": {
+        "$ref": "#/definitions/x",
+        "definitions": {
+          "x": {
+            "type": "boolean"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "boolean",
+      "unlimitedType": "boolean",
+      "units": 7
+    },
+    {
+      "group": "refs",
+      "label": "root",
+      "schema": {
+        "$ref": "#"
+      },
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "refs",
+      "label": "slash-escape",
+      "schema": {
+        "$ref": "#/$defs/a~1b",
+        "$defs": {
+          "a/b": {
+            "type": "string"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "string",
+      "unlimitedType": "string",
+      "units": 6
+    },
+    {
+      "group": "refs",
+      "label": "tilde-escape",
+      "schema": {
+        "$ref": "#/$defs/t~0t",
+        "$defs": {
+          "t~t": {
+            "type": "number"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "number",
+      "unlimitedType": "number",
+      "units": 6
+    },
+    {
+      "group": "refs",
+      "label": "percent-escape",
+      "schema": {
+        "$ref": "#/$defs/sp%20ace",
+        "$defs": {
+          "sp ace": {
+            "type": "string"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "string",
+      "unlimitedType": "string",
+      "units": 6
+    },
+    {
+      "group": "refs",
+      "label": "missing",
+      "schema": {
+        "$ref": "#/$defs/nope"
+      },
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "refs",
+      "label": "remote",
+      "schema": {
+        "$ref": "https://example.com/schema.json#/x"
+      },
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "refs",
+      "label": "through-property",
+      "schema": {
+        "type": "object",
+        "required": [
+          "filter"
+        ],
+        "properties": {
+          "filter": {
+            "$ref": "#/$defs/Filter"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "$defs": {
+          "Filter": {
+            "type": "object",
+            "required": [
+              "tags"
+            ],
+            "properties": {
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ filter: { tags: Array<string>; }; tags?: Array<string>; }",
+      "unlimitedType": "{ filter: { tags: Array<string>; }; tags?: Array<string>; }",
+      "units": 59
+    },
+    {
+      "group": "refs",
+      "label": "recursive",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "me": {
+            "$ref": "#"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ me?: { me?: unknown; }; }",
+      "unlimitedType": "{ me?: { me?: unknown; }; }",
+      "units": 27
+    },
+    {
+      "group": "refs",
+      "label": "chain-30",
+      "schema": {
+        "$ref": "#/$defs/r29",
+        "$defs": {
+          "end": {
+            "type": "string"
+          },
+          "r0": {
+            "$ref": "#/$defs/end"
+          },
+          "r1": {
+            "$ref": "#/$defs/r0"
+          },
+          "r2": {
+            "$ref": "#/$defs/r1"
+          },
+          "r3": {
+            "$ref": "#/$defs/r2"
+          },
+          "r4": {
+            "$ref": "#/$defs/r3"
+          },
+          "r5": {
+            "$ref": "#/$defs/r4"
+          },
+          "r6": {
+            "$ref": "#/$defs/r5"
+          },
+          "r7": {
+            "$ref": "#/$defs/r6"
+          },
+          "r8": {
+            "$ref": "#/$defs/r7"
+          },
+          "r9": {
+            "$ref": "#/$defs/r8"
+          },
+          "r10": {
+            "$ref": "#/$defs/r9"
+          },
+          "r11": {
+            "$ref": "#/$defs/r10"
+          },
+          "r12": {
+            "$ref": "#/$defs/r11"
+          },
+          "r13": {
+            "$ref": "#/$defs/r12"
+          },
+          "r14": {
+            "$ref": "#/$defs/r13"
+          },
+          "r15": {
+            "$ref": "#/$defs/r14"
+          },
+          "r16": {
+            "$ref": "#/$defs/r15"
+          },
+          "r17": {
+            "$ref": "#/$defs/r16"
+          },
+          "r18": {
+            "$ref": "#/$defs/r17"
+          },
+          "r19": {
+            "$ref": "#/$defs/r18"
+          },
+          "r20": {
+            "$ref": "#/$defs/r19"
+          },
+          "r21": {
+            "$ref": "#/$defs/r20"
+          },
+          "r22": {
+            "$ref": "#/$defs/r21"
+          },
+          "r23": {
+            "$ref": "#/$defs/r22"
+          },
+          "r24": {
+            "$ref": "#/$defs/r23"
+          },
+          "r25": {
+            "$ref": "#/$defs/r24"
+          },
+          "r26": {
+            "$ref": "#/$defs/r25"
+          },
+          "r27": {
+            "$ref": "#/$defs/r26"
+          },
+          "r28": {
+            "$ref": "#/$defs/r27"
+          },
+          "r29": {
+            "$ref": "#/$defs/r28"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "string",
+      "unlimitedType": "string",
+      "units": 6
+    },
+    {
+      "group": "refs",
+      "label": "chain-31",
+      "schema": {
+        "$ref": "#/$defs/r30",
+        "$defs": {
+          "end": {
+            "type": "string"
+          },
+          "r0": {
+            "$ref": "#/$defs/end"
+          },
+          "r1": {
+            "$ref": "#/$defs/r0"
+          },
+          "r2": {
+            "$ref": "#/$defs/r1"
+          },
+          "r3": {
+            "$ref": "#/$defs/r2"
+          },
+          "r4": {
+            "$ref": "#/$defs/r3"
+          },
+          "r5": {
+            "$ref": "#/$defs/r4"
+          },
+          "r6": {
+            "$ref": "#/$defs/r5"
+          },
+          "r7": {
+            "$ref": "#/$defs/r6"
+          },
+          "r8": {
+            "$ref": "#/$defs/r7"
+          },
+          "r9": {
+            "$ref": "#/$defs/r8"
+          },
+          "r10": {
+            "$ref": "#/$defs/r9"
+          },
+          "r11": {
+            "$ref": "#/$defs/r10"
+          },
+          "r12": {
+            "$ref": "#/$defs/r11"
+          },
+          "r13": {
+            "$ref": "#/$defs/r12"
+          },
+          "r14": {
+            "$ref": "#/$defs/r13"
+          },
+          "r15": {
+            "$ref": "#/$defs/r14"
+          },
+          "r16": {
+            "$ref": "#/$defs/r15"
+          },
+          "r17": {
+            "$ref": "#/$defs/r16"
+          },
+          "r18": {
+            "$ref": "#/$defs/r17"
+          },
+          "r19": {
+            "$ref": "#/$defs/r18"
+          },
+          "r20": {
+            "$ref": "#/$defs/r19"
+          },
+          "r21": {
+            "$ref": "#/$defs/r20"
+          },
+          "r22": {
+            "$ref": "#/$defs/r21"
+          },
+          "r23": {
+            "$ref": "#/$defs/r22"
+          },
+          "r24": {
+            "$ref": "#/$defs/r23"
+          },
+          "r25": {
+            "$ref": "#/$defs/r24"
+          },
+          "r26": {
+            "$ref": "#/$defs/r25"
+          },
+          "r27": {
+            "$ref": "#/$defs/r26"
+          },
+          "r28": {
+            "$ref": "#/$defs/r27"
+          },
+          "r29": {
+            "$ref": "#/$defs/r28"
+          },
+          "r30": {
+            "$ref": "#/$defs/r29"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "string",
+      "unlimitedType": "string",
+      "units": 6
+    },
+    {
+      "group": "refs",
+      "label": "chain-32",
+      "schema": {
+        "$ref": "#/$defs/r31",
+        "$defs": {
+          "end": {
+            "type": "string"
+          },
+          "r0": {
+            "$ref": "#/$defs/end"
+          },
+          "r1": {
+            "$ref": "#/$defs/r0"
+          },
+          "r2": {
+            "$ref": "#/$defs/r1"
+          },
+          "r3": {
+            "$ref": "#/$defs/r2"
+          },
+          "r4": {
+            "$ref": "#/$defs/r3"
+          },
+          "r5": {
+            "$ref": "#/$defs/r4"
+          },
+          "r6": {
+            "$ref": "#/$defs/r5"
+          },
+          "r7": {
+            "$ref": "#/$defs/r6"
+          },
+          "r8": {
+            "$ref": "#/$defs/r7"
+          },
+          "r9": {
+            "$ref": "#/$defs/r8"
+          },
+          "r10": {
+            "$ref": "#/$defs/r9"
+          },
+          "r11": {
+            "$ref": "#/$defs/r10"
+          },
+          "r12": {
+            "$ref": "#/$defs/r11"
+          },
+          "r13": {
+            "$ref": "#/$defs/r12"
+          },
+          "r14": {
+            "$ref": "#/$defs/r13"
+          },
+          "r15": {
+            "$ref": "#/$defs/r14"
+          },
+          "r16": {
+            "$ref": "#/$defs/r15"
+          },
+          "r17": {
+            "$ref": "#/$defs/r16"
+          },
+          "r18": {
+            "$ref": "#/$defs/r17"
+          },
+          "r19": {
+            "$ref": "#/$defs/r18"
+          },
+          "r20": {
+            "$ref": "#/$defs/r19"
+          },
+          "r21": {
+            "$ref": "#/$defs/r20"
+          },
+          "r22": {
+            "$ref": "#/$defs/r21"
+          },
+          "r23": {
+            "$ref": "#/$defs/r22"
+          },
+          "r24": {
+            "$ref": "#/$defs/r23"
+          },
+          "r25": {
+            "$ref": "#/$defs/r24"
+          },
+          "r26": {
+            "$ref": "#/$defs/r25"
+          },
+          "r27": {
+            "$ref": "#/$defs/r26"
+          },
+          "r28": {
+            "$ref": "#/$defs/r27"
+          },
+          "r29": {
+            "$ref": "#/$defs/r28"
+          },
+          "r30": {
+            "$ref": "#/$defs/r29"
+          },
+          "r31": {
+            "$ref": "#/$defs/r30"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "unknown",
+      "unlimitedType": "unknown",
+      "units": 7
+    },
+    {
+      "group": "refs",
+      "label": "self-recursive-def",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "node": {
+            "$ref": "#/$defs/Node"
+          }
+        },
+        "$defs": {
+          "Node": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "string"
+              },
+              "next": {
+                "$ref": "#/$defs/Node"
+              }
+            }
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ node?: { next?: unknown; value?: string; }; }",
+      "unlimitedType": "{ node?: { next?: unknown; value?: string; }; }",
+      "units": 47
+    },
+    {
+      "group": "tags",
+      "label": "integer-tags",
+      "schema": {
+        "type": "object",
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 20,
+            "description": "How many"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // How many\n  // @integer @minimum 1 @default 20\n  count: number;\n}",
+      "unlimitedType": "{\n  // How many\n  // @integer @minimum 1 @default 20\n  count: number;\n}",
+      "units": 71
+    },
+    {
+      "group": "tags",
+      "label": "description-only",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name"
+          },
+          "size": {
+            "type": "number"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // The name\n  name?: string;\n  size?: number;\n}",
+      "unlimitedType": "{\n  // The name\n  name?: string;\n  size?: number;\n}",
+      "units": 51
+    },
+    {
+      "group": "tags",
+      "label": "multi-line-description",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "description": "  first line \n second line \n\n  "
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // first line\n  // second line\n  a?: string;\n}",
+      "unlimitedType": "{\n  // first line\n  // second line\n  a?: string;\n}",
+      "units": 50
+    },
+    {
+      "group": "tags",
+      "label": "draft-04-exclusive",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "maximum": 10,
+            "exclusiveMaximum": true
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @integer @exclusiveMinimum 0 @exclusiveMaximum 10\n  a?: number;\n}",
+      "unlimitedType": "{\n  // @integer @exclusiveMinimum 0 @exclusiveMaximum 10\n  a?: number;\n}",
+      "units": 72
+    },
+    {
+      "group": "tags",
+      "label": "nullable-branch",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @integer @minimum 1 @maximum 9\n  a?: number | null;\n}",
+      "unlimitedType": "{\n  // @integer @minimum 1 @maximum 9\n  a?: number | null;\n}",
+      "units": 60
+    },
+    {
+      "group": "tags",
+      "label": "string-keywords",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10,
+            "pattern": "^[a-z]+$",
+            "format": "date"
+          },
+          "b": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true
+          },
+          "c": {
+            "type": "number",
+            "multipleOf": 2
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @minLength 1 @maxLength 10 @pattern ^[a-z]+$ @format date\n  a?: string;\n  // @minItems 1 @maxItems 3 @uniqueItems\n  b?: Array<string>;\n  // @multipleOf 2\n  c?: number;\n}",
+      "unlimitedType": "{\n  // @minLength 1 @maxLength 10 @pattern ^[a-z]+$ @format date\n  a?: string;\n  // @minItems 1 @maxItems 3 @uniqueItems\n  b?: Array<string>;\n  // @multipleOf 2\n  c?: number;\n}",
+      "units": 176
+    },
+    {
+      "group": "tags",
+      "label": "annotations",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "default": "x",
+            "deprecated": true
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @default \"x\" @deprecated\n  a?: string;\n}",
+      "unlimitedType": "{\n  // @default \"x\" @deprecated\n  a?: string;\n}",
+      "units": 47
+    },
+    {
+      "group": "tags",
+      "label": "bounds-merge",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "minimum": 1,
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 5
+              }
+            ]
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @integer @minimum 5\n  a?: number;\n}",
+      "unlimitedType": "{\n  // @integer @minimum 5\n  a?: number;\n}",
+      "units": 42
+    },
+    {
+      "group": "tags",
+      "label": "upper-bounds-merge",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "number",
+            "maximum": 100,
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 50
+              }
+            ]
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @maximum 50\n  a?: number;\n}",
+      "unlimitedType": "{\n  // @maximum 50\n  a?: number;\n}",
+      "units": 34
+    },
+    {
+      "group": "tags",
+      "label": "two-variants-do-not-merge",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 1
+              },
+              {
+                "type": "number",
+                "minimum": 5
+              }
+            ]
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ a?: number; }",
+      "unlimitedType": "{ a?: number; }",
+      "units": 15
+    },
+    {
+      "group": "tags",
+      "label": "line-terminator-in-tag",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "pattern": "a\nb c"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @pattern a\\u000ab\\u2028c\n  a?: string;\n}",
+      "unlimitedType": "{\n  // @pattern a\\u000ab\\u2028c\n  a?: string;\n}",
+      "units": 47
+    },
+    {
+      "group": "tags",
+      "label": "long-tag-dropped",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "format": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ a?: string; }",
+      "unlimitedType": "{ a?: string; }",
+      "units": 15
+    },
+    {
+      "group": "tags",
+      "label": "long-default-dropped",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "default": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{ a?: string; }",
+      "unlimitedType": "{ a?: string; }",
+      "units": 15
+    },
+    {
+      "group": "tags",
+      "label": "tag-at-the-limit",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "format": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @format zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n  a?: string;\n}",
+      "unlimitedType": "{\n  // @format zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n  a?: string;\n}",
+      "units": 103
+    },
+    {
+      "group": "tags",
+      "label": "one-tag-of-two-dropped",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "format": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            "pattern": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // @format zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n  a?: string;\n}",
+      "unlimitedType": "{\n  // @format zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n  a?: string;\n}",
+      "units": 103
+    },
+    {
+      "group": "tags",
+      "label": "description-and-tags-long",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "description": "A number",
+            "minimum": 1
+          }
+        }
+      },
+      "maxChars": null,
+      "type": "{\n  // A number\n  // @integer @minimum 1\n  a?: number;\n}",
+      "unlimitedType": "{\n  // A number\n  // @integer @minimum 1\n  a?: number;\n}",
+      "units": 56
+    },
+    {
+      "group": "budget",
+      "label": "under-the-default",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string"
+          }
+        }
+      },
+      "maxChars": 16000,
+      "type": "{ a?: string; }",
+      "unlimitedType": "{ a?: string; }",
+      "units": 15
+    },
+    {
+      "group": "budget",
+      "label": "tags-dropped",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "minimum": 123456789,
+            "maximum": 987654321
+          }
+        }
+      },
+      "maxChars": 60,
+      "type": "{ a?: number; }",
+      "unlimitedType": "{\n  // @integer @minimum 123456789 @maximum 987654321\n  a?: number;\n}",
+      "units": 15
+    },
+    {
+      "group": "budget",
+      "label": "comments-remain",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "description": "A number",
+            "minimum": 123456789,
+            "maximum": 987654321
+          }
+        }
+      },
+      "maxChars": 80,
+      "type": "{\n  // A number\n  a?: number;\n}",
+      "unlimitedType": "{\n  // A number\n  // @integer @minimum 123456789 @maximum 987654321\n  a?: number;\n}",
+      "units": 31
+    },
+    {
+      "group": "budget",
+      "label": "still-too-long",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "description": "A number",
+            "minimum": 1
+          }
+        }
+      },
+      "maxChars": 5,
+      "type": "unknown",
+      "unlimitedType": "{\n  // A number\n  // @integer @minimum 1\n  a?: number;\n}",
+      "units": 7
+    },
+    {
+      "group": "budget",
+      "label": "zero",
+      "schema": {
+        "type": "string"
+      },
+      "maxChars": 0,
+      "type": "unknown",
+      "unlimitedType": "string",
+      "units": 7
+    },
+    {
+      "group": "budget",
+      "label": "exactly-at-the-limit",
+      "schema": {
+        "type": "string"
+      },
+      "maxChars": 6,
+      "type": "string",
+      "unlimitedType": "string",
+      "units": 6
+    }
+  ],
+  "outputTypes": [
+    {
+      "label": "undefined",
+      "schema": null,
+      "type": "unknown"
+    },
+    {
+      "label": "string",
+      "schema": {
+        "type": "string"
+      },
+      "type": "string"
+    },
+    {
+      "label": "object-with-description",
+      "schema": {
+        "type": "object",
+        "required": [
+          "output"
+        ],
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "Combined stdout and stderr"
+          }
+        }
+      },
+      "type": "{\n  // Combined stdout and stderr\n  output: string;\n}"
+    },
+    {
+      "label": "long-object-keeps-tags",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "description": "dddddddddddddddddddddddddddddddddddddddd",
+            "minimum": 1,
+            "maxLength": 99
+          },
+          "b": {
+            "type": "string",
+            "description": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "minimum": 2,
+            "maxLength": 98
+          }
+        }
+      },
+      "type": "{\n  // dddddddddddddddddddddddddddddddddddddddd\n  // @minimum 1 @maxLength 99\n  a?: string;\n  // eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n  // @minimum 2 @maxLength 98\n  b?: string;\n}"
+    }
+  ],
+  "signatures": [
+    {
+      "label": "plain",
+      "name": "read",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "string"
+      },
+      "inputMaxChars": null,
+      "signature": "read(args: { path: string; }): Promise<string>;"
+    },
+    {
+      "label": "identifier",
+      "name": "mcp__docs__search",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "number"
+          }
+        }
+      },
+      "inputMaxChars": null,
+      "signature": "mcp__docs__search(args: { q?: string; }): Promise<{ total?: number; }>;"
+    },
+    {
+      "label": "no-input-schema",
+      "name": "noargs",
+      "inputSchema": null,
+      "outputSchema": {
+        "type": "string"
+      },
+      "inputMaxChars": null,
+      "signature": "noargs(args: unknown): Promise<string>;"
+    },
+    {
+      "label": "no-output-schema",
+      "name": "noresult",
+      "inputSchema": {
+        "type": "string"
+      },
+      "outputSchema": null,
+      "inputMaxChars": null,
+      "signature": "noresult(args: string): Promise<unknown>;"
+    },
+    {
+      "label": "custom-input-max",
+      "name": "cut",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "description": "A number",
+            "minimum": 1
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "string"
+      },
+      "inputMaxChars": 10,
+      "signature": "cut(args: unknown): Promise<string>;"
+    }
+  ],
+  "samples": [
+    {
+      "label": "trimmed-description",
+      "name": "read",
+      "description": "  Read a file.  \n",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "string"
+      },
+      "sample": "Read a file.\n\ncodemode tool declaration:\n```ts\ndeclare const tools: { read(args: { path: string; }): Promise<string>; };\n```"
+    },
+    {
+      "label": "no-description",
+      "name": "bare",
+      "description": null,
+      "inputSchema": {
+        "type": "object"
+      },
+      "outputSchema": null,
+      "sample": "\n\ncodemode tool declaration:\n```ts\ndeclare const tools: { bare(args: { [key: string]: unknown; }): Promise<unknown>; };\n```"
+    },
+    {
+      "label": "identifier-and-union",
+      "name": "my-tool",
+      "description": "A tool with punctuation in its name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "enum": [
+              "x",
+              "y"
+            ]
+          }
+        }
+      },
+      "outputSchema": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          }
+        ]
+      },
+      "sample": "A tool with punctuation in its name.\n\ncodemode tool declaration:\n```ts\ndeclare const tools: { my_tool(args: { a?: \"x\" | \"y\"; }): Promise<string | number>; };\n```"
+    }
+  ],
+  "piDefs": [
+    {
+      "name": "read",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path to the file to read (relative or absolute)"
+          },
+          "offset": {
+            "type": "number",
+            "description": "Line number to start reading from (1-indexed)"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of lines to read"
+          }
+        }
+      },
+      "outputSchema": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "data",
+              "mimeType",
+              "note"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "image"
+              },
+              "data": {
+                "type": "string"
+              },
+              "mimeType": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "parametersType": "{\n  // Maximum number of lines to read\n  limit?: number;\n  // Line number to start reading from (1-indexed)\n  offset?: number;\n  // Path to the file to read (relative or absolute)\n  path: string;\n}",
+      "outputType": "string | { data: string; mimeType: string; note: string; type: \"image\"; }"
+    },
+    {
+      "name": "bash",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "Shell command to execute"
+          },
+          "timeout": {
+            "type": "number",
+            "description": "Timeout in seconds (optional, no default timeout)"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "output",
+          "truncated",
+          "exit_code",
+          "wall_time_seconds"
+        ],
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "Combined stdout and stderr, possibly truncated"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "full_output_path": {
+            "type": "string",
+            "description": "Full output, when truncated"
+          },
+          "exit_code": {
+            "type": "number"
+          },
+          "wall_time_seconds": {
+            "type": "number"
+          }
+        }
+      },
+      "parametersType": "{\n  // Shell command to execute\n  command: string;\n  // Timeout in seconds (optional, no default timeout)\n  timeout?: number;\n}",
+      "outputType": "{\n  exit_code: number;\n  // Full output, when truncated\n  full_output_path?: string;\n  // Combined stdout and stderr, possibly truncated\n  output: string;\n  truncated: boolean;\n  wall_time_seconds: number;\n}"
+    },
+    {
+      "name": "powershell",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "Shell command to execute"
+          },
+          "timeout": {
+            "type": "number",
+            "description": "Timeout in seconds (optional, no default timeout)"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "output",
+          "truncated",
+          "exit_code",
+          "wall_time_seconds"
+        ],
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "Combined stdout and stderr, possibly truncated"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "full_output_path": {
+            "type": "string",
+            "description": "Full output, when truncated"
+          },
+          "exit_code": {
+            "type": "number"
+          },
+          "wall_time_seconds": {
+            "type": "number"
+          }
+        }
+      },
+      "parametersType": "{\n  // Shell command to execute\n  command: string;\n  // Timeout in seconds (optional, no default timeout)\n  timeout?: number;\n}",
+      "outputType": "{\n  exit_code: number;\n  // Full output, when truncated\n  full_output_path?: string;\n  // Combined stdout and stderr, possibly truncated\n  output: string;\n  truncated: boolean;\n  wall_time_seconds: number;\n}"
+    },
+    {
+      "name": "edit",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "path",
+          "edits"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path to the file to edit (relative or absolute)"
+          },
+          "edits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "oldText",
+                "newText"
+              ],
+              "properties": {
+                "oldText": {
+                  "type": "string",
+                  "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                },
+                "newText": {
+                  "type": "string",
+                  "description": "Replacement text for this targeted edit."
+                }
+              }
+            },
+            "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+          }
+        }
+      },
+      "outputSchema": null,
+      "parametersType": "{\n  // One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.\n  edits: Array<{\n    // Replacement text for this targeted edit.\n    newText: string;\n    // Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.\n    oldText: string;\n  }>;\n  // Path to the file to edit (relative or absolute)\n  path: string;\n}",
+      "outputType": "unknown"
+    },
+    {
+      "name": "write",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "path",
+          "content"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path to the file to write (relative or absolute)"
+          },
+          "content": {
+            "type": "string",
+            "description": "Content to write to the file"
+          }
+        }
+      },
+      "outputSchema": null,
+      "parametersType": "{\n  // Content to write to the file\n  content: string;\n  // Path to the file to write (relative or absolute)\n  path: string;\n}",
+      "outputType": "unknown"
+    },
+    {
+      "name": "grep",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "pattern"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Search pattern (regex or literal string)"
+          },
+          "path": {
+            "type": "string",
+            "description": "Directory or file to search (default: current directory)"
+          },
+          "glob": {
+            "type": "string",
+            "description": "Filter files by glob pattern, e.g. '*.ts' or '**/*.spec.ts'"
+          },
+          "ignoreCase": {
+            "type": "boolean",
+            "description": "Case-insensitive search (default: false)"
+          },
+          "literal": {
+            "type": "boolean",
+            "description": "Treat pattern as literal string instead of regex (default: false)"
+          },
+          "context": {
+            "type": "number",
+            "description": "Number of lines to show before and after each match (default: 0)"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of matches to return (default: 100)"
+          }
+        }
+      },
+      "outputSchema": null,
+      "parametersType": "{\n  // Number of lines to show before and after each match (default: 0)\n  context?: number;\n  // Filter files by glob pattern, e.g. '*.ts' or '**/*.spec.ts'\n  glob?: string;\n  // Case-insensitive search (default: false)\n  ignoreCase?: boolean;\n  // Maximum number of matches to return (default: 100)\n  limit?: number;\n  // Treat pattern as literal string instead of regex (default: false)\n  literal?: boolean;\n  // Directory or file to search (default: current directory)\n  path?: string;\n  // Search pattern (regex or literal string)\n  pattern: string;\n}",
+      "outputType": "unknown"
+    },
+    {
+      "name": "find",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "pattern"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'"
+          },
+          "path": {
+            "type": "string",
+            "description": "Directory to search in (default: current directory)"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of results (default: 1000)"
+          }
+        }
+      },
+      "outputSchema": null,
+      "parametersType": "{\n  // Maximum number of results (default: 1000)\n  limit?: number;\n  // Directory to search in (default: current directory)\n  path?: string;\n  // Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'\n  pattern: string;\n}",
+      "outputType": "unknown"
+    },
+    {
+      "name": "ls",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Directory to list (default: current directory)"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of entries to return (default: 500)"
+          }
+        }
+      },
+      "outputSchema": null,
+      "parametersType": "{\n  // Maximum number of entries to return (default: 500)\n  limit?: number;\n  // Directory to list (default: current directory)\n  path?: string;\n}",
+      "outputType": "unknown"
+    }
+  ],
+  "mcpEcho": {
+    "schema": {
+      "type": "object"
+    },
+    "type": "{ [key: string]: unknown; }"
+  }
+}

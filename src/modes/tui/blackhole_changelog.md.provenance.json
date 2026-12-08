@@ -1,0 +1,11 @@
+{
+  "schema": "p17d-changelog-provenance-v1",
+  "fixture": "blackhole_changelog.md",
+  "fixtureSha256": "04656bc41653ac25bcdb4d2ee8d3c84452626c0c0e940297c2065ab00c622dec",
+  "fixtureBytes": 90291,
+  "product": "pi-blackhole 0.5.3 (the owner's npm package)",
+  "readFrom": "git show 7613250:.pi-ref/packages/pi-blackhole@0.5.3/CHANGELOG.md",
+  "why": "The package's changelog viewer reads CHANGELOG.md from the package root; the package lists it in `files` of package.json and inlines it into the bundle (`src/changelog/changelog.ts:36-40`, `:150-171`). pz runs no TypeScript, so the file is vendored here and embedded (`@embedFile`), byte for byte: the sha256 above is the hash of the package's blob and of this copy.",
+  "howVerified": "src/modes/tui/blackhole_changelog_test.zig hashes the embedded text and compares it with the hash the oracle recorded from the package's file, then parses it and compares every entry and every display line with the package's own parseChangelogEntries and entriesToPlainLines.",
+  "knownGaps": []
+}

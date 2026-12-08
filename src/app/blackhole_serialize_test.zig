@@ -1,0 +1,219 @@
+const std = @import("std");
+const oh = @import("ohsnap"){};
+const core = @import("../core.zig");
+const ser = @import("blackhole_serialize.zig");
+const loop = @import("blackhole_loop.zig");
+const pi = core.session.pi_format;
+
+fn entry(arena: std.mem.Allocator, kind: pi.Kind, raw: []const u8) !pi.Entry {
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{});
+    return .{ .kind = kind, .obj = v.object };
+}
+
+fn one(arena: std.mem.Allocator, kind: pi.Kind, raw: []const u8) !loop.Entry {
+    const e = [_]pi.Entry{try entry(arena, kind, raw)};
+    const out = try ser.render(arena, &e);
+    try std.testing.expectEqual(@as(usize, 1), out.len);
+    return out[0];
+}
+
+test "P17 serialize user text without timestamp uses the unknown stamp" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try one(arena.allocator(), .message, "{\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}");
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "u1"
+    ).expectEqual(e.id);
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[User @ ????-??-?? ??:??]: hi"
+    ).expectEqual(e.content);
+    try std.testing.expectEqual(@as(u64, 1), e.tokens);
+}
+
+test "P17 serialize assistant joins thinking text and tool call" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const raw =
+        \\{"id":"a1","message":{"role":"assistant","content":[
+        \\{"type":"thinking","thinking":"hm"},{"type":"text","text":"ok"},
+        \\{"type":"toolCall","name":"read","arguments":{"p":"x"}},{"type":"image"}]}}
+    ;
+    const e = try one(arena.allocator(), .message, raw);
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[Assistant @ ????-??-?? ??:??]: [thinking: hm]
+        \\ok
+        \\[read({"p":"x"})]
+        \\[non-text content omitted]"
+    ).expectEqual(e.content);
+}
+
+test "P17 serialize tool result and custom message and branch summary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try one(a, .message, "{\"id\":\"t\",\"message\":{\"role\":\"toolResult\",\"toolName\":\"ls\",\"content\":[{\"type\":\"text\",\"text\":\"a\"}]}}");
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[Tool result for ls @ ????-??-?? ??:??]: a"
+    ).expectEqual(t.content);
+    const c = try one(a, .custom_message, "{\"id\":\"c\",\"customType\":\"x\",\"content\":\"body\"}");
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[Custom (x) @ ????-??-?? ??:??]: body"
+    ).expectEqual(c.content);
+    const b = try one(a, .branch_summary, "{\"id\":\"b\",\"summary\":\"sum\"}");
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[Branch summary @ ????-??-?? ??:??]: sum"
+    ).expectEqual(b.content);
+    try std.testing.expectEqual(loop.Kind.summary, b.kind);
+}
+
+test "P17 serialize keeps full source text beyond the record limit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const big = try a.alloc(u8, 10005);
+    @memset(big, 'z');
+    const raw = try std.fmt.allocPrint(a, "{{\"id\":\"u\",\"message\":{{\"role\":\"user\",\"content\":\"{s}\"}}}}", .{big});
+    const e = try one(a, .message, raw);
+    try std.testing.expectEqual(@as(usize, 10005 + "[User @ ????-??-?? ??:??]: ".len), e.content.len);
+    try std.testing.expect(std.mem.endsWith(u8, e.content, big));
+}
+
+test "P17 serialize formats ISO timestamps as local shape" {
+    var buf: [16]u8 = undefined;
+    const s = ser.fmtLocalIso(&buf, "2026-01-02T03:04:05.000Z");
+    try std.testing.expectEqual(@as(usize, 16), s.len);
+    try std.testing.expectEqual(@as(u8, '-'), s[4]);
+    try std.testing.expectEqual(@as(u8, ':'), s[13]);
+}
+
+test "P17 serialize keeps blank source messages and marks observations" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const es = [_]pi.Entry{
+        try entry(a, .message, "{\"id\":\"u\",\"message\":{\"role\":\"user\",\"content\":\"  \"}}"),
+        try entry(a, .custom, "{\"id\":\"o\",\"customType\":\"om.observations.recorded\"}"),
+    };
+    const out = try ser.render(a, &es);
+    try std.testing.expectEqual(@as(usize, 2), out.len);
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[User @ ????-??-?? ??:??]:   "
+    ).expectEqual(out[0].content);
+    try std.testing.expectEqual(loop.Kind.om_custom, out[1].kind);
+}
+
+test "P17 serialize custom without a type retains its content and per-block tokens" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try one(arena.allocator(), .custom_message,
+        \\{"id":"c","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}
+    );
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[Custom @ ????-??-?? ??:??]: a
+        \\b"
+    ).expectEqual(e.content);
+    try std.testing.expectEqual(@as(u64, 2), e.tokens);
+}
+
+test "P17 serialize message timestamp never falls back to entry metadata" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try one(arena.allocator(), .message,
+        \\{"id":"u","timestamp":"2026-01-02T03:04:05.000Z","message":{"role":"user","content":"hi"}}
+    );
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[User @ ????-??-?? ??:??]: hi"
+    ).expectEqual(e.content);
+}
+
+test "P17 serialize ISO offsets fractions and invalid timestamps" {
+    try std.testing.expectEqual(@as(?i64, 1767323045123), ser.isoMs("2026-01-02T03:04:05.123Z"));
+    try std.testing.expectEqual(ser.isoMs("2026-01-02T03:04:05Z"), ser.isoMs("2026-01-02T05:34:05+02:30"));
+    for ([_][]const u8{
+        "2026-01-02_03:04:05Z", "2026-01-02T03:04_05Z", "2026-01-02T25:04:05Z",
+        "2026-01-02T03:60:05Z", "2026-01-02T03:04:60Z", "2026-01-02T03:04:05junk",
+        "2026-13-02T03:04:05Z", "2026-01-00T03:04:05Z", "2026-01-02T03:04:05+25:00",
+    }) |raw| {
+        try std.testing.expectEqual(@as(?i64, null), ser.isoMs(raw));
+    }
+}
+
+test "P17 serialize local dates handle pre-epoch invalid and unknown values" {
+    var buf: [16]u8 = undefined;
+    const huge = ser.fmtLocalMs(&buf, std.math.maxInt(i64));
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "????-??-?? ??:??"
+    ).expectEqual(huge);
+    const bad = ser.fmtLocalIso(&buf, "not a timestamp");
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "????-??-?? ??:??"
+    ).expectEqual(bad);
+    const before_epoch = ser.fmtLocalMs(&buf, -1);
+    // Actual local conversion may be unavailable, but it must not overflow.
+    try std.testing.expectEqual(@as(usize, 16), before_epoch.len);
+    try std.testing.expect(before_epoch[4] == '-' and before_epoch[13] == ':');
+}
+
+test "P17 serialize ISO parser resists garbage and timestamp mutations" {
+    var random = std.Random.DefaultPrng.init(0x17b1ac);
+    var raw: [64]u8 = undefined;
+    var buf: [16]u8 = undefined;
+    for (0..256) |i| {
+        random.random().bytes(&raw);
+        const text = raw[0 .. i % (raw.len + 1)];
+        if (ser.isoMs(text)) |ms| {
+            const formatted = ser.fmtLocalMs(&buf, ms);
+            try std.testing.expectEqual(@as(usize, 16), formatted.len);
+        }
+    }
+    const valid = "2026-01-02T03:04:05.123Z";
+    var changed: [valid.len]u8 = undefined;
+    for (0..valid.len) |at| {
+        @memcpy(&changed, valid);
+        changed[at] = 0xff;
+        try std.testing.expectEqual(@as(?i64, null), ser.isoMs(&changed));
+    }
+}
+
+test "P17 serialize skips empty source IDs and excludes redacted thinking" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const es = [_]pi.Entry{
+        try entry(a, .message,
+            \\{"id":"","message":{"role":"user","content":"not addressed"}}
+        ),
+        try entry(a, .message,
+            \\{"id":"a","message":{"role":"assistant","content":[{"type":"thinking","thinking":"secret","redacted":true},{"type":"text","text":"answer"}]}}
+        ),
+    };
+    const out = try ser.render(a, &es);
+    try std.testing.expectEqual(@as(usize, 1), out.len);
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[Assistant @ ????-??-?? ??:??]: answer"
+    ).expectEqual(out[0].content);
+}
+
+test "P17 serialize invalid numeric timestamps use the unknown marker" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try one(arena.allocator(), .message,
+        \\{"id":"bad-time","message":{"role":"user","timestamp":1e300,"content":"hi"}}
+    );
+    try oh.snap(@src(),
+        \\[]const u8
+        \\  "[User @ ????-??-?? ??:??]: hi"
+    ).expectEqual(e.content);
+}

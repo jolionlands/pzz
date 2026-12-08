@@ -1,0 +1,679 @@
+{
+  "account_id": "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct",
+  "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature",
+  "sse_body": "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture_1\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"msg_fixture_1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hel\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"lo\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_fixture_1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"fc_fixture_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\\\"path\\\":\"}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"\\\"a.txt\\\"}\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"fc_fixture_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":21,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":4,\"total_tokens\":25}}}\n\ndata: [DONE]\n\n",
+  "cases": [
+    {
+      "case": "instructions-fallback",
+      "url": "https://chatgpt.com/backend-api/codex/responses",
+      "headers": [
+        [
+          "accept",
+          "text/event-stream"
+        ],
+        [
+          "authorization",
+          "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature"
+        ],
+        [
+          "chatgpt-account-id",
+          "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct"
+        ],
+        [
+          "content-encoding",
+          "zstd"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "openai-beta",
+          "responses=experimental"
+        ],
+        [
+          "originator",
+          "pi"
+        ],
+        [
+          "session-id",
+          "sess-1"
+        ],
+        [
+          "user-agent",
+          "pi/1.4.0 (linux; node/v24.14.1; x64)"
+        ],
+        [
+          "x-client-request-id",
+          "sess-1"
+        ]
+      ],
+      "request_body": "{\"model\":\"gpt-5.5-codex\",\"store\":false,\"stream\":true,\"instructions\":\"You are a helpful assistant.\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"sess-1\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true}",
+      "content_encoding": "zstd",
+      "stream_event_types": [
+        "start",
+        "text_start",
+        "text_delta",
+        "text_delta",
+        "text_end",
+        "toolcall_start",
+        "toolcall_delta",
+        "toolcall_delta",
+        "toolcall_end",
+        "done"
+      ],
+      "assistant": {
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "{\"v\":1,\"id\":\"msg_fixture_1\"}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_fixture_1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          }
+        ],
+        "usage": {
+          "input": 21,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25
+        }
+      }
+    },
+    {
+      "case": "instructions-from-system",
+      "url": "https://chatgpt.com/backend-api/codex/responses",
+      "headers": [
+        [
+          "accept",
+          "text/event-stream"
+        ],
+        [
+          "authorization",
+          "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature"
+        ],
+        [
+          "chatgpt-account-id",
+          "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct"
+        ],
+        [
+          "content-encoding",
+          "zstd"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "openai-beta",
+          "responses=experimental"
+        ],
+        [
+          "originator",
+          "pi"
+        ],
+        [
+          "session-id",
+          "sess-1"
+        ],
+        [
+          "user-agent",
+          "pi/1.4.0 (linux; node/v24.14.1; x64)"
+        ],
+        [
+          "x-client-request-id",
+          "sess-1"
+        ]
+      ],
+      "request_body": "{\"model\":\"gpt-5.5-codex\",\"store\":false,\"stream\":true,\"instructions\":\"You are pi, a coding agent.\\n\\nBe brief.\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"sess-1\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true}",
+      "content_encoding": "zstd",
+      "stream_event_types": [
+        "start",
+        "text_start",
+        "text_delta",
+        "text_delta",
+        "text_end",
+        "toolcall_start",
+        "toolcall_delta",
+        "toolcall_delta",
+        "toolcall_end",
+        "done"
+      ],
+      "assistant": {
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "{\"v\":1,\"id\":\"msg_fixture_1\"}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_fixture_1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          }
+        ],
+        "usage": {
+          "input": 21,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25
+        }
+      }
+    },
+    {
+      "case": "off-none",
+      "url": "https://chatgpt.com/backend-api/codex/responses",
+      "headers": [
+        [
+          "accept",
+          "text/event-stream"
+        ],
+        [
+          "authorization",
+          "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature"
+        ],
+        [
+          "chatgpt-account-id",
+          "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct"
+        ],
+        [
+          "content-encoding",
+          "zstd"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "openai-beta",
+          "responses=experimental"
+        ],
+        [
+          "originator",
+          "pi"
+        ],
+        [
+          "session-id",
+          "sess-1"
+        ],
+        [
+          "user-agent",
+          "pi/1.4.0 (linux; node/v24.14.1; x64)"
+        ],
+        [
+          "x-client-request-id",
+          "sess-1"
+        ]
+      ],
+      "request_body": "{\"model\":\"gpt-5.5-codex\",\"store\":false,\"stream\":true,\"instructions\":\"You are pi, a coding agent.\\n\\nBe brief.\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"sess-1\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}",
+      "content_encoding": "zstd",
+      "stream_event_types": [
+        "start",
+        "text_start",
+        "text_delta",
+        "text_delta",
+        "text_end",
+        "toolcall_start",
+        "toolcall_delta",
+        "toolcall_delta",
+        "toolcall_end",
+        "done"
+      ],
+      "assistant": {
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "{\"v\":1,\"id\":\"msg_fixture_1\"}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_fixture_1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          }
+        ],
+        "usage": {
+          "input": 21,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25
+        }
+      }
+    },
+    {
+      "case": "effort-low",
+      "url": "https://chatgpt.com/backend-api/codex/responses",
+      "headers": [
+        [
+          "accept",
+          "text/event-stream"
+        ],
+        [
+          "authorization",
+          "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature"
+        ],
+        [
+          "chatgpt-account-id",
+          "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct"
+        ],
+        [
+          "content-encoding",
+          "zstd"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "openai-beta",
+          "responses=experimental"
+        ],
+        [
+          "originator",
+          "pi"
+        ],
+        [
+          "session-id",
+          "sess-1"
+        ],
+        [
+          "user-agent",
+          "pi/1.4.0 (linux; node/v24.14.1; x64)"
+        ],
+        [
+          "x-client-request-id",
+          "sess-1"
+        ]
+      ],
+      "request_body": "{\"model\":\"gpt-5.5-codex\",\"store\":false,\"stream\":true,\"instructions\":\"You are pi, a coding agent.\\n\\nBe brief.\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"high\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"sess-1\",\"tool_choice\":\"required\",\"parallel_tool_calls\":true,\"temperature\":0.7,\"service_tier\":\"flex\",\"reasoning\":{\"effort\":\"low\",\"summary\":\"concise\"}}",
+      "content_encoding": "zstd",
+      "stream_event_types": [
+        "start",
+        "text_start",
+        "text_delta",
+        "text_delta",
+        "text_end",
+        "toolcall_start",
+        "toolcall_delta",
+        "toolcall_delta",
+        "toolcall_end",
+        "done"
+      ],
+      "assistant": {
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "{\"v\":1,\"id\":\"msg_fixture_1\"}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_fixture_1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          }
+        ],
+        "usage": {
+          "input": 21,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25
+        }
+      }
+    },
+    {
+      "case": "cache-none-long-session",
+      "url": "https://chatgpt.com/backend-api/codex/responses",
+      "headers": [
+        [
+          "accept",
+          "text/event-stream"
+        ],
+        [
+          "authorization",
+          "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature"
+        ],
+        [
+          "chatgpt-account-id",
+          "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct"
+        ],
+        [
+          "content-encoding",
+          "zstd"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "openai-beta",
+          "responses=experimental"
+        ],
+        [
+          "originator",
+          "pi"
+        ],
+        [
+          "user-agent",
+          "pi/1.4.0 (linux; node/v24.14.1; x64)"
+        ]
+      ],
+      "request_body": "{\"model\":\"gpt-5.5-codex\",\"store\":false,\"stream\":true,\"instructions\":\"You are pi, a coding agent.\\n\\nBe brief.\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true}",
+      "content_encoding": "zstd",
+      "stream_event_types": [
+        "start",
+        "text_start",
+        "text_delta",
+        "text_delta",
+        "text_end",
+        "toolcall_start",
+        "toolcall_delta",
+        "toolcall_delta",
+        "toolcall_end",
+        "done"
+      ],
+      "assistant": {
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "{\"v\":1,\"id\":\"msg_fixture_1\"}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_fixture_1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          }
+        ],
+        "usage": {
+          "input": 21,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25
+        }
+      }
+    },
+    {
+      "case": "tool-transcript",
+      "url": "https://chatgpt.com/backend-api/codex/responses",
+      "headers": [
+        [
+          "accept",
+          "text/event-stream"
+        ],
+        [
+          "authorization",
+          "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature"
+        ],
+        [
+          "chatgpt-account-id",
+          "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct"
+        ],
+        [
+          "content-encoding",
+          "zstd"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "openai-beta",
+          "responses=experimental"
+        ],
+        [
+          "originator",
+          "pi"
+        ],
+        [
+          "session-id",
+          "sess-1"
+        ],
+        [
+          "user-agent",
+          "pi/1.4.0 (linux; node/v24.14.1; x64)"
+        ],
+        [
+          "x-client-request-id",
+          "sess-1"
+        ]
+      ],
+      "request_body": "{\"model\":\"gpt-5.5-codex\",\"store\":false,\"stream\":true,\"instructions\":\"You are pi, a coding agent.\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"read a.txt\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Reading it.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_pi_1\"},{\"type\":\"function_call\",\"id\":\"fc_item_abc\",\"call_id\":\"call_abc\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_abc\",\"output\":\"file body\"}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"sess-1\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true}",
+      "content_encoding": "zstd",
+      "stream_event_types": [
+        "start",
+        "text_start",
+        "text_delta",
+        "text_delta",
+        "text_end",
+        "toolcall_start",
+        "toolcall_delta",
+        "toolcall_delta",
+        "toolcall_end",
+        "done"
+      ],
+      "assistant": {
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "{\"v\":1,\"id\":\"msg_fixture_1\"}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_fixture_1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          }
+        ],
+        "usage": {
+          "input": 21,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25
+        }
+      }
+    },
+    {
+      "case": "tools-and-long-session",
+      "url": "https://chatgpt.com/backend-api/codex/responses",
+      "headers": [
+        [
+          "accept",
+          "text/event-stream"
+        ],
+        [
+          "authorization",
+          "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature"
+        ],
+        [
+          "chatgpt-account-id",
+          "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct"
+        ],
+        [
+          "content-encoding",
+          "zstd"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "openai-beta",
+          "responses=experimental"
+        ],
+        [
+          "originator",
+          "pi"
+        ],
+        [
+          "session-id",
+          "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+        ],
+        [
+          "user-agent",
+          "pi/1.4.0 (linux; node/v24.14.1; x64)"
+        ],
+        [
+          "x-client-request-id",
+          "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+        ]
+      ],
+      "request_body": "{\"model\":\"gpt-5.5-codex\",\"store\":false,\"stream\":true,\"instructions\":\"You are pi, a coding agent.\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The path.\"}},\"required\":[\"path\"]},\"strict\":null}]}",
+      "content_encoding": "zstd",
+      "stream_event_types": [
+        "start",
+        "text_start",
+        "text_delta",
+        "text_delta",
+        "text_end",
+        "toolcall_start",
+        "toolcall_delta",
+        "toolcall_delta",
+        "toolcall_end",
+        "done"
+      ],
+      "assistant": {
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "{\"v\":1,\"id\":\"msg_fixture_1\"}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_fixture_1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          }
+        ],
+        "usage": {
+          "input": 21,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25
+        }
+      }
+    },
+    {
+      "case": "long-unicode-session",
+      "url": "https://chatgpt.com/backend-api/codex/responses",
+      "headers": [
+        [
+          "accept",
+          "text/event-stream"
+        ],
+        [
+          "authorization",
+          "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiNmYxYzBlM2EtNmExZS00YjJmLTljMWQtZml4dHVyZTBhY2N0In19.fixture-signature"
+        ],
+        [
+          "chatgpt-account-id",
+          "6f1c0e3a-6a1e-4b2f-9c1d-fixture0acct"
+        ],
+        [
+          "content-encoding",
+          "zstd"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "openai-beta",
+          "responses=experimental"
+        ],
+        [
+          "originator",
+          "pi"
+        ],
+        [
+          "session-id",
+          "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssséééé"
+        ],
+        [
+          "user-agent",
+          "pi/1.4.0 (linux; node/v24.14.1; x64)"
+        ],
+        [
+          "x-client-request-id",
+          "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssséééé"
+        ]
+      ],
+      "request_body": "{\"model\":\"gpt-5.5-codex\",\"store\":false,\"stream\":true,\"instructions\":\"You are pi, a coding agent.\\n\\nBe brief.\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssséééé\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true}",
+      "content_encoding": "zstd",
+      "stream_event_types": [
+        "start",
+        "text_start",
+        "text_delta",
+        "text_delta",
+        "text_end",
+        "toolcall_start",
+        "toolcall_delta",
+        "toolcall_delta",
+        "toolcall_end",
+        "done"
+      ],
+      "assistant": {
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "{\"v\":1,\"id\":\"msg_fixture_1\"}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_fixture_1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          }
+        ],
+        "usage": {
+          "input": 21,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25
+        }
+      }
+    }
+  ]
+}

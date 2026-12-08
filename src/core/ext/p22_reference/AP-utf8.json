@@ -1,0 +1,12 @@
+{
+  "group":"AP-utf8",
+  "count":6,
+  "cases":[
+    {"name":"invalid-byte-in-ignored-field","input":{"kind":"hex","hex":"7b226d6f6465223a226f6666222c2278223a22ff227d"},"expected":"{\"mode\":\"off\",\"patterns\":[{\"source\":\"^gpt\",\"flags\":\"i\"},{\"source\":\"^o\\\\d\",\"flags\":\"i\"}],\"usedDefaults\":true}"},
+    {"name":"incomplete-in-ignored-field","input":{"kind":"hex","hex":"7b226d6f6465223a226f6666222c2278223a22e282227d"},"expected":"{\"mode\":\"off\",\"patterns\":[{\"source\":\"^gpt\",\"flags\":\"i\"},{\"source\":\"^o\\\\d\",\"flags\":\"i\"}],\"usedDefaults\":true}"},
+    {"name":"overlong-in-ignored-field","input":{"kind":"hex","hex":"7b226d6f6465223a226f6666222c2278223a22c0af227d"},"expected":"{\"mode\":\"off\",\"patterns\":[{\"source\":\"^gpt\",\"flags\":\"i\"},{\"source\":\"^o\\\\d\",\"flags\":\"i\"}],\"usedDefaults\":true}"},
+    {"name":"surrogate-bytes-in-ignored-field","input":{"kind":"hex","hex":"7b226d6f6465223a226f6666222c2278223a22eda080227d"},"expected":"{\"mode\":\"off\",\"patterns\":[{\"source\":\"^gpt\",\"flags\":\"i\"},{\"source\":\"^o\\\\d\",\"flags\":\"i\"}],\"usedDefaults\":true}"},
+    {"name":"invalid-byte-outside-json","input":{"kind":"hex","hex":"ff7b226d6f6465223a226f6666227d"},"expected":"{\"mode\":\"auto\",\"patterns\":[{\"source\":\"^gpt\",\"flags\":\"i\"},{\"source\":\"^o\\\\d\",\"flags\":\"i\"}],\"usedDefaults\":true}"},
+    {"name":"invalid-byte-in-mode","input":{"kind":"hex","hex":"7b226d6f6465223a226fff6666227d"},"expected":"{\"mode\":\"auto\",\"patterns\":[{\"source\":\"^gpt\",\"flags\":\"i\"},{\"source\":\"^o\\\\d\",\"flags\":\"i\"}],\"usedDefaults\":true}"}
+  ]
+}

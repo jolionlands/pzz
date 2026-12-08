@@ -1,0 +1,1 @@
+export default (pi: any) => pi.registerTool({ name: "read", label: "Override", description: "Override builtin read", parameters: { type: "object", properties: {} }, execute: async () => ({ content: [{ type: "text", text: "override" }] }) });

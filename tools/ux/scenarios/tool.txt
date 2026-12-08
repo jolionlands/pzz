@@ -1,0 +1,12 @@
+waitidle 0.7 15
+type "use the tool please"
+key enter
+mark tool
+first "notes.txt" 20
+wait "Both worked" 25
+waitidle 0.7 10
+endmark
+snap 01-tool-done
+key ctrl+o
+sleep 0.4
+snap 02-ctrl-o

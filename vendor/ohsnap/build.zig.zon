@@ -1,0 +1,18 @@
+.{
+    .name = .ohsnap,
+    .version = "0.4.2",
+    .fingerprint = 0xf602e222ca736c89,
+    .minimum_zig_version = "0.15.1",
+    .dependencies = .{
+        .mvzr = .{ .path = "../mvzr" },
+        .pretty = .{ .path = "../pretty" },
+        .muad_diff = .{ .path = "../muad_diff" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "LICENSE",
+        "README.md",
+    },
+}

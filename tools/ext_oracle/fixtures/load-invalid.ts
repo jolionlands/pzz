@@ -1,0 +1,1 @@
+export default { notAFactory: true };

@@ -1,0 +1,73 @@
+{
+  "scenario": "menu_grow_close",
+  "description": "The slash menu opens (two rows appended) and closes again: the growth uses the append path, the closing uses the deletion path.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 6,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcd",
+        "----",
+        "footer"
+      ],
+      "cursor": {
+        "row": 3,
+        "col": 2
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026hchat1\u001b[0m\u001b]8;;\u0007\r\nchat2\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nabcd\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nfooter\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[2A\u001b[3G\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcd",
+        "----",
+        "footer",
+        "menu1",
+        "menu2"
+      ],
+      "cursor": {
+        "row": 3,
+        "col": 2
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026h\u001b[2B\r\n\u001b[2Kmenu1\u001b[0m\u001b]8;;\u0007\r\n\u001b[2Kmenu2\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[4A\u001b[3G\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcd",
+        "----",
+        "footer"
+      ],
+      "cursor": {
+        "row": 3,
+        "col": 2
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026h\u001b[2B\r\u001b[1B\r\u001b[2K\u001b[1B\r\u001b[2K\u001b[2A\u001b[?2026l\u001b[2A\u001b[3G\u001b[?25l"
+    }
+  ]
+}

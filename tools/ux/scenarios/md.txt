@@ -1,0 +1,13 @@
+mark startup
+first "stub" 20
+waitidle 0.7 15
+endmark
+snap 01-startup
+type "show md"
+key enter
+mark stream
+first "Streaming" 15
+wait "Done" 20
+waitidle 0.7 10
+endmark
+snap 02-md-done

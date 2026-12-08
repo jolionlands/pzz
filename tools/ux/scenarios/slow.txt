@@ -1,0 +1,32 @@
+waitidle 0.7 15
+type "slow stream"
+key enter
+mark slow
+first "tok" 10
+sleep 1
+snap 01-slow-1s
+key esc
+sleep 0.6
+snap 02-after-esc
+endmark
+type "slow again"
+key enter
+sleep 1.5
+key ctrl+c
+sleep 0.6
+snap 03-ctrl-c-once
+sleep 2.5
+snap 04-ctrl-c-wait
+type "slow third"
+key enter
+sleep 1.2
+resize 80 24
+sleep 1
+snap 05-resize-midstream
+sleep 5
+snap 06-resize-after
+key ctrl+c
+sleep 0.3
+key ctrl+c
+expectexit 4
+snap 07-ctrl-c-twice

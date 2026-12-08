@@ -1,0 +1,33 @@
+{
+  "caseCount": 33,
+  "capture": "pi-ai stream() -> buildParams; a stub `openai` client records the params object and throws before any socket work, and bodyText is JSON.stringify(params), the serialization the OpenAI SDK performs",
+  "cases": {
+    "cache": 7,
+    "effort": 12,
+    "floor": 4,
+    "messages": 9,
+    "params": 1
+  },
+  "fixture": "openai_responses_reference.json",
+  "fixtureSha256": "555ea79ea5e0023db02a9a9d58394ea963c021376321c700c38d407f72928375",
+  "generator": "tools/pi_responses_oracle/responses_oracle.mjs",
+  "generatorSha256": "475787daee1c5844c3e64534b874016a8e2844127dd3090282631a490197fd86",
+  "node": "v24.14.1",
+  "normalization": "bodyText is verbatim; the case inputs are the objects the generator passed to pi-ai",
+  "packages": {
+    "pi-ai": "1.4.0"
+  },
+  "schema": "pi140-responses-oracle-provenance-v1",
+  "sourceSha256": {
+    "pi-ai/dist/api/openai-prompt-cache.js": "cdb4c30de4e8918994e18556529077ee5d952db0d6960bb299a76f6d8d139d2a",
+    "pi-ai/dist/api/openai-responses-shared.js": "eed025a4821b1e017dd024b930caf8fa11c7fe053a81efe11bd7d846fdc641d3",
+    "pi-ai/dist/api/openai-responses.js": "002f15414b7c7b62a32610a8a915bdf1a01eed930b8b45d7691e8a5c475fa9b5",
+    "pi-ai/dist/api/simple-options.js": "ff234becff46a6c25c1e437c86d72fbe7aeb4e107266d1bf6951622d223b0ae0",
+    "pi-ai/dist/utils/transcript.js": "c14b3b49d72cf18f62e99398c6f75d289899efdc2d187c3596dbd05dd6e0698c"
+  },
+  "stubs": {
+    "@earendil-works/pi-telemetry": "telemetry is a no-op; every call is swallowed",
+    "openai": "records params and throws a plain Error, so retryProviderRequest (maxRetries 0) does not retry",
+    "partial-json": "strict JSON.parse; the oracle never streams a partial tool call"
+  }
+}

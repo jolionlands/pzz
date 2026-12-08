@@ -1,0 +1,17 @@
+{
+  "caseCount": 170,
+  "counts": {
+    "F-DELAY-140": 34,
+    "F-RETRY-140": 136
+  },
+  "fixture": "core06_retry_140_reference.json",
+  "fixtureSha256": "a0780e8375d3dcf948373622e8a5fb50134c00ad773d3d8a6267107f1a8d89cf",
+  "normalization": "JSON object keys sorted; arrays and all text verbatim",
+  "packages": {
+    "pi-ai": "1.4.0"
+  },
+  "schema": "core06-oracle-provenance-v1",
+  "sourceSha256": {
+    "pi-ai/dist/utils/retry.js": "b9b2e6914d6f99f921ddc1b680d24430ec608e26b29a9b1ab9683f8a889d4df0"
+  }
+}

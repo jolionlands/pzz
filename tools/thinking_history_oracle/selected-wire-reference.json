@@ -1,0 +1,303 @@
+{
+  "runtime": "v25.9.0",
+  "package": "0.85.1",
+  "authority": [
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js",
+      "sha256": "ccace64949db25379a43971ecea750c1b7ec6344e1bc31b9d5fe596ac2f1c9f3"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/messages.js",
+      "sha256": "a4e4865e343bf87f8078f75ff179a2a77cd7c2700cf8473476bd4dc5ed36adb6"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js",
+      "sha256": "1e2097ced37cf0e21aa5711297eecc77916de8a4ed81a9019bc7d97b22825fa3"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js",
+      "sha256": "e51975857b2fefa7e9cc108850ddab5a2fd1753a399f3cde00d76cd700ce6d10"
+    }
+  ],
+  "inputPath": "tools/thinking_history_oracle/thinking-history-reference.json",
+  "inputSha256": "96099c7a729af7688933c2e431fb30d24cca1a59318c618405992d1c46aee804",
+  "model": {
+    "id": "fixture",
+    "name": "fixture",
+    "api": "openai-completions",
+    "provider": "fixture",
+    "baseUrl": "https://offline.invalid/v1",
+    "reasoning": true,
+    "input": [
+      "text"
+    ],
+    "contextWindow": 100000,
+    "maxTokens": 1000,
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0
+    }
+  },
+  "compat": {
+    "supportsDeveloperRole": false,
+    "supportsStore": false,
+    "supportsUsageInStreaming": false
+  },
+  "rows": [
+    {
+      "id": "selected-first",
+      "selectedIds": [
+        "u1",
+        "a1"
+      ],
+      "assistantCount": 1,
+      "assistantWire": [
+        {
+          "role": "assistant",
+          "content": "first",
+          "reasoning": "\ud800"
+        }
+      ],
+      "fullContextWire": [
+        {
+          "role": "user",
+          "content": "question"
+        },
+        {
+          "role": "assistant",
+          "content": "first",
+          "reasoning": "\ud800"
+        }
+      ]
+    },
+    {
+      "id": "selected-redacted",
+      "selectedIds": [
+        "u1",
+        "a1",
+        "u2",
+        "a2"
+      ],
+      "assistantCount": 2,
+      "assistantWire": [
+        {
+          "role": "assistant",
+          "content": "first",
+          "reasoning": "\ud800"
+        },
+        {
+          "role": "assistant",
+          "content": "second",
+          "reasoning_details": [
+            {
+              "type": "reasoning.encrypted",
+              "data": "\ud800",
+              "id": "enc"
+            }
+          ]
+        }
+      ],
+      "fullContextWire": [
+        {
+          "role": "user",
+          "content": "question"
+        },
+        {
+          "role": "assistant",
+          "content": "first",
+          "reasoning": "\ud800"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        },
+        {
+          "role": "assistant",
+          "content": "second",
+          "reasoning_details": [
+            {
+              "type": "reasoning.encrypted",
+              "data": "\ud800",
+              "id": "enc"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "selected-failed-branch",
+      "selectedIds": [
+        "u1",
+        "alt"
+      ],
+      "assistantCount": 1,
+      "assistantWire": [],
+      "fullContextWire": [
+        {
+          "role": "user",
+          "content": "question"
+        }
+      ]
+    },
+    {
+      "id": "selected-compacted",
+      "selectedIds": [
+        "compact",
+        "u2",
+        "a2"
+      ],
+      "assistantCount": 1,
+      "assistantWire": [
+        {
+          "role": "assistant",
+          "content": "second",
+          "reasoning_details": [
+            {
+              "type": "reasoning.encrypted",
+              "data": "\ud800",
+              "id": "enc"
+            }
+          ]
+        }
+      ],
+      "fullContextWire": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary\n</summary>"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "next"
+        },
+        {
+          "role": "assistant",
+          "content": "second",
+          "reasoning_details": [
+            {
+              "type": "reasoning.encrypted",
+              "data": "\ud800",
+              "id": "enc"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "after-compaction",
+      "selectedIds": [
+        "compact",
+        "u2",
+        "a2",
+        "u3"
+      ],
+      "assistantCount": 1,
+      "assistantWire": [
+        {
+          "role": "assistant",
+          "content": "second",
+          "reasoning_details": [
+            {
+              "type": "reasoning.encrypted",
+              "data": "\ud800",
+              "id": "enc"
+            }
+          ]
+        }
+      ],
+      "fullContextWire": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary\n</summary>"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "next"
+        },
+        {
+          "role": "assistant",
+          "content": "second",
+          "reasoning_details": [
+            {
+              "type": "reasoning.encrypted",
+              "data": "\ud800",
+              "id": "enc"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "after compact"
+        }
+      ]
+    },
+    {
+      "id": "default-leaf",
+      "selectedIds": [
+        "compact",
+        "u2",
+        "a2",
+        "u3"
+      ],
+      "assistantCount": 1,
+      "assistantWire": [
+        {
+          "role": "assistant",
+          "content": "second",
+          "reasoning_details": [
+            {
+              "type": "reasoning.encrypted",
+              "data": "\ud800",
+              "id": "enc"
+            }
+          ]
+        }
+      ],
+      "fullContextWire": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary\n</summary>"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "next"
+        },
+        {
+          "role": "assistant",
+          "content": "second",
+          "reasoning_details": [
+            {
+              "type": "reasoning.encrypted",
+              "data": "\ud800",
+              "id": "enc"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "after compact"
+        }
+      ]
+    }
+  ],
+  "comparisonJson": "[{\"id\":\"selected-first\",\"assistantCount\":1,\"assistantWire\":[{\"role\":\"assistant\",\"content\":\"first\",\"reasoning\":\"\\ud800\"}]},{\"id\":\"selected-redacted\",\"assistantCount\":2,\"assistantWire\":[{\"role\":\"assistant\",\"content\":\"first\",\"reasoning\":\"\\ud800\"},{\"role\":\"assistant\",\"content\":\"second\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"\\ud800\",\"id\":\"enc\"}]}]},{\"id\":\"selected-failed-branch\",\"assistantCount\":1,\"assistantWire\":[]},{\"id\":\"selected-compacted\",\"assistantCount\":1,\"assistantWire\":[{\"role\":\"assistant\",\"content\":\"second\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"\\ud800\",\"id\":\"enc\"}]}]},{\"id\":\"after-compaction\",\"assistantCount\":1,\"assistantWire\":[{\"role\":\"assistant\",\"content\":\"second\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"\\ud800\",\"id\":\"enc\"}]}]},{\"id\":\"default-leaf\",\"assistantCount\":1,\"assistantWire\":[{\"role\":\"assistant\",\"content\":\"second\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"\\ud800\",\"id\":\"enc\"}]}]}]",
+  "comparisonSha256": "78bd0f4f951003f3380e19939e6b168b0715641031ea58ec23c53b61e7a5d6f1",
+  "plainContextComparisonJson": "[{\"id\":\"selected-first\",\"fullContextWire\":[{\"role\":\"user\",\"content\":\"question\"},{\"role\":\"assistant\",\"content\":\"first\",\"reasoning\":\"\\ud800\"}]},{\"id\":\"selected-redacted\",\"fullContextWire\":[{\"role\":\"user\",\"content\":\"question\"},{\"role\":\"assistant\",\"content\":\"first\",\"reasoning\":\"\\ud800\"},{\"role\":\"user\",\"content\":\"next\"},{\"role\":\"assistant\",\"content\":\"second\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"\\ud800\",\"id\":\"enc\"}]}]},{\"id\":\"selected-failed-branch\",\"fullContextWire\":[{\"role\":\"user\",\"content\":\"question\"}]}]",
+  "plainContextComparisonSha256": "49b42425d4170e4d1818cbdba0c82ac17670c22de236c001d3f70b049a839787"
+}

@@ -1,0 +1,18 @@
+# UX-08: a 30-line paste becomes pi's [paste #1 +30 lines] marker. Backspace
+# over the marker drops the whole paste, pasting again restarts the numbering,
+# and Enter sends the pasted text (the stub echoes it back).
+waitidle 0.7 15
+snap 01-startup
+paste "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30"
+sleep 0.5
+snap 02-paste30
+key backspace
+sleep 0.3
+snap 03-backspace
+paste "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30"
+sleep 0.3
+snap 04-pasted-again
+key enter
+wait "Stub reply" 10
+waitidle 0.6 10
+snap 05-submitted

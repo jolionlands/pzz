@@ -1,0 +1,152 @@
+{
+  "formatVersion": 1,
+  "generatedBy": "tools/mstore_oracle/run.mjs",
+  "node": "v25.9.0",
+  "pi": "0.85.1",
+  "totals": {
+    "groups": 13,
+    "cases": 730
+  },
+  "groups": [
+    {
+      "id": "M1",
+      "reference": "memory_reference.json",
+      "cases": 8,
+      "briefTarget": 8,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "M2",
+      "reference": "memory_reference.json",
+      "cases": 340,
+      "briefTarget": 340,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "M4",
+      "reference": "memory_reference.json",
+      "cases": 35,
+      "briefTarget": 22,
+      "matchesBriefTarget": false,
+      "plannedCountMet": true,
+      "countAbovePlan": 13
+    },
+    {
+      "id": "M6",
+      "reference": "memory_reference.json",
+      "cases": 170,
+      "briefTarget": 140,
+      "matchesBriefTarget": false,
+      "plannedCountMet": true,
+      "countAbovePlan": 30
+    },
+    {
+      "id": "S1",
+      "reference": "sleep_time_reference.json",
+      "cases": 4,
+      "briefTarget": 4,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "S2",
+      "reference": "sleep_time_reference.json",
+      "cases": 40,
+      "briefTarget": 40,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "S3",
+      "reference": "sleep_time_reference.json",
+      "cases": 12,
+      "briefTarget": 12,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "S4",
+      "reference": "sleep_time_reference.json",
+      "cases": 40,
+      "briefTarget": 40,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "S5",
+      "reference": "sleep_time_reference.json",
+      "cases": 20,
+      "briefTarget": 20,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "S6",
+      "reference": "sleep_time_reference.json",
+      "cases": 26,
+      "briefTarget": 26,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "S7",
+      "reference": "sleep_time_reference.json",
+      "cases": 6,
+      "briefTarget": 6,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    },
+    {
+      "id": "S8",
+      "reference": "sleep_time_reference.json",
+      "cases": 15,
+      "briefTarget": 8,
+      "matchesBriefTarget": false,
+      "plannedCountMet": true,
+      "countAbovePlan": 7
+    },
+    {
+      "id": "H",
+      "reference": "host_reference.json",
+      "cases": 14,
+      "briefTarget": 14,
+      "matchesBriefTarget": true,
+      "plannedCountMet": true,
+      "countAbovePlan": 0
+    }
+  ],
+  "files": [
+    {
+      "name": "memory_reference.json",
+      "reference": "memory",
+      "cases": 553,
+      "bytes": 488776,
+      "sha256": "87c36f9ba3ce06e113089b2e925090b3b01496597cfd75e85ca2e5f7180d79bd"
+    },
+    {
+      "name": "sleep_time_reference.json",
+      "reference": "sleep_time",
+      "cases": 163,
+      "bytes": 116484,
+      "sha256": "7156223774aadb34dc166991e4752121c11156dcec7a563801bb806d20d06903"
+    },
+    {
+      "name": "host_reference.json",
+      "reference": "host",
+      "cases": 14,
+      "bytes": 11486,
+      "sha256": "6c76eb1b0f2eaeaf7ad493cb7ffa7a1b8b3de35e8f4d1d9092d899b982fe195e"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+waitidle 0.7 15
+type "!printf 'one\ntwo\n'"
+key enter
+sleep 1.5
+snap 01-bash-done
+type "!sleep 5"
+key enter
+sleep 1.0
+snap 02-bash-running
+key esc
+sleep 1.0
+snap 03-bash-cancelled
+type "!true"
+key enter
+sleep 1.2
+snap 04-bash-empty

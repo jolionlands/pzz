@@ -1,0 +1,112 @@
+//! Connect the P17 consolidation pipeline to the real agent lifecycle.
+const std = @import("std");
+const iog = @import("iog");
+const core = @import("../core.zig");
+const live = @import("blackhole_live.zig");
+const settings_source = @import("blackhole_settings_session.zig");
+
+pub const Hooks = struct {
+    alloc: std.mem.Allocator,
+    base: core.loop.AgentHooks,
+    active: bool,
+    store: *core.session.SessionStore,
+    session_dir: []const u8,
+    sid: []const u8,
+    agent_dir: ?[]const u8,
+    cwd: []const u8,
+    provider: *core.providers.Provider,
+    provider_label: []const u8,
+    model: []const u8,
+    owned_model: ?[]u8 = null,
+    cancel: ?*core.loop.CancelSrc = null,
+
+    pub fn deinit(self: *Hooks) void {
+        if (self.owned_model) |model| self.alloc.free(model);
+        self.* = undefined;
+    }
+
+    pub fn agentHooks(self: *Hooks) core.loop.AgentHooks {
+        if (!self.active or self.session_dir.len == 0) return self.base;
+        return .{
+            .context = self,
+            .before_agent_start = before,
+            .agent_start = started,
+            .prepare_request = prepare,
+            .finish_turn = finished,
+        };
+    }
+
+    fn cast(raw: ?*anyopaque) *Hooks {
+        return @ptrCast(@alignCast(raw.?));
+    }
+
+    fn before(raw: ?*anyopaque, info: *const core.loop.StartInfo) !?[]const u8 {
+        const self = cast(raw);
+        if (self.base.before_agent_start) |f| return f(self.base.context, info);
+        return null;
+    }
+
+    fn started(raw: ?*anyopaque) !void {
+        const self = cast(raw);
+        if (self.base.agent_start) |f| try f(self.base.context);
+        try self.consolidate();
+    }
+
+    fn prepare(raw: ?*anyopaque, req: *const core.loop.PrepareRequest) !?core.loop.RequestUpdate {
+        const self = cast(raw);
+        const update = if (self.base.prepare_request) |f| try f(self.base.context, req) else null;
+        const model = if (update) |value| value.model orelse req.model else req.model;
+        // A request update may borrow the turn arena, which the next request
+        // releases. Keep the model available to the completion callback.
+        const owned = try self.alloc.dupe(u8, model);
+        if (self.owned_model) |previous| self.alloc.free(previous);
+        self.owned_model = owned;
+        self.model = owned;
+        return update;
+    }
+
+    fn finished(raw: ?*anyopaque, turn: *const core.loop.CompletedTurn) !?core.loop.TurnDecision {
+        const self = cast(raw);
+        const decision = if (self.base.finish_turn) |f| try f(self.base.context, turn) else null;
+        try self.consolidate();
+        return decision;
+    }
+
+    fn isCanceled(raw: ?*anyopaque) bool {
+        const source: *core.loop.CancelSrc = @ptrCast(@alignCast(raw.?));
+        return source.isCanceled();
+    }
+
+    fn consolidate(self: *Hooks) !void {
+        // Build the settings source for this turn's actual session. Session
+        // navigation or actor routing can select another id between runs.
+        var sid = try self.alloc.dupe(u8, self.sid);
+        defer self.alloc.free(sid);
+        var source: settings_source.Source = .{
+            .alloc = self.alloc,
+            .store = self.store,
+            .dir_path = self.session_dir,
+            .sid = &sid,
+        };
+        defer source.deinit();
+        var outcome = try live.afterTurn(self.alloc, .{
+            .store = self.store,
+            .session_dir = self.session_dir,
+            .sid = self.sid,
+            .agent_dir = self.agent_dir orelse return error.BlackholeAgentDirectoryUnavailable,
+            .cwd = self.cwd,
+            .session = source.session(),
+            .provider = self.provider,
+            .model = self.model,
+            .provider_label = self.provider_label,
+            .cancel = if (self.cancel) |cancel| .{ .ctx = cancel, .is_canceled = isCanceled } else null,
+            .force = null,
+        });
+        defer outcome.deinit(self.alloc);
+        for (outcome.notices) |notice| {
+            try iog.stderrWrite("[pi-blackhole] ");
+            try iog.stderrWrite(notice);
+            try iog.stderrWrite("\n");
+        }
+    }
+};

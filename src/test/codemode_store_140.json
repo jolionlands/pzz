@@ -1,0 +1,404 @@
+{
+  "schema": "pi140-codemode-store-v1",
+  "entryType": "codemode-store",
+  "writes": [
+    {
+      "label": "set-and-delete",
+      "json": "[[\"a\",\"1\"],[\"b\"],[\"a\",\"2\"]]",
+      "writes": {
+        "set": {
+          "a": 2
+        },
+        "delete": [
+          "b"
+        ]
+      }
+    },
+    {
+      "label": "delete-only",
+      "json": "[[\"gone\"]]",
+      "writes": {
+        "set": {},
+        "delete": [
+          "gone"
+        ]
+      }
+    },
+    {
+      "label": "set-object",
+      "json": "[[\"obj\",\"{\\\"b\\\":[1,2],\\\"a\\\":\\\"x\\\"}\"]]",
+      "writes": {
+        "set": {
+          "obj": {
+            "b": [
+              1,
+              2
+            ],
+            "a": "x"
+          }
+        },
+        "delete": []
+      }
+    },
+    {
+      "label": "empty",
+      "json": "[]",
+      "writes": {
+        "set": {},
+        "delete": []
+      }
+    },
+    {
+      "label": "not-json",
+      "json": "{",
+      "error": "store writes is not valid JSON"
+    },
+    {
+      "label": "not-an-array",
+      "json": "{\"a\":1}",
+      "error": "store writes are not an array"
+    },
+    {
+      "label": "malformed-entry",
+      "json": "[[\"a\",\"1\",3]]",
+      "error": "store writes contain a malformed entry"
+    },
+    {
+      "label": "malformed-key",
+      "json": "[[1,\"1\"]]",
+      "error": "store writes contain a malformed entry"
+    },
+    {
+      "label": "malformed-value",
+      "json": "[[\"a\",{\"b\":1}]]",
+      "error": "store writes contain a malformed entry"
+    },
+    {
+      "label": "value-not-json",
+      "json": "[[\"a\",\"{\"]]",
+      "error": "store value for \"a\" is not valid JSON"
+    }
+  ],
+  "replays": [
+    {
+      "label": "empty",
+      "branch": [],
+      "store": {}
+    },
+    {
+      "label": "root-set",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "1"
+            },
+            "delete": []
+          }
+        }
+      ],
+      "store": {
+        "a": "\"1\""
+      }
+    },
+    {
+      "label": "branch-order",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "1",
+              "b": "2"
+            },
+            "delete": []
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "c": "3"
+            },
+            "delete": [
+              "a"
+            ]
+          }
+        }
+      ],
+      "store": {
+        "b": "\"2\"",
+        "c": "\"3\""
+      }
+    },
+    {
+      "label": "delete-then-set",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "1"
+            },
+            "delete": []
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "9"
+            },
+            "delete": [
+              "a"
+            ]
+          }
+        }
+      ],
+      "store": {
+        "a": "\"9\""
+      }
+    },
+    {
+      "label": "ignores-other-entries",
+      "branch": [
+        {
+          "type": "message",
+          "data": {
+            "role": "user"
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "1"
+            },
+            "delete": []
+          }
+        }
+      ],
+      "store": {
+        "a": "\"1\""
+      }
+    },
+    {
+      "label": "skips-malformed",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": "nope",
+            "delete": []
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "1"
+            },
+            "delete": []
+          }
+        }
+      ],
+      "store": {
+        "a": "\"1\""
+      }
+    },
+    {
+      "label": "skips-malformed-delete",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "1"
+            },
+            "delete": [
+              1
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "b": "2"
+            },
+            "delete": []
+          }
+        }
+      ],
+      "store": {
+        "b": "\"2\""
+      }
+    },
+    {
+      "label": "object-values-are-restringified",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "obj": {
+                "b": [
+                  1,
+                  2
+                ],
+                "a": "x"
+              }
+            },
+            "delete": []
+          }
+        }
+      ],
+      "store": {
+        "obj": "{\"b\":[1,2],\"a\":\"x\"}"
+      }
+    },
+    {
+      "label": "integer-keys",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "1": "one",
+              "2": "two"
+            },
+            "delete": []
+          }
+        }
+      ],
+      "store": {
+        "1": "\"one\"",
+        "2": "\"two\""
+      }
+    }
+  ],
+  "storeScripts": [
+    {
+      "label": "no-writes",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "1"
+            },
+            "delete": []
+          }
+        }
+      ],
+      "writesJson": null,
+      "appendEntry": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        }
+      ]
+    },
+    {
+      "label": "append-one-entry",
+      "branch": [
+        {
+          "type": "custom",
+          "customType": "codemode-store",
+          "data": {
+            "set": {
+              "a": "1"
+            },
+            "delete": []
+          }
+        }
+      ],
+      "writesJson": "[[\"a\",\"2\"],[\"old\"]]",
+      "appendEntry": {
+        "customType": "codemode-store",
+        "data": "{\"set\":{\"a\":2},\"delete\":[\"old\"]}"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        }
+      ]
+    },
+    {
+      "label": "delete-everything",
+      "branch": [],
+      "writesJson": "[[\"a\"]]",
+      "appendEntry": {
+        "customType": "codemode-store",
+        "data": "{\"set\":{},\"delete\":[\"a\"]}"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        }
+      ]
+    },
+    {
+      "label": "integer-keys",
+      "branch": [],
+      "writesJson": "[[\"2\",\"\\\"two\\\"\"],[\"1\",\"\\\"one\\\"\"]]",
+      "appendEntry": {
+        "customType": "codemode-store",
+        "data": "{\"set\":{\"1\":\"one\",\"2\":\"two\"},\"delete\":[]}"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        }
+      ]
+    },
+    {
+      "label": "object-value",
+      "branch": [],
+      "writesJson": "[[\"obj\",\"{\\\"b\\\":[1,2],\\\"a\\\":\\\"x\\\"}\"]]",
+      "appendEntry": {
+        "customType": "codemode-store",
+        "data": "{\"set\":{\"obj\":{\"b\":[1,2],\"a\":\"x\"}},\"delete\":[]}"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        }
+      ]
+    },
+    {
+      "label": "repeated-key",
+      "branch": [],
+      "writesJson": "[[\"a\",\"1\"],[\"a\",\"2\"]]",
+      "appendEntry": {
+        "customType": "codemode-store",
+        "data": "{\"set\":{\"a\":2},\"delete\":[]}"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+        }
+      ]
+    }
+  ]
+}

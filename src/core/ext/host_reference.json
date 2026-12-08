@@ -1,0 +1,696 @@
+{
+  "schema": "pz-x0-h0-subset/v1",
+  "sources": {
+    "host-order": [
+      "2fe12eac2c865c472e6efb211bb620167b6beded165c91e3c1861d6e68a20442",
+      46
+    ],
+    "host-err": [
+      "228f03484c232341e20a75f2e7c3b87edf1224d06512aa239413c09b0c4ab1b4",
+      52
+    ],
+    "host-mut": [
+      "9452679b8587399cfcf6428b6c3fe7845ff1d1792d449ad18778d2c853146e35",
+      14
+    ]
+  },
+  "caseCount": 8,
+  "cases": [
+    {
+      "group": "host-order",
+      "id": "ordered-before_provider_request",
+      "paths": [
+        "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts"
+      ],
+      "plans": {
+        "a": {
+          "before_provider_request": [
+            {},
+            {
+              "async": true
+            }
+          ]
+        }
+      },
+      "payload": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "result": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "calls": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "group": "host-err",
+      "id": "throw-before_provider_request",
+      "paths": [
+        "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts"
+      ],
+      "plans": {
+        "a": {
+          "before_provider_request": [
+            {
+              "throw": "failed:before_provider_request",
+              "async": true
+            },
+            {}
+          ]
+        }
+      },
+      "payload": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "result": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "calls": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        }
+      ],
+      "errors": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "event": "before_provider_request",
+          "message": "failed:before_provider_request"
+        }
+      ]
+    },
+    {
+      "group": "host-mut",
+      "id": "payload-replace-null",
+      "paths": [
+        "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts"
+      ],
+      "plans": {
+        "a": {
+          "before_provider_request": [
+            {
+              "result": null
+            },
+            {}
+          ]
+        }
+      },
+      "payload": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "result": null,
+      "calls": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 2,
+          "before": null
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 1,
+          "before": null
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 2,
+          "before": null
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 1,
+          "before": null
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 2,
+          "before": null
+        }
+      ],
+      "errors": []
+    },
+    {
+      "group": "host-mut",
+      "id": "payload-replace-false",
+      "paths": [
+        "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts"
+      ],
+      "plans": {
+        "a": {
+          "before_provider_request": [
+            {
+              "result": false
+            },
+            {}
+          ]
+        }
+      },
+      "payload": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "result": false,
+      "calls": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 2,
+          "before": false
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 1,
+          "before": false
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 2,
+          "before": false
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 1,
+          "before": false
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 2,
+          "before": false
+        }
+      ],
+      "errors": []
+    },
+    {
+      "group": "host-mut",
+      "id": "payload-replace-0",
+      "paths": [
+        "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts"
+      ],
+      "plans": {
+        "a": {
+          "before_provider_request": [
+            {
+              "result": 0
+            },
+            {}
+          ]
+        }
+      },
+      "payload": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "result": 0,
+      "calls": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 2,
+          "before": 0
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 1,
+          "before": 0
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 2,
+          "before": 0
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 1,
+          "before": 0
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 2,
+          "before": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "group": "host-mut",
+      "id": "payload-replace-\"\"",
+      "paths": [
+        "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts"
+      ],
+      "plans": {
+        "a": {
+          "before_provider_request": [
+            {
+              "result": ""
+            },
+            {}
+          ]
+        }
+      },
+      "payload": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "result": "",
+      "calls": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 2,
+          "before": ""
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 1,
+          "before": ""
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 2,
+          "before": ""
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 1,
+          "before": ""
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 2,
+          "before": ""
+        }
+      ],
+      "errors": []
+    },
+    {
+      "group": "host-mut",
+      "id": "payload-replace-{\"replacement\":true}",
+      "paths": [
+        "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts"
+      ],
+      "plans": {
+        "a": {
+          "before_provider_request": [
+            {
+              "result": {
+                "replacement": true
+              }
+            },
+            {}
+          ]
+        }
+      },
+      "payload": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "result": {
+        "replacement": true
+      },
+      "calls": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 2,
+          "before": {
+            "replacement": true
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 1,
+          "before": {
+            "replacement": true
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 2,
+          "before": {
+            "replacement": true
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 1,
+          "before": {
+            "replacement": true
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 2,
+          "before": {
+            "replacement": true
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "group": "host-mut",
+      "id": "payload-mutation-survives-throw",
+      "paths": [
+        "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+        "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts"
+      ],
+      "plans": {
+        "a": {
+          "before_provider_request": [
+            {
+              "mutate": {
+                "payload.nested.value": "survives"
+              },
+              "throw": "mutated then threw"
+            },
+            {}
+          ]
+        },
+        "b": {
+          "before_provider_request": [
+            {
+              "result": {
+                "$undefined": true
+              }
+            },
+            {}
+          ]
+        }
+      },
+      "payload": {
+        "nested": {
+          "value": "original"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "result": {
+        "nested": {
+          "value": "survives"
+        },
+        "z": 1,
+        "a": 2
+      },
+      "calls": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "original"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "survives"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "survives"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-b.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "survives"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 1,
+          "before": {
+            "nested": {
+              "value": "survives"
+            },
+            "z": 1,
+            "a": 2
+          }
+        },
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-c.ts",
+          "order": 2,
+          "before": {
+            "nested": {
+              "value": "survives"
+            },
+            "z": 1,
+            "a": 2
+          }
+        }
+      ],
+      "errors": [
+        {
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/order-a.ts",
+          "event": "before_provider_request",
+          "message": "mutated then threw"
+        }
+      ]
+    }
+  ]
+}

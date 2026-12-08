@@ -1,0 +1,279 @@
+/**
+ * web_fetch tool extension for pi-coding-agent.
+ *
+ * Fetches a URL and returns its content as text.
+ * For HTML pages performs a lightweight tag-strip (no DOM library).
+ * Blocks non-http(s) schemes and private network ranges unless PI_WEB_ALLOW_PRIVATE=1.
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Container, Spacer, Text } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
+
+const DEFAULT_MAX_BYTES = 1024 * 1024; // 1 MB
+
+// ---------------------------------------------------------------------------
+// Private-range guard
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns true when the hostname resolves to a private / loopback / CGNAT range.
+ * We do a syntactic check on the literal hostname — no DNS lookup — which covers
+ * the common cases (numeric IPs, localhost).  DNS-resolved addresses are not
+ * blocked here; that would require an async DNS lookup and is out of scope.
+ */
+function isPrivateHost(hostname: string): boolean {
+	// Strip IPv6 brackets
+	const h = hostname.replace(/^\[|\]$/g, "");
+
+	if (h === "localhost") return true;
+
+	// Parse dotted-decimal IPv4
+	const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+	if (v4) {
+		const [, a, b, c] = v4.map(Number);
+		if (a === 10) return true;                                        // 10.0.0.0/8
+		if (a === 127) return true;                                       // 127.0.0.0/8
+		if (a === 192 && b === 168) return true;                          // 192.168.0.0/16
+		if (a === 172 && b >= 16 && b <= 31) return true;                 // 172.16-31.x
+		if (a === 100 && b >= 64 && b <= 127) return true;               // 100.64-127.x CGNAT
+		if (a === 169 && b === 254) return true;                          // 169.254.0.0/16 link-local
+		return false;
+	}
+
+	// IPv6 loopback / link-local / ULA
+	if (h === "::1") return true;
+	if (/^fe80:/i.test(h)) return true;
+	if (/^fc00:/i.test(h) || /^fd[0-9a-f]{2}:/i.test(h)) return true;
+
+	return false;
+}
+
+// ---------------------------------------------------------------------------
+// HTML minimal tag-strip
+// ---------------------------------------------------------------------------
+
+function stripHtml(html: string): string {
+	// Remove <script ...>...</script> blocks (including inline scripts)
+	let text = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ");
+	// Remove <style ...>...</style> blocks
+	text = text.replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ");
+	// Remove HTML comments
+	text = text.replace(/<!--[\s\S]*?-->/g, " ");
+	// Decode common HTML entities before stripping tags
+	text = text
+		.replace(/&amp;/g, "&")
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&quot;/g, '"')
+		.replace(/&#39;/g, "'")
+		.replace(/&nbsp;/g, " ");
+	// Strip remaining tags
+	text = text.replace(/<[^>]*>/g, " ");
+	// Collapse whitespace (preserve single newlines for readability)
+	text = text.replace(/[ \t]+/g, " ");
+	text = text.replace(/\n{3,}/g, "\n\n");
+	return text.trim();
+}
+
+// ---------------------------------------------------------------------------
+// Schema
+// ---------------------------------------------------------------------------
+
+const WebFetchParams = Type.Object({
+	url: Type.String({ description: "URL to fetch (http or https only)" }),
+	max_bytes: Type.Optional(
+		Type.Number({
+			description: "Maximum response body size in bytes (default 1 MB)",
+			minimum: 1,
+			maximum: 50 * 1024 * 1024,
+		}),
+	),
+	as: Type.Optional(
+		Type.Union(
+			[Type.Literal("text"), Type.Literal("html"), Type.Literal("auto")],
+			{ description: 'How to treat the content: "text" (raw), "html" (strip tags), "auto" (detect from Content-Type). Default: "auto"' },
+		),
+	),
+});
+
+// ---------------------------------------------------------------------------
+// Extension
+// ---------------------------------------------------------------------------
+
+export default function (pi: ExtensionAPI) {
+	pi.registerTool({
+		name: "web_fetch",
+		label: "Web Fetch",
+		description: [
+			"Fetch a URL and return its content as text.",
+			"Supports http and https. For HTML pages, strips script/style blocks and tags by default (use as:'text' for raw).",
+			"Refuses private/loopback IPs unless env PI_WEB_ALLOW_PRIVATE=1.",
+			"Useful for reading documentation, APIs, GitHub raw files, or any public web resource.",
+		].join(" "),
+		parameters: WebFetchParams,
+
+		async execute(_toolCallId, params, signal) {
+			const rawUrl = params.url;
+			const maxBytes = params.max_bytes ?? DEFAULT_MAX_BYTES;
+			const asMode = params.as ?? "auto";
+
+			// Scheme check
+			let parsed: URL;
+			try {
+				parsed = new URL(rawUrl);
+			} catch {
+				return {
+					content: [{ type: "text", text: `Invalid URL: ${rawUrl}` }],
+					isError: true,
+				};
+			}
+
+			if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+				return {
+					content: [{ type: "text", text: `Unsupported scheme "${parsed.protocol}". Only http and https are allowed.` }],
+					isError: true,
+				};
+			}
+
+			// Private-range check
+			const allowPrivate = process.env.PI_WEB_ALLOW_PRIVATE === "1";
+			if (!allowPrivate && isPrivateHost(parsed.hostname)) {
+				return {
+					content: [
+						{
+							type: "text",
+							text:
+								`Blocked: "${parsed.hostname}" is in a private/loopback network range. ` +
+								`Set env PI_WEB_ALLOW_PRIVATE=1 to allow fetching from private addresses (e.g. Tailscale services).`,
+						},
+					],
+					isError: true,
+				};
+			}
+
+			// Fetch
+			let response: Response;
+			try {
+				response = await fetch(rawUrl, {
+					signal: signal as RequestInit["signal"],
+					headers: {
+						"User-Agent": "pi-coding-agent/web-fetch",
+						Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7",
+					},
+					redirect: "follow",
+				});
+			} catch (err: any) {
+				return {
+					content: [{ type: "text", text: `Fetch error: ${err?.message ?? String(err)}` }],
+					isError: true,
+				};
+			}
+
+			const finalUrl = response.url ?? rawUrl;
+			const status = response.status;
+			const contentType = response.headers.get("content-type") ?? "";
+
+			// Read body up to maxBytes
+			let body: string;
+			let wasTruncated = false;
+			try {
+				const buf = await response.arrayBuffer();
+				const full = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+				if (buf.byteLength > maxBytes) {
+					body = full.slice(0, maxBytes);
+					wasTruncated = true;
+				} else {
+					body = full;
+				}
+			} catch (err: any) {
+				return {
+					content: [{ type: "text", text: `Error reading response body: ${err?.message ?? String(err)}` }],
+					isError: true,
+				};
+			}
+
+			// Determine whether to strip HTML
+			let isHtml = false;
+			if (asMode === "html") {
+				isHtml = true;
+			} else if (asMode === "auto") {
+				isHtml =
+					contentType.includes("text/html") ||
+					contentType.includes("application/xhtml") ||
+					// naive sniff for pages that forgot Content-Type
+					body.trimStart().toLowerCase().startsWith("<!doctype html") ||
+					body.trimStart().toLowerCase().startsWith("<html");
+			}
+
+			const content = isHtml ? stripHtml(body) : body;
+
+			const header = [
+				`URL: ${finalUrl}`,
+				`Status: ${status}`,
+				`Content-Type: ${contentType || "(none)"}`,
+				wasTruncated ? `[truncated to ${maxBytes} bytes]` : null,
+				isHtml ? "[HTML tags stripped]" : null,
+			]
+				.filter(Boolean)
+				.join("\n");
+
+			return {
+				content: [{ type: "text", text: `${header}\n\n${content}` }],
+				details: { finalUrl, status, contentType, wasTruncated, isHtml, byteLength: content.length },
+			};
+		},
+
+		renderCall(args, theme) {
+			let urlPreview = args.url ?? "?";
+			if (urlPreview.length > 70) urlPreview = urlPreview.slice(0, 70) + "…";
+			const modeLabel = args.as ? theme.fg("dim", ` [${args.as}]`) : "";
+			const text =
+				theme.fg("toolTitle", theme.bold("web_fetch ")) +
+				theme.fg("accent", urlPreview) +
+				modeLabel;
+			return new Text(text, 0, 0);
+		},
+
+		renderResult(result, { expanded }, theme) {
+			if (result.isError) {
+				const errText = result.content[0];
+				return new Text(
+					theme.fg("error", "web_fetch error: ") +
+						theme.fg("toolOutput", errText?.type === "text" ? errText.text : "(unknown error)"),
+					0,
+					0,
+				);
+			}
+
+			const details = result.details as
+				| { finalUrl: string; status: number; contentType: string; wasTruncated: boolean; isHtml: boolean; byteLength: number }
+				| undefined;
+
+			const raw = result.content[0];
+			const fullText = raw?.type === "text" ? raw.text : "(no content)";
+			const lines = fullText.split("\n");
+
+			const statusColor = details && details.status < 400 ? "success" : "error";
+			const headerLine =
+				theme.fg(statusColor, `HTTP ${details?.status ?? "?"}`) +
+				"  " +
+				theme.fg("accent", details?.finalUrl ?? "") +
+				(details?.wasTruncated ? "  " + theme.fg("warning", "[truncated]") : "") +
+				(details?.isHtml ? "  " + theme.fg("dim", "[html→text]") : "");
+
+			const previewCount = expanded ? lines.length : Math.min(30, lines.length);
+			const bodyPreview = lines.slice(0, previewCount).join("\n");
+			const truncNote =
+				!expanded && lines.length > 30
+					? "\n" + theme.fg("muted", `... ${lines.length - 30} more lines (Ctrl+O to expand)`)
+					: "";
+
+			const container = new Container();
+			container.addChild(new Text(headerLine, 0, 0));
+			container.addChild(new Spacer(1));
+			container.addChild(new Text(theme.fg("toolOutput", bodyPreview) + truncNote, 0, 0));
+			return container;
+		},
+	});
+}

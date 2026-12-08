@@ -1,0 +1,40 @@
+{
+  "scenario": "long_lines",
+  "description": "A line wider than the terminal: Pi renders it on the first frame, but throws when the differential path rewrites it (the crash path stops the screen first).",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 5,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "this line is much longer than twenty columns",
+        "c"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026ha\u001b[0m\u001b]8;;\u0007\r\nthis line is much longer than twenty columns\u001b[0m\u001b]8;;\u0007\r\nc\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "this line is much longer than twenty columns!",
+        "c"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": " \u001b[1B\r\n\u001b[?25h",
+      "error": "Rendered line 1 exceeds terminal width (45 > 20).\n\nThis is likely caused by a custom TUI component not truncating its output.\nUse visibleWidth() to measure and truncateToWidth() to truncate lines.\n\nDebug log written to: <logdir>/pi-tui-crash.log"
+    }
+  ]
+}

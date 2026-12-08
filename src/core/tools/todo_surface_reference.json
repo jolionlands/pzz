@@ -1,0 +1,64 @@
+{
+  "provenance": {
+    "oraclePath": "C:/Users/alice/Development/pz/artifacts/pi-parity-20261021/p15-normalization-oracle-r1/oracle.json",
+    "oracleSha256": "17c94bb2791488a4abd7f7342b0577ec9ad0ab9527b489505f96c0d5993a3c38",
+    "oracleKey": "tools",
+    "note": "Literal installed Pi todo_write and todo_read model descriptors (name, description, parameters). The oracle label field is UI text and is intentionally omitted. No executable data."
+  },
+  "tools": [
+    {
+      "name": "todo_write",
+      "description": "Replace the in-progress todo list. Use for multi-step tasks (3+ steps). Best practices: one in_progress at a time, mark completed immediately, keep items concrete. State is per-process and resets on restart.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "todos"
+        ],
+        "properties": {
+          "todos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "content",
+                "status"
+              ],
+              "properties": {
+                "content": {
+                  "type": "string",
+                  "description": "Imperative description of the task."
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "pending"
+                    },
+                    {
+                      "type": "string",
+                      "const": "in_progress"
+                    },
+                    {
+                      "type": "string",
+                      "const": "completed"
+                    }
+                  ],
+                  "description": "Task status."
+                }
+              }
+            },
+            "description": "Full replacement list of todos. Pi will overwrite the existing list. Mark exactly one as in_progress at a time. Mark completed as soon as a step finishes \u2014 don't batch."
+          }
+        }
+      }
+    },
+    {
+      "name": "todo_read",
+      "description": "Read the current todo list. Useful at the start of a session or before deciding the next step.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

@@ -1,0 +1,357 @@
+{
+  "pi_version": "1.4.0",
+  "pi_source": {
+    "git_ref": "integ-1.4",
+    "git_commit": "427abea4ec2c0d18cdbd662ffcffc34bab6fdaed",
+    "package": "@earendil-works/pi-tui",
+    "path": ".pi-ref/1.4.0/pi-tui/dist"
+  },
+  "stub": {
+    "package": "get-east-asian-width",
+    "reason": "the only dependency of pi-tui that the ref does not ship",
+    "note": "the range tables are the ones Pi 1.4.0 ships in pi-coding-agent/dist/bundle/chunks/chunk-T726RZZU.js"
+  },
+  "generator": {
+    "path": "tools/inline-oracle/gen.mjs",
+    "sha256": "34de7ea1b41b276755bbc059c234c480cf7daaf6594c3e48cba8a01b019db98e"
+  },
+  "pi_files": [
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/alt-screen-search.js",
+      "bytes": 11642,
+      "sha256": "4ad2383b4a7480584d22ffcd6b472a7556fa54fd4516d9ab8ba16a846fe16cd0"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/autocomplete.js",
+      "bytes": 28553,
+      "sha256": "bf0d3ffea23e7f214d2fe0a3dc7e3ee789b4090f84f231e32e3b96b5e0dc78f8"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/colors.js",
+      "bytes": 10410,
+      "sha256": "330cc45db7f9d6f2987ec939075f9142fdad58bc77989e2d0b2204389c5e0370"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/alt-screen-flash.js",
+      "bytes": 1225,
+      "sha256": "6ca2016101ca570a94fdaa18bfe8edbc6734243cb5363d21110e809fcd47db12"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/box.js",
+      "bytes": 4956,
+      "sha256": "a9a91d74c6109f455f3a709ab509ccdeef5855760e544eef2bfffea18740e3b8"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/cancellable-loader.js",
+      "bytes": 1070,
+      "sha256": "9fcffa6a7faeafe4686d1b78f375d3b03c465552faaf308ee9a44169580b3467"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/editor.js",
+      "bytes": 94531,
+      "sha256": "838ebf6af4d1b0161959a0914c59aa65b0537b099fb358402356a51894db8075"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/h-stack.js",
+      "bytes": 1996,
+      "sha256": "b4cf1819879bcbbf20f2cfd3a5d5960b92c7f69308310d2ad44f0dbae4ed9c0f"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/image.js",
+      "bytes": 5178,
+      "sha256": "918d93b63767fd67543dc23c20709da6a621cd627b52f43e2f87d3b73ab0a9f2"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/input.js",
+      "bytes": 17161,
+      "sha256": "2962cbaae94876aee9d838a5eb28287323c06ac7d47277c801500a660eb738b9"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/loader.js",
+      "bytes": 2493,
+      "sha256": "3bafc056e7161caa1a6ba684116345fdd8ba276a4f3774146642442b65dd49d6"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/markdown.js",
+      "bytes": 38202,
+      "sha256": "d28861821607aefa7d8399507595fbe2f23b602bfa7f215986f3f8774762fe71"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/mouse-region.js",
+      "bytes": 600,
+      "sha256": "944855dfb436b93905056157deb5c056e25a838529cc60d4987654aefa47cd26"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/scroll-view.js",
+      "bytes": 7952,
+      "sha256": "601b994d4700c9825b178bbdbc32344dc090be01e2f372282d0e4b67e8aa87cf"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/select-list.js",
+      "bytes": 9179,
+      "sha256": "4c8fe79d053ce465454c55bbeb7e61d84ea875f0b9bce8c6e238f3d7721c7f42"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/settings-list.js",
+      "bytes": 10522,
+      "sha256": "ef0ba838df7a8ad0c6f833e9263fe6ac03033008f2283e6106033a8cf5f3af30"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/spacer.js",
+      "bytes": 480,
+      "sha256": "72b1bc30e7f2b34ca548b0e5f3a4b596d47538d53be02877fb1686595a107bc3"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/stack.js",
+      "bytes": 4671,
+      "sha256": "02b4dafebc728f1c0e8d01b5cc330f82eb760c58bc71c5cc9bff6d98bf34dbf3"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/text.js",
+      "bytes": 3671,
+      "sha256": "89adac5c6e2be6afcdf99ca015943901bc676938fd0115326da5af78c930803c"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/truncated-text.js",
+      "bytes": 1926,
+      "sha256": "32c182d7faf44306d4e6937a0324a1f88b1acabbbe3fa8f385ef99ed9d9e090d"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/components/v-stack.js",
+      "bytes": 1132,
+      "sha256": "7b6e6f6e1fbb037f33a8238ab02ec9e6e5f65fe49029bb430acd59c40148bfa4"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/editor-component.js",
+      "bytes": 55,
+      "sha256": "c7de5310f2b75b7c4be8897662a585d25544a6d929ade3626b8ef5ea6f446a3e"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/fuzzy.js",
+      "bytes": 3747,
+      "sha256": "f873c8e2d808d215e57942ac325b9e635bde9632526d25b56b4eef253362b91b"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/index.js",
+      "bytes": 3130,
+      "sha256": "6068ae4207de753d9ec00dbe14aee199e6160d1dea0db9c8a92f65d08ffc6e80"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/keybindings.js",
+      "bytes": 8414,
+      "sha256": "651b2366750b9149a0841c2dc9d84f5c854bae53a82b8e98eba07c0e662086a8"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/keys.js",
+      "bytes": 47888,
+      "sha256": "7adb7a7a316004d64e8a2afd943cf785959af2bff2b16570f45255378be1e0b9"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/kill-ring.js",
+      "bytes": 1385,
+      "sha256": "52212d532f2c5b85ed8977b0f4431f43998c6dc7746d26efc81eb7975b119122"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/latex.js",
+      "bytes": 42781,
+      "sha256": "9a2055efaee483b038b2f0f663588eb4128153bedaa3c8c314248da00807c5bf"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/layout-node.js",
+      "bytes": 290,
+      "sha256": "73c3942b68d52ed29072f1f78184c99d405f9259bb4e24a1b6b0e3688381f7f5"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/layout.js",
+      "bytes": 15589,
+      "sha256": "b20cb0b156e506b4639b789be8688fe9dd38d42d15746ae82e69fcd250e42147"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/native-modifiers.js",
+      "bytes": 372,
+      "sha256": "8ec9b2e44a2fb2f7f020f5a72be195742da2da148c91d93d359d829e6c0e07a4"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/native-module-path.js",
+      "bytes": 931,
+      "sha256": "3f7c149d50329f897f5c84326e3054a0d5df4c9444250a6839ebe1a4b19db056"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/native-platform.js",
+      "bytes": 1723,
+      "sha256": "bd3deaa60d547941511128f7bcf40083cff0130a836bd3baf168baee370ccdf2"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/oklab.js",
+      "bytes": 10006,
+      "sha256": "9aa1e62e9770e7f6f81b204c9d0f039d5f0b5cef017920f6d3e5368520428bfe"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/program-status.js",
+      "bytes": 1940,
+      "sha256": "e38a5f11b3cbfc3bcd66a56252f9ab3fcfdd1fac5d997cbd2db2393ce4d85acf"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/stdin-buffer.js",
+      "bytes": 15477,
+      "sha256": "c0f3bbe4432ea639989691b4be4663e7e9c3f86dc383556b4ea4b5a64bec8b92"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/terminal-colors.js",
+      "bytes": 2485,
+      "sha256": "ea51c6eb2eb2101b7f57895936e22b72b6caa8e86125dfa024c0312c285faeaa"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/terminal-image.js",
+      "bytes": 24400,
+      "sha256": "af7d4478fad5d67dfbb2694a232c5f97e68fa2fb9e178805803ed95fb04ed646"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/terminal.js",
+      "bytes": 21786,
+      "sha256": "e70c20799ef55ae4606c72f96658731d85921f5987a0d8edc0e8ef010bb51466"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/tui-alt-screen.js",
+      "bytes": 69248,
+      "sha256": "ea5f52dc983f60c4354c674bd19f0d296fda8b5fa86185d4a4bdf0343b1ff92b"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/tui-main-screen.js",
+      "bytes": 27272,
+      "sha256": "d993e3b50da2b10c1ca8774c75e8f678dba861e4ba870b9e67b34bbb23739f92"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/tui.js",
+      "bytes": 46931,
+      "sha256": "e3246864ff8c94b71fb6e9cb6f9dfddcd64956370a259860d189d8d95ea773d9"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/undo-stack.js",
+      "bytes": 683,
+      "sha256": "7fbb318db3521aa1fa6804ffe50245c18d9e9f210a85a48e175fae6a629259cb"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/utils.js",
+      "bytes": 45930,
+      "sha256": "275c8400c37c09a7cc106445e27f676aa320c6a024dc89b540b97e1357e90e55"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/wheel-scroll.js",
+      "bytes": 2860,
+      "sha256": "8d4eb2d65ec42e97399ff827246bc938cf1c49d887d05a8fa47852ca958dfdeb"
+    },
+    {
+      "path": ".pi-ref/1.4.0/pi-tui/dist/word-navigation.js",
+      "bytes": 3856,
+      "sha256": "72618be2d05d6c20d9987d0d74de487335056fa0a00a145687f6106a6ae6b9d0"
+    },
+    {
+      "path": "tools/inline-oracle/stubs/get-east-asian-width/index.js",
+      "bytes": 7283,
+      "sha256": "0f04ff40a4caf7802e93ed802e177773f6d56b279b34d71ad8a54081c19b8df7"
+    },
+    {
+      "path": "tools/inline-oracle/stubs/get-east-asian-width/package.json",
+      "bytes": 101,
+      "sha256": "490ae6f24e263728d60b379927f936abe272fe27634ccdac1014ef0694737fef"
+    }
+  ],
+  "goldens": [
+    {
+      "file": "first_frame.json",
+      "bytes": 611,
+      "sha256": "6165ce8fa99aacf9c70531d45c004112a9ab19d46900e9753ab285d4bd059fe7"
+    },
+    {
+      "file": "change_last_line.json",
+      "bytes": 912,
+      "sha256": "453601e4f7990fe04f0d5ca159f2ffe68df62eb7153e6a9df2075dca1225e0ad"
+    },
+    {
+      "file": "append_lines.json",
+      "bytes": 1821,
+      "sha256": "335169060021fe7590d36c233c514cb184d63a12d862dd50557ae95923caaf78"
+    },
+    {
+      "file": "change_in_viewport.json",
+      "bytes": 1188,
+      "sha256": "d0c14d8eb62bb5334fa99f247cff5248646c0a8c9b4b2a459634ca19a4a0f8f7"
+    },
+    {
+      "file": "change_above_viewport.json",
+      "bytes": 1496,
+      "sha256": "cc61f3813ae050b086e6c12c480832c2f60204a4a44787b033fc964e79cd264a"
+    },
+    {
+      "file": "shrink_content.json",
+      "bytes": 1245,
+      "sha256": "72b999ef86500392e069d549e41bc674dd3f70cfb39498a039177b61909b7a2a"
+    },
+    {
+      "file": "shrink_below_viewport.json",
+      "bytes": 1370,
+      "sha256": "6da8305cd9c751d978ca359d038a8ae787e3a47ec73b924d697e2e097097a860"
+    },
+    {
+      "file": "width_change.json",
+      "bytes": 1000,
+      "sha256": "c47a48673d3167adbffc4f5d90a088fc25d30edcc3029383a58618eaf203939e"
+    },
+    {
+      "file": "height_change.json",
+      "bytes": 1348,
+      "sha256": "e746e959bdf5848b9d7c545eacb76262fb469fd68e7c4d40fcedff74791c4ce5"
+    },
+    {
+      "file": "long_lines.json",
+      "bytes": 1346,
+      "sha256": "c2eeb04778fc9ab248a1766e12af908ec4ed33da8482faf5e4cea3f1ac297a7e"
+    },
+    {
+      "file": "cursor_placement.json",
+      "bytes": 1340,
+      "sha256": "0bf1417e2f29f8c5017bba828699941ef4aed71f112937548aa0b0c9a4d7c2cb"
+    },
+    {
+      "file": "stop_exit.json",
+      "bytes": 1223,
+      "sha256": "7baec8f1d34e9e292077a706fce447fcf05c62f4bcb438b14fa87dfc37c8d097"
+    },
+    {
+      "file": "sync_markers.json",
+      "bytes": 1683,
+      "sha256": "d2059e32d07138965da358e384fe1bcd951b31a7ad787f5c794f226c00f48d1e"
+    },
+    {
+      "file": "streaming_20_frames.json",
+      "bytes": 9616,
+      "sha256": "d0f4d26dd6f2580c4f507541e293f37447a9725eb914016d80282e5289707657"
+    },
+    {
+      "file": "force_redraw.json",
+      "bytes": 1013,
+      "sha256": "f384be20eadbf4414200bd4ed2e50d30ae26f3e3a65ccab4e91264fbdb8d4bf7"
+    },
+    {
+      "file": "empty_document.json",
+      "bytes": 859,
+      "sha256": "a971dc9cfc590bf7c6eed76a48f8050586fadcf2cc0e1afc38085dcac18cacc7"
+    },
+    {
+      "file": "menu_grow_close.json",
+      "bytes": 1864,
+      "sha256": "92b75ff2a17c015d6465f36c5af55cd82a5f6c2cc1672680bccf9baaf65f8d3a"
+    },
+    {
+      "file": "insert_above_editor.json",
+      "bytes": 1507,
+      "sha256": "33836c4d661de0558de6d1ae9c80bfed5725cbbfc611fbb1960e4923827cda81"
+    },
+    {
+      "file": "show_hardware_cursor.json",
+      "bytes": 1222,
+      "sha256": "6f33fbfe76ca4ef2b2105fdcaeaeae42dcebb1beb685ba95001263519f09e6fb"
+    }
+  ]
+}

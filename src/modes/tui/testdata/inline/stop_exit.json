@@ -1,0 +1,53 @@
+{
+  "scenario": "stop_exit",
+  "description": "stop() leaves the frame in the scrollback: a space, a cursor-down, CRLF and the cursor back.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 6,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6"
+      ],
+      "cursor": {
+        "row": 4,
+        "col": 0
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026hL0\u001b[0m\u001b]8;;\u0007\r\nL1\u001b[0m\u001b]8;;\u0007\r\nL2\u001b[0m\u001b]8;;\u0007\r\nL3\u001b[0m\u001b]8;;\u0007\r\nL4\u001b[0m\u001b]8;;\u0007\r\nL5\u001b[0m\u001b]8;;\u0007\r\nL6\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[2A\u001b[1G\u001b[?25l"
+    },
+    {
+      "op": "stop",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6"
+      ],
+      "cursor": {
+        "row": 4,
+        "col": 0
+      },
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": " \u001b[3B\r\n\u001b[?25h"
+    }
+  ]
+}

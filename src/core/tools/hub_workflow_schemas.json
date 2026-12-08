@@ -1,0 +1,1672 @@
+{
+  "supervisor_submit": {
+    "type": "object",
+    "properties": {
+      "objective": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Overall outcome; the resident supervisor reviews task results against this and each task's acceptance criteria.",
+        "maxLength": 1024
+      },
+      "cwd": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Caller project working directory. Workers inherit this; supply absolute paths for another project.",
+        "maxLength": 4096
+      },
+      "worker_pool": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 16,
+        "items": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "model"
+              ]
+            }
+          ]
+        }
+      },
+      "review_pool": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 16,
+        "items": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "model"
+              ]
+            }
+          ]
+        }
+      },
+      "max_parallel": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 16,
+        "default": 4
+      },
+      "worker_strategy": {
+        "type": "string",
+        "enum": [
+          "fallback",
+          "round_robin",
+          "affinity"
+        ],
+        "default": "fallback",
+        "description": "Fallback preserves the first lane; round_robin distributes starting lanes; affinity keeps related context on a compatible model/account, with bounded fallbacks."
+      },
+      "reasoning_effort": {
+        "type": "string",
+        "description": "Optional provider-supported reasoning effort. Omit to use the model's default."
+      },
+      "review_reasoning_effort": {
+        "type": "string",
+        "description": "Optional reasoning effort for the supervisor reviewer, overriding reasoning_effort."
+      },
+      "max_retries": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5,
+        "default": 1
+      },
+      "recovery_rounds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5,
+        "default": 2,
+        "description": "Automatic recovery windows per task after transient worker/reviewer failures exhaust max_retries. Zero disables recovery. Backoff and counters persist; successful worker artifacts are reused for review-only recovery. Permanent failures and explicit cancellation require user action."
+      },
+      "review_batch_size": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 4
+      },
+      "max_turns": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 128,
+        "default": 24
+      },
+      "context_tokens": {
+        "type": "integer",
+        "minimum": 4000,
+        "maximum": 4000000,
+        "description": "Worker context allocation; known provider/model limits still apply."
+      },
+      "read_only": {
+        "type": "boolean",
+        "default": false
+      },
+      "context_refs": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "file",
+                "artifact",
+                "url",
+                "memory"
+              ]
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "query": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "start_line": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "end_line": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      },
+      "allowed_tools": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "tasks": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 500,
+        "items": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "task": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "acceptance_criteria": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "dependencies": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "template": {
+                  "type": "string",
+                  "enum": [
+                    "worker",
+                    "implement",
+                    "test",
+                    "audit"
+                  ]
+                },
+                "write_paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "read_only": {
+                  "type": "boolean"
+                },
+                "context_refs": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "file",
+                          "artifact",
+                          "url",
+                          "memory"
+                        ]
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "url": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "query": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000000
+                      },
+                      "end_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000000
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ]
+                  }
+                },
+                "allowed_tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "cache_key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "context_group": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "task_kind": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "worker_pool": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "provider": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "model"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "max_tokens": {
+                  "type": "integer",
+                  "minimum": 256,
+                  "maximum": 1000000,
+                  "description": "Worker output request budget; known provider/model maxima still apply."
+                },
+                "reasoning_effort": {
+                  "type": "string",
+                  "description": "Optional provider-supported reasoning effort. Omit to use the model's default."
+                },
+                "privacy_mode": {
+                  "type": "string",
+                  "enum": [
+                    "standard",
+                    "local_only",
+                    "hosted_private"
+                  ],
+                  "description": "Omit to inherit. local_only restricts inference to configured self-hosted providers with no hosted fallback. hosted_private requires documented no-retention/no-training profiles; metadata may remain. A private parent mode cannot be weakened or switched."
+                }
+              },
+              "required": [
+                "task"
+              ]
+            }
+          ]
+        }
+      },
+      "manifest_path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Path to a JSON task array or run manifest. Read from caller cwd; do not provide tasks at the same time."
+      },
+      "review_max_turns": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 32,
+        "default": 8
+      },
+      "max_tokens": {
+        "type": "integer",
+        "minimum": 256,
+        "maximum": 1000000,
+        "description": "Worker output request budget; known provider/model maxima still apply."
+      },
+      "review_max_tokens": {
+        "type": "integer",
+        "minimum": 256,
+        "maximum": 1000000,
+        "description": "Supervisor review output budget, including model reasoning."
+      },
+      "supervisor_tier": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9_.-]+$",
+        "description": "Select one saved supervisor tier for this run. Read supervisor_config and preview supervisor_resolve before choosing; this does not change saved defaults."
+      },
+      "project": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "Project label for tier-rule matching; this does not change cwd."
+      },
+      "task_kind": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "Task category for tier-rule matching, such as audit, implementation, or test."
+      },
+      "tags": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "description": "Run labels for tier-rule matching."
+      },
+      "review_context_tokens": {
+        "type": "integer",
+        "minimum": 4000,
+        "maximum": 4000000,
+        "description": "Separate supervisor reviewer context allocation; known provider/model limits still apply."
+      },
+      "privacy_mode": {
+        "type": "string",
+        "enum": [
+          "standard",
+          "local_only",
+          "hosted_private"
+        ],
+        "description": "Omit to inherit. local_only restricts inference to configured self-hosted providers with no hosted fallback. hosted_private requires documented no-retention/no-training profiles; metadata may remain. A private parent mode cannot be weakened or switched."
+      }
+    },
+    "anyOf": [
+      {
+        "required": [
+          "tasks"
+        ]
+      },
+      {
+        "required": [
+          "manifest_path"
+        ]
+      }
+    ],
+    "not": {
+      "required": [
+        "config"
+      ]
+    }
+  },
+  "supervisor_status": {
+    "type": "object",
+    "properties": {
+      "run_id": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "run_id"
+    ]
+  },
+  "supervisor_results": {
+    "type": "object",
+    "properties": {
+      "run_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000000,
+        "default": 0
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 10
+      }
+    },
+    "required": [
+      "run_id"
+    ]
+  },
+  "supervisor_list": {
+    "type": "object",
+    "properties": {
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "default": 20
+      }
+    }
+  },
+  "supervisor_cancel": {
+    "type": "object",
+    "properties": {
+      "run_id": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "run_id"
+    ]
+  },
+  "supervisor_resume": {
+    "type": "object",
+    "properties": {
+      "run_id": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "run_id"
+    ]
+  },
+  "context_read": {
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "enum": [
+          "file",
+          "artifact",
+          "url",
+          "memory"
+        ]
+      },
+      "path": {
+        "type": "string",
+        "minLength": 1
+      },
+      "url": {
+        "type": "string",
+        "minLength": 1
+      },
+      "query": {
+        "type": "string",
+        "minLength": 1
+      },
+      "id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "start_line": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000000
+      },
+      "end_line": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000000
+      },
+      "cwd": {
+        "type": "string",
+        "minLength": 1
+      },
+      "max_bytes": {
+        "type": "integer",
+        "minimum": 256,
+        "maximum": 65536,
+        "default": 16384
+      },
+      "max_lines": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "default": 200
+      },
+      "k": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "default": 8
+      }
+    },
+    "required": [
+      "type"
+    ]
+  },
+  "model_limits": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string"
+      },
+      "model": {
+        "type": "string"
+      },
+      "context_tokens": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 4000000
+      },
+      "max_tokens": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 4000000
+      }
+    }
+  },
+  "supervisor_config": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false,
+    "description": "Read saved supervisor tiers, matching rules, defaults, and the current revision. Does not mutate settings."
+  },
+  "supervisor_resolve": {
+    "type": "object",
+    "properties": {
+      "objective": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Overall outcome; the resident supervisor reviews task results against this and each task's acceptance criteria.",
+        "maxLength": 1024
+      },
+      "worker_pool": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 16,
+        "items": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "model"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "review_pool": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 16,
+        "items": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "model"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "max_parallel": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 16
+      },
+      "max_retries": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5
+      },
+      "recovery_rounds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5,
+        "description": "Automatic recovery windows per task after transient worker/reviewer failures exhaust max_retries. Zero disables recovery. Backoff and counters persist; successful worker artifacts are reused for review-only recovery. Permanent failures and explicit cancellation require user action."
+      },
+      "review_batch_size": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      },
+      "max_turns": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 128
+      },
+      "review_max_turns": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 32
+      },
+      "context_tokens": {
+        "type": "integer",
+        "minimum": 4000,
+        "maximum": 4000000,
+        "description": "Worker context allocation; known provider/model limits still apply."
+      },
+      "review_context_tokens": {
+        "type": "integer",
+        "minimum": 4000,
+        "maximum": 4000000,
+        "description": "Separate supervisor reviewer context allocation; known provider/model limits still apply."
+      },
+      "max_tokens": {
+        "type": "integer",
+        "minimum": 256,
+        "maximum": 1000000,
+        "description": "Worker output request budget; known provider/model maxima still apply."
+      },
+      "review_max_tokens": {
+        "type": "integer",
+        "minimum": 256,
+        "maximum": 1000000,
+        "description": "Supervisor review output budget, including model reasoning."
+      },
+      "worker_strategy": {
+        "type": "string",
+        "enum": [
+          "fallback",
+          "round_robin",
+          "affinity"
+        ],
+        "description": "Fallback preserves the first lane; round_robin distributes starting lanes; affinity keeps related context on a compatible model/account, with bounded fallbacks."
+      },
+      "reasoning_effort": {
+        "type": "string",
+        "description": "Optional provider-supported reasoning effort. Omit to use the model's default.",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "review_reasoning_effort": {
+        "type": "string",
+        "description": "Optional reasoning effort for the supervisor reviewer, overriding reasoning_effort.",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "read_only": {
+        "type": "boolean"
+      },
+      "allowed_tools": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "supervisor_tier": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9_.-]+$",
+        "description": "Select one saved supervisor tier for this run. Read supervisor_config and preview supervisor_resolve before choosing; this does not change saved defaults."
+      },
+      "project": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "Project label for tier-rule matching; this does not change cwd."
+      },
+      "task_kind": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "Task category for tier-rule matching, such as audit, implementation, or test."
+      },
+      "tags": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "description": "Run labels for tier-rule matching."
+      },
+      "cwd": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Caller project working directory. Workers inherit this; supply absolute paths for another project.",
+        "maxLength": 4096
+      },
+      "tasks": {
+        "type": "array",
+        "maxItems": 500,
+        "items": {
+          "type": "object",
+          "properties": {
+            "task_kind": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "additionalProperties": true
+        },
+        "description": "Optional task-kind hints. Other task fields are ignored during preview; no task execution or referenced source reads occur."
+      },
+      "config": {
+        "type": "object",
+        "maxProperties": 18,
+        "description": "Optional complete version 2 or legacy flat draft policy (up to 512 KiB). See supervisor_configure.config for the full construction schema. This compact preview schema checks only the outer object bound; the daemon performs full policy and provider validation. No settings are saved. Returns draft=true, saved base_revision, and a selection.revision identifying the normalized draft."
+      },
+      "privacy_mode": {
+        "type": "string",
+        "enum": [
+          "standard",
+          "local_only",
+          "hosted_private"
+        ],
+        "description": "Omit to inherit. local_only restricts inference to configured self-hosted providers with no hosted fallback. hosted_private requires documented no-retention/no-training profiles; metadata may remain. A private parent mode cannot be weakened or switched."
+      }
+    },
+    "additionalProperties": false,
+    "description": "Preview effective run settings without submitting tasks or reading manifests/sources. Tier selection: explicit supervisor_tier, first matching enabled rule, default tier, then legacy defaults. Explicit knobs override the selected tier and defaults. Returns resolution metadata including tier_id, tier_name, source, matching rule, and revision."
+  },
+  "supervisor_configure": {
+    "type": "object",
+    "properties": {
+      "config": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "schema_version": {
+                "type": "integer",
+                "const": 2
+              },
+              "defaults": {
+                "type": "object",
+                "properties": {
+                  "objective": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Overall outcome; the resident supervisor reviews task results against this and each task's acceptance criteria.",
+                    "maxLength": 1024
+                  },
+                  "worker_pool": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "provider": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "model": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            }
+                          },
+                          "required": [
+                            "model"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "review_pool": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "provider": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "model": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            }
+                          },
+                          "required": [
+                            "model"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "max_parallel": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 16
+                  },
+                  "max_retries": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5
+                  },
+                  "recovery_rounds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5,
+                    "description": "Automatic recovery windows per task after transient worker/reviewer failures exhaust max_retries. Zero disables recovery. Backoff and counters persist; successful worker artifacts are reused for review-only recovery. Permanent failures and explicit cancellation require user action."
+                  },
+                  "review_batch_size": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  },
+                  "max_turns": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 128
+                  },
+                  "review_max_turns": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "context_tokens": {
+                    "type": "integer",
+                    "minimum": 4000,
+                    "maximum": 4000000,
+                    "description": "Worker context allocation; known provider/model limits still apply."
+                  },
+                  "review_context_tokens": {
+                    "type": "integer",
+                    "minimum": 4000,
+                    "maximum": 4000000,
+                    "description": "Separate supervisor reviewer context allocation; known provider/model limits still apply."
+                  },
+                  "max_tokens": {
+                    "type": "integer",
+                    "minimum": 256,
+                    "maximum": 1000000,
+                    "description": "Worker output request budget; known provider/model maxima still apply."
+                  },
+                  "review_max_tokens": {
+                    "type": "integer",
+                    "minimum": 256,
+                    "maximum": 1000000,
+                    "description": "Supervisor review output budget, including model reasoning."
+                  },
+                  "worker_strategy": {
+                    "type": "string",
+                    "enum": [
+                      "fallback",
+                      "round_robin",
+                      "affinity"
+                    ],
+                    "description": "Fallback preserves the first lane; round_robin distributes starting lanes; affinity keeps related context on a compatible model/account, with bounded fallbacks."
+                  },
+                  "reasoning_effort": {
+                    "type": "string",
+                    "description": "Optional provider-supported reasoning effort. Omit to use the model's default.",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "review_reasoning_effort": {
+                    "type": "string",
+                    "description": "Optional reasoning effort for the supervisor reviewer, overriding reasoning_effort.",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "read_only": {
+                    "type": "boolean"
+                  },
+                  "allowed_tools": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    }
+                  },
+                  "privacy_mode": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "local_only",
+                      "hosted_private"
+                    ],
+                    "description": "Omit to inherit. local_only restricts inference to configured self-hosted providers with no hosted fallback. hosted_private requires documented no-retention/no-training profiles; metadata may remain. A private parent mode cannot be weakened or switched."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Saved run defaults or tier overrides only. Omit a pool to inherit configured routing. Tasks, context references, identity, and selection metadata cannot be saved here."
+              },
+              "default_tier": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9_.-]+$"
+                  }
+                ],
+                "description": "Default enabled tier ID, or null to use legacy defaults when no rule matches."
+              },
+              "tiers": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "pattern": "^[A-Za-z0-9_.-]+$"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 0,
+                      "maxLength": 1024
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "settings": {
+                      "type": "object",
+                      "properties": {
+                        "objective": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Overall outcome; the resident supervisor reviews task results against this and each task's acceptance criteria.",
+                          "maxLength": 1024
+                        },
+                        "worker_pool": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 16,
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 512
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "provider": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "model": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  }
+                                },
+                                "required": [
+                                  "model"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        },
+                        "review_pool": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 16,
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 512
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "provider": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "model": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  }
+                                },
+                                "required": [
+                                  "model"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        },
+                        "max_parallel": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 16
+                        },
+                        "max_retries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 5
+                        },
+                        "recovery_rounds": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 5,
+                          "description": "Automatic recovery windows per task after transient worker/reviewer failures exhaust max_retries. Zero disables recovery. Backoff and counters persist; successful worker artifacts are reused for review-only recovery. Permanent failures and explicit cancellation require user action."
+                        },
+                        "review_batch_size": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 8
+                        },
+                        "max_turns": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 128
+                        },
+                        "review_max_turns": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 32
+                        },
+                        "context_tokens": {
+                          "type": "integer",
+                          "minimum": 4000,
+                          "maximum": 4000000,
+                          "description": "Worker context allocation; known provider/model limits still apply."
+                        },
+                        "review_context_tokens": {
+                          "type": "integer",
+                          "minimum": 4000,
+                          "maximum": 4000000,
+                          "description": "Separate supervisor reviewer context allocation; known provider/model limits still apply."
+                        },
+                        "max_tokens": {
+                          "type": "integer",
+                          "minimum": 256,
+                          "maximum": 1000000,
+                          "description": "Worker output request budget; known provider/model maxima still apply."
+                        },
+                        "review_max_tokens": {
+                          "type": "integer",
+                          "minimum": 256,
+                          "maximum": 1000000,
+                          "description": "Supervisor review output budget, including model reasoning."
+                        },
+                        "worker_strategy": {
+                          "type": "string",
+                          "enum": [
+                            "fallback",
+                            "round_robin",
+                            "affinity"
+                          ],
+                          "description": "Fallback preserves the first lane; round_robin distributes starting lanes; affinity keeps related context on a compatible model/account, with bounded fallbacks."
+                        },
+                        "reasoning_effort": {
+                          "type": "string",
+                          "description": "Optional provider-supported reasoning effort. Omit to use the model's default.",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
+                        "review_reasoning_effort": {
+                          "type": "string",
+                          "description": "Optional reasoning effort for the supervisor reviewer, overriding reasoning_effort.",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
+                        "read_only": {
+                          "type": "boolean"
+                        },
+                        "allowed_tools": {
+                          "type": "array",
+                          "maxItems": 64,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          }
+                        },
+                        "privacy_mode": {
+                          "type": "string",
+                          "enum": [
+                            "standard",
+                            "local_only",
+                            "hosted_private"
+                          ],
+                          "description": "Omit to inherit. local_only restricts inference to configured self-hosted providers with no hosted fallback. hosted_private requires documented no-retention/no-training profiles; metadata may remain. A private parent mode cannot be weakened or switched."
+                        }
+                      },
+                      "additionalProperties": false,
+                      "description": "Saved run defaults or tier overrides only. Omit a pool to inherit configured routing. Tasks, context references, identity, and selection metadata cannot be saved here."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "settings"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "rules": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "pattern": "^[A-Za-z0-9_.-]+$"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "tier": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "pattern": "^[A-Za-z0-9_.-]+$"
+                    },
+                    "match": {
+                      "type": "object",
+                      "properties": {
+                        "projects": {
+                          "type": "array",
+                          "maxItems": 32,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        },
+                        "cwd_prefixes": {
+                          "type": "array",
+                          "maxItems": 32,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096
+                          },
+                          "description": "Absolute workspace directory prefixes, matched on normalized path segment boundaries."
+                        },
+                        "task_kinds": {
+                          "type": "array",
+                          "maxItems": 32,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        },
+                        "tags": {
+                          "type": "array",
+                          "maxItems": 32,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        }
+                      },
+                      "additionalProperties": false,
+                      "anyOf": [
+                        {
+                          "required": [
+                            "projects"
+                          ],
+                          "properties": {
+                            "projects": {
+                              "minItems": 1
+                            }
+                          }
+                        },
+                        {
+                          "required": [
+                            "cwd_prefixes"
+                          ],
+                          "properties": {
+                            "cwd_prefixes": {
+                              "minItems": 1
+                            }
+                          }
+                        },
+                        {
+                          "required": [
+                            "task_kinds"
+                          ],
+                          "properties": {
+                            "task_kinds": {
+                              "minItems": 1
+                            }
+                          }
+                        },
+                        {
+                          "required": [
+                            "tags"
+                          ],
+                          "properties": {
+                            "tags": {
+                              "minItems": 1
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "tier",
+                    "match"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "schema_version"
+            ],
+            "additionalProperties": false,
+            "description": "Version 2 supervisor configuration. Omitted defaults, tiers, and rules are empty; omitted default_tier is null. Tier/rule enabled defaults to true. IDs must be unique and referenced tiers must exist. First matching enabled rule wins. Serialized configuration is limited to 512 KiB; omit v2 pools to inherit routing."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "objective": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Overall outcome; the resident supervisor reviews task results against this and each task's acceptance criteria.",
+                "maxLength": 1024
+              },
+              "worker_pool": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 16,
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "model": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        }
+                      },
+                      "required": [
+                        "model"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "review_pool": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 16,
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "model": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        }
+                      },
+                      "required": [
+                        "model"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "max_parallel": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16
+              },
+              "max_retries": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5
+              },
+              "recovery_rounds": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5,
+                "description": "Automatic recovery windows per task after transient worker/reviewer failures exhaust max_retries. Zero disables recovery. Backoff and counters persist; successful worker artifacts are reused for review-only recovery. Permanent failures and explicit cancellation require user action."
+              },
+              "review_batch_size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              },
+              "max_turns": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 128
+              },
+              "review_max_turns": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 32
+              },
+              "context_tokens": {
+                "type": "integer",
+                "minimum": 4000,
+                "maximum": 4000000,
+                "description": "Worker context allocation; known provider/model limits still apply."
+              },
+              "review_context_tokens": {
+                "type": "integer",
+                "minimum": 4000,
+                "maximum": 4000000,
+                "description": "Separate supervisor reviewer context allocation; known provider/model limits still apply."
+              },
+              "max_tokens": {
+                "type": "integer",
+                "minimum": 256,
+                "maximum": 1000000,
+                "description": "Worker output request budget; known provider/model maxima still apply."
+              },
+              "review_max_tokens": {
+                "type": "integer",
+                "minimum": 256,
+                "maximum": 1000000,
+                "description": "Supervisor review output budget, including model reasoning."
+              },
+              "worker_strategy": {
+                "type": "string",
+                "enum": [
+                  "fallback",
+                  "round_robin",
+                  "affinity"
+                ],
+                "description": "Fallback preserves the first lane; round_robin distributes starting lanes; affinity keeps related context on a compatible model/account, with bounded fallbacks."
+              },
+              "reasoning_effort": {
+                "type": "string",
+                "description": "Optional provider-supported reasoning effort. Omit to use the model's default.",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "review_reasoning_effort": {
+                "type": "string",
+                "description": "Optional reasoning effort for the supervisor reviewer, overriding reasoning_effort.",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "read_only": {
+                "type": "boolean"
+              },
+              "allowed_tools": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "privacy_mode": {
+                "type": "string",
+                "enum": [
+                  "standard",
+                  "local_only",
+                  "hosted_private"
+                ],
+                "description": "Omit to inherit. local_only restricts inference to configured self-hosted providers with no hosted fallback. hosted_private requires documented no-retention/no-training profiles; metadata may remain. A private parent mode cannot be weakened or switched."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Legacy flat defaults are accepted for compatibility; use version 2 to manage tiers and rules. Empty legacy pools normalize to omitted inherited routing."
+          }
+        ]
+      },
+      "revision": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Fa-f0-9]{64}$",
+        "description": "Exact current revision returned by supervisor_config. Stale revisions are rejected; reread and review changes before explicitly saving again."
+      }
+    },
+    "required": [
+      "config",
+      "revision"
+    ],
+    "additionalProperties": false,
+    "description": "Explicitly replace saved supervisor configuration after validation and revision checking. Selecting a tier for one run does not require this tool. Never rewrite global defaults merely to select a run tier."
+  },
+  "audit_calls": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "since_ms": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Start of the range, epoch milliseconds. Omit for the last 24 hours; 0 means all history."
+      },
+      "until_ms": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "identity": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "harness": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "client_ip": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "session": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "turn_id": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "request_id": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "repo_id": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "skill": {
+        "type": "string",
+        "maxLength": 256
+      },
+      "provider": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "model": {
+        "type": "string",
+        "maxLength": 192
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "failed",
+          "skipped"
+        ]
+      },
+      "origin_id": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{12}$"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "description": "Calls per page. Default 20."
+      },
+      "cursor": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "group_by": {
+        "type": "string",
+        "enum": [
+          "harness",
+          "identity",
+          "client_ip",
+          "repo_id",
+          "provider",
+          "model",
+          "session",
+          "origin_id",
+          "skill"
+        ]
+      }
+    }
+  }
+}

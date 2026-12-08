@@ -1,0 +1,9 @@
+waitidle 0.7 15
+type "hello there"
+key enter
+wait "Stub reply" 20
+waitidle 0.7 10
+type "/compact"
+key enter
+sleep 1.5
+snap 01-compact-empty

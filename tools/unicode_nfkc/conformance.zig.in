@@ -1,0 +1,59 @@
+// Generated from pinned Unicode 17.0 NormalizationTest.txt; temporary root.
+const std = @import("std");
+const nfkc = @import("unicode_nfkc.zig");
+const data = @embedFile("@FILE@");
+
+fn field(at: *usize) []const u8 {
+    const len = @as(usize, data[at.*]) | (@as(usize, data[at.* + 1]) << 8);
+    at.* += 2;
+    const result = data[at.*..][0..len];
+    at.* += len;
+    return result;
+}
+
+fn listed(index: usize) u21 {
+    const at = @LISTED_AT@ + index * 3;
+    return @as(u21, data[at]) | (@as(u21, data[at + 1]) << 8) |
+        (@as(u21, data[at + 2]) << 16);
+}
+
+test "unicode nfkc normative Unicode17 all columns" {
+    var at: usize = 0;
+    for (0..@ROWS@) |row_index| {
+        var row: [5][]const u8 = undefined;
+        for (&row) |*input| input.* = field(&at);
+        for (row, 0..) |input, column| {
+            const result = try nfkc.normalize(std.testing.allocator, input);
+            defer std.testing.allocator.free(result);
+            if (!std.mem.eql(u8, row[3], result)) {
+                std.debug.print("row {d} column {d}\n", .{ row_index + 1, column + 1 });
+                return error.NormalizationConformanceFailed;
+            }
+        }
+    }
+    try std.testing.expectEqual(@as(usize, @LISTED_AT@), at);
+}
+
+test "unicode nfkc normative Unicode17 unlisted scalars" {
+    var index: usize = 0;
+    var scalar: u32 = 0;
+    // Stronger than the normative assigned-scalar invariant: also prove
+    // unassigned scalars and noncharacters pass through without alteration.
+    while (scalar < 0x110000) : (scalar += 1) {
+        if (scalar >= 0xd800 and scalar <= 0xdfff) continue;
+        if (index < @LISTED_COUNT@ and listed(index) == scalar) {
+            index += 1;
+            continue;
+        }
+        var bytes: [4]u8 = undefined;
+        const len = try std.unicode.utf8Encode(@intCast(scalar), &bytes);
+        var storage: [512]u8 = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&storage);
+        const result = try nfkc.normalize(fixed.allocator(), bytes[0..len]);
+        if (!std.mem.eql(u8, bytes[0..len], result)) {
+            std.debug.print("unlisted U+{x}\n", .{scalar});
+            return error.UnlistedScalarChanged;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, @LISTED_COUNT@), index);
+}

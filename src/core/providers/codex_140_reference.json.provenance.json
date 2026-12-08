@@ -1,0 +1,28 @@
+{
+  "fixture": "codex_140_reference.json",
+  "package": "P-27",
+  "pi_version": "1.4.0",
+  "produced_by": "pi-ai/dist/api/openai-codex-responses.js `stream()` (the shipped writer), run under node v24.14.1 with a fake `fetch`",
+  "how": [
+    "The Pi module is read from the ref tree with `git show integ-1.4:.pi-ref/1.4.0/pi-ai/dist/api/openai-codex-responses.js` and materialized into a scratch directory.",
+    "`stream(model, context, options)` is called with `transport: \"sse\"`, `maxRetries: 0` and a fake `fetch` that records the URL, the headers and the body bytes and answers with the recorded Codex SSE stream.",
+    "The request body is the JSON Pi wrote; the assistant content and the usage are what Pi's own decoder produced from the SSE stream."
+  ],
+  "cases": [
+    "instructions-fallback: no system message, so the instructions are the fallback string",
+    "instructions-from-system: a leading system message with a named section",
+    "off-none: a thinking level map without an `off` entry, so the writer sends `reasoning.effort: \"none\"`",
+    "effort-low: an explicit effort, a temperature, a service tier, a text verbosity and a tool choice",
+    "cache-none-long-session: `cacheRetention: \"none\"`, so the request carries no `prompt_cache_key`",
+    "tool-transcript: a user turn, an assistant turn with text and a tool call, and the tool result",
+    "tools-and-long-session: the tools declared on the leading system message, and a session id longer than 64 code points",
+    "long-unicode-session: a session id of 70 code points and 80 UTF-8 bytes, so the cache key clamp is visible"
+  ],
+  "notes": [
+    "The `Authorization` value is a structurally valid JWT with one account id claim. It is not a credential: the payload says `fixture0acct`.",
+    "Pi compresses the SSE request body with zstd when the runtime has `zstdCompressSync`; the fixture records the JSON body, which is the byte string both transports are built from. pz sends the uncompressed JSON, which the backend accepts.",
+    "The `user-agent` header is Pi's own identity header (`pi/1.4.0 (linux; node/v24.14.1; x64)`). pz sends its own identity header instead; the identity headers are P-31's package.",
+    "The recorded headers are in the order the Fetch `Headers` object iterates them (alphabetical), not the order Pi set them."
+  ],
+  "sha256": "8664ad6eb547e1cdc1172ce1f3e984dbc47d0329ae23c47641cbd663e7682835"
+}

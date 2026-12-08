@@ -1,0 +1,456 @@
+{
+  "formatVersion": 1,
+  "reference": "host",
+  "generatedBy": "tools/mstore_oracle/run.mjs",
+  "node": "v25.9.0",
+  "pi": "0.85.1",
+  "pluginSourceSha256": {
+    "memory": "6423ab48185d99415f2cae7cc4363439071fe3b626a56ba9d4dd137322ddfa11",
+    "sleep_time": "b934b3d7381215362723ce87dd102ca2cfc038e2bf0961c726b9a52a0e3cb901"
+  },
+  "groupCounts": {
+    "H": 14
+  },
+  "caseCount": 14,
+  "cases": [
+    {
+      "id": "H-returned-failure-stored-is-error-false",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-1",
+          "name": "memory",
+          "arguments": {
+            "action": "recall"
+          }
+        },
+        "note": "recall without query -> the plugin returns a failure result"
+      },
+      "observed": {
+        "returnedResultIsError": true,
+        "returnedResultKeys": [
+          "content",
+          "isError"
+        ],
+        "storedIsError": false,
+        "storedContent": [
+          {
+            "type": "text",
+            "text": "memory: memory.recall: --query required"
+          }
+        ],
+        "storedHasDetailsKey": true,
+        "toolExecutionEndIsError": false,
+        "fixtureInvocations": 0
+      }
+    },
+    {
+      "id": "H-returned-failure-with-details-stored-is-error-false",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "sleep_time",
+        "toolCall": {
+          "id": "call-2",
+          "name": "sleep_time",
+          "arguments": {
+            "action": "kick"
+          }
+        },
+        "fixtureExit": 1
+      },
+      "observed": {
+        "returnedResultIsError": true,
+        "returnedResultKeys": [
+          "content",
+          "details",
+          "isError"
+        ],
+        "storedIsError": false,
+        "storedContent": [
+          {
+            "type": "text",
+            "text": "consolidate failed (exit 1)\nstdout: partial output\nstderr: (empty)"
+          }
+        ],
+        "storedHasDetailsKey": true,
+        "storedDetails": {
+          "exitCode": 1,
+          "stdout": "partial output",
+          "stderr": ""
+        },
+        "toolExecutionEndIsError": false,
+        "fixtureInvocations": [
+          [
+            "consolidate"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "H-thrown-error-stored-is-error-true",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-3",
+          "name": "memory",
+          "arguments": {
+            "action": "stats",
+            "dir": "a\u0000b"
+          }
+        },
+        "note": "a NUL byte in argv makes spawn() throw"
+      },
+      "observed": {
+        "storedIsError": true,
+        "storedContent": [
+          {
+            "type": "text",
+            "text": "The argument 'args[2]' must be a string without null bytes. Received 'a\\x00b'"
+          }
+        ],
+        "storedKeys": [
+          "content",
+          "details",
+          "isError",
+          "role",
+          "timestamp",
+          "toolCallId",
+          "toolName",
+          "usage"
+        ],
+        "toolExecutionEndIsError": true,
+        "toolExecutionEndResultKeys": [
+          "content",
+          "details"
+        ]
+      }
+    },
+    {
+      "id": "H-thrown-error-details-empty-object",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-3",
+          "name": "memory",
+          "arguments": {
+            "action": "stats",
+            "dir": "a\u0000b"
+          }
+        }
+      },
+      "observed": {
+        "storedHasDetailsKey": true,
+        "storedDetails": {},
+        "storedDetailsIsEmptyObject": true,
+        "storedDetailsJson": "{}",
+        "contentIsSingleTextPart": true,
+        "contentText": "The argument 'args[2]' must be a string without null bytes. Received 'a\\x00b'"
+      }
+    },
+    {
+      "id": "H-validation-failure-stored-is-error-true",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-5",
+          "name": "memory",
+          "arguments": {
+            "action": "not-an-action"
+          }
+        }
+      },
+      "observed": {
+        "storedIsError": true,
+        "storedHasDetailsKey": true,
+        "storedDetails": {},
+        "storedDetailsIsEmptyObject": true,
+        "toolExecutionEndIsError": true,
+        "storedKeys": [
+          "content",
+          "details",
+          "isError",
+          "role",
+          "timestamp",
+          "toolCallId",
+          "toolName",
+          "usage"
+        ]
+      }
+    },
+    {
+      "id": "H-validation-failure-message-text",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-5",
+          "name": "memory",
+          "arguments": {
+            "action": "not-an-action"
+          }
+        }
+      },
+      "observed": {
+        "contentText": "Validation failed for tool \"memory\":\n  - action: must be equal to one of the allowed values\n\nReceived arguments:\n{\n  \"action\": \"not-an-action\"\n}",
+        "startsWithValidationPrefix": true,
+        "includesReceivedArguments": true
+      }
+    },
+    {
+      "id": "H-tool-not-found-stored-is-error-true",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-7",
+          "name": "memory_typo",
+          "arguments": {
+            "action": "stats"
+          }
+        },
+        "note": "the tool list contains only `memory`"
+      },
+      "observed": {
+        "storedIsError": true,
+        "storedHasDetailsKey": true,
+        "storedDetails": {},
+        "storedDetailsIsEmptyObject": true,
+        "toolExecutionEndIsError": true
+      }
+    },
+    {
+      "id": "H-tool-not-found-message-text",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-7",
+          "name": "memory_typo",
+          "arguments": {
+            "action": "stats"
+          }
+        }
+      },
+      "observed": {
+        "contentText": "Tool memory_typo not found",
+        "equalsHostText": true
+      }
+    },
+    {
+      "id": "H-parallel-two-calls-both-executed",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "tools": [
+          "memory",
+          "sleep_time"
+        ],
+        "toolCalls": [
+          {
+            "id": "call-9a",
+            "name": "memory",
+            "arguments": {
+              "action": "recall",
+              "query": "oracle"
+            }
+          },
+          {
+            "id": "call-9b",
+            "name": "sleep_time",
+            "arguments": {
+              "action": "status"
+            }
+          }
+        ],
+        "note": "the memory call spawns a slow child; the status call does not spawn at all"
+      },
+      "observed": {
+        "startEventCount": 2,
+        "startEventOrder": [
+          "memory",
+          "sleep_time"
+        ],
+        "endEventCount": 2,
+        "completionOrder": [
+          "sleep_time",
+          "memory"
+        ],
+        "storedCount": 2,
+        "storedOrder": [
+          "memory",
+          "sleep_time"
+        ],
+        "fixtureInvocations": [
+          [
+            "recall",
+            "--query",
+            "oracle"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "H-parallel-two-calls-stored-in-source-order",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "tools": [
+          "memory",
+          "sleep_time"
+        ],
+        "toolCalls": [
+          {
+            "id": "call-9a",
+            "name": "memory",
+            "arguments": {
+              "action": "recall",
+              "query": "oracle"
+            }
+          },
+          {
+            "id": "call-9b",
+            "name": "sleep_time",
+            "arguments": {
+              "action": "status"
+            }
+          }
+        ]
+      },
+      "observed": {
+        "sourceOrder": [
+          "memory",
+          "sleep_time"
+        ],
+        "storedOrder": [
+          "memory",
+          "sleep_time"
+        ],
+        "completionOrder": [
+          "sleep_time",
+          "memory"
+        ],
+        "storedOrderEqualsSourceOrder": true,
+        "completionOrderDiffersFromSourceOrder": true,
+        "storedToolCallIds": [
+          "call-9a",
+          "call-9b"
+        ],
+        "storedIsError": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "id": "H-abort-before-execution-operation-aborted",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-11",
+          "name": "memory",
+          "arguments": {
+            "action": "stats"
+          }
+        },
+        "signal": "aborted before the call is prepared"
+      },
+      "observed": {
+        "storedIsError": true,
+        "contentText": "Operation aborted",
+        "equalsHostText": true,
+        "storedHasDetailsKey": true,
+        "storedDetails": {},
+        "storedDetailsIsEmptyObject": true
+      }
+    },
+    {
+      "id": "H-abort-before-execution-no-tool-invocation",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-11",
+          "name": "memory",
+          "arguments": {
+            "action": "stats"
+          }
+        }
+      },
+      "observed": {
+        "fixtureInvocationCount": 0,
+        "toolNeverRan": true,
+        "note": "the abort is checked before the tool executes, so no child is spawned"
+      }
+    },
+    {
+      "id": "H-abort-during-execution-stored-is-error-false",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "plugin": "memory",
+        "toolCall": {
+          "id": "call-13",
+          "name": "memory",
+          "arguments": {
+            "action": "stats"
+          }
+        },
+        "note": "the child hangs; the abort kills it, so the tool returns a failure"
+      },
+      "observed": {
+        "childSignalledReady": true,
+        "returnedResultIsError": true,
+        "storedIsError": false,
+        "storedContent": [
+          {
+            "type": "text",
+            "text": "mstore exited 1\nstdout: (empty)\nstderr: (empty)"
+          }
+        ],
+        "storedHasDetailsKey": true,
+        "toolExecutionEndIsError": false,
+        "fixtureInvocationCount": 1
+      }
+    },
+    {
+      "id": "H-prompt-snippet-absence-in-system-prompt",
+      "group": "H",
+      "layer": "host",
+      "input": {
+        "selectedTools": [
+          "memory",
+          "sleep_time"
+        ],
+        "toolSnippets": {},
+        "note": "the plugin registers no promptSnippet, so the host lists no snippet for it"
+      },
+      "observed": {
+        "memoryToolHasPromptSnippet": false,
+        "sleepTimeToolHasPromptSnippet": false,
+        "memoryToolHasPromptGuidelines": false,
+        "memoryToolHasPrepareArguments": false,
+        "memoryToolHasExecutionMode": false,
+        "toolsSectionWithoutSnippets": "(none)",
+        "toolsSectionWithMemorySnippet": "- memory: search and store memories",
+        "memoryListedWithoutSnippet": false,
+        "sleepTimeListedWithoutSnippet": false,
+        "installedHostRule": "const visibleTools = tools.filter((name) => !!toolSnippets?.[name]);"
+      }
+    }
+  ]
+}

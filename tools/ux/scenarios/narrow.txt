@@ -1,0 +1,30 @@
+waitidle 0.7 15
+snap 01-startup
+type "md please"
+key enter
+mark md
+first "Streaming demo" 20
+wait "Done." 30
+waitidle 0.8 10
+endmark
+snap 02-md-done
+type "/model"
+key enter
+sleep 0.8
+snap 03-model
+key esc
+sleep 0.3
+type "/settings"
+key enter
+sleep 0.8
+snap 04-settings
+key esc
+sleep 0.3
+type "/"
+sleep 0.5
+snap 05-slash
+key ctrl+u
+key esc
+type "a long composer line that must wrap around several times in a narrow terminal window ok"
+sleep 0.4
+snap 06-wrap-composer

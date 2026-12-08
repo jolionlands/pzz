@@ -1,0 +1,17 @@
+{
+  "caseCount": 88,
+  "counts": {
+    "F-OVERFLOW-140": 71,
+    "F-OVERFLOW-140-EDGE": 17
+  },
+  "fixture": "core06_overflow_140_reference.json",
+  "fixtureSha256": "7884b73c79861b3d148a5c151ef789e3b93fb40388892e628fef0e9c1eee67bf",
+  "normalization": "JSON object keys sorted; arrays and all text verbatim",
+  "packages": {
+    "pi-ai": "1.4.0"
+  },
+  "schema": "core06-oracle-provenance-v1",
+  "sourceSha256": {
+    "pi-ai/dist/utils/overflow.js": "3c50cf631de6ad583443c3aca3c21f8a1ff657e49ebee396bdaab0ce18d47714"
+  }
+}

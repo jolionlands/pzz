@@ -1,0 +1,125 @@
+{
+  "runtime": "v25.9.0",
+  "package": "0.85.1",
+  "authority": {
+    "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js",
+    "sha256": "ccace64949db25379a43971ecea750c1b7ec6344e1bc31b9d5fe596ac2f1c9f3"
+  },
+  "headers": [
+    {
+      "raw": "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}",
+      "header": {
+        "type": "session",
+        "version": 3,
+        "id": "s"
+      }
+    },
+    {
+      "raw": "{ \"type\":\"session\", \"version\":3, \"id\":\"s\", \"timestamp\":\"t\", \"cwd\":\"c\", \"parentSession\":null }",
+      "header": {
+        "type": "session",
+        "version": 3,
+        "id": "s",
+        "timestamp": "t",
+        "cwd": "c",
+        "parentSession": null
+      }
+    },
+    {
+      "raw": "{\"type\":\"session\",\"version\":3.0,\"id\":\"s\"}",
+      "header": {
+        "type": "session",
+        "version": 3,
+        "id": "s"
+      }
+    },
+    {
+      "raw": "{\"type\":\"session\",\"version\":3e0,\"id\":\"s\"}",
+      "header": {
+        "type": "session",
+        "version": 3,
+        "id": "s"
+      }
+    }
+  ],
+  "migrations": [
+    {
+      "raw": "{\"type\":\"session\",\"version\":1e0,\"id\":\"s\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"discard\"}}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"keep\"}}\n{\"type\":\"compaction\",\"summary\":\"summary\",\"firstKeptEntryIndex\":2.0,\"tokensBefore\":12.0}\n",
+      "version": 3,
+      "keptEntryOrdinal": 2,
+      "hasIndex": false,
+      "tokensBefore": 12,
+      "messages": [
+        {
+          "role": "compactionSummary",
+          "summary": "summary",
+          "tokensBefore": 12
+        },
+        {
+          "role": "user",
+          "content": "keep"
+        }
+      ]
+    },
+    {
+      "raw": "{\"type\":\"session\",\"version\":1e0,\"id\":\"s\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"discard\"}}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"keep\"}}\n{\"type\":\"compaction\",\"summary\":\"summary\",\"firstKeptEntryIndex\":2e0,\"tokensBefore\":12.0}\n",
+      "version": 3,
+      "keptEntryOrdinal": 2,
+      "hasIndex": false,
+      "tokensBefore": 12,
+      "messages": [
+        {
+          "role": "compactionSummary",
+          "summary": "summary",
+          "tokensBefore": 12
+        },
+        {
+          "role": "user",
+          "content": "keep"
+        }
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "raw": "2.0",
+      "value": 2,
+      "integral": true
+    },
+    {
+      "raw": "2e0",
+      "value": 2,
+      "integral": true
+    },
+    {
+      "raw": "2.5",
+      "value": 2.5,
+      "integral": false
+    },
+    {
+      "raw": "-2.0",
+      "value": -2,
+      "integral": true
+    },
+    {
+      "raw": "1e300",
+      "value": 1e+300,
+      "integral": true
+    },
+    {
+      "raw": "9007199254740993",
+      "value": 9007199254740992,
+      "integral": true
+    },
+    {
+      "raw": "9223372036854775807",
+      "value": 9223372036854776000,
+      "integral": true
+    },
+    {
+      "raw": "1e-400",
+      "value": 0,
+      "integral": true
+    }
+  ]
+}

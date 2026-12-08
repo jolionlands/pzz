@@ -1,0 +1,882 @@
+{
+  "schema": "pi-extension-oracle/trace-v1",
+  "group": "host-bus",
+  "provenanceSha256": "bfb7391ccdcc029067c2ff8358dd69be4bb164c5bcf870cf54a26562a525d9fe",
+  "caseCount": 1,
+  "negativeControl": {
+    "kind": "comparator-mutation",
+    "case": "order-unsubscribe-and-dispose",
+    "deviation": "run unsubscribed first listener again",
+    "rejected": true
+  },
+  "cases": [
+    {
+      "id": "order-unsubscribe-and-dispose",
+      "layer": "L2",
+      "input": {},
+      "trace": [
+        {
+          "i": 0,
+          "t": "state",
+          "ext": "<host>",
+          "operation": "scenario_start",
+          "layer": "L2",
+          "input": {}
+        },
+        {
+          "i": 1,
+          "t": "state",
+          "ext": "<host>",
+          "operation": "L2.setup",
+          "input": {
+            "paths": [
+              "$WORKTREE/tools/ext_oracle/fixtures/bus.ts"
+            ],
+            "flags": {},
+            "script": [],
+            "tools": {
+              "$undefined": true
+            },
+            "noTools": {
+              "$undefined": true
+            },
+            "excludeTools": {
+              "$undefined": true
+            },
+            "mode": "tui",
+            "ui": true,
+            "sessionStartEvent": {
+              "$undefined": true
+            }
+          }
+        },
+        {
+          "i": 2,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "factory",
+          "order": 1,
+          "phase": "call"
+        },
+        {
+          "i": 3,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.events.on",
+          "args": [
+            "oracle",
+            "<function>"
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 4,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.on",
+          "args": [
+            "oracle",
+            "<function>"
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 5,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.on",
+          "args": [
+            "oracle",
+            "<function>"
+          ],
+          "phase": "return",
+          "result": "<function>"
+        },
+        {
+          "i": 6,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.events.on",
+          "args": [
+            "oracle",
+            "<function>"
+          ],
+          "phase": "return",
+          "result": "<function>"
+        },
+        {
+          "i": 7,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.events.on",
+          "args": [
+            "oracle",
+            "<function>"
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 8,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.on",
+          "args": [
+            "oracle",
+            "<function>"
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 9,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.on",
+          "args": [
+            "oracle",
+            "<function>"
+          ],
+          "phase": "return",
+          "result": "<function>"
+        },
+        {
+          "i": 10,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.events.on",
+          "args": [
+            "oracle",
+            "<function>"
+          ],
+          "phase": "return",
+          "result": "<function>"
+        },
+        {
+          "i": 11,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.registerCommand",
+          "args": [
+            "bus",
+            {
+              "handler": "<function>"
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 12,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.registerCommand",
+          "args": [
+            "bus",
+            {
+              "handler": "<function>"
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 13,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "factory",
+          "order": 1,
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 14,
+          "t": "state",
+          "ext": "<host>",
+          "operation": "extension_loaded",
+          "path": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "handlers": [],
+          "flags": []
+        },
+        {
+          "i": 15,
+          "t": "entry",
+          "ext": "<host>",
+          "method": "appendModelChange",
+          "entry": {
+            "type": "model_change",
+            "id": "$id2",
+            "parentId": null,
+            "provider": "oracle",
+            "modelId": "scripted"
+          }
+        },
+        {
+          "i": 16,
+          "t": "entry",
+          "ext": "<host>",
+          "method": "appendThinkingLevelChange",
+          "entry": {
+            "type": "thinking_level_change",
+            "id": "$id3",
+            "parentId": "$id2",
+            "thinkingLevel": "off"
+          }
+        },
+        {
+          "i": 17,
+          "t": "event",
+          "ext": "<host>",
+          "method": "emit",
+          "event": "session_start",
+          "args": [
+            {
+              "type": "session_start",
+              "reason": "startup"
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 18,
+          "t": "event",
+          "ext": "<host>",
+          "method": "emit",
+          "event": "session_start",
+          "args": [
+            {
+              "type": "session_start",
+              "reason": "startup"
+            }
+          ],
+          "phase": "await"
+        },
+        {
+          "i": 19,
+          "t": "event",
+          "ext": "<host>",
+          "method": "emit",
+          "event": "session_start",
+          "args": [
+            {
+              "type": "session_start",
+              "reason": "startup"
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 20,
+          "t": "api",
+          "ext": "<host>",
+          "method": "AgentSession.prompt",
+          "args": [
+            "/bus"
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 21,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "command",
+          "command": "bus",
+          "args": "",
+          "phase": "call"
+        },
+        {
+          "i": 22,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.events.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 1
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 23,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 1
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 24,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "bus:oracle",
+          "order": 1,
+          "args": [
+            {
+              "n": 1
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 25,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.appendEntry",
+          "args": [
+            "bus-first",
+            {
+              "n": 1
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 26,
+          "t": "entry",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "appendCustomEntry",
+          "entry": {
+            "type": "custom",
+            "customType": "bus-first",
+            "data": {
+              "n": 1
+            },
+            "id": "$id4",
+            "parentId": "$id3"
+          }
+        },
+        {
+          "i": 27,
+          "t": "state",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": {
+            "type": "entry_appended",
+            "entry": {
+              "type": "custom",
+              "customType": "bus-first",
+              "data": {
+                "n": 1
+              },
+              "id": "$id4",
+              "parentId": "$id3"
+            }
+          }
+        },
+        {
+          "i": 28,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.appendEntry",
+          "args": [
+            "bus-first",
+            {
+              "n": 1
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 29,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "bus:oracle",
+          "order": 1,
+          "args": [
+            {
+              "n": 1
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 30,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "bus:oracle",
+          "order": 2,
+          "args": [
+            {
+              "n": 1
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 31,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.appendEntry",
+          "args": [
+            "bus-second",
+            {
+              "n": 1
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 32,
+          "t": "entry",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "appendCustomEntry",
+          "entry": {
+            "type": "custom",
+            "customType": "bus-second",
+            "data": {
+              "n": 1
+            },
+            "id": "$id5",
+            "parentId": "$id4"
+          }
+        },
+        {
+          "i": 33,
+          "t": "state",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": {
+            "type": "entry_appended",
+            "entry": {
+              "type": "custom",
+              "customType": "bus-second",
+              "data": {
+                "n": 1
+              },
+              "id": "$id5",
+              "parentId": "$id4"
+            }
+          }
+        },
+        {
+          "i": 34,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.appendEntry",
+          "args": [
+            "bus-second",
+            {
+              "n": 1
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 35,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "bus:oracle",
+          "order": 2,
+          "args": [
+            {
+              "n": 1
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 36,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 1
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 37,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.events.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 1
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 38,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.off",
+          "args": [
+            "oracle"
+          ],
+          "order": 1,
+          "phase": "call"
+        },
+        {
+          "i": 39,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.off",
+          "args": [
+            "oracle"
+          ],
+          "order": 1,
+          "phase": "return",
+          "result": {
+            "_events": {
+              "oracle": "<function>"
+            },
+            "_eventsCount": 1,
+            "_maxListeners": {
+              "$undefined": true
+            }
+          }
+        },
+        {
+          "i": 40,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.events.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 2
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 41,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 2
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 42,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "bus:oracle",
+          "order": 2,
+          "args": [
+            {
+              "n": 2
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 43,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.appendEntry",
+          "args": [
+            "bus-second",
+            {
+              "n": 2
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 44,
+          "t": "entry",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "appendCustomEntry",
+          "entry": {
+            "type": "custom",
+            "customType": "bus-second",
+            "data": {
+              "n": 2
+            },
+            "id": "$id6",
+            "parentId": "$id5"
+          }
+        },
+        {
+          "i": 45,
+          "t": "state",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": {
+            "type": "entry_appended",
+            "entry": {
+              "type": "custom",
+              "customType": "bus-second",
+              "data": {
+                "n": 2
+              },
+              "id": "$id6",
+              "parentId": "$id5"
+            }
+          }
+        },
+        {
+          "i": 46,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.appendEntry",
+          "args": [
+            "bus-second",
+            {
+              "n": 2
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 47,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "bus:oracle",
+          "order": 2,
+          "args": [
+            {
+              "n": 2
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 48,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "EventBus.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 2
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 49,
+          "t": "api",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "method": "pi.events.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 2
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 50,
+          "t": "handler",
+          "ext": "$WORKTREE/tools/ext_oracle/fixtures/bus.ts",
+          "event": "command",
+          "command": "bus",
+          "args": "",
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 51,
+          "t": "api",
+          "ext": "<host>",
+          "method": "AgentSession.prompt",
+          "args": [
+            "/bus"
+          ],
+          "phase": "await"
+        },
+        {
+          "i": 52,
+          "t": "api",
+          "ext": "<host>",
+          "method": "AgentSession.prompt",
+          "args": [
+            "/bus"
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 53,
+          "t": "state",
+          "ext": "<host>",
+          "label": "bus",
+          "activeTools": [],
+          "isIdle": true,
+          "isStreaming": false,
+          "entries": [
+            {
+              "type": "model_change",
+              "id": "$id2",
+              "parentId": null,
+              "provider": "oracle",
+              "modelId": "scripted"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "$id3",
+              "parentId": "$id2",
+              "thinkingLevel": "off"
+            },
+            {
+              "type": "custom",
+              "customType": "bus-first",
+              "data": {
+                "n": 1
+              },
+              "id": "$id4",
+              "parentId": "$id3"
+            },
+            {
+              "type": "custom",
+              "customType": "bus-second",
+              "data": {
+                "n": 1
+              },
+              "id": "$id5",
+              "parentId": "$id4"
+            },
+            {
+              "type": "custom",
+              "customType": "bus-second",
+              "data": {
+                "n": 2
+              },
+              "id": "$id6",
+              "parentId": "$id5"
+            }
+          ],
+          "messages": []
+        },
+        {
+          "i": 54,
+          "t": "api",
+          "ext": "<host>",
+          "method": "AgentSession.dispose",
+          "args": [],
+          "phase": "call"
+        },
+        {
+          "i": 55,
+          "t": "api",
+          "ext": "<host>",
+          "method": "EventBus.off",
+          "args": [
+            "oracle"
+          ],
+          "order": 2,
+          "phase": "call"
+        },
+        {
+          "i": 56,
+          "t": "api",
+          "ext": "<host>",
+          "method": "EventBus.off",
+          "args": [
+            "oracle"
+          ],
+          "order": 2,
+          "phase": "return",
+          "result": {
+            "_events": {},
+            "_eventsCount": 0,
+            "_maxListeners": {
+              "$undefined": true
+            }
+          }
+        },
+        {
+          "i": 57,
+          "t": "api",
+          "ext": "<host>",
+          "method": "AgentSession.dispose",
+          "args": [],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 58,
+          "t": "api",
+          "ext": "<host>",
+          "method": "EventBus.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 3
+            }
+          ],
+          "phase": "call"
+        },
+        {
+          "i": 59,
+          "t": "api",
+          "ext": "<host>",
+          "method": "EventBus.emit",
+          "args": [
+            "oracle",
+            {
+              "n": 3
+            }
+          ],
+          "phase": "return",
+          "result": {
+            "$undefined": true
+          }
+        },
+        {
+          "i": 60,
+          "t": "state",
+          "ext": "<host>",
+          "operation": "bus_after_dispose",
+          "entries": 5
+        }
+      ]
+    }
+  ]
+}

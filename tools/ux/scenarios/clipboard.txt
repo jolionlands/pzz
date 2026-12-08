@@ -1,0 +1,7 @@
+waitidle 0.7 15
+key ctrl+v
+sleep 0.5
+snap 01-ctrl-v
+type "text after"
+sleep 0.3
+snap 02-after

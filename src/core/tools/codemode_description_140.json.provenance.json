@@ -1,0 +1,18 @@
+{
+  "caseCount": 6,
+  "fixture": "codemode_description_140.json",
+  "fixtureSha256": "20c041ac90997acc0b23d72b0cc412fbedee84ea8e0a8ea96fb40400e766bac6",
+  "generator": "node tools/codemode_description_oracle.mjs <pi-ref-dir>",
+  "generatorSha256": "78ea2bad03db77ab730dd6edaac40118996da67c79871f840247821f2a34de5d",
+  "normalization": "the description, the per-tool declaration and the catalogue section are Pi's own bytes; the fixture tool list is Pi 1.4.0's read/bash/edit definitions (pi_defs.zig, itself replayed against Pi's oracle by pi_tools_test.zig), the codemode tool, and two MCP tools that exercise $ref, enum, const, tuples, type unions and the JSDoc tags; the models docs path is pinned to /pi/docs/codemode.md so the text does not depend on where Pi is installed; `scriptCallDescriptions` and `describedOutputs` (CM-9) are Pi's own `describeScriptCall`/`describeOutput` for the same tools and nine field-walker schemas, exported from the same evaluated module",
+  "packages": {
+    "pi-coding-agent": "1.4.0",
+    "pi-codemode": "1.4.0"
+  },
+  "schema": "pi140-codemode-description-provenance-v1",
+  "sourceSha256": {
+    "pi-codemode/dist/declarations.js": "00ab54f850a7412d029f8d9699fcb51b1346f3cb2c58e47b63f9189292ec260c",
+    "pi-codemode/dist/identifier.js": "079ed84f0ff010a0208aa0d94ccdd18cc60ba93aa54c3dbd9995ec80b32eaa1b",
+    "pi-coding-agent/dist/extensions/codemode/tool.js": "8915e8f8b04444018bd8a97161c8c5c0b289a24793701b94362395c0249bd814"
+  }
+}

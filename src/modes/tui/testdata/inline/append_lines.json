@@ -1,0 +1,76 @@
+{
+  "scenario": "append_lines",
+  "description": "Four lines appended past the height, then one more: the append path moves down with CRLF and rewrites only the appended rows.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 5,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "b",
+        "c"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026ha\u001b[0m\u001b]8;;\u0007\r\nb\u001b[0m\u001b]8;;\u0007\r\nc\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "b",
+        "C"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026h\r\u001b[2KC\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "b",
+        "C",
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026h\r\n\u001b[2Kd\u001b[0m\u001b]8;;\u0007\r\n\u001b[2Ke\u001b[0m\u001b]8;;\u0007\r\n\u001b[2Kf\u001b[0m\u001b]8;;\u0007\r\n\u001b[2Kg\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "b",
+        "C",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026h\r\n\u001b[2Kh\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    }
+  ]
+}

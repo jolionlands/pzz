@@ -1,0 +1,21 @@
+{
+  "fixture": "codemode_globals_140.json",
+  "generator": "tools/codemode_globals_oracle.mjs",
+  "pi_version": "1.4.0",
+  "pi_reference": "ref: Pi 1.4.0 sources under .pi-ref/1.4.0 (see the generator's header for the file list; 427abea in this worktree carries them)",
+  "notes": [
+    "Every expected value is produced by Pi 1.4.0's own code: PRELUDE_SOURCE runs in a node:vm realm with a recording bridge, and checkGlobals/createDiscoveryGlobals are extracted verbatim by line range and evaluated with Pi's toCodemodeIdentifier, renderToolSample, toCodemodeDeclaration, Bm25Ranker and createToolSearchDocument.",
+    "Caps in a prelude case replace Pi's interpolated numbers in PRELUDE_SOURCE; at the default caps the source is byte-identical to Pi's evaluated prelude.",
+    "Two node:vm adaptations are applied to the prelude for the oracle only (never to src/core/codemode/prelude.js): the context's injected console global is deleted (QuickJS has none), and the lockdown's defineProperty passes the read value back (Node's contextified global proxy drops a data property's value otherwise).",
+    "The stack of a fixture error is not recorded: it carries engine frames. Failure cases keep name and message only."
+  ],
+  "sources": {
+    "pi-codemode/dist/runtime/prelude-source.js": "2fc2886529c0a7e8a7c9ac16b7c96fb2bbf8d2dce562801c5a09d723a57ea6ca",
+    "pi-codemode/dist/runtime/execution.js": "38d8b4965c7a3ffc8526aa83c03224ae18c06fe7359dde4171563bbb9af99ac9",
+    "pi-codemode/dist/identifier.js": "079ed84f0ff010a0208aa0d94ccdd18cc60ba93aa54c3dbd9995ec80b32eaa1b",
+    "pi-codemode/dist/declarations.js": "8dec9ee126b1deb523b7337efe136e0cf68716969b105706d8f9fdf3599bed13",
+    "pi-coding-agent/dist/extensions/tool-search/tool.js": "cade8ab411b7490a4c223db20ab2ac7e6496600382fd98a6ba0a068b37381343",
+    "pi-coding-agent/dist/extensions/codemode/execute.js": "8eeffb5184f5129e84258f7e9861097f8cae5cc8850c8058f267e4683d13b10a",
+    "pi-coding-agent/dist/extensions/codemode/tool.js": "8915e8f8b04444018bd8a97161c8c5c0b289a24793701b94362395c0249bd814"
+  }
+}

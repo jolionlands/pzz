@@ -1,0 +1,46 @@
+{
+  "scenario": "shrink_below_viewport",
+  "description": "Content shrinks so far that the new last line moves above the viewport top: Pi falls back to a full clear and replay.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 5,
+  "show_hardware_cursor": false,
+  "full_redraws": 2,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026hL0\u001b[0m\u001b]8;;\u0007\r\nL1\u001b[0m\u001b]8;;\u0007\r\nL2\u001b[0m\u001b]8;;\u0007\r\nL3\u001b[0m\u001b]8;;\u0007\r\nL4\u001b[0m\u001b]8;;\u0007\r\nL5\u001b[0m\u001b]8;;\u0007\r\nL6\u001b[0m\u001b]8;;\u0007\r\nL7\u001b[0m\u001b]8;;\u0007\r\nL8\u001b[0m\u001b]8;;\u0007\r\nL9\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    },
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "L0",
+        "L1",
+        "L2"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 2,
+      "out": "\u001b[?2026h\u001b[2J\u001b[H\u001b[3JL0\u001b[0m\u001b]8;;\u0007\r\nL1\u001b[0m\u001b]8;;\u0007\r\nL2\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    }
+  ]
+}

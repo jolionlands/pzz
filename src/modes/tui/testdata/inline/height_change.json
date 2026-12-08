@@ -1,0 +1,45 @@
+{
+  "scenario": "height_change",
+  "description": "The terminal height changes: Pi clears screen and scrollback and replays every line.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 6,
+  "show_hardware_cursor": false,
+  "full_redraws": 2,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 6,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcd",
+        "----",
+        "footer"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026hchat1\u001b[0m\u001b]8;;\u0007\r\nchat2\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nabcd\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nfooter\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    },
+    {
+      "op": "resize",
+      "cols": 20,
+      "rows": 8,
+      "lines": [
+        "chat1",
+        "chat2",
+        "----",
+        "abcd",
+        "----",
+        "footer"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 2,
+      "out": "\u001b[?2026h\u001b[2J\u001b[H\u001b[3Jchat1\u001b[0m\u001b]8;;\u0007\r\nchat2\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nabcd\u001b[0m\u001b]8;;\u0007\r\n----\u001b[0m\u001b]8;;\u0007\r\nfooter\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    }
+  ]
+}

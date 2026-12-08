@@ -1,0 +1,18 @@
+{
+  "unicode": "17.0.0",
+  "ucd_url": "https://www.unicode.org/Public/17.0.0/ucd/",
+  "sha256": {
+    "UnicodeData.txt": "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c",
+    "DerivedNormalizationProps.txt": "71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488",
+    "NormalizationTest.txt": "5019ffd530751a741900c849c0e010332f142a3612234639bd200b82138a87db"
+  },
+  "table_sha256": "3699f023a96a7c30f8a74f35e4dafd66346230ca41117cf0f0375cfc2b1dd96c",
+  "table_bytes": 75608,
+  "counts": {
+    "classes": 968,
+    "decompositions": 5914,
+    "decomposition_scalars": 9193,
+    "compositions": 961
+  },
+  "normalization_test_rows": 20034
+}

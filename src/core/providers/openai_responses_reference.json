@@ -1,0 +1,2835 @@
+{
+ "module": "pi-ai dist/api/openai-responses.js stream() -> buildParams",
+ "moduleSha256": "002f15414b7c7b62a32610a8a915bdf1a01eed930b8b45d7691e8a5c475fa9b5",
+ "sharedSha256": "eed025a4821b1e017dd024b930caf8fa11c7fe053a81efe11bd7d846fdc641d3",
+ "node": "v24.14.1",
+ "capture": "stub openai client records the params object; bodyText is JSON.stringify(params)",
+ "total": 33,
+ "cases": [
+  {
+   "name": "basic|short-retention",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 1
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "sessionId": "sess-abc",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-abc\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "cache|long-retention",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 2
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "sessionId": "sess-abc",
+    "maxTokens": 4096,
+    "cacheRetention": "long"
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-abc\",\"prompt_cache_retention\":\"24h\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "cache|explicit-long",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "compat": {
+     "supportsExplicitPromptCacheMode": true
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 3
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "sessionId": "sess-abc",
+    "maxTokens": 4096,
+    "cacheRetention": "long"
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-abc\",\"prompt_cache_options\":{\"ttl\":\"30m\"},\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "cache|explicit-none",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "compat": {
+     "supportsExplicitPromptCacheMode": true
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 4
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "sessionId": "sess-abc",
+    "maxTokens": 4096,
+    "cacheRetention": "none"
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"prompt_cache_options\":{\"mode\":\"explicit\"},\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "cache|no-session",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 5
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "cache|chatgpt-signin",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 6
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "eyJhbGciOiJSUzI1NiJ9.chatgpt-token",
+    "sessionId": "sess-abc",
+    "maxTokens": 4096,
+    "temperature": 0.4,
+    "cacheRetention": "long"
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-abc\",\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "cache|chatgpt-signin-explicit",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "compat": {
+     "supportsExplicitPromptCacheMode": true
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 7
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "eyJhbGciOiJSUzI1NiJ9.chatgpt-token",
+    "sessionId": "sess-abc",
+    "maxTokens": 4096,
+    "cacheRetention": "long"
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"prompt_cache_key\":\"sess-abc\",\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "floor|below-minimum",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 8
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 8
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":16,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "floor|at-minimum",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 9
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 16
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":16,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "floor|above-minimum",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 10
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "floor|no-max",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 11
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key"
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "params|temperature",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 12
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096,
+    "temperature": 0.7
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"temperature\":0.7,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "effort|plains",
+   "model": {
+    "id": "p20-reasoning",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 13
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "reasoningEffort": "high",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-reasoning\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+  },
+  {
+   "name": "effort|pinned-high",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "compat": {
+     "supportsMidConvoEffort": true
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 14
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "reasoningEffort": "high",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]},{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"high\"}}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+  },
+  {
+   "name": "effort|pinned-map",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "compat": {
+     "supportsMidConvoEffort": true
+    },
+    "thinkingLevelMap": {
+     "high": "xhigh"
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 15
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "reasoningEffort": "high",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]},{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"xhigh\"}}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+  },
+  {
+   "name": "effort|pinned-none-offered",
+   "model": {
+    "id": "p20-reasoning",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 16
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "reasoningEffort": "high",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-reasoning\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+  },
+  {
+   "name": "summary|implies-medium",
+   "model": {
+    "id": "p20-reasoning",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 17
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "reasoningSummary": "detailed",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-reasoning\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"medium\",\"summary\":\"detailed\"},\"include\":[\"reasoning.encrypted_content\"]}"
+  },
+  {
+   "name": "summary|with-effort",
+   "model": {
+    "id": "p20-reasoning",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 18
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "reasoningEffort": "low",
+    "reasoningSummary": "concise",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-reasoning\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"low\",\"summary\":\"concise\"},\"include\":[\"reasoning.encrypted_content\"]}"
+  },
+  {
+   "name": "effort|mapped-map",
+   "model": {
+    "id": "p20-reasoning-map",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "thinkingLevelMap": {
+     "high": "xhigh",
+     "off": "off-value"
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 19
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "reasoningEffort": "high",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-reasoning-map\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"xhigh\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+  },
+  {
+   "name": "effort|off-default",
+   "model": {
+    "id": "p20-reasoning",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 20
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-reasoning\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"none\"}}"
+  },
+  {
+   "name": "effort|off-mapped",
+   "model": {
+    "id": "p20-reasoning-map",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "thinkingLevelMap": {
+     "high": "xhigh",
+     "off": "off-value"
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 21
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-reasoning-map\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"off-value\"}}"
+  },
+  {
+   "name": "effort|mid-convo-no-effort",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "compat": {
+     "supportsMidConvoEffort": true
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 22
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"none\"}}"
+  },
+  {
+   "name": "effort|xai-include",
+   "model": {
+    "id": "p20-xai",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "xai",
+    "baseUrl": "https://api.x.ai/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 23
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-xai\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}],\"reasoning\":{\"effort\":\"none\"},\"include\":[\"reasoning.encrypted_content\"]}"
+  },
+  {
+   "name": "effort|copilot-no-off",
+   "model": {
+    "id": "p20-copilot",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "github-copilot",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 24
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-copilot\",\"input\":[{\"role\":\"developer\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "messages|tool-turn",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ],
+      "timestamp": 25
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading."
+       },
+       {
+        "type": "toolCall",
+        "id": "call_1|fc_1",
+        "name": "read",
+        "arguments": {
+         "path": "a.txt"
+        }
+       }
+      ],
+      "api": "openai-responses",
+      "provider": "openai",
+      "model": "p20-model",
+      "usage": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "totalTokens": 0,
+       "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+       }
+      },
+      "stopReason": "stop",
+      "timestamp": 26
+     },
+     {
+      "role": "toolResult",
+      "toolCallId": "call_1|fc_1",
+      "toolName": "read",
+      "content": [
+       {
+        "type": "text",
+        "text": "A"
+       }
+      ],
+      "isError": false,
+      "timestamp": 27
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096,
+    "sessionId": "sess-abc"
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"go\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Reading.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_pi_1\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"A\"}],\"stream\":true,\"prompt_cache_key\":\"sess-abc\",\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "messages|two-turns",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ],
+      "timestamp": 28
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "toolCall",
+        "id": "call_1|fc_1",
+        "name": "read",
+        "arguments": {
+         "path": "a"
+        }
+       }
+      ],
+      "api": "openai-responses",
+      "provider": "openai",
+      "model": "p20-model",
+      "usage": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "totalTokens": 0,
+       "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+       }
+      },
+      "stopReason": "stop",
+      "timestamp": 29
+     },
+     {
+      "role": "toolResult",
+      "toolCallId": "call_1|fc_1",
+      "toolName": "read",
+      "content": [
+       {
+        "type": "text",
+        "text": "A"
+       }
+      ],
+      "isError": false,
+      "timestamp": 30
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Done."
+       }
+      ],
+      "api": "openai-responses",
+      "provider": "openai",
+      "model": "p20-model",
+      "usage": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "totalTokens": 0,
+       "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+       }
+      },
+      "stopReason": "stop",
+      "timestamp": 31
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "next"
+       }
+      ],
+      "timestamp": 32
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"go\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"A\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_pi_3\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"next\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "messages|foreign-call-id",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ],
+      "timestamp": 33
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "toolCall",
+        "id": "call_2|item_9",
+        "name": "bash",
+        "arguments": {
+         "command": "ls"
+        }
+       }
+      ],
+      "api": "openai-responses",
+      "provider": "openai",
+      "model": "p20-model",
+      "usage": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "totalTokens": 0,
+       "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+       }
+      },
+      "stopReason": "stop",
+      "timestamp": 34
+     },
+     {
+      "role": "toolResult",
+      "toolCallId": "call_2|item_9",
+      "toolName": "bash",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok"
+       }
+      ],
+      "isError": false,
+      "timestamp": 35
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"go\"}]},{\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_2\",\"output\":\"ok\"}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "messages|no-system-prompt",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 36
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096}"
+  },
+  {
+   "name": "messages|system-role-no-reasoning",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "PLAIN SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 37
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"PLAIN SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "messages|image",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "see"
+       },
+       {
+        "type": "image",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "mimeType": "image/png"
+       }
+      ],
+      "timestamp": 38
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"see\"},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096}"
+  },
+  {
+   "name": "messages|tool-result-image",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ],
+      "timestamp": 39
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "toolCall",
+        "id": "call_1|fc_1",
+        "name": "read",
+        "arguments": {
+         "path": "a.png"
+        }
+       }
+      ],
+      "api": "openai-responses",
+      "provider": "openai",
+      "model": "p20-model",
+      "usage": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "totalTokens": 0,
+       "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+       }
+      },
+      "stopReason": "stop",
+      "timestamp": 40
+     },
+     {
+      "role": "toolResult",
+      "toolCallId": "call_1|fc_1",
+      "toolName": "read",
+      "content": [
+       {
+        "type": "text",
+        "text": "shot"
+       },
+       {
+        "type": "image",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "mimeType": "image/png"
+       }
+      ],
+      "isError": false,
+      "timestamp": 41
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"go\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.png\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":[{\"type\":\"input_text\",\"text\":\"shot\"},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  },
+  {
+   "name": "messages|strict-tools",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192,
+    "compat": {
+     "supportsStrictMode": true
+    }
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 42
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}},\"strict\":false},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}},\"strict\":false}]}"
+  },
+  {
+   "name": "messages|project-system-message",
+   "model": {
+    "id": "p20-model",
+    "name": "P20",
+    "api": "openai-responses",
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "contextWindow": 400000,
+    "maxTokens": 8192
+   },
+   "context": {
+    "systemPrompt": "SYS",
+    "tools": [
+     {
+      "name": "read",
+      "description": "Read file contents",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "path": {
+         "type": "string",
+         "description": "Path"
+        }
+       }
+      }
+     },
+     {
+      "name": "bash",
+      "description": "Run a command",
+      "parameters": {
+       "type": "object",
+       "required": [
+        "command"
+       ],
+       "properties": {
+        "command": {
+         "type": "string"
+        },
+        "timeout": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "system",
+      "content": "LATER",
+      "timestamp": 43
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hello"
+       }
+      ],
+      "timestamp": 44
+     }
+    ]
+   },
+   "options": {
+    "apiKey": "sk-oracle-key",
+    "maxTokens": 4096
+   },
+   "bodyText": "{\"model\":\"p20-model\",\"input\":[{\"role\":\"system\",\"content\":\"SYS\\n\\nLATER\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path\"}}}},{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a command\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"}}}}]}"
+  }
+ ]
+}

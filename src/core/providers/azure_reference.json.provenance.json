@@ -1,0 +1,63 @@
+{
+  "schema": "pz-oracle-provenance-v1",
+  "fixture": "azure_reference.json",
+  "fixtureSha256": "b5be34cfba08939fe59c42f8308ae745c5bf9642818e33d7fab8bb332064f809",
+  "package": "P-28",
+  "what": "15 azure-openai-responses request bodies: the params and the resolved Azure config of a pi 1.4.0 session, replayed byte for byte by src/core/providers/azure_test.zig",
+  "harness": "tools/azure_oracle/azure_oracle.mjs",
+  "referenceTree": "integ-1.4:.pi-ref/1.4.0/pi-ai/dist",
+  "referenceVersion": "pi-ai 1.4.0 (.pi-ref/1.4.0/pi-ai/dist/api/azure-openai-responses.js)",
+  "node": "v24.14.1",
+  "network": "none; the modules are read from the reference commit and imported with node, no package install",
+  "environment": "every AZURE_OPENAI_* variable is refused at start-up, so each case's env override is the only source",
+  "regenerate": [
+    "sh tools/azure_oracle/materialize.sh <scratch dir>",
+    "node tools/azure_oracle/azure_oracle.mjs <scratch dir>/pi-ai/dist src/core/providers/azure_reference.json"
+  ],
+  "included": {
+    "cases": [
+      "basic",
+      "min-output-floor",
+      "summary-only",
+      "off-map-null",
+      "off-map-absent",
+      "mapped-effort",
+      "resource-name",
+      "base-url-normalized",
+      "sampling-params",
+      "clamped-window",
+      "image-and-tool-images",
+      "tool-choice",
+      "sections",
+      "mid-convo-system",
+      "collapsed-system"
+    ],
+    "perCase": ["model", "azure", "context", "request", "resolved{deploymentName,baseUrl,apiVersion,clampedMaxTokens,reasoningEffort}", "bodyText", "body"]
+  },
+  "normalization": "none: bodyText is exactly JSON.stringify(params) of the built params, and body is the same object parsed. Model, context and request are the inputs, unchanged.",
+  "driven": {
+    "importedVerbatim": [
+      "api/openai-responses-shared.js (convertResponsesMessages, convertResponsesTools, getResponsesToolSupport)",
+      "api/simple-options.js (buildBaseOptions, resolveSamplingParams)",
+      "api/openai-prompt-cache.js (clampOpenAIPromptCacheKey)",
+      "api/constrained-sampling.js (createGrammarToolInputProperties)",
+      "api/azure-openai-config.js (resolveAzureConfig, resolveDeploymentName)",
+      "utils/transcript.js (getDeclaredTools, normalizeContext, resolveTranscript, resolveTranscriptTools)"
+    ],
+    "copiedVerbatim": "buildParams is not exported by api/azure-openai-responses.js: the harness copies it from lines 148-196 of that file",
+    "shimmed": {
+      "models.js": "the package entry imports the provider registry and the npm SDKs; the oracle's shim copies only EXTENDED_THINKING_LEVELS, getSupportedThinkingLevels (line 693), clampThinkingLevel (line 705) and calculateCost (line 672) verbatim",
+      "partial-json": "an npm package utils/json-parse.js imports; the oracle never parses streamed JSON, and the stub throws if it is ever called"
+    }
+  },
+  "sourceSha256": {
+    "pi-ai/dist/api/azure-openai-responses.js": "b07688947caf0dea5a6e7907b8aa7a3a35bd34c3c5406cf0c9050788df4e9695",
+    "pi-ai/dist/api/openai-responses-shared.js": "eed025a4821b1e017dd024b930caf8fa11c7fe053a81efe11bd7d846fdc641d3",
+    "pi-ai/dist/api/azure-openai-config.js": "8a55ebc297d4def398a2e27c15d2a9f3f04ce52cd47f039f645f46e2eb74abc8",
+    "pi-ai/dist/api/simple-options.js": "ff234becff46a6c25c1e437c86d72fbe7aeb4e107266d1bf6951622d223b0ae0",
+    "pi-ai/dist/api/constrained-sampling.js": "3364d03ce8f7ef17ac336e35a134bf3b3b7582430a3841ac78bbf5ca216010d0",
+    "pi-ai/dist/utils/transcript.js": "c14b3b49d72cf18f62e99398c6f75d289899efdc2d187c3596dbd05dd6e0698c",
+    "pi-ai/dist/utils/text.js": "95037d5b787075ffb951cdeaf3b93aeb89735d10b31b82e19d2921f505ac2b04"
+  },
+  "usedBy": "src/core/providers/azure_test.zig (PI140-P28-azure-writer)"
+}

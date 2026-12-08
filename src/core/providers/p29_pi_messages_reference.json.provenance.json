@@ -1,0 +1,30 @@
+{
+  "schema": "p29-pi-messages-provenance-v1",
+  "fixture": "p29_pi_messages_reference.json",
+  "fixtureSha256": "6e50e1d2a71add7d001b696246a7c566f33a308dce64ee2e83258f07f19b423a",
+  "packages": {
+    "pi-ai": "1.4.0"
+  },
+  "node": "v24.14.1",
+  "network": "fetch stub only; every captured request is denied before it leaves the process",
+  "normalization": "nothing rewritten: the captured url, header record and body are the exact values pi-messages handed to fetch; the input transcript, timestamps and usage counters are fixture inputs and are serialized verbatim; the usage cost is pi's createEmptyUsage zero record (pz has no price model)",
+  "method": "node harness imported .pi-ref/1.4.0/pi-ai/dist/api/pi-messages.js (bytes copied out of integ-1.4 unchanged) and called `stream(model, context, options)` once per case with `fetch` overridden to capture `url.toString()`, `init.headers` and `init.body`. Message objects are built in the field order of the pi 1.4.0 creation sites: pi-ai/dist/utils/transcript.js createInitialSystemMessage, pi-agent-core/dist/agent-loop.js declareToolChanges/withToolChanges and createToolResultMessage, pi-ai/dist/api/pi-messages.js createEventConverter and createErrorEvent, pi-coding-agent/dist/core/agent-session.js _preparePromptAndToolLoadout, pi-agent-core/dist/agent.js normalizePromptInput. The `full`, `env-cache-retention`, `identity-short`, `identity-attribution` and `failed-turn` contexts are folded by pi's own normalizeContext; the `declare-tools` head is the object declareToolChanges inserts (Date.now pinned to 0).",
+  "stubs": {
+    "partial-json": "identity stub exporting parse() -> {}; only reached by the SSE argument-repair path, never by the request payload"
+  },
+  "sourceSha256": {
+    "pi-ai/dist/api/pi-messages.js": "b4ad43cfb8eab44986c734d7f2f689204349abed6dfb4082971e1916efeb2ee6",
+    "pi-ai/dist/utils/identity.js": "32b45824054a8a6125a7f3caedd9ff1c594f1a109fd2af4fa1b5729f4578ab62",
+    "pi-ai/dist/utils/headers.js": "69a355967b3e735a9b22d46f4cf41b901eb2ce29c2c438b20d46de67668533c7",
+    "pi-ai/dist/utils/transcript.js": "c14b3b49d72cf18f62e99398c6f75d289899efdc2d187c3596dbd05dd6e0698c"
+  },
+  "caseCount": 6,
+  "counts": {
+    "full": 1,
+    "declare-tools": 1,
+    "env-cache-retention": 1,
+    "identity-short": 1,
+    "identity-attribution": 1,
+    "failed-turn": 1
+  }
+}

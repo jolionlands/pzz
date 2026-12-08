@@ -1,0 +1,109 @@
+# JSON mode
+
+The json mode writes a JSONL event stream to the standard output: one JSON
+object per line, UTF-8.
+
+```powershell
+pz --mode json "summarize this repo"
+```
+
+With no prompt, the mode reads the standard input and takes one prompt per
+line.
+
+## The shape of a line
+
+Every line has the same two fields:
+
+```json
+{"type": "provider", "event": {"text": "hello"}}
+```
+
+`type` is the kind of event. `event` is its payload.
+
+## The types
+
+### `replay`
+
+A session event that is being replayed into the stream when a session is
+resumed. The payload is a session event, the same shape as the lines of a
+session file. See [Session format](session-format.md).
+
+### `session`
+
+A session event that this run writes: the prompt, the answer, the tool call,
+the tool result, the usage, the stop and the error.
+
+### `provider`
+
+An event from the model provider. The payload has one of these shapes:
+
+```json
+{"text": "the answer"}
+{"thinking": "the thinking block"}
+{"tool_call": {"id": "c1", "name": "read", "args": "..."}}
+{"tool_result": {"id": "c1", "output": "...", "is_err": false}}
+{"usage": {"in_tok": 10, "out_tok": 20, "tot_tok": 30, "cache_read": 0, "cache_write": 0}}
+{"stop": {"reason": "done"}}
+{"err": "the message"}
+```
+
+The stop reason is one of `done`, `max_out`, `tool`, `canceled` or `err`.
+
+### `tool`
+
+An event from a tool. The payload has one of these shapes:
+
+```json
+{"start": {"call": {"id": "c1", "name": "read", "kind": "read", "args": "..."}, "at_ms": 1}}
+{"output": {"call_id": "c1", "seq": 0, "at_ms": 2, "stream": "stdout", "chunk": "..."}}
+{"finish": {"call_id": "c1", "started_at_ms": 1, "ended_at_ms": 2, "out": [], "final": {"ok": {"code": 0}}}}
+```
+
+The output stream is `stdout`, `stderr` or `meta`. The final is `ok`,
+`failed`, `cancelled` or `timed_out`.
+
+### `session_write_err`
+
+A string. The session file could not be written.
+
+### `agent_status`
+
+The lifecycle of a child agent:
+
+```json
+{"agent_id": "researcher", "phase": "running"}
+```
+
+The phase is `running`, `done`, `canceled` or `err`.
+
+## The order
+
+The events come in the order they happen. A tool call is followed by the tool
+output and then the tool finish, and the provider events for the answer come
+after the tool events that produced them.
+
+## The sessions
+
+The json mode is a headless mode, so the session is not written by default.
+To keep the session, name one:
+
+```powershell
+pz --mode json --continue "and now this"
+pz --mode json --session-id my-run "and now this"
+```
+
+The same applies to the print mode.
+
+## The metadata
+
+`--print-metadata` is a print-mode flag. It makes the print mode show the
+thinking blocks, the tool calls, the tool results, the usage and the stop
+reason after the answer, one `key=value` line each.
+
+The json mode is not affected by it: the json mode already emits every event
+as its own line.
+
+## The exit code
+
+The json mode exits with 0 when the run finished, 1 when it failed, and 2
+when the command line was wrong. See [Usage](usage.md).

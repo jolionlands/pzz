@@ -1,0 +1,197 @@
+# The TUI
+
+pz's interactive mode is a full-screen terminal interface. This page is a tour
+of it. The commands are listed in [Usage](usage.md) and the keys in
+[Keybindings](keybindings.md).
+
+## The layout
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ the transcript: your messages, the answers, the tool calls   │
+│                                                              │
+├──────────────────────────────────────────────────────────────┤
+│ the tool panel: what is running right now                    │
+├──────────────────────────────────────────────────────────────┤
+│ cwd (branch)                                   shift+drag    │
+│ tokens  cost  ctx  bg  turns                    model  provider │
+└──────────────────────────────────────────────────────────────┘
+```
+
+The **transcript** is the scrollback: the messages, the answers, the thinking
+blocks and the tool calls.
+
+The **tool panel** shows the tools that are running, with their output
+collapsed. Ctrl+O expands it.
+
+The **footer** has two lines. The first carries the working directory and the
+git branch, if there is one. The second carries the token counts, the cost,
+the context gauge, the background job counters, the turn count, and the model
+and the provider on the right.
+
+## The startup screen
+
+A fresh interactive start opens with the **crest**: the `pz` monogram in half
+blocks with a soft drop shadow, centred, over a framed welcome panel that names
+the version and the tagline, the model and its thinking level, and the working
+directory and the session. The panel follows the model: switch it (Ctrl+P,
+`/model`) or change the thinking level (Shift+Tab) while the crest is on screen
+and the panel names the new one. It is the first thing in the transcript,
+above everything else. Its intro runs 1.8 seconds: particles converge on the
+letters, which crystallize left to right in an aurora gradient that flows and
+settles; a soft glow blooms around them; the monogram flashes as it locks in
+and its shadow fades in; a wave runs once under it; the panel's frame draws
+itself around the text as the version line types in; a light sweeps across
+the letters, and sparkles twinkle around them. Then it stays still and costs
+nothing. Any key skips to the settled crest, and the key still does what it
+does. The text takes your theme's accent, muted, dim and text colours, and on
+a light theme the highlights, the glow and the shadow take deeper tones, so the
+intro reads on a light terminal too.
+
+The crest has three sizes. A terminal at least 72 columns wide and 34 rows tall
+gets the large one (six rows of art, the wave's row and a five-row panel), one
+at least 44 columns by 24 rows the medium one (four rows of art over a two-row
+panel whose borders carry the text), and anything smaller one line and the run
+line, so the crest, the summary and the editor fit the first screen together.
+When the terminal is resized, the crest is drawn again, centred in the new
+width, at the size the new terminal gets.
+
+In the regular layout (`tuiMode: "regular"`), rows that scroll off the screen
+stay in your terminal's scrollback, and pz does not redraw them. A start
+taller than the screen (`--verbose` on a short terminal) shows the settled
+crest without the intro, and any output that would push the crest off the
+screen during the intro (a notice, an MCP status row, a paste) snaps it to its
+settled frame first.
+
+There is no crest when the session is resumed (the conversation is shown
+instead), with the quiet startup, when pz starts with an opening message (any
+start that passes a message on the command line: `pz "fix the build"` in the
+TUI as much as `-p` print mode), without a terminal, with `PZ_NO_ANIM` or
+`NO_COLOR` set, or on a terminal without colour. A terminal with only 16
+colours gets the settled crest without the intro.
+
+Under the crest come the hints and a few summary lines that fit the width:
+
+```text
+escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
+Type /startup to show full startup help and loaded resources.
+pz can explain its own features. Ask it how to use or extend pz.
+
+context     ~/AGENTS.md, ~/CLAUDE.md, ~/Development/AGENTS.md (+1)
+skills      15 · accessibility, b70-hardware, b70-model-port (+12)
+extensions  5 native · 12 without a pz port
+what's new  3 changes since your last run · /changelog
+```
+
+A native run says `@path to attach a file · /startup for full startup help and
+loaded resources` under the hints instead. The warnings pz printed while it
+loaded the run (Pi files that drifted from what pz was reviewed against, an
+installed Pi version pz was not reviewed against, a bmcp binary the route did
+not find, MCP tools no tool can reach) are one line under the summary: the
+first warning, how many more there are, and `/startup`. The warnings that took
+tools away (the bmcp and MCP ones) come first, so the line names the problem
+that changed what the run can do. A TUI run whose
+input is not a terminal has no `/startup`, so it prints every warning whole on
+stderr instead.
+
+**`/startup`** (typed in the editor, or as the run's first message,
+`pz /startup`) prints everything the summary condenses, at any time: the
+version and the run line, every key, every context file, every skill with its
+description, every extension pz runs, one warning line per extension that has
+no pz port, and every warning of the start. **`--verbose`** prints the startup
+screen in that long form instead of the summary. The `quietStartup` setting
+works as before: `true` prints no crest, header or summary, and `"header"`
+prints the crest and the hints without the summary. The warnings line is shown
+either way: a warning is a problem to see, not startup decoration.
+
+## The editor
+
+The editor is at the bottom, above the footer. It is a plain text editor with
+history, not a full-screen one: the keys are in [Keybindings](keybindings.md).
+
+Enter submits. While a turn is running, Enter steers the running turn instead
+of queueing a new message.
+
+While a turn is running you can queue more messages with Ctrl+Q (Alt+Enter on
+POSIX). The queued messages are shown, and Alt+Q (Alt+Up on POSIX) restores
+them to the editor.
+
+## The overlays
+
+Several commands open an overlay panel over the transcript:
+
+| Overlay | Opened by |
+|---|---|
+| The model picker | Ctrl+L, `/model` |
+| The session picker | `/session`, `/resume` |
+| The fork picker | `/fork` |
+| The settings screen | `/settings` |
+| The login screen | `/login` |
+| The logout screen | `/logout` |
+| The queued-message list | the queued-message indicator |
+
+## The pickers
+
+The model picker and the session picker are fuzzy-search lists. Type to
+filter, Enter to choose, Esc to cancel.
+
+The model picker lists the models of the cycle list plus the models of the
+`models.json` registry.
+
+## The session commands
+
+| Command | What it does |
+|---|---|
+| `/session` | The current session: its file, its id, the message counts. |
+| `/sessions` | The list of the stored sessions. |
+| `/tree` | The session tree: the forks and the resumes, as a tree. |
+| `/fork` | Branch the current session, or a chosen one, into a new session. |
+| `/new` | Start a new session. |
+| `/resume` | Resume a session. |
+| `/name <name>` | Name the session. |
+| `/export [path]` | Write the session out. HTML by default; a path ending in `.jsonl` writes the log. |
+| `/share` | Share the session. |
+| `/clear` | Clear the transcript. The session file is not touched. |
+
+## Background jobs
+
+`/bg` runs a command in the background:
+
+```text
+/bg run <cmd>
+/bg list
+/bg show <id>
+/bg stop <id>
+```
+
+The counters in the footer show how many jobs were launched, how many are
+running and how many are done.
+
+## The ask tool
+
+When the model needs something only you have, it uses the `ask` tool. pz opens
+a prompt in the transcript, waits for your answer, and feeds it back. The
+answer is not a message: it does not go into the model context as a turn of
+its own, and it does not enter the session log.
+
+## The status line
+
+The model, the provider and the thinking level are shown in the footer and
+change as you move through them.
+
+- `/model` and Ctrl+L pick a model.
+- `/provider` picks a provider.
+- `/thinking` and Shift+Tab change the thinking level.
+
+## Reloading
+
+`/reload` reloads the context files, the skills, the prompt templates and the
+themes from disk, without restarting pz.
+
+## Leaving
+
+Ctrl+D quits when the editor is empty. Ctrl+C clears the editor, and quits
+when the editor is already empty. `/quit` and `/exit` leave as well.
+
+The terminal is restored to its original state on the way out, whether pz
+exited normally or not.

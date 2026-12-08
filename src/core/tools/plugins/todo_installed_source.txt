@@ -1,0 +1,144 @@
+/**
+ * todo tool extension for pi-coding-agent.
+ *
+ * Lightweight scratchpad task list. Anthropic's data shows todos are "one of
+ * the easiest ways to keep Claude on track." This is a thin wrapper around an
+ * in-memory list (per pi process), exposed as two tools:
+ *
+ *   - todo_write: replace the entire list (model rewrites it each turn)
+ *   - todo_read:  return the current list
+ *
+ * Mirrors Claude Code's TodoWrite semantics. State is intentionally
+ * process-local — restart resets it.
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Container, Text } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
+
+type Status = "pending" | "in_progress" | "completed";
+
+interface Todo {
+	id: number;
+	content: string;
+	status: Status;
+}
+
+const STATE: { todos: Todo[]; nextId: number } = { todos: [], nextId: 1 };
+
+function statusGlyph(s: Status): string {
+	if (s === "completed")   return "[x]";
+	if (s === "in_progress") return "[~]";
+	return "[ ]";
+}
+
+function statusColor(s: Status): "success" | "warning" | "muted" {
+	if (s === "completed")   return "success";
+	if (s === "in_progress") return "warning";
+	return "muted";
+}
+
+function renderList(theme: any): string {
+	if (STATE.todos.length === 0) return theme.fg("muted", "(no todos)");
+	return STATE.todos
+		.map((t) => `${theme.fg(statusColor(t.status), statusGlyph(t.status))} ${theme.fg("toolOutput", t.content)}`)
+		.join("\n");
+}
+
+const TodoItem = Type.Object({
+	content: Type.String({ description: "Imperative description of the task." }),
+	status: Type.Union(
+		[Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")],
+		{ description: "Task status." },
+	),
+});
+
+const WriteParams = Type.Object({
+	todos: Type.Array(TodoItem, {
+		description:
+			"Full replacement list of todos. Pi will overwrite the existing list. Mark exactly one as in_progress at a time. Mark completed as soon as a step finishes — don't batch.",
+	}),
+});
+
+const ReadParams = Type.Object({});
+
+export default function (pi: ExtensionAPI) {
+	pi.registerTool({
+		name: "todo_write",
+		label: "Todo Write",
+		description: [
+			"Replace the in-progress todo list. Use for multi-step tasks (3+ steps).",
+			"Best practices: one in_progress at a time, mark completed immediately, keep items concrete.",
+			"State is per-process and resets on restart.",
+		].join(" "),
+		parameters: WriteParams,
+
+		async execute(_toolCallId, params) {
+			const incoming = (params.todos ?? []) as { content: string; status: Status }[];
+			STATE.todos = incoming.map((t) => ({
+				id: STATE.nextId++,
+				content: String(t.content),
+				status: t.status,
+			}));
+			const counts = {
+				pending: STATE.todos.filter((t) => t.status === "pending").length,
+				in_progress: STATE.todos.filter((t) => t.status === "in_progress").length,
+				completed: STATE.todos.filter((t) => t.status === "completed").length,
+			};
+			const summary = `${STATE.todos.length} todos (${counts.pending} pending, ${counts.in_progress} in progress, ${counts.completed} completed)`;
+			const text = STATE.todos.length === 0
+				? summary
+				: `${summary}\n\n${STATE.todos.map((t) => `${statusGlyph(t.status)} ${t.content}`).join("\n")}`;
+			return { content: [{ type: "text", text }], details: { ...counts, total: STATE.todos.length } };
+		},
+
+		renderCall(args, theme) {
+			const list = (args?.todos ?? []) as { status?: Status }[];
+			const counts = {
+				p: list.filter((t) => t.status === "pending").length,
+				i: list.filter((t) => t.status === "in_progress").length,
+				c: list.filter((t) => t.status === "completed").length,
+			};
+			return new Text(
+				theme.fg("toolTitle", theme.bold("todo_write ")) +
+					theme.fg("dim", `${list.length} items`) +
+					"  " +
+					theme.fg("warning", `${counts.i}~`) + " " +
+					theme.fg("muted", `${counts.p} `) +
+					theme.fg("success", `${counts.c}x`),
+				0, 0,
+			);
+		},
+
+		renderResult(_result, _opts, theme) {
+			const c = new Container();
+			c.addChild(new Text(renderList(theme), 0, 0));
+			return c;
+		},
+	});
+
+	pi.registerTool({
+		name: "todo_read",
+		label: "Todo Read",
+		description: "Read the current todo list. Useful at the start of a session or before deciding the next step.",
+		parameters: ReadParams,
+
+		async execute() {
+			if (STATE.todos.length === 0) {
+				return { content: [{ type: "text", text: "(no todos)" }], details: { total: 0 } };
+			}
+			const text = STATE.todos.map((t) => `${statusGlyph(t.status)} ${t.content}`).join("\n");
+			return { content: [{ type: "text", text }], details: { total: STATE.todos.length } };
+		},
+
+		renderCall(_args, theme) {
+			return new Text(theme.fg("toolTitle", theme.bold("todo_read")), 0, 0);
+		},
+
+		renderResult(_result, _opts, theme) {
+			const c = new Container();
+			c.addChild(new Text(renderList(theme), 0, 0));
+			return c;
+		},
+	});
+}

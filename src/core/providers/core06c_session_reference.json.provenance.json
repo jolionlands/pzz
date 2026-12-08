@@ -1,0 +1,57 @@
+{
+  "caseCount": 33,
+  "counts": {
+    "S-BASIC": 9,
+    "S-CLASS": 12,
+    "S-PERSIST": 4,
+    "S-STATE": 8
+  },
+  "fixture": "core06c_session_reference.json",
+  "fixtureSha256": "359faa2ae8f4091857444f745c1002b403ecf657198609bb647684a102766258",
+  "icu": "78.2",
+  "network": "explicit scripted fetch only; global fetch otherwise denied; net/tls/http/https/dgram client entry points denied; synthetic home and offline resources",
+  "node": "v25.9.0",
+  "normalization": "Paths normalized before hashing/serialization (no width or padding); causal Date clock starts at zero, advances 1ms per model stream plus driven backoff; timestamps/responseIds=0; session entry IDs remapped in order; sorted object keys; arrays/text/argument strings preserved; Math.random=0.5; mocked setTimeout only",
+  "openai": "6.40.0",
+  "ownerDistManifestSha256": {
+    "pi-agent-core/dist": "554bc8894285b1679104acd6799d1c8f640aa34edda487afcb972e3727af5af1",
+    "pi-ai/dist": "e4f220591b83a9482dd49e3ec80eea0c440c16313fed770a7b9b6b7eb9575217",
+    "pi-coding-agent/dist": "c1bd9d8de38500c6ac8c19049041cc3dd19feb76e1bb03261bc7c363066ca154"
+  },
+  "packages": {
+    "pi-agent-core": "0.85.1",
+    "pi-ai": "0.85.1",
+    "pi-coding-agent": "0.85.1"
+  },
+  "schema": "core06bc-oracle-provenance-v1",
+  "sourceSha256": {
+    "openai/client.mjs": "45b54e0c0a779a8b284cc8bcfb41a0a0f1817eac32d9cc585ff71875b62aeb6b",
+    "openai/core/error.mjs": "a09e1a668103e90c481330209d49ff8b0ee6849f0bec93206e4c3f3ed1cebc04",
+    "openai/core/streaming.mjs": "6ea8902e35b980775b9bf0effba19ec4f09ac57030d9ed339c7af861682f6d31",
+    "pi-agent-core/dist/agent-loop.js": "6732a1c65c09577d2ffcb716b48e4f4673e57e3e333f10ebfce5132d82e4d7a2",
+    "pi-agent-core/dist/agent.js": "d84351e451b9fef40fe2532c446aca90d26a4be9038b2d77d3d45dd6eab21d41",
+    "pi-ai/dist/api/lazy.js": "4b8083fd71cbbe2ed01be00fc6ae9bc67f84aa7bf50ef815f7863e156a3e003c",
+    "pi-ai/dist/api/openai-completions.js": "1e2097ced37cf0e21aa5711297eecc77916de8a4ed81a9019bc7d97b22825fa3",
+    "pi-ai/dist/api/transform-messages.js": "e51975857b2fefa7e9cc108850ddab5a2fd1753a399f3cde00d76cd700ce6d10",
+    "pi-ai/dist/auth/resolve.js": "82ee45ecec319f59536759312a4de25313a8bb8cb7ce43db43d18edc10fef305",
+    "pi-ai/dist/utils/abort.js": "17326034a23e443ca216f0b6ecb73db1dfd36a06698643ef77dc3ba9401f0636",
+    "pi-ai/dist/utils/error-body.js": "3fbe4d7fdaa35ef2a65bd8d84f83317d774ad49db9403b00ef663a09ce1d454b",
+    "pi-ai/dist/utils/event-stream.js": "44a2498660ca61efa952ad6a3f10cc0491883411bd2b4572c9a392ec4e9553ec",
+    "pi-ai/dist/utils/json-parse.js": "824fa2bf05b37d65b105ac8c07172d19f22f56a4ac66fbffba943933e4fb6d62",
+    "pi-ai/dist/utils/overflow.js": "5537cdf670ea8592a46a48a61c847f47a72dd9cab8505165b8e3abc9cba978d3",
+    "pi-ai/dist/utils/provider-retry.js": "f14a8cfb9a99901a7cde6d588fad11aa8030e409d760d76050e580b6dba5c3f5",
+    "pi-ai/dist/utils/retry.js": "9e344f7662b334de0cbc7e7eccf0faa5f3c645a50b5fd8383495df700841f81e",
+    "pi-coding-agent/dist/core/agent-session.js": "fb8a3981c20c8c0bbd42231b1c99a10335fb3858b659056b341954de9cfa467f",
+    "pi-coding-agent/dist/core/auth-storage.js": "0b45029901579032b19273a1427f63b622df8e1aaf9ea185eb932c0d4898998c",
+    "pi-coding-agent/dist/core/compaction/compaction.js": "3d5f1f2a3e801c965214717b6abad1839239b4a030517bffdf0c8eff25df5c2a",
+    "pi-coding-agent/dist/core/extensions/loader.js": "a1393de916487a2c47107ac7239f3139dcdb938705f88ba1ea5a954b3c8bb483",
+    "pi-coding-agent/dist/core/model-registry.js": "afb8b58ad6128e810a6b4cff4f5e2b764c7c597b0c8035c49025021f1e64d60b",
+    "pi-coding-agent/dist/core/model-runtime.js": "32cd50599d9e6e001229090e3d0554b60e4addb8ab7b3165635a574feb660b74",
+    "pi-coding-agent/dist/core/sdk.js": "6969bd56ba8e1628cd033bb15cb15fe38299f00b5ad84f4f8ef37a33a98681c9",
+    "pi-coding-agent/dist/core/session-manager.js": "ccace64949db25379a43971ecea750c1b7ec6344e1bc31b9d5fe596ac2f1c9f3",
+    "pi-coding-agent/dist/core/settings-manager.js": "ee4f52d1dd4f1c18d5d814be4ba260ddf7fe40b7b70c2f0732a30a8b287111ad",
+    "pi-coding-agent/dist/core/system-prompt.js": "4a57f022a27f2ae22d7d0c0d8f0ef4a63f869b878483699d4102055239bdea0a",
+    "pi-coding-agent/dist/utils/sleep.js": "927f6c162c69ca902c8ab3d35b96f8cef831448de364cf4d8054d32fec310de4"
+  },
+  "v8": "14.1.146.11-node.25"
+}

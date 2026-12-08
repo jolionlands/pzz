@@ -1,0 +1,144 @@
+[
+  {
+    "name": "text-order",
+    "files": [
+      {
+        "name": "a&.txt",
+        "base64": "YWxwaGENCg=="
+      },
+      {
+        "name": "b.txt",
+        "base64": "77u/Ym9t"
+      }
+    ],
+    "text": "ship",
+    "stdin": "pipe",
+    "expected_text": "pipe<file name=\"<cwd>/a&.txt\">\nalpha\r\n\n</file>\n<file name=\"<cwd>/b.txt\">\nbom\n</file>\nship",
+    "expected_images": []
+  },
+  {
+    "name": "binary",
+    "files": [
+      {
+        "name": "binary.dat",
+        "base64": "AP/hgFo="
+      }
+    ],
+    "text": "ship",
+    "expected_text": "<file name=\"<cwd>/binary.dat\">\n\u0000��Z\n</file>\nship",
+    "expected_images": []
+  },
+  {
+    "name": "empty",
+    "files": [
+      {
+        "name": "empty",
+        "base64": ""
+      }
+    ],
+    "text": "ship",
+    "expected_text": "ship",
+    "expected_images": []
+  },
+  {
+    "name": "bom-only",
+    "files": [
+      {
+        "name": "bom",
+        "base64": "77u/"
+      }
+    ],
+    "text": "",
+    "expected_text": "<file name=\"<cwd>/bom\">\n\n</file>\n",
+    "expected_images": []
+  },
+  {
+    "name": "image",
+    "files": [
+      {
+        "name": "not-a-png.txt",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+      }
+    ],
+    "text": "look",
+    "expected_text": "<file name=\"<cwd>/not-a-png.txt\"></file>\nlook",
+    "expected_images": [
+      {
+        "mime_type": "image/png",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+      }
+    ]
+  },
+  {
+    "name": "mixed",
+    "files": [
+      {
+        "name": "one.png",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+      },
+      {
+        "name": "middle",
+        "base64": "bWlkZGxlCg=="
+      },
+      {
+        "name": "two.gif",
+        "base64": "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+      }
+    ],
+    "text": "look",
+    "expected_text": "<file name=\"<cwd>/one.png\"></file>\n<file name=\"<cwd>/middle\">\nmiddle\n\n</file>\n<file name=\"<cwd>/two.gif\"></file>\nlook",
+    "expected_images": [
+      {
+        "mime_type": "image/png",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+      },
+      {
+        "mime_type": "image/gif",
+        "data": "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+      }
+    ]
+  },
+  {
+    "name": "image-extension-is-text",
+    "files": [
+      {
+        "name": "fake.png",
+        "base64": "bm90IGFuIGltYWdl"
+      }
+    ],
+    "text": "ship",
+    "expected_text": "<file name=\"<cwd>/fake.png\">\nnot an image\n</file>\nship",
+    "expected_images": []
+  },
+  {
+    "name": "malformed-image",
+    "files": [
+      {
+        "name": "bad.gif",
+        "base64": "R0lG"
+      }
+    ],
+    "text": "ship",
+    "expected_text": "<file name=\"<cwd>/bad.gif\">[Image omitted: could not be resized below the inline image size limit.]</file>\nship",
+    "expected_images": []
+  },
+  {
+    "name": "literal-at",
+    "files": [],
+    "text": "ship @literal.txt",
+    "expected_text": "ship @literal.txt",
+    "expected_images": []
+  },
+  {
+    "name": "malformed-bmp",
+    "files": [
+      {
+        "name": "bad.bmp",
+        "base64": "Qk0AAAAAAAAAAAAAAAD/////AAAAAAAAAAAAAAAA"
+      }
+    ],
+    "text": "ship",
+    "expected_text": "<file name=\"<cwd>/bad.bmp\">\nBM\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000����\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\n</file>\nship",
+    "expected_images": []
+  }
+]

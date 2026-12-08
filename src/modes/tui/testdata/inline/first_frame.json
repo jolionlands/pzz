@@ -1,0 +1,25 @@
+{
+  "scenario": "first_frame",
+  "description": "First render of N lines: no clear, no scrollback wipe, one synchronized block.",
+  "pi_version": "1.4.0",
+  "cols": 20,
+  "rows": 5,
+  "show_hardware_cursor": false,
+  "full_redraws": 1,
+  "steps": [
+    {
+      "op": "render",
+      "cols": 20,
+      "rows": 5,
+      "lines": [
+        "a",
+        "b",
+        "c"
+      ],
+      "cursor": null,
+      "show_hardware_cursor": false,
+      "full_redraws": 1,
+      "out": "\u001b[?2026ha\u001b[0m\u001b]8;;\u0007\r\nb\u001b[0m\u001b]8;;\u0007\r\nc\u001b[0m\u001b]8;;\u0007\u001b[?2026l\u001b[?25l"
+    }
+  ]
+}

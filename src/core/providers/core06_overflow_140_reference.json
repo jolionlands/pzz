@@ -1,0 +1,3130 @@
+{
+  "caseCount": 88,
+  "cases": [
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-001",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt is too long: 213462 tokens > 200000 maximum",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "prompt is too long: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-002",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt is too short",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "prompt is too long: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-003",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "413: {\"error\":{\"type\":\"request_too_large\"}}",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "request_too_large: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-004",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "request_too_small",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "request_too_large: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-005",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "input is too long for requested model",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "input is too long for requested model: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-006",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "input is too short for requested model",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "input is too long for requested model: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-007",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Your input exceeds the context window of this model",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds the context window: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-008",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Your input fits the context window of this model",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds the context window: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-009",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Requested token count exceeds the model's maximum context length of 131,072 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\\d,]+ tokens?|\\s*\\([\\d,]+\\)): match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-010",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Requested token count exceeds the model's minimum context length of 131,072 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\\d,]+ tokens?|\\s*\\([\\d,]+\\)): near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-011",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "input token count.*exceeds the maximum: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-012",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "The input token count (1196265) exceeds a maximum number of tokens allowed (1048575)",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "input token count.*exceeds the maximum: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-013",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "This model's maximum prompt length is 131072 but the request contains 537812 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "maximum prompt length is \\d+: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-014",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "This model's maximum prompt length is unlimited",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "maximum prompt length is \\d+: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-015",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Please reduce the length of the messages or completion",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "reduce the length of the messages: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-016",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Please reduce the width of the messages or completion",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "reduce the length of the messages: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-017",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "This endpoint's maximum context length is 32768 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "maximum context length is \\d+ tokens: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-018",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "This endpoint's maximum context length is unknown tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "maximum context length is \\d+ tokens: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-019",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Input length 40000 exceeds the maximum allowed input length of 32,768 tokens.",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds (?:the )?maximum allowed input length of [\\d,]+ tokens?: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-020",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Input length 40000 exceeds the minimum allowed input length of 32,768 tokens.",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds (?:the )?maximum allowed input length of [\\d,]+ tokens?: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-021",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "The input (40000 tokens) is longer than the model's context length (32768 tokens).",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "input \\(\\d+ tokens\\) is longer than the model'?s context length \\(\\d+ tokens\\): match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-022",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "The input (40000 tokens) is shorter than the model's context length (32768 tokens).",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "input \\(\\d+ tokens\\) is longer than the model'?s context length \\(\\d+ tokens\\): near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-023",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt token count of 40000 exceeds the limit of 32768",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds the limit of \\d+: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-024",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt token count of 40000 equals the limit of 32768",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds the limit of \\d+: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-025",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "the request exceeds the available context size, try increasing it",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds the available context size: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-026",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "the request exceeds an available context size, try increasing it",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeds the available context size: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-027",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "tokens to keep from the initial prompt is greater than the context length",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "greater than the context length: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-028",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "tokens to keep from the initial prompt is less than the context length",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "greater than the context length: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-029",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "invalid params, context window exceeds limit",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "context window exceeds limit: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-030",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "invalid params, context window exceeds ceiling",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "context window exceeds limit: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-031",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Your request exceeded model token limit: 32768 (requested: 40000)",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeded model token limit: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-032",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Your request exceeded model token budget: 32768 (requested: 40000)",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "exceeded model token limit: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-033",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Prompt contains 40000 tokens; too large for model with 32768 maximum context length",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "too large for model with \\d+ maximum context length: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-034",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Prompt contains 40000 tokens; too large for model with unlimited maximum context length",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "too large for model with \\d+ maximum context length: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-035",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Prompt has 40,000 tokens, but the configured context size is 32,768 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "prompt has [\\d,]+ tokens?, but the configured context size is [\\d,]+ tokens?: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-036",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Prompt has 40,000 tokens, and the configured context size is 32,768 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "prompt has [\\d,]+ tokens?, but the configured context size is [\\d,]+ tokens?: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-037",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "model_context_window_exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "model_context_window_exceeded: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-038",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "model-context-window-exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "model_context_window_exceeded: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-039",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt too long; exceeded max context length by 20 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "prompt too long; exceeded (?:max )?context length: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-040",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt too long; approached max context length by 20 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "prompt too long; exceeded (?:max )?context length: near-miss",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-041",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Range of input length should be [1, 32768]",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "range of input length should be: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-042",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Range of input length must be [1, 32768]",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "range of input length should be: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-043",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "context_length_exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "context[_ ]length[_ ]exceeded: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-044",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "context-length-exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "context[_ ]length[_ ]exceeded: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-045",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "too many tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "too many tokens: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-046",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "too few tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "too many tokens: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-047",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "token limit exceeded",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "token limit exceeded: match",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-048",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "token limit reached",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "token limit exceeded: near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-049",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "400 status code (no body)",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "^4(?:00|13)\\s*(?:status code)?\\s*\\(no body\\): match",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-050",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "401 status code (no body)",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "^4(?:00|13)\\s*(?:status code)?\\s*\\(no body\\): near-miss",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-051",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Throttling error: Too many tokens, please wait before trying again.",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "Throttling error: Too many tokens, please wait before trying again.",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-052",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Rate limit: too many tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "Rate limit: too many tokens",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-053",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "Too many requests: too many tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "Too many requests: too many tokens",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-054",
+      "input": {
+        "contextWindow": 100,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 99,
+            "output": 0,
+            "totalTokens": 99
+          }
+        }
+      },
+      "name": "silent below window",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-055",
+      "input": {
+        "contextWindow": 100,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 100,
+            "output": 0,
+            "totalTokens": 100
+          }
+        }
+      },
+      "name": "silent equals window",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-056",
+      "input": {
+        "contextWindow": 100,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 101,
+            "output": 0,
+            "totalTokens": 101
+          }
+        }
+      },
+      "name": "silent exceeds window",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-057",
+      "input": {
+        "contextWindow": 100,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 31,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 70,
+            "output": 0,
+            "totalTokens": 101
+          }
+        }
+      },
+      "name": "silent includes cacheRead",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-058",
+      "input": {
+        "contextWindow": 0,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 101,
+            "output": 0,
+            "totalTokens": 101
+          }
+        }
+      },
+      "name": "silent contextWindow zero disables check",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-059",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 101,
+            "output": 0,
+            "totalTokens": 101
+          }
+        }
+      },
+      "name": "silent absent contextWindow disables check",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-060",
+      "input": {
+        "contextWindow": 1000,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 989,
+            "output": 0,
+            "totalTokens": 989
+          }
+        }
+      },
+      "name": "length below 99 percent",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-061",
+      "input": {
+        "contextWindow": 1000,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 990,
+            "output": 0,
+            "totalTokens": 990
+          }
+        }
+      },
+      "name": "length at 99 percent",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-062",
+      "input": {
+        "contextWindow": 1000,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 1000,
+            "output": 0,
+            "totalTokens": 1000
+          }
+        }
+      },
+      "name": "length at full window",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-063",
+      "input": {
+        "contextWindow": 1000,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 90,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 900,
+            "output": 0,
+            "totalTokens": 990
+          }
+        }
+      },
+      "name": "length includes cacheRead",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-064",
+      "input": {
+        "contextWindow": 1000,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 990,
+            "output": 1,
+            "totalTokens": 991
+          }
+        }
+      },
+      "name": "length positive output disables overflow",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-065",
+      "input": {
+        "contextWindow": 0,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 1000,
+            "output": 0,
+            "totalTokens": 1000
+          }
+        }
+      },
+      "name": "length contextWindow zero disables check",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-066",
+      "input": {
+        "desiredMaxOutput": 4096,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 4095,
+            "totalTokens": 4095
+          }
+        }
+      },
+      "name": "recoverable just below output limit",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": true
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-067",
+      "input": {
+        "desiredMaxOutput": 4096,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 4096,
+            "totalTokens": 4096
+          }
+        }
+      },
+      "name": "not recoverable at output limit",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-068",
+      "input": {
+        "desiredMaxOutput": 4096,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 4097,
+            "totalTokens": 4097
+          }
+        }
+      },
+      "name": "not recoverable above output limit",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-069",
+      "input": {
+        "desiredMaxOutput": 0,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "desired output zero disables recovery",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-070",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "length",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "absent desired output disables recovery",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140",
+      "id": "F-OVERFLOW-071",
+      "input": {
+        "desiredMaxOutput": 4096,
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "non-length stop cannot recover",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-001",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt is too long: 213462 tokens > 200000 maximum",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: prompt is too long: 213462 tokens > 200000 maximum (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-002",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt too long",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: prompt too long (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-003",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt exceeds max length",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: prompt exceeds max length (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-004",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "429 API error (413): x",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 429 API error (413): x (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-005",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "413: too large",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 413: too large (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-006",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "4130 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 4130 tokens (oracle)",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-007",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "413",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 413 (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-008",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "413 too large",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 413 too large (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-009",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "413x",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 413x (oracle)",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-010",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "x413",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: x413 (oracle)",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-011",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "github-copilot API error (413): {\"message\":\"failed to parse request\"}",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: github-copilot API error (413): {\"message\":\"failed to parse request\"} (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-012",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "400 status code (no body)",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 400 status code (no body) (oracle)",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-013",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "400 status code (no body)",
+          "model": "oracle-model",
+          "provider": "cerebras",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 400 status code (no body) (cerebras)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-014",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "413 status code (no body)",
+          "model": "oracle-model",
+          "provider": "cerebras",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: 413 status code (no body) (cerebras)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-015",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prefix 413 (no body)",
+          "model": "oracle-model",
+          "provider": "cerebras",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: prefix 413 (no body) (cerebras)",
+      "output": {
+        "isContextOverflow": false,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-016",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "prompt too long; approached max context length by 20 tokens",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: prompt too long; approached max context length by 20 tokens (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    },
+    {
+      "group": "F-OVERFLOW-140-EDGE",
+      "id": "F-OVERFLOW-140-EDGE-017",
+      "input": {
+        "message": {
+          "api": "openai-completions",
+          "content": [],
+          "errorMessage": "ThrottlingException: Too many tokens, please wait before trying again.",
+          "model": "oracle-model",
+          "provider": "oracle",
+          "role": "assistant",
+          "stopReason": "error",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0,
+              "total": 0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "name": "edge: ThrottlingException: Too many tokens, please wait before trying again. (oracle)",
+      "output": {
+        "isContextOverflow": true,
+        "isRecoverableLength": false
+      }
+    }
+  ],
+  "cerebrasBodylessPattern": "^4(?:00|13)\\s*(?:status code)?\\s*\\(no body\\)",
+  "counts": {
+    "F-OVERFLOW-140": 71,
+    "F-OVERFLOW-140-EDGE": 17
+  },
+  "nonOverflowPatterns": [
+    "^(Throttling error|Service unavailable):",
+    "rate limit",
+    "too many requests"
+  ],
+  "overflowPatterns": [
+    "prompt (?:is )?too long",
+    "prompt exceeds max length",
+    "request_too_large",
+    "input is too long for requested model",
+    "exceeds the context window",
+    "exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\\d,]+ tokens?|\\s*\\([\\d,]+\\))",
+    "input token count.*exceeds the maximum",
+    "maximum prompt length is \\d+",
+    "reduce the length of the messages",
+    "maximum context length is \\d+ tokens",
+    "exceeds (?:the )?maximum allowed input length of [\\d,]+ tokens?",
+    "input \\(\\d+ tokens\\) is longer than the model'?s context length \\(\\d+ tokens\\)",
+    "exceeds the limit of \\d+",
+    "exceeds the available context size",
+    "greater than the context length",
+    "context window exceeds limit",
+    "exceeded model token limit",
+    "too large for model with \\d+ maximum context length",
+    "prompt has [\\d,]+ tokens?, but the configured context size is [\\d,]+ tokens?",
+    "model_context_window_exceeded",
+    "prompt too long; exceeded (?:max )?context length",
+    "range of input length should be",
+    "context[_ ]length[_ ]exceeded",
+    "too many tokens",
+    "token limit exceeded",
+    "^(?:[\\w -]+ API error \\(413\\):|413(?:\\s|:|$))"
+  ],
+  "package": "1.4.0",
+  "reclassified": [
+    "F-OVERFLOW-040",
+    "F-OVERFLOW-049"
+  ],
+  "schema": "core06-oracle-fixture-v1",
+  "sourceSha256": {
+    "pi-ai/dist/utils/overflow.js": "3c50cf631de6ad583443c3aca3c21f8a1ff657e49ebee396bdaab0ce18d47714"
+  }
+}

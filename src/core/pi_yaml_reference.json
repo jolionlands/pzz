@@ -1,0 +1,389 @@
+{
+  "source": "Pi 0.85.1 installed source; full package resolution plus loadSkills; no bundle imports",
+  "node": "25.9.0",
+  "vectors": [
+    {
+      "case": "str-tags",
+      "yaml": "name: !!str demo\ndescription: !!str Useful\ndisable-model-invocation: !!bool true",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": true
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "name-only-tag",
+      "yaml": "name: !!str demo\ndescription: Useful",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "int-tag",
+      "yaml": "name: !!int 12\ndescription: Useful",
+      "fields": {
+        "name": 12,
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "float-tag",
+      "yaml": "name: !!float 1.5\ndescription: Useful",
+      "fields": {
+        "name": 1.5,
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "null-tag",
+      "yaml": "name: !!null null\ndescription: Useful",
+      "fields": {
+        "name": null,
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "bool-tag",
+      "yaml": "name: !!bool false\ndescription: Useful",
+      "fields": {
+        "name": false,
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "str-coercion",
+      "yaml": "name: !!str true\ndescription: !!str 123",
+      "fields": {
+        "name": "true",
+        "description": "123",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "quoted-tags",
+      "yaml": "name: !!int '12'\ndescription: !!str 'Useful'\ndisable-model-invocation: !!bool 'True'",
+      "fields": {
+        "name": 12,
+        "description": "Useful",
+        "disable": true
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "verbatim-tags",
+      "yaml": "name: !<tag:yaml.org,2002:str> demo\ndescription: !<tag:yaml.org,2002:str> Useful",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "verbatim-flow-map",
+      "yaml": "{ name: !<tag:yaml.org,2002:str> demo, description: !<tag:yaml.org,2002:str> Useful }",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "unterminated-verbatim-tag",
+      "yaml": "name: !<tag:yaml.org,2002:str demo\ndescription: Useful",
+      "pzExpectedError": "InvalidYaml"
+    },
+    {
+      "case": "unseparated-verbatim-tag",
+      "yaml": "name: !<tag:yaml.org,2002:str>demo\ndescription: Useful",
+      "pzExpectedError": "InvalidYaml"
+    },
+    {
+      "case": "anchors-aliases",
+      "yaml": "label: &n !!str demo\nname: *n\nsummary: !!str &d Useful\ndescription: *d\noff: &t true\ndisable-model-invocation: *t",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": true
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "anchor-redefinition",
+      "yaml": "label: &n wrong\nlabel2: &n demo\nname: *n\ndescription: &d >-\n  Useful\ndisable-model-invocation: true",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": true
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "nested-flow-anchors",
+      "yaml": "meta: {summary: &d Useful, off: &t true}\nname: demo\ndescription: *d\ndisable-model-invocation: *t",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": true
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "nested-block-anchors",
+      "yaml": "meta:\n  summary: &d Useful\n  off: &t true\nname: demo\ndescription: *d\ndisable-model-invocation: *t",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": true
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "flow-map",
+      "yaml": "# comment\n{ name: !!str demo, description: &d \"Useful\", disable-model-invocation: !!bool true }",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": true
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "double-flow-scalar",
+      "yaml": "name: demo\ndescription: \"Use\\\n  ful\"",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "single-flow-scalar",
+      "yaml": "name: demo\ndescription: 'It''s\n  useful'",
+      "fields": {
+        "name": "demo",
+        "description": "It's useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "plain-multiline",
+      "yaml": "name: demo\ndescription: first\n  second\n\n  third",
+      "fields": {
+        "name": "demo",
+        "description": "first second\nthird",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "tagged-continuation",
+      "yaml": "name: !!str\n  true\ndescription: !!str\n  123\ndisable-model-invocation: !!bool 'True'",
+      "fields": {
+        "name": "true",
+        "description": "123",
+        "disable": true
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "tagged-literal",
+      "yaml": "name: !!str |-\n  demo\ndescription: &d >-\n  Useful",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "literal-clip",
+      "yaml": "name: demo\ndescription: !!str |\n  First\n    indented\n  Last\n",
+      "fields": {
+        "name": "demo",
+        "description": "First\n  indented\nLast\n",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "literal-keep",
+      "yaml": "name: demo\ndescription: !!str |+\n  First\n    indented\n  Last\n",
+      "fields": {
+        "name": "demo",
+        "description": "First\n  indented\nLast\n",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "folded-keep",
+      "yaml": "name: demo\ndescription: >+\n  Useful\n",
+      "fields": {
+        "name": "demo",
+        "description": "Useful\n",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "folded-strip",
+      "yaml": "name: demo\ndescription: &d >-\n  First line\n  continues\n\n  Next paragraph",
+      "fields": {
+        "name": "demo",
+        "description": "First line continues\nNext paragraph",
+        "disable": null
+      },
+      "pzExpectedError": null
+    },
+    {
+      "case": "invalid-int-cast",
+      "yaml": "name: !!int --12\ndescription: Useful",
+      "fields": {
+        "name": "--12",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "invalid-bool-cast",
+      "yaml": "name: !!bool yes\ndescription: Useful",
+      "fields": {
+        "name": "yes",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "invalid-float-cast",
+      "yaml": "name: !!float NaN\ndescription: Useful",
+      "fields": {
+        "name": "NaN",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "custom-tag",
+      "yaml": "name: !custom demo\ndescription: Useful",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "binary-tag",
+      "yaml": "name: !!binary ZGVtbw==\ndescription: Useful",
+      "fields": {
+        "name": {
+          "type": "Buffer",
+          "data": [
+            100,
+            101,
+            109,
+            111
+          ]
+        },
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "complex-key",
+      "yaml": "? [name, other]\n: demo\ndescription: Useful",
+      "fields": {
+        "name": null,
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "non-string-keys",
+      "yaml": "01: one\n1: two\nname: demo\ndescription: Useful",
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "cyclic-alias",
+      "yaml": "meta: &cycle [*cycle]\nname: demo\ndescription: Useful",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "compact-sequence-map",
+      "yaml": "meta:\n  - key: value\nname: demo\ndescription: Useful",
+      "fields": {
+        "name": "demo",
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "compact-plain-key",
+      "yaml": "{name:demo, description: Useful}",
+      "fields": {
+        "name": null,
+        "description": "Useful",
+        "disable": null
+      },
+      "pzExpectedError": "UnsupportedSkillYaml"
+    },
+    {
+      "case": "duplicate-key",
+      "yaml": "name: demo\ndescription: One\ndescription: Two",
+      "pzExpectedError": "InvalidYaml"
+    },
+    {
+      "case": "raw-control",
+      "yaml": "name: demo\ndescription: Use\u0000ful",
+      "fields": {
+        "name": "demo",
+        "description": "Use\u0000ful",
+        "disable": null
+      },
+      "pzExpectedError": "InvalidYaml"
+    },
+    {
+      "case": "tab-indent",
+      "yaml": "\tname: demo\ndescription: Useful",
+      "pzExpectedError": "InvalidYaml"
+    },
+    {
+      "case": "inline-sequence-indicator",
+      "yaml": "name: - demo\ndescription: Useful",
+      "pzExpectedError": "InvalidYaml"
+    },
+    {
+      "case": "reserved-scalar-indicator",
+      "yaml": "name: demo\ndescription: ]Useful",
+      "pzExpectedError": "InvalidYaml"
+    }
+  ]
+}

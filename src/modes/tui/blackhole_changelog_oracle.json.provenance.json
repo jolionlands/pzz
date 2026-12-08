@@ -1,0 +1,20 @@
+{
+  "schema": "p17d-changelog-oracle-provenance-v1",
+  "fixture": "blackhole_changelog_oracle.json",
+  "fixtureSha256": "d5971e5c768c6e2081edaa194a705c901bfe25664c50cb91bcd67eacf24918df",
+  "product": "pi-blackhole 0.5.3 (the owner's npm package)",
+  "readFrom": "git show 7613250:.pi-ref/packages/pi-blackhole@0.5.3/<path>",
+  "sourceSha256": {
+    "src/changelog/changelog.ts": "085ecd585a41984ed5eeb90b5e8f4df767ea31a7bb8ad71159297b3aff44edb4",
+    "CHANGELOG.md": "04656bc41653ac25bcdb4d2ee8d3c84452626c0c0e940297c2065ab00c622dec"
+  },
+  "generator": {
+    "runtime": "node v25.9.0 (native TypeScript type stripping)",
+    "how": "The package's own changelog.ts and settings/frame.ts are imported unchanged. A module-resolution hook maps the package's `./x.js`, `./x` and `./dir` specifiers to the `.ts` files and the host packages (`@earendil-works/pi-tui`, `pi-coding-agent`, ...) to an inert stub whose visibleWidth is the code-point count and whose truncateToWidth cuts a string at the width and appends the ellipsis; frame() is run with a theme whose fg, bg, bold and inverse return the text unchanged, so the recorded frame lines are the plain text of the package's frame. The generator itself is untracked."
+  },
+  "contents": "entryVersions (28 entries of the real CHANGELOG.md: version, date, section count), plain (the 497 display lines of entriesToPlainLines), strip (342 strings through stripMarkdownInline: 21 edge cases and every line of the real file with inline markdown), docs (8 synthetic files: spacing, CRLF, orphan bullets and sections, odd headings, empty), frames (96 calls of frame() over four bodies, four widths and six option sets, including the fixedInnerRows cut and subtitles), rows (responsiveInnerRows), contentWidths (frameContentWidth).",
+  "howVerified": "src/modes/tui/blackhole_changelog_test.zig. Six single-line mutations of the port (the page size, the italic lookahead, the link URL rule, the continuation indent rule, the empty-heading fallback, the visible-row count) each fail at least one test; two of them survived a first fixture and were caught by the empty-URL and one-space-indent cases added for them.",
+  "knownGaps": [
+    "The wrapping of a long display line uses pz's word wrapper (src/modes/tui/wrap.zig), not pi-tui's wrapTextWithAnsi, which the oracle stubs; the oracle covers the lines before wrapping and the frame around them."
+  ]
+}

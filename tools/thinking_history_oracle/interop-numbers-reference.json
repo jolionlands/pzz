@@ -1,0 +1,527 @@
+{
+  "runtime": "v25.9.0",
+  "package": "0.85.1",
+  "authority": [
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js",
+      "sha256": "ccace64949db25379a43971ecea750c1b7ec6344e1bc31b9d5fe596ac2f1c9f3"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/messages.js",
+      "sha256": "a4e4865e343bf87f8078f75ff179a2a77cd7c2700cf8473476bd4dc5ed36adb6"
+    },
+    {
+      "path": ".parity-notes/oracle/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js",
+      "sha256": "3d5f1f2a3e801c965214717b6abad1839239b4a030517bffdf0c8eff25df5c2a"
+    }
+  ],
+  "bash": [
+    {
+      "lexeme": "0",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":0}",
+      "parsed": {
+        "text": "0",
+        "f64": "0000000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```",
+      "hasExitDiagnostic": false
+    },
+    {
+      "lexeme": "-0",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":-0}",
+      "parsed": {
+        "text": "0",
+        "f64": "8000000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```",
+      "hasExitDiagnostic": false
+    },
+    {
+      "lexeme": "0.0",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":0.0}",
+      "parsed": {
+        "text": "0",
+        "f64": "0000000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```",
+      "hasExitDiagnostic": false
+    },
+    {
+      "lexeme": "-0.0",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":-0.0}",
+      "parsed": {
+        "text": "0",
+        "f64": "8000000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```",
+      "hasExitDiagnostic": false
+    },
+    {
+      "lexeme": "0e0",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":0e0}",
+      "parsed": {
+        "text": "0",
+        "f64": "0000000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```",
+      "hasExitDiagnostic": false
+    },
+    {
+      "lexeme": "1",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":1}",
+      "parsed": {
+        "text": "1",
+        "f64": "3ff0000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code 1",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "1.0",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":1.0}",
+      "parsed": {
+        "text": "1",
+        "f64": "3ff0000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code 1",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "1e0",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":1e0}",
+      "parsed": {
+        "text": "1",
+        "f64": "3ff0000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code 1",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "1.2e1",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":1.2e1}",
+      "parsed": {
+        "text": "12",
+        "f64": "4028000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code 12",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "1.5",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":1.5}",
+      "parsed": {
+        "text": "1.5",
+        "f64": "3ff8000000000000",
+        "integral": false
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code 1.5",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "1e300",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":1e300}",
+      "parsed": {
+        "text": "1e+300",
+        "f64": "7e37e43c8800759c",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code 1e+300",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "-1e300",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":-1e300}",
+      "parsed": {
+        "text": "-1e+300",
+        "f64": "fe37e43c8800759c",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code -1e+300",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "1e309",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":1e309}",
+      "parsed": {
+        "text": "Infinity",
+        "f64": "7ff0000000000000",
+        "integral": false
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code Infinity",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "5e-324",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":5e-324}",
+      "parsed": {
+        "text": "5e-324",
+        "f64": "0000000000000001",
+        "integral": false
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```\n\nCommand exited with code 5e-324",
+      "hasExitDiagnostic": true
+    },
+    {
+      "lexeme": "1e-9999",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":1e-9999}",
+      "parsed": {
+        "text": "0",
+        "f64": "0000000000000000",
+        "integral": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```",
+      "hasExitDiagnostic": false
+    },
+    {
+      "lexeme": "null",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0,\"exitCode\":null}",
+      "parsed": null,
+      "llmText": "Ran `synthetic`\n```\nfixture\n```",
+      "hasExitDiagnostic": false
+    },
+    {
+      "lexeme": "<absent>",
+      "rawMessage": "{\"role\":\"bashExecution\",\"command\":\"synthetic\",\"output\":\"fixture\",\"cancelled\":false,\"timestamp\":0}",
+      "parsed": {
+        "absent": true
+      },
+      "llmText": "Ran `synthetic`\n```\nfixture\n```",
+      "hasExitDiagnostic": false
+    }
+  ],
+  "usage": [
+    {
+      "lexeme": "12",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":12,\"output\":12,\"cacheRead\":12,\"cacheWrite\":12,\"totalTokens\":12}}",
+      "retained": {
+        "text": "12",
+        "f64": "4028000000000000",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "12",
+        "f64": "4028000000000000",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "12",
+          "f64": "4028000000000000",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "12",
+          "f64": "4028000000000000",
+          "integral": true
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "12.0",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":12.0,\"output\":12.0,\"cacheRead\":12.0,\"cacheWrite\":12.0,\"totalTokens\":12.0}}",
+      "retained": {
+        "text": "12",
+        "f64": "4028000000000000",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "12",
+        "f64": "4028000000000000",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "12",
+          "f64": "4028000000000000",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "12",
+          "f64": "4028000000000000",
+          "integral": true
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "1.2e1",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":1.2e1,\"output\":1.2e1,\"cacheRead\":1.2e1,\"cacheWrite\":1.2e1,\"totalTokens\":1.2e1}}",
+      "retained": {
+        "text": "12",
+        "f64": "4028000000000000",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "12",
+        "f64": "4028000000000000",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "12",
+          "f64": "4028000000000000",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "12",
+          "f64": "4028000000000000",
+          "integral": true
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "1.5",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":1.5,\"output\":1.5,\"cacheRead\":1.5,\"cacheWrite\":1.5,\"totalTokens\":1.5}}",
+      "retained": {
+        "text": "1.5",
+        "f64": "3ff8000000000000",
+        "integral": false
+      },
+      "contextTokens": {
+        "text": "1.5",
+        "f64": "3ff8000000000000",
+        "integral": false
+      },
+      "estimate": {
+        "tokens": {
+          "text": "1.5",
+          "f64": "3ff8000000000000",
+          "integral": false
+        },
+        "usageTokens": {
+          "text": "1.5",
+          "f64": "3ff8000000000000",
+          "integral": false
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "1e300",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":1e300,\"output\":1e300,\"cacheRead\":1e300,\"cacheWrite\":1e300,\"totalTokens\":1e300}}",
+      "retained": {
+        "text": "1e+300",
+        "f64": "7e37e43c8800759c",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "1e+300",
+        "f64": "7e37e43c8800759c",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "1e+300",
+          "f64": "7e37e43c8800759c",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "1e+300",
+          "f64": "7e37e43c8800759c",
+          "integral": true
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "-0",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":-0,\"output\":-0,\"cacheRead\":-0,\"cacheWrite\":-0,\"totalTokens\":-0}}",
+      "retained": {
+        "text": "0",
+        "f64": "8000000000000000",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "0",
+        "f64": "8000000000000000",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "2",
+          "f64": "4000000000000000",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "0",
+          "f64": "0000000000000000",
+          "integral": true
+        },
+        "lastUsageIndex": null
+      }
+    },
+    {
+      "lexeme": "-1",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":-1,\"output\":-1,\"cacheRead\":-1,\"cacheWrite\":-1,\"totalTokens\":-1}}",
+      "retained": {
+        "text": "-1",
+        "f64": "bff0000000000000",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "-1",
+        "f64": "bff0000000000000",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "2",
+          "f64": "4000000000000000",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "0",
+          "f64": "0000000000000000",
+          "integral": true
+        },
+        "lastUsageIndex": null
+      }
+    },
+    {
+      "lexeme": "1e309",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":1e309,\"output\":1e309,\"cacheRead\":1e309,\"cacheWrite\":1e309,\"totalTokens\":1e309}}",
+      "retained": {
+        "text": "Infinity",
+        "f64": "7ff0000000000000",
+        "integral": false
+      },
+      "contextTokens": {
+        "text": "Infinity",
+        "f64": "7ff0000000000000",
+        "integral": false
+      },
+      "estimate": {
+        "tokens": {
+          "text": "Infinity",
+          "f64": "7ff0000000000000",
+          "integral": false
+        },
+        "usageTokens": {
+          "text": "Infinity",
+          "f64": "7ff0000000000000",
+          "integral": false
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "9007199254740993",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":9007199254740993,\"output\":9007199254740993,\"cacheRead\":9007199254740993,\"cacheWrite\":9007199254740993,\"totalTokens\":9007199254740993}}",
+      "retained": {
+        "text": "9007199254740992",
+        "f64": "4340000000000000",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "9007199254740992",
+        "f64": "4340000000000000",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "9007199254740992",
+          "f64": "4340000000000000",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "9007199254740992",
+          "f64": "4340000000000000",
+          "integral": true
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "9223372036854775807",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":9223372036854775807,\"output\":9223372036854775807,\"cacheRead\":9223372036854775807,\"cacheWrite\":9223372036854775807,\"totalTokens\":9223372036854775807}}",
+      "retained": {
+        "text": "9223372036854776000",
+        "f64": "43e0000000000000",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "9223372036854776000",
+        "f64": "43e0000000000000",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "9223372036854776000",
+          "f64": "43e0000000000000",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "9223372036854776000",
+          "f64": "43e0000000000000",
+          "integral": true
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "18446744073709551615",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":18446744073709551615,\"output\":18446744073709551615,\"cacheRead\":18446744073709551615,\"cacheWrite\":18446744073709551615,\"totalTokens\":18446744073709551615}}",
+      "retained": {
+        "text": "18446744073709552000",
+        "f64": "43f0000000000000",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "18446744073709552000",
+        "f64": "43f0000000000000",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "18446744073709552000",
+          "f64": "43f0000000000000",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "18446744073709552000",
+          "f64": "43f0000000000000",
+          "integral": true
+        },
+        "lastUsageIndex": 0
+      }
+    },
+    {
+      "lexeme": "18446744073709549568",
+      "rawMessage": "{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\",\"timestamp\":0,\"usage\":{\"input\":18446744073709549568,\"output\":18446744073709549568,\"cacheRead\":18446744073709549568,\"cacheWrite\":18446744073709549568,\"totalTokens\":18446744073709549568}}",
+      "retained": {
+        "text": "18446744073709550000",
+        "f64": "43efffffffffffff",
+        "integral": true
+      },
+      "contextTokens": {
+        "text": "18446744073709550000",
+        "f64": "43efffffffffffff",
+        "integral": true
+      },
+      "estimate": {
+        "tokens": {
+          "text": "18446744073709550000",
+          "f64": "43efffffffffffff",
+          "integral": true
+        },
+        "usageTokens": {
+          "text": "18446744073709550000",
+          "f64": "43efffffffffffff",
+          "integral": true
+        },
+        "lastUsageIndex": 0
+      }
+    }
+  ]
+}
