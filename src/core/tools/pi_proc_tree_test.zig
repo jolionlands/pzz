@@ -199,7 +199,22 @@ const Fixture = struct {
 
     fn stopped(self: *Fixture) !void {
         for (names) |name| {
-            const id = try self.pid(name);
+            const id = self.pid(name) catch |err| switch (err) {
+                // A process of the tree never wrote its pid: the request was
+                // stopped before the tree was up, so whether it stops
+                // descendants cannot be judged. Say which ones started.
+                error.FileNotFound => {
+                    for (names) |each| {
+                        const started = if (self.pid(each)) |_| true else |e| switch (e) {
+                            error.FileNotFound => false,
+                            else => return e,
+                        };
+                        std.debug.print("P23-TREE fixture: {s} {s}\n", .{ each, if (started) "written" else "missing" });
+                    }
+                    return error.FixtureTreeNotUp;
+                },
+                else => return err,
+            };
             const until = now() + 500 * std.time.ns_per_ms;
             while (try live(id)) {
                 if (now() >= until) return error.DescendantSurvived;
