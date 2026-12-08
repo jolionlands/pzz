@@ -54,6 +54,9 @@ comptime {
     // (UXJ-3, UXJ-8, UXJ-11), driven through a real terminal.
     _ = @import("test/pty_ux_juice_b_test.zig");
 
+    // WB1: a multi-tool turn leaves no stale Working border in the document.
+    _ = @import("test/pty_wb1_test.zig");
+
     // UXJ-10 (P-10): the exit screen says the session was saved, with its
     // message count.
     _ = @import("test/pty_uxj_exit_test.zig");
