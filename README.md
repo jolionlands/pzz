@@ -1,127 +1,165 @@
-# pz
+# pzz
 
-The program is `pz`; this repository is `pzz` (releases: <https://github.com/jolionlands/pzz/releases>). Build with Zig 0.17: `zig build -Doptimize=ReleaseSafe -Dgit-hash=$(git rev-parse --short=12 HEAD)`; test with `zig build test -Dgit-hash=...`. Names of a model hub, bundled MCP servers or a memory store that differ from the defaults are set in the `hub` block of `~/.pz/settings.json` (`docs/settings.md`).
+[![CI](https://github.com/jolionlands/pzz/actions/workflows/ci.yml/badge.svg?branch=trunk)](https://github.com/jolionlands/pzz/actions/workflows/ci.yml)
 
-A security-first coding harness rewritten from the ground up in Zig for enterprise environments. `pz` is not a generic extensible agent platform, for now: the goal is peace of mind through built-in security, policy, auditability, and a single static binary.
+`pz` is a coding agent for the terminal, written in Zig. It is a single binary with an interactive TUI, headless modes, built-in tools, an MCP client, and a security and audit layer.
 
-## Why pz?
+This repository is called `pzz`. The program it builds is still called `pz`.
 
-| | pi (TypeScript) | pz (Zig) |
-|---|---|---|
-| Binary size | ~10 MB + 589 MB node_modules | **1.7 MB** |
-| Startup time | ~430 ms | **3 ms** |
-| Memory at idle | ~153 MB | **1.4 MB** |
-| Source lines | ~139k | **~29k** |
-| Runtime deps | Node.js / Bun | **None** |
-| Install | `bun install -g` | Copy one binary |
+## Origin and credit
 
-## Features
+pzz is a fork. Most of what makes `pz` work was built before the fork, by other people.
 
-### Harness
+- **[joelreymont/pz](https://github.com/joelreymont/pz)** by Joel Reymont, described as a "minimal pi coding-agent re-implementation in Zig", is the project this repository is forked from. pzz builds on its work:
+  - the TUI and its rendering;
+  - sessions, the provider clients, OAuth, and the built-in tools;
+  - signed policy, the tool sandbox, the egress rules, and the audit log with syslog shipping;
+  - signed self-update;
+  - the PTY test harness.
 
-- **Interactive TUI** — streaming responses, markdown rendering, syntax highlighting
-- **Image rendering** — Kitty graphics protocol support in terminal
-- **29 slash commands** — `/model`, `/fork`, `/export`, `/compact`, `/share`, `/tree`, and more
-- **Autocomplete dropdown** — fuzzy-filtered command and file path completion
-- **11 built-in tools** — `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `agent`, `ask`, `skill`, `web`
-- **Skills** — discoverable `/skill:<name>` slash commands with frontmatter, registry, and policy gating
-- **Session management** — persist, resume, fork, name, export, share as gist
-- **OAuth + API key auth** — automatic token refresh, multi-provider support
-- **Thinking modes** — adaptive and budget-capped extended thinking
-- **Prompt caching** — automatic cache_control on system messages
-- **Headless modes** — `--print`, `--json`, and `rpc` for scripting and integration
-- **Agent tool** — spawn subagents with dedicated RPC fd, progress streaming, process group isolation
-- **Zero-alloc hot path** — rendering and input handling avoid heap allocations
+  The original MIT license and its copyright notice are kept unchanged in [LICENSE](LICENSE).
+- **[pi](https://github.com/earendil-works/pi)** by Mario Zechner is the TypeScript coding agent that `pz` re-implements. It is MIT licensed. pzz reads pi's profile files and session format; see [Pi compatibility](#pi-compatibility).
 
-### Security
+pzz is not affiliated with either project. Please report problems with pzz here, not upstream.
 
-- **Signed policy bundles** — Ed25519-verified policy with lock mode, generation rollback resistance, and expiry
-- **Tool sandbox** — process group isolation, env scrubbing, TERM→KILL escalation
-- **Egress policy** — deny-by-default endpoint allowlists, bounded deadlines, policy-bound proxy
-- **TOCTOU guards** — fd-pinned tool I/O with `readlinkat`/`O_NOFOLLOW`, hardlink rejection, root confinement
-- **Symlink escape prevention** — component-by-component path walk for tool paths and context files
-- **Shell tokenizer** — parse `bash -c`, quoting, command substitution for policy-driven command denial
-- **Prompt injection boundaries** — untrusted content wrapped with provenance markers, context budgets
-- **DNS rebinding protection** — private-range blocking on web tool and redirect hops
-- **Secret zeroization** — Ed25519 seed/keypair wiped after use
-- **Absolute-path commands** — `/share`, `/copy`, editor, paste use absolute paths, not PATH resolution
+## What this fork changes
 
-### Audit
+Upstream has 137 Zig source files outside the tests; pzz has 540 (December 2026). The main differences:
 
-- **Structured audit log** — typed events with severity, outcome, HMAC-SHA256 chained integrity
-- **Syslog shipping** — RFC 5424 UDP/TCP with TLS hooks, hostname resolution, reconnect backoff
-- **Durable spool** — file-backed audit spool with ordered resend on collector reconnect
-- **Keyed redaction** — HMAC-based per-session pseudonyms, non-correlatable across deployments
-- **Privileged action audit** — export, share, copy, model change, subagent, editor launch tracked
-- **Pipeline sanitization** — ANSI/control stripping and secret redaction for `--print`/`--json` output
+### Zig 0.17 and Windows
 
-### Enterprise
+- Builds with **Zig 0.17.0**. Upstream targets Zig 0.15.
+- Runs on Windows x64 and Windows ARM64 as well as Linux and macOS.
+- On Windows, file tools open each path component relative to its parent and refuse reparse-point escapes, so the path guard holds there too.
+- Tool processes run in job objects, and the TUI tests drive a real `pz` through ConPTY.
+- PowerShell is available as a tool.
 
-- **Canonical `.pz/` layout** — settings, auth, policy, sessions, audit under one root
-- **Signed self-update** — Ed25519 manifest verification, key ring with rollback/downgrade detection, crash-safe install
-- **Context-bound approvals** — tool kind, cwd, repo root, policy hash, session lifetime binding
-- **LRU approval cache** — bounded eviction for context-bound approvals
-- **Fail-closed policy** — unknown keys rejected, unsigned policies rejected in lock mode
-- **Secure local storage** — 0700/0600 perms, atomic writes (temp+fsync+rename), O_NOFOLLOW confinement
-- **Event loop** — kqueue (macOS) event loop core with provider and tool I/O migration
+### Pi compatibility
 
-### Testing
+`pz` keeps a compatibility contract with pi on the surfaces the two share:
 
-- **1300+ tests** — unit, integration, snapshot (ohsnap), and property (zcheck) tests
-- **PTY harness** — real-process TUI tests with ANSI AST parsing
-- **Mock infrastructure** — provider, syslog, HTTP, cancel, time mocks
-- **Allocator regression** — test-allocator proofs for UAF and leak safety
+- It reads pi's settings, auth, `models.json` and provider definitions from a pi profile.
+- It reads and writes sessions in pi's version 3 format.
+- Drift detection reports when the installed pi version, or a pi-side file `pz` was reviewed against, has changed. A drift report does not turn a tool off.
+
+### Native tools in place of pi extensions
+
+`pz` has no extension host and does not run TypeScript extensions. Instead, these pi packages and tools are ported to Zig:
+
+- **Web access** (from `pi-web-access` 0.33.0): search, page fetch and query, GitHub repositories and issues, PDF text extraction, video frames, and the curator page.
+- **Recall** (from `pi-blackhole` 0.5.3).
+- **Advisor** (from `pi-advisor-flow` 0.8.3) and its slash commands.
+- **Code mode, `tool_search` and MCP OAuth state** (from pi 1.4.0). Code mode runs in an embedded QuickJS-ng.
+- A memory store, `ssh_run`, `apply_patch`, todo tools, plan mode, and subagents with profiles, steering and cost reports.
+
+[docs/ext-ports.md](docs/ext-ports.md) is the contract each port follows.
+
+### MCP
+
+`pz` is an MCP client:
+
+- It starts the servers you configure, lazily, and caches their tool lists.
+- It asks for your approval before a tool runs.
+- `/mcp` manages servers from the TUI.
+
+See [docs/mcp.md](docs/mcp.md).
+
+### Model hub
+
+The `hub` provider sends every model request to an OpenAI-compatible hub:
+
+- `/model` and `--list-models` show the hub's live catalog, including `<provider>/<id>` routes.
+- `/hub-refresh` reloads the catalog.
+- `/hub-activity-status` shows recent activity.
+- If your hub, its MCP server, or a memory store goes by other names, set them in the `hub` block of the settings.
+
+See [docs/hub.md](docs/hub.md).
+
+### Sessions and memory
+
+- `/resume` and `/sessions` read bounded slices of the session list, so large session directories open quickly.
+- Resuming a session leaves large tool outputs on disk instead of loading them back into memory.
+- The interactive run frees its allocator after every turn, so a long chat no longer grows memory with the number of turns. A PTY test ([src/test/pty_memory_test.zig](src/test/pty_memory_test.zig)) checks this.
+- New commands include `/undo`, `/worktree` (with `-create`, `-list` and `-destroy`), `/startup`, `/import` and `/clone`.
+
+### Tests and CI
+
+- More than 11,000 tests pass on Linux and more than 7,000 on Windows. Many PTY and POSIX tests are Linux-only.
+- GitHub Actions runs the suite on Linux, Windows x64 and Windows ARM64 for every push to `trunk` and every pull request, and builds an ARM64 Windows binary.
+- Tagged releases build five targets: Linux x64 and ARM64, macOS ARM64, and Windows x64 and ARM64.
 
 ## Build
 
-Requires [Zig](https://ziglang.org) 0.15+.
+Requires [Zig](https://ziglang.org/download/) **0.17.0** (`minimum_zig_version` in `build.zig.zon`).
 
+```sh
+zig build -Doptimize=ReleaseSafe -Dgit-hash=$(git rev-parse --short=12 HEAD)
 ```
-zig build -Doptimize=ReleaseFast
-```
 
-The binary lands in `zig-out/bin/pz`.
+The binary is written to `zig-out/bin/pz` (`pz.exe` on Windows).
 
-Release builds require `-Dgit-hash=<hash>` and embed `CHANGELOG.md`. Debug builds use VCS.
+- Pass `-Dgit-hash`. Without it, the build asks `jj` for the revision.
+- Release builds embed `CHANGELOG.md`.
+- To cross-compile, add `-Dtarget=` with one of `x86_64-linux`, `aarch64-linux`, `aarch64-macos`, `x86_64-windows` or `aarch64-windows`.
 
-## Run
-
-```
-# Canonical state lives under ~/.pz/ and ./.pz/
-pz
-
-# Explicit provider and model
-pz --provider anthropic --model claude-sonnet-4-20250514
-
-# Headless
-pz --print "explain this codebase"
-echo '{"prompt":"hello"}' | pz --json
-```
+Release binaries will be published on the [releases page](https://github.com/jolionlands/pzz/releases).
 
 ## Test
 
+```sh
+zig build test -Dgit-hash=$(git rev-parse --short=12 HEAD) --summary all
+
+# one area while iterating
+zig build test -Dgit-hash=$(git rev-parse --short=12 HEAD) -Dtest-filter=session --summary all
 ```
-zig build test
+
+## Run
+
+```sh
+pz                                   # interactive TUI
+pz --provider anthropic --model <id> # pick a provider and model
+pz --list-models                     # list the models pz can reach
+pz --print "explain this codebase"   # one answer to stdout
+echo '{"prompt":"hello"}' | pz --json
 ```
 
-## Changelog
+`/help` in the TUI lists the slash commands. `pz --changelog` or `/changelog` shows what changed in each release.
 
-- `CHANGELOG.md` for release-by-release notes
-- `pz --changelog` or `/changelog` in TUI for in-app change visibility
+## Configuration
 
-## Config
+State lives under `.pz/`, globally in `~/.pz/` and per project in `./.pz/`:
 
-Canonical `pz` state lives under `.pz/`:
+| Path | What |
+|---|---|
+| `settings.json` | Defaults (global) and overrides (project) |
+| `auth.json` | OAuth and API key credentials |
+| `sessions/` | Saved sessions |
+| `policy.json` | Signed policy bundle |
+| `skills/` | Skill definitions |
+| `AGENTS.md` | Context files, subject to policy |
 
-- `~/.pz/settings.json` — global defaults
-- `./.pz/settings.json` — project-local overrides
-- `~/.pz/auth.json` — OAuth / API key credentials
-- `~/.pz/state.json` — local machine state
-- `~/.pz/sessions/` and `./.pz/sessions/` — persisted sessions
-- `~/.pz/policy.json` and `./.pz/policy.json` — authoritative signed policy bundles
-- `~/.pz/skills/` and `./.pz/skills/` — skill definitions
-- `AGENTS.md` — policy-controlled context files
+Example: a hub whose services go by other names.
+
+```json
+{ "hub": { "name": "myhub", "mcp": "mytools", "memory": "mymem" } }
+```
+
+[docs/settings.md](docs/settings.md) covers every setting. [docs/index.md](docs/index.md) lists the rest of the documentation: providers, models, sessions, security, RPC and JSON modes, keybindings, and themes.
+
+## Third-party code
+
+| Directory | Project | License |
+|---|---|---|
+| `vendor/quickjs-ng` | QuickJS-ng | MIT |
+| `vendor/libwebp` | libwebp (Google) | BSD-3-Clause |
+| `vendor/stb` | stb (Sean Barrett) | MIT or public domain |
+| `vendor/ohsnap`, `vendor/mvzr` | ohsnap, mvzr (Sam Atman) | MIT |
+| `vendor/muad_diff` | muad_diff (Sam Atman) | BSD 3½-Clause |
+| `vendor/pretty` | pretty (Timur Fayzrakhmanov) | MIT |
+| `vendor/zcheck` | zcheck (Joel Reymont) | MIT |
+
+Each vendored directory carries its own license file.
 
 ## License
 
-MIT
+MIT; see [LICENSE](LICENSE). The copyright notice of the original project is kept as it was. The changes made in this repository are released under the same license.
