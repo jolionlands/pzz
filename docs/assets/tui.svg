@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="560" viewBox="0 0 1280 560" role="img" aria-labelledby="t d">
+  <title id="t">The pz TUI (illustration)</title>
+  <desc id="d">An illustration of a pz session: a question, a collapsed thinking row, three tool rows with their run times, the answer, the Working border with the model, the editor and the footer with context use.</desc>
+  <defs>
+    <style>
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 17px; }
+      .dim { fill: #8b949e; }
+      .txt { fill: #e6edf3; }
+      .you { fill: #c4b5fd; font-weight: 700; }
+      .tool { fill: #e6edf3; }
+      .toolname { fill: #7ee787; font-weight: 700; }
+      .lilac { fill: #c4b5fd; }
+    </style>
+  </defs>
+  <rect width="1280" height="560" rx="14" fill="#0b0f19" stroke="#30363d"/>
+  <rect width="1280" height="40" rx="14" fill="#161b22"/>
+  <rect y="26" width="1280" height="14" fill="#161b22"/>
+  <circle cx="24" cy="20" r="7" fill="#ff5f57"/>
+  <circle cx="46" cy="20" r="7" fill="#febc2e"/>
+  <circle cx="68" cy="20" r="7" fill="#28c840"/>
+  <text x="640" y="26" text-anchor="middle" class="m dim" style="font-size:14px">pz - ~/src/app</text>
+
+  <g class="m">
+    <text x="28" y="84" class="you">You</text>
+    <text x="28" y="110" class="txt">why does /resume take seconds on a big session folder?</text>
+
+    <text x="28" y="156" class="dim" font-style="italic">Thought for 4.2s · the picker reads every session file in full…</text>
+
+    <rect x="16" y="178" width="1248" height="32" rx="4" fill="#1b2a1f"/>
+    <text x="28" y="200"><tspan class="toolname">read</tspan><tspan class="tool"> src/core/session/list.zig</tspan><tspan class="dim"> · 0.1s</tspan></text>
+    <rect x="16" y="216" width="1248" height="32" rx="4" fill="#1b2a1f"/>
+    <text x="28" y="238"><tspan class="toolname">grep</tspan><tspan class="tool"> "readAll" src/core/session</tspan><tspan class="dim"> · 0.2s</tspan></text>
+    <rect x="16" y="254" width="1248" height="32" rx="4" fill="#1b2a1f"/>
+    <text x="28" y="276"><tspan class="toolname">bash</tspan><tspan class="tool"> zig build test -Dtest-filter=session</tspan><tspan class="dim"> · 41.2s</tspan></text>
+
+    <text x="28" y="326" class="txt">The picker parsed every session file to show one line per session.</text>
+    <text x="28" y="352" class="txt">It now reads a bounded slice of each file, so the list opens at once.</text>
+    <text x="28" y="378" class="txt">Changed src/core/session/list.zig; the session tests pass.</text>
+
+    <!-- Working border -->
+    <g transform="translate(28 424)">
+      <circle cx="4" cy="-6" r="2.4" fill="#c4b5fd"/>
+      <circle cx="10" cy="-11" r="2.4" fill="#c4b5fd" opacity="0.55"/>
+      <circle cx="10" cy="-1" r="2.4" fill="#c4b5fd" opacity="0.8"/>
+    </g>
+    <text x="48" y="424" class="lilac">Working</text>
+    <line x1="140" y1="418" x2="890" y2="418" stroke="#8b7fc7" stroke-width="1.5"/>
+    <text x="900" y="424" class="lilac">anthropic/claude-sonnet-5-5:high</text>
+    <line x1="1238" y1="418" x2="1256" y2="418" stroke="#8b7fc7" stroke-width="1.5"/>
+
+    <text x="28" y="462" class="txt">now do the same for /sessions</text>
+    <rect x="336" y="446" width="10" height="21" fill="#e6edf3">
+      <animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.5;0.5;1" dur="1.1s" repeatCount="indefinite"/>
+    </rect>
+    <line x1="16" y1="490" x2="1264" y2="490" stroke="#8b7fc7" stroke-width="1.5"/>
+
+    <text x="28" y="530" class="dim">~/src/app (trunk)</text>
+    <text x="1252" y="530" class="dim" text-anchor="end">38.2K/200K (19.1%)</text>
+  </g>
+</svg>
