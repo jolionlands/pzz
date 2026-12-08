@@ -1,10 +1,12 @@
-# Zig 0.15 Rules
+# Zig 0.17 Rules
 
 AI-only reference. Telegraphic. No fluff. All facts.
 
+The repo builds with Zig 0.17.0 (`build.zig.zon`). Notes below that name Zig 0.15 come from upstream and may describe APIs that 0.16 or 0.17 changed; `PORTING-WINDOWS.md` lists the changes this repo made for 0.17.
+
 ## Knowledge Source
 
-- Use known Zig 0.15 rules and this file first.
+- Use known Zig 0.17 rules and this file first.
 - Do not inspect Zig std/source for routine API questions.
 - Read Zig source only when blocked on a repo-specific compile/runtime fact that this file does not cover.
 
