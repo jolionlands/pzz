@@ -579,4 +579,39 @@ test "C06 CE4 SSE raw metadata appended once" {
     }
 }
 
+// A server that splits `<think>` itself sends the end of the reasoning and the
+// start of the answer in one delta when the closing tag falls inside a chunk.
+// Decoded text first, the answer was split around the thinking block: "Hal",
+// then the thinking, then "agarad" in a block of its own.
+test "C06 a delta that carries reasoning and text yields the reasoning first" {
+    var d = compat.PiDecoder.init(a, true);
+    defer d.deinit();
+    try d.feedLine("data: {\"choices\":[{\"delta\":{\"content\":\"Hal\",\"reasoning_content\":\"No tools needed.\"}}]}");
+    try d.feedLine("data: {\"choices\":[{\"delta\":{\"content\":\"agarad\"},\"finish_reason\":\"stop\"}]}");
+    try d.finish();
+    var order: std.ArrayListUnmanaged(u8) = .empty;
+    defer order.deinit(a);
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    defer text.deinit(a);
+    while (d.next()) |ev| switch (ev) {
+        .thinking => try order.append(a, 'k'),
+        .text => |t| {
+            try order.append(a, 't');
+            try text.appendSlice(a, t);
+        },
+        else => {},
+    };
+    try std.testing.expectEqualStrings("ktt", order.items);
+    try std.testing.expectEqualStrings("Halagarad", text.items);
+}
+
+test "C06 the native stream yields a delta's reasoning before its text" {
+    var stream = compat.ChatStream.initFields(a);
+    defer deinitTestStream(&stream);
+    const first = try stream.parseSseData("{\"choices\":[{\"delta\":{\"content\":\"Hal\",\"reasoning_content\":\"No tools needed.\"}}]}") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("No tools needed.", first.thinking);
+    const second = try stream.stream.next() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("Hal", second.text);
+}
+
 

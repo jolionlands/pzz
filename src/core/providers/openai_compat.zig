@@ -1295,16 +1295,13 @@ pub const PiDecoder = struct {
         }
         const delta = choice.get("delta") orelse return;
         if (delta != .object) return;
-        if (piStrOf(delta.object, "content")) |t| {
-            if (t.len > 0) {
-                if (!self.has_text) {
-                    try self.blocks.append(ar, .text);
-                    self.has_text = true;
-                }
-                try self.text.appendSlice(ar, t);
-                try self.events.append(ar, .{ .text = try ar.dupe(u8, t) });
-            }
-        }
+        // The reasoning of a delta comes before its text. A server that
+        // splits `<think>` itself sends the end of the reasoning and the start
+        // of the answer in one delta when the closing tag falls inside a chunk;
+        // the model wrote the reasoning first. Decoding the text first put the
+        // thinking block inside the answer ("Hal" … thinking … "agarad") and
+        // stored the text block before the thinking block. Pi decodes text
+        // first; pz does not follow it here.
         for ([_][]const u8{ "reasoning_content", "reasoning", "reasoning_text" }) |key| {
             if (piStrOf(delta.object, key)) |t| {
                 if (t.len == 0) continue;
@@ -1315,16 +1312,26 @@ pub const PiDecoder = struct {
                 break;
             }
         }
-        if (delta.object.get("tool_calls")) |calls| {
-            if (calls == .array) for (calls.array) |c| {
-                if (c == .object) try self.accumulate(c.object);
-            };
-        }
         if (delta.object.get("reasoning_details")) |details| {
             if (details == .array) for (details.array) |detail| {
                 if (!validDetail(detail)) continue;
                 try self.ensureThinking("");
                 try self.appendDetail(detail);
+            };
+        }
+        if (piStrOf(delta.object, "content")) |t| {
+            if (t.len > 0) {
+                if (!self.has_text) {
+                    try self.blocks.append(ar, .text);
+                    self.has_text = true;
+                }
+                try self.text.appendSlice(ar, t);
+                try self.events.append(ar, .{ .text = try ar.dupe(u8, t) });
+            }
+        }
+        if (delta.object.get("tool_calls")) |calls| {
+            if (calls == .array) for (calls.array) |c| {
+                if (c == .object) try self.accumulate(c.object);
             };
         }
     }
@@ -1771,12 +1778,14 @@ const ChatCfg = struct {
     }
 
     fn chatDelta(self: *ChatStream, ar: std.mem.Allocator, delta: std.json.ObjectMap, out: *std.ArrayListUnmanaged(providers.Event)) !void {
-        if (strOf(delta, "content")) |t| {
-            if (t.len > 0) try out.append(ar, .{ .text = t });
-        }
+        // The reasoning of a delta before its text, as the model wrote them
+        // (see `PiDecoder`'s delta handling).
         const thinking = strOf(delta, "reasoning_content") orelse strOf(delta, "reasoning");
         if (thinking) |t| {
             if (t.len > 0) try out.append(ar, .{ .thinking = t });
+        }
+        if (strOf(delta, "content")) |t| {
+            if (t.len > 0) try out.append(ar, .{ .text = t });
         }
         if (delta.get("tool_calls")) |tc| {
             if (tc == .array) {
