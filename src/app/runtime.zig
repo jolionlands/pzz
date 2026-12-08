@@ -2462,6 +2462,16 @@ const TuiSink = struct {
     ui: *tui_harness.Ui,
     out: *std.Io.Writer,
 
+    /// The turn hooks' notices, as info lines of this run's transcript.
+    fn notices(self: *TuiSink) blackhole_hooks_mod.Notices {
+        return .{ .ctx = self, .emit = emitNotice };
+    }
+
+    fn emitNotice(ctx: *anyopaque, line: []const u8) anyerror!void {
+        const self: *TuiSink = @ptrCast(@alignCast(ctx));
+        try self.ui.tr.infoText(line);
+    }
+
     fn push(self: *TuiSink, ev: core.loop.ModeEv) !void {
         switch (ev) {
             .provider => |pev| {
@@ -3319,6 +3329,17 @@ const LiveTurn = struct {
     /// Takes ownership of `text`.
     fn enqueueNote(self: *LiveTurn, text: []u8) !void {
         try self.pushNote(.{ .text = text });
+    }
+
+    /// The turn hooks' notices: queued for the UI thread, which draws them
+    /// as info lines. The worker never writes to the terminal itself.
+    fn notices(self: *LiveTurn) blackhole_hooks_mod.Notices {
+        return .{ .ctx = self, .emit = emitNotice };
+    }
+
+    fn emitNotice(ctx: *anyopaque, line: []const u8) anyerror!void {
+        const self: *LiveTurn = @ptrCast(@alignCast(ctx));
+        try self.enqueueNote(try self.alloc.dupe(u8, line));
     }
 
     /// Takes ownership of what `note` owns.
@@ -7725,6 +7746,7 @@ fn runTui(
         .native_route = native_rt,
         .file_args = run_cmd.fileArgSlice(),
         .stdin_text = run_cmd.stdin_text,
+        .notices = sink_impl.notices(),
     };
     defer tools_rt.ask_hook = null;
     // The TUI is a UI: Pi's `ctx.hasUI` is true here, so `ctx.ui.confirm` asks
@@ -8167,6 +8189,7 @@ fn runTui(
             // the run and takes the command line.
             .file_args = tctx.file_args,
             .stdin_text = tctx.stdin_text,
+            .notices = live_turn.notices(),
         };
         var reader = tui_input.Reader.initWithNotify2(stdin_fd, bg_mgr.wakeFd(), live_turn.wakeFd());
         defer reader.deinit();
@@ -28659,6 +28682,9 @@ const TurnCtx = struct {
     /// The piped stdin, when there is one. It goes into the first message
     /// of the run, and into that message only.
     stdin_text: ?[]const u8 = null,
+    /// Where the turn hooks' notices go: the TUI's renderer on a TUI run,
+    /// stderr (null) otherwise.
+    notices: ?blackhole_hooks_mod.Notices = null,
 
     const TurnOpts = struct {
         sid: []const u8,
@@ -28828,6 +28854,7 @@ const TurnCtx = struct {
         };
         var memory_hooks: blackhole_hooks_mod.Hooks = .{
             .alloc = self.alloc,
+            .notices = self.notices,
             .base = self.audit_hooks.run_hooks.agent,
             .active = self.pi_turns and blackhole_cmd.enabled(),
             .store = self.store,
