@@ -190,13 +190,11 @@ fn run(n_tools: usize, rows: u16, batch: usize) !void {
                 std.debug.print("WB1 stray text '{s}': {s}\n", .{ needle, stripped[lo..hi] });
             }
         }
-        std.debug.print("WB1 summary ({s}, {d}x{d}, batch {d}): ESC[2J={d} ESC[3J={d} Working rows={d} rule rows={d}
-", .{ @tagName(builtin.os.tag), cols, rows, batch, clears, clears3, doc_working, ruleRows(doc) });
+        std.debug.print("WB1 summary ({s}, {d}x{d}, batch {d}): ESC[2J={d} ESC[3J={d} Working rows={d} rule rows={d}\n", .{ @tagName(builtin.os.tag), cols, rows, batch, clears, clears3, doc_working, ruleRows(doc) });
         std.debug.print("WB1 document:\n{s}\nWB1 end of document\n", .{doc});
         return error.TestUnexpectedResult;
     }
-    std.debug.print("WB1 summary ({s}, {d}x{d}, batch {d}): ESC[2J={d} ESC[3J={d} Working rows={d} rule rows={d}
-", .{ @tagName(builtin.os.tag), cols, rows, batch, clears, clears3, doc_working, ruleRows(doc) });
+    std.debug.print("WB1 summary ({s}, {d}x{d}, batch {d}): ESC[2J={d} ESC[3J={d} Working rows={d} rule rows={d}\n", .{ @tagName(builtin.os.tag), cols, rows, batch, clears, clears3, doc_working, ruleRows(doc) });
     std.debug.print("WB1 ok ({s}, {d}x{d}, {d} tools): ESC[2J={d} ESC[3J={d} scrollback rows={d}\n", .{ @tagName(builtin.os.tag), cols, rows, n_tools, clears, clears3, vs.scrollback.items.len });
 }
 
