@@ -17,34 +17,15 @@ const tools = @import("tools.zig");
 /// the handshake with the hash it is given.
 const policy_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// The fields of the package's `subagent` schema, in the order the package
-/// declares them (`src/extension/schemas.js`, `SubagentParamProperties`).
+/// The fields pz's `subagent` schema declares: the ones the tool acts on, and
+/// `action` and `capabilities` for `{action:"list"}`.
 const package_subagent_fields = [_][]const u8{
-    "agent",            "task",              "extensionBindings", "action",
-    "capabilities",     "name",              "id",                "runId",
-    "dir",              "handoffPath",       "repo",              "planId",
-    "laneId",           "merge",             "supersession",      "index",
-    "childId",          "view",              "lines",             "topic",
-    "message",          "mode",              "steeringRecovery",  "additional",
-    "scope",            "target",            "focus",             "thinking",
-    "at",               "every",             "sessionOnly",       "quiet",
-    "on",               "timezone",          "overlap",           "catchUp",
-    "missionId",        "mission",           "missionUpdate",     "missionStatus",
-    "missionScope",     "runMode",           "runStatus",         "summary",
-    "config",           "workflow",          "args",              "workflowScript",
-    "workflowScriptPath", "globalConcurrencyLimit", "maxSubagentSpawnsPerRun",
-    "preflight",        "chatProgress",      "isolation",         "worktree",
-    "baseRef",          "lane",              "context",           "async",
-    "timeoutMs",        "maxRuntimeMs",      "checkpointBeforeDeadlineMs",
-    "toolTimeoutMs",    "toolBudget",        "usageBudget",       "agentScope",
-    "cwd",              "machine",           "artifacts",         "includeProgress",
-    "share",            "sessionDir",        "control",           "output",
-    "outputMode",       "skill",             "model",             "fast",
-    "outputSchema",     "agentContract",     "acceptance",        "gate",
+    "agent", "task", "action", "capabilities", "model", "async", "timeoutMs", "maxRuntimeMs",
+    "toolBudget", "usageBudget", "checkpointBeforeDeadlineMs",
 };
 
-/// The fields of the package's `bg_wait` schema (`SubagentWaitParamsSchema`).
-const package_bg_wait_fields = [_][]const u8{ "id", "nonBlocking", "all", "timeoutMs", "stopOnAttention" };
+/// The fields of pz's `bg_wait` schema (`supported_bg_wait_fields`).
+const package_bg_wait_fields = [_][]const u8{ "id", "all", "timeoutMs" };
 
 /// A spawner that starts pz's child-agent test harness, so the run model
 /// can be exercised without a provider.
@@ -177,13 +158,13 @@ test "P20 the two tools carry the package's names, schemas and descriptions" {
 
     // The description is the package's own text: its execution guidance and
     // its safety guidance.
-    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "Delegate one child with {agent,task?};") != null);
-    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "SAFETY-CRITICAL SUBAGENT GUIDANCE:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "Wait for background, provider, or detached work") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "Run one child agent on one task.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "{action:\"list\"}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "Wait for background subagent jobs") != null);
     try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "{ all: true }") != null);
 
     // The prompt snippet and the guidelines are the package's too.
-    try std.testing.expectEqualStrings("For operator-requested delegation, use subagents; compose multi-child work in one workflow call.", subagents.subagent_prompt_snippet);
+    try std.testing.expectEqualStrings("For operator-requested delegation, use subagents; list the agents first and use async:true for independent or long tasks.", subagents.subagent_prompt_snippet);
     try std.testing.expectEqual(@as(usize, 1), subagents.subagent_prompt_guidelines.len);
     try std.testing.expectEqualStrings("Do not invoke subagents unless the operator requested delegation directly or through applicable instructions.", subagents.subagent_prompt_guidelines[0]);
 }

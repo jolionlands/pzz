@@ -55,36 +55,21 @@ pub const bg_wait_name = "bg_wait";
 /// The npm package whose extension registers the two tools.
 pub const package_name = "pi-subagents";
 
-/// The description of the `subagent` tool.
-///
-/// The package's own text (`src/extension/tool-description.js`): the
-/// execution guidance and the safety guidance, one after the other. The
-/// package builds it from `EXECUTION_GUIDANCE` and `SUBAGENT_SAFETY_GUIDANCE`
-/// (`DEFAULT_SUBAGENT_TOOL_DESCRIPTION`).
+/// The description of the `subagent` tool: what pz's native tool does and
+/// nothing else. The package's own text sends the model to workflows,
+/// `{action:"models"}` and `{action:"guide"}`, which this tool refuses.
 pub const subagent_description =
-    \\Delegate one child with {agent,task?}; otherwise choose exactly one of {workflowScript,args?}, {workflowScriptPath,args?} or {workflow,args}. agent/task exclude workflow inputs; task excludes action. agent may target management actions. action is management/control; validate accepts either script without launching. workflowScriptPath loads from request cwd before sandbox execution.
-    \\Scripts: JavaScript statement bodies with explicit return, top-level await, plain helpers/Promise chains; nested async function/arrow/method helpers are rejected. Await runs.run('key',{agent,task}) before .output; await runs.all([{key,agent,task},...]) for an ordered array, not a key map. Observe every stored run promise with direct await, Promise.race or Promise.all. Await/return runs.steer(key,message,options?) for a prior key, never raw run ids; queued/delivered/missed/failed receipts are not compliance proof.
-    \\Before advanced orchestration (runs.lanes, rolling fanout, mission state, handoffs), read {action:"guide",topic:"workflows"} or the pi-subagents skill. Raw-script sandboxes add deeply frozen args; all sandboxes provide runs, emit, console, JavaScript and enabled mission state, with no filesystem/shell/Pi tools/host globals. External CLI agents support native options only when their runner declares them; read guide tool-reference before passing model, structured output, acceptance/agentContract, tool budget, fast, fork context or skills/tools.
-    \\Model override: first call {action:"models"}; copy exact provider/id, not agent names. Thinking uses model suffix, not watchdog-only thinking.
-    \\Named resources: {workflow:'review',args:{task:'...'}} or {workflow:'run-ci',args:{command:'npm test'}}. Raw scripts also accept bounded plain-data args; raw-script args persist as evidence, so never include secrets. worktree:true requires clean source; baseRef defaults to HEAD at allocation or a supported named ref, never full 40/64-character commit IDs or revision expressions.
-    \\
-    \\SAFETY-CRITICAL SUBAGENT GUIDANCE:
-    \\• Direct parent execution is the default. Invoke subagents only when delegation is authorized by the operator's current request or applicable user/project instructions; task size, complexity, risk, tool-call count, or recipe fit do not independently authorize delegation.
-    \\• First call {action:"list",capabilities:true}: executable, non-disabled agents only; external-cli requires runner.available === true. Passive PATH/PATHEXT/X_OK is not authentication/version/launch proof; preflight is authoritative.
-    \\• Workflow, child launch, prompt runtime, extension load or child tooling failure is a lane infrastructure blocker. Stop; report exact failure, run/status and repo/cwd/worktree/branch/ref; verify clean worktree or capture partial diff before same-protocol retry or asking the owner. Never silently switch to interactive_shell, pi -ne, Codex/Claude/Cursor CLI or foreground/external mode: governed-workflow fallback requires explicit owner approval, not Pi core's generic pi -ne hint. Explicit foreground/CLI requests and work outside that protocol remain valid.
-    \\• Omit action for execution. For an authorized delegated multi-step/parallel workflow: exactly one top-level subagent workflow call with async:true; children launch only inside it.
-    \\• Async follows asyncByDefault (normally true); async:false only to block the parent, not for final reviews/gates. Consume results at dependency barriers. Native async completion wakes this session: return control, no sleep/poll or bg_wait merely for a wake. bg_wait is for provider/detached work without native notification needing a same-turn result.
-    \\• Ordinary child subagents are not orchestrators; only configured fanout within depth/session limits. For an authorized delegated workflow, keep one writer per cwd/worktree and isolate concurrent writers. Use fresh-context read-only reviewers when independent review was requested, then parent synthesis/fixes. Oracle/advisor unknowns use supervisor dialogue; one-shot only when requested.
-    \\• Bind durable output on runs.run/runs.all, not task filename prose; return actual outputReference/outputPathMapping/artifactPaths, evidence and residual risks.
-    \\• children.list is workflow-only, not an exhaustive list of direct native children: resume only resumable rows. When an intended child's exact run id is known, inspect it with {action:"status",id}; if status identifies the candidate, attempt {action:"resume",id,message}. Resume authoritatively checks eligibility, may reject it, and otherwise detaches a follow-up/challenge with the stored agent/model/tool contract. Use a labeled same-role fallback only when no known candidate exists or resume rejects eligibility. Scripts await runs.run(newKey,{resume:runId,task}); continue from latest returned runId. Each distinct resume pass needs a new stable key; same-key reuse requires identical launch parameters.
-    \\• Named resources own authority; raw workflowScript/workflowScriptPath cannot use runs.host. Granted commands/relative outputs use workflow cwd, never per-step cwd.
-    \\• Inspect asyncId/asyncDir (status.json, events.jsonl, logs) with status/debug.run; control with interrupt/stop/resume/steer. Read {action:"guide",topic:"tool-reference"} for controls/evidence gates.
+    \\Run one child agent on one task. Call {agent,task} with optional model, timeoutMs (alias maxRuntimeMs), toolBudget, usageBudget, checkpointBeforeDeadlineMs and async.
+    \\agent must be a name that {action:"list"} returns: call it first to see the agents, their descriptions and models. An unknown name is refused and the answer lists the available ones.
+    \\async:true starts the child in the background and returns a job id at once; the turn goes on. Collect the answer with bg_wait({id}) (or bg_wait({all:true})). Use async:true for independent or long tasks; several subagent calls in one reply run in parallel.
+    \\async:false (the default) blocks the turn until the child answers or timeoutMs (at most 30 minutes) ends it.
+    \\Only delegate when the operator asked for it or applicable instructions allow it. This tool has no workflows, chains, lanes, missions, schedules, guides or model listing.
 ;
 
 /// The snippet the package's `subagent` tool adds to the system prompt
 /// (`SUBAGENT_TOOL_PROMPT_SNIPPET`).
 pub const subagent_prompt_snippet =
-    "For operator-requested delegation, use subagents; compose multi-child work in one workflow call.";
+    "For operator-requested delegation, use subagents; list the agents first and use async:true for independent or long tasks.";
 
 /// The guidelines the package's `subagent` tool adds to the system prompt
 /// (`SUBAGENT_TOOL_PROMPT_GUIDELINES`).
@@ -92,128 +77,38 @@ pub const subagent_prompt_guidelines = [_][]const u8{
     "Do not invoke subagents unless the operator requested delegation directly or through applicable instructions.",
 };
 
-/// The description of the `bg_wait` tool.
-///
-/// The package's own text (`src/runs/background/wait-tool.js`): what the
-/// tool waits for, the four ways to call it and what it never does.
+/// The description of the `bg_wait` tool: the three fields pz acts on.
 pub const bg_wait_description =
-    \\Wait for background, provider, or detached work that has no native completion notification, then return.
-    \\
-    \\Ordinary async subagent runs already notify this session natively when they complete or need attention. In an interactive chat, return control instead of calling this merely to wait. Use this tool for provider jobs, remembered detached foreground runs, or other background work without a native notification path. Headless runs auto-drain current-session subagent work at agent_end; use this tool only when the current turn must receive non-notifying background work results.
-    \\
-    \\• { } — return when the first initially active async run or registered provider item finishes, or when a subagent needs attention.
-    \\• { all: true } — wait for every async run, provider item, and remembered detached foreground descendant that was active when the call began.
-    \\• { id: "..." } — wait for one async or remembered detached foreground subagent run (id or prefix). Named async runs that already finished return their terminal result references.
-    \\• { id: "...", nonBlocking: true } — resolve the prefix once, persist an exact-run wake subscription, and return immediately. Use this for detached work without native completion delivery; the originating interactive session wakes on completion, failure, attention, reconciliation failure, or timeout.
-    \\• { stopOnAttention: false } — for blocking waits only, keep waiting through idle or long-thinking attention; supervisor/contact requests still stop the wait.
-    \\• { timeoutMs: 600000 } — stop waiting after N ms; active work keeps running. Omitted values use waitTool.defaultTimeoutMs, then 30 minutes. Window expiry returns a non-error window_elapsed result with active work identities.
-    \\
-    \\Non-blocking subscriptions are visible in subagent status and differ from disabling waitTool: waitTool.enabled=false returns immediately without registering any future wake. Provider jobs are session-scoped and identified exactly, so replacing one job with another cannot hide a completion. Provider extensions must be explicitly loaded in this process. In a child agent, keep `bg_wait` in the child tool allowlist and load each provider through the agent's extensions or subagentOnlyExtensions; this tool never loads providers or grants tools itself.
+    \\Wait for background subagent jobs (started with async:true) and return their outcome.
+    \\{ id: "subagent-1" } waits for that job; { all: true } waits for every background job of this session. timeoutMs (at most 30 minutes, default 30 minutes) stops the wait; the jobs keep running and the answer says which are still active.
 ;
 
-/// The parameter schema of `subagent`.
-///
-/// The package's own schema (`src/extension/schemas.js`,
-/// `SubagentParamProperties`): every field of the package's tool, with the
-/// descriptions the package keeps (the ones of the top-level parameters).
+/// The parameter schema of `subagent`: the fields pz acts on
+/// (`supported_subagent_fields`, plus `action` and `capabilities` for
+/// `{action:"list"}`). The property texts are the package's where the field is.
 pub const subagent_schema_json =
     \\{"type":"object","properties":{
-    \\"agent":{"description":"One-child agent or management target.","type":"string"},
-    \\"task":{"description":"One-child task; requires agent.","type":"string"},
-    \\"extensionBindings":{"type":"object","maxProperties":16,"additionalProperties":true,"description":"Child-only plain JSON; package.name/1; depth 16, 256 props, 16 KiB."},
-    \\"action":{"minLength":1,"description":"Management/control only; omit for execution. validate accepts either script input. Discover actions with guide topic tool-reference.","type":"string"},
-    \\"capabilities":{"description":"list: compact capability rows/details without system prompts.","type":"boolean"},
-    \\"name":{"description":"schedule.create name.","type":"string"},
-    \\"id":{"description":"Run id/prefix for status/control.","type":"string"},
-    \\"runId":{"description":"Target run ID; prefer id.","type":"string"},
-    \\"dir":{"description":"Async directory for status/control.","type":"string"},
-    \\"handoffPath":{"description":"Existing manifest for worktree/lane actions.","type":"string"},
-    \\"repo":{"description":"worktree.cleanup repo; default cwd.","type":"string"},
-    \\"planId":{"description":"Reserved; cleanup is plan-only.","type":"string"},
-    \\"laneId":{"minLength":1,"maxLength":128,"description":"Exact manifest run id for lane actions.","type":"string"},
-    \\"merge":{"type":"object","additionalProperties":true,"description":"lane.recordMerge evidence; read guide tool-reference."},
-    \\"supersession":{"type":"object","additionalProperties":true,"description":"lane.recordSupersession evidence; read guide tool-reference."},
-    \\"index":{"minimum":0,"description":"Zero-based child/transcript index.","type":"integer"},
-    \\"childId":{"minLength":1,"maxLength":256,"description":"Child-scoped stop identity.","type":"string"},
-    \\"view":{"enum":["fleet","transcript"],"description":"status view: fleet overview or transcript tail with id/dir and optional index.","type":"string"},
-    \\"lines":{"minimum":1,"maximum":500,"description":"Transcript tail lines; default 80.","type":"integer"},
-    \\"topic":{"type":"string"},
-    \\"message":{"description":"resume/steer guidance or project.open prompt.","type":"string"},
-    \\"mode":{"enum":["steer","follow_up","auto","plan","apply"],"description":"steer delivery mode; worktree.cleanup supports plan only, no apply/removal.","type":"string"},
-    \\"steeringRecovery":{"description":"steer: pause/revive after missed acknowledgment; default true in direct steer mode, forced false by extension RPC for exact ownership.","type":"boolean"},
-    \\"additional":{"minimum":1,"description":"grant-spawn-budget: root interactive parent + native user confirmation only; total grants capped at original configured cap.","type":"integer"},
-    \\"scope":{"enum":["session","user","project"],"description":"watchdog.configure scope; default session, persistent only if explicit.","type":"string"},
-    \\"target":{"enum":["main","children","child"],"description":"Watchdog target.","type":"string"},
-    \\"focus":{"description":"Focus inspector.open/project.open pane.","type":"boolean"},
-    \\"thinking":{"anyOf":[{"type":"string"},{"type":"boolean"}],"description":"watchdog.configure only: off/minimal/low/medium/high/xhigh/max, inherit, false=off; true invalid. Dispatch ignores this; use model suffix."},
-    \\"at":{"description":"schedule.create: delay (+10m) or zoned ISO timestamp.","type":"string"},
-    \\"every":{"description":"schedule.create interval, e.g. 30m/6h/2d/2w.","type":"string"},
-    \\"sessionOnly":{"type":"boolean"},
-    \\"quiet":{"type":"boolean"},
-    \\"on":{"anyOf":[{"type":"string"},{"type":"integer"}],"description":"Reserved calendar selector."},
-    \\"timezone":{"type":"string"},
-    \\"overlap":{"enum":["skip"],"type":"string"},
-    \\"catchUp":{"enum":["none","latest"],"description":"Missed schedule occurrences; default latest.","type":"string"},
-    \\"missionId":{"type":"string"},
-    \\"mission":{"anyOf":[{"type":"object","additionalProperties":true},{"type":"boolean"}],"description":"false disables; true invalid. Object: exactly one non-empty title or summary; objective/labels optional; goal only true, requires budget.tokens."},
-    \\"missionUpdate":{"type":"object","additionalProperties":true,"description":"Mission patch; read guide missions."},
-    \\"missionStatus":{"type":"string"},
-    \\"missionScope":{"description":"project (default) or global pointer index.","type":"string"},
-    \\"runMode":{"description":"Attached run mode.","type":"string"},
-    \\"runStatus":{"description":"Attached run status.","type":"string"},
-    \\"summary":{"description":"Mission close summary.","type":"string"},
-    \\"config":{"anyOf":[{"type":"object","additionalProperties":true},{"type":"string"}],"description":"create/update agent config; object or JSON string."},
-    \\"workflow":{"minLength":1,"description":"Extension-owned workflow resource.","type":"string"},
-    \\"args":{"type":"object","maxProperties":16,"additionalProperties":true,"description":"Bounded plain-JSON args for named, inline, or file-backed workflows; raw-script args are exposed deeply frozen and persisted, so do not include secrets."},
-    \\"workflowScript":{"minLength":1,"description":"Inline JavaScript statement body; raw/unknown provenance, no runs.host. Use explicit return and top-level await; see tool guidance/guide workflows.","type":"string"},
-    \\"workflowScriptPath":{"minLength":1,"description":"Raw script file; host reads from request cwd before sandbox. Mutually exclusive with workflowScript and workflow.","type":"string"},
-    \\"globalConcurrencyLimit":{"minimum":1,"type":"integer"},
-    \\"maxSubagentSpawnsPerRun":{"minimum":1,"type":"integer"},
-    \\"preflight":{"type":"object","properties":{"version":{"type":"integer","minimum":1,"maximum":1},"coverage":{"type":"string","enum":["complete","partial"]},"lanes":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":128},"mode":{"type":"string","enum":["mutation","review","scout","gate"]},"decision":{"type":"string","maxLength":256},"claims":{"type":"array","items":{"type":"string","maxLength":256},"maxItems":16},"expectedOutput":{"type":"string","maxLength":256},"independence":{"type":"string","maxLength":256}},"required":["key"],"additionalProperties":false}}},"required":["version","lanes"],"additionalProperties":false,"description":"workflowScript/workflowScriptPath only; display-only hints; coverage warns."},
-    \\"chatProgress":{"enum":["auto","off","live-card"],"description":"auto: live card only for watched foreground in same Git repository. live-card requires same-repo async:false; async: omit or auto/off.","type":"string"},
-    \\"isolation":{"enum":["none","worktree"],"description":"Shared cwd or managed git worktrees.","type":"string"},
-    \\"worktree":{"description":"Isolate each workflow child in a managed git worktree; child worktree:false overrides default.","type":"boolean"},
-    \\"baseRef":{"type":"string"},
-    \\"lane":{"type":"object","properties":{"version":{"type":"integer","minimum":1,"maximum":1},"key":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},"mode":{"type":"string","enum":["mutation","review","scout","gate"]},"sourceRef":{"type":"string","minLength":1,"maxLength":128},"claims":{"type":"array","items":{"type":"string","minLength":1,"maxLength":160},"maxItems":20},"outputPaths":{"type":"array","items":{"type":"string","minLength":1,"maxLength":256},"maxItems":10}},"required":["version","key"],"additionalProperties":false},
-    \\"context":{"enum":["fresh","fork","profile"],"description":"fresh/fork overrides every child; profile requires agent's declared defaultContext, ignoring config. Omitted: defaultSubagentContext wins over each agent defaultContext; implicit fork needs persisted parent + leaf, else fresh. forkContext may prune forks before spawn.","type":"string"},
+    \\"agent":{"description":"Agent name from {action:\"list\"}.","type":"string"},
+    \\"task":{"description":"The task the child works on; requires agent.","type":"string"},
+    \\"action":{"description":"Only \"list\": the agents this session can run. Do not combine with agent or task.","type":"string","enum":["list"]},
+    \\"capabilities":{"description":"With action list: accepted and ignored; the list always shows name, source, description and model.","type":"boolean"},
+    \\"model":{"description":"Child model provider/id; bare id only if unique. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default.","type":"string"},
     \\"async":{"description":"Background; default asyncByDefault. false only to block parent.","type":"boolean"},
     \\"timeoutMs":{"minimum":1,"description":"Foreground and single async runs use config timeoutMs, else 30m; async composites have no default parent deadline. Alias maxRuntimeMs; must agree.","type":"integer"},
     \\"maxRuntimeMs":{"minimum":1,"description":"Alias timeoutMs (same defaults).","type":"integer"},
-    \\"checkpointBeforeDeadlineMs":{"minimum":1,"maximum":2147483647,"description":"Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies).","type":"integer"},
-    \\"toolTimeoutMs":{"minimum":1,"description":"Per-tool deadline (ms); fast builtins default 5m.","type":"integer"},
     \\"toolBudget":{"type":"object","properties":{"soft":{"type":"integer","minimum":1},"hard":{"type":"integer","minimum":1},"block":{"anyOf":[{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},{"type":"string","enum":["*"]}]}},"required":["hard"],"additionalProperties":false,"description":"soft <= hard; after hard block read/grep/find/ls or '*' for all."},
     \\"usageBudget":{"type":"object","properties":{"tokens":{"type":"object","properties":{"soft":{"type":"number","exclusiveMinimum":0},"hard":{"type":"number","exclusiveMinimum":0}},"required":["hard"],"additionalProperties":false},"costUsd":{"type":"object","properties":{"soft":{"type":"number","exclusiveMinimum":0},"hard":{"type":"number","exclusiveMinimum":0}},"required":["hard"],"additionalProperties":false}},"minProperties":1,"additionalProperties":false,"description":"tokens or costUsd; soft <= hard. Root-only reported usage; blocks launches. Running children are not stopped."},
-    \\"agentScope":{"description":"user/project/both (default); project wins collisions.","type":"string"},
-    \\"cwd":{"description":"Execution/project-pane directory.","type":"string"},
-    \\"machine":{"minLength":1,"maxLength":128,"description":"Herdr saved machine id or label; runs an external CLI agent there. cwd then means the directory on that machine.","type":"string"},
-    \\"artifacts":{"description":"Debug artifacts; default true.","type":"boolean"},
-    \\"includeProgress":{"description":"Full result progress; default false.","type":"boolean"},
-    \\"share":{"description":"Upload session to GitHub Gist; default false.","type":"boolean"},
-    \\"sessionDir":{"description":"Session log directory; default temp, independent of share.","type":"string"},
-    \\"control":{"type":"object","properties":{"enabled":{"type":"boolean"},"needsAttentionAfterMs":{"type":"integer","minimum":1},"activeNoticeAfterMs":{"type":"integer","minimum":1},"activeNoticeAfterTurns":{"type":"integer","minimum":1},"activeNoticeAfterTokens":{"type":"integer","minimum":1},"failedToolAttemptsBeforeAttention":{"type":"integer","minimum":1},"notifyOn":{"type":"array","items":{"type":"string","enum":["active_long_running","needs_attention"]}},"notifyChannels":{"type":"array","items":{"type":"string","enum":["event","async","intercom"]}}}},
-    \\"output":{"anyOf":[{"type":"string"},{"type":"boolean"}],"description":"Child output path or false; relative workflow paths use managed artifact routing. Bind durable output here, not task prose; return outputReference/outputPathMapping/artifactPaths."},
-    \\"outputMode":{"enum":["inline","file-only"],"description":"Default inline; file-only requires output path.","type":"string"},
-    \\"skill":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"boolean"},{"type":"string"}],"description":"Skills: names/CSV/array; false disables, true uses default."},
-    \\"model":{"description":"Child model provider/id; bare id only if unique. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default.","type":"string"},
-    \\"fast":{"description":"Native OpenAI-Codex priority tier; default false, may cost more/quota.","type":"boolean"},
-    \\"outputSchema":{"anyOf":[{"type":"object","additionalProperties":true},{"type":"boolean"}],"description":"Structured output schema override; false disables an agent default."},
-    \\"agentContract":{"type":"object","properties":{"version":{"type":"integer","minimum":1,"maximum":1}},"required":["version"],"additionalProperties":false,"description":"Compatibility behavior. Omit for the default behavior."},
-    \\"acceptance":{"anyOf":[{"type":"string","enum":["auto","attested","checked"]},{"type":"string","enum":["reviewed"],"deprecated":true},{"type":"string","pattern":"^\\s*\\{"},{"type":"boolean"},{"type":"object","additionalProperties":true}],"description":"Evidence policy; omit for read-only/review. false disables; true invalid. Prefer object; see guide tool-reference for levels, evidence and review.required."},
-    \\"gate":{"anyOf":[{"type":"string","minLength":1},{"type":"object","properties":{"command":{"type":"string","minLength":1},"output":{"type":"string","enum":["json"]},"schema":{"type":"object"},"timeoutMs":{"type":"integer","minimum":1}},"required":["command"],"additionalProperties":false}],"description":"Host gate command run after the child finishes: a string, or { command, output: \"json\", schema?, timeoutMs? } whose passing stdout becomes structuredOutput (not with outputSchema). Cannot be combined with acceptance; an explicit acceptance of false is treated as omitted."}
+    \\"checkpointBeforeDeadlineMs":{"minimum":1,"maximum":2147483647,"description":"Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies).","type":"integer"}
     \\}}
 ;
 
-/// The parameter schema of `bg_wait`.
-///
-/// The package's own schema (`src/extension/schemas.js`,
-/// `SubagentWaitParamsSchema`).
+/// The parameter schema of `bg_wait`: `id`, `all` and `timeoutMs`
+/// (`supported_bg_wait_fields`).
 pub const bg_wait_schema_json =
     \\{"type":"object","properties":{
-    \\"id":{"description":"Async run or remembered detached foreground run id/prefix to wait for one specific run. Ordinary async subagent runs already notify this session natively; use bg_wait for provider, detached, or other background work without native notification, or when same-turn blocking results are truly needed. Omit to wait across every active async run started in this session only when a same-turn wait is truly needed.","type":"string"},
-    \\"nonBlocking":{"description":"When true, resolve id to one exact run, persist a wake subscription, and return immediately. Use this only for provider, detached, or other background work without a native completion notification; ordinary async subagent runs already notify this session natively and do not need a subscription. The originating session is woken on completion, failure, attention, reconciliation failure, or timeout. Requires id and cannot be combined with all.","type":"boolean"},
-    \\"all":{"description":"Wait for ALL active runs to finish. Ordinary async subagent runs already notify this session natively; use all only when a same-turn result from tracked background work is truly needed. Default false: return when the first tracked run or provider item finishes or needs attention. Ignored when id targets a single run.","type":"boolean"},
-    \\"timeoutMs":{"minimum":1,"description":"Give up waiting after this many milliseconds (the runs keep going regardless). Ordinary async subagent runs already notify this session natively; use a wait timeout only when same-turn results are truly needed for provider, detached, or other background work without native notification. Defaults to config waitTool.defaultTimeoutMs, then 1800000 (30 minutes). Window expiry is a non-error active-work result.","type":"integer"},
-    \\"stopOnAttention":{"description":"For a blocking wait that is truly needed, stop when a run needs attention by default. Set false to keep waiting through idle or long-thinking attention; supervisor/contact requests still stop the wait.","type":"boolean"}
+    \\"id":{"description":"Job id from an async:true subagent call, e.g. subagent-1. Omit it to wait for every background job.","type":"string"},
+    \\"all":{"description":"Wait for every background job of this session to finish.","type":"boolean"},
+    \\"timeoutMs":{"minimum":1,"description":"Give up waiting after this many milliseconds (the jobs keep running). Default and maximum 1800000 (30 minutes).","type":"integer"}
     \\}}
 ;
 
