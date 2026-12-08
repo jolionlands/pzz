@@ -241,8 +241,9 @@ pub fn build(b: *std.Build) void {
     }
 
     // `-Dtest-filter=<text>` keeps only the unit tests whose name contains the
-    // text. Zig 0.17's `zig build` has no --test-filter flag of its own.
-    const test_filters: []const []const u8 = if (b.option([]const u8, "test-filter", "Run only the unit tests whose name contains this text")) |f| &.{f} else &.{};
+    // text; repeat it to keep the tests that match any of the texts. Zig
+    // 0.17's `zig build` has no --test-filter flag of its own.
+    const test_filters: []const []const u8 = b.option([]const []const u8, "test-filter", "Run only the unit tests whose name contains this text (repeatable)") orelse &.{};
     // A copy of Zig 0.17.0's own test runner that adds one thing: in terminal
     // mode (the binary run by hand, or started again by a test as its own
     // child) PZ_TEST_ONLY keeps only the tests whose name contains it. Server

@@ -8,6 +8,11 @@ on:
   pull_request:
     branches: [trunk]
   workflow_dispatch:
+    inputs:
+      test_filter:
+        description: "Space-separated test-name filters (a test runs when its name contains any of them); empty runs every test"
+        required: false
+        default: ""
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -54,7 +59,12 @@ jobs:
           tar -xJf zig.tar.xz -C "$RUNNER_TEMP/zig" --strip-components=1
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       - name: test
-        run: zig build test -Dgit-hash="$(git rev-parse --short=12 HEAD)" --summary all
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          filters=()
+          for f in $TEST_FILTER; do filters+=("-Dtest-filter=$f"); done
+          zig build test -Dgit-hash="$(git rev-parse --short=12 HEAD)" "${filters[@]}" --summary all
 
   test-windows-x64:
     name: test (windows-latest)
@@ -76,9 +86,27 @@ jobs:
           Add-Content $env:GITHUB_PATH (Join-Path $env:RUNNER_TEMP "zig-x86_64-windows-$env:ZIG_VERSION")
       - name: test
         shell: pwsh
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           $h = (git rev-parse --short=12 HEAD)
-          zig build test "-Dgit-hash=$h" --summary all
+          $filters = @("$env:TEST_FILTER" -split '\s+' | Where-Object { $_ } | ForEach-Object { "-Dtest-filter=$_" })
+          zig build test "-Dgit-hash=$h" @filters --summary all
+      - name: collect the console dumps of a failed run
+        if: failure()
+        shell: pwsh
+        run: |
+          $dst = Join-Path $env:RUNNER_TEMP 'conpty-dumps'
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Get-ChildItem $env:TEMP -Filter 'pz-conpty-*' -ErrorAction SilentlyContinue | Copy-Item -Destination $dst -Recurse -Force
+      - name: keep the console dumps of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conpty-dumps-${{ runner.arch }}
+          path: ${{ runner.temp }}/conpty-dumps
+          if-no-files-found: ignore
+          retention-days: 7
 
   test-windows-arm64:
     name: test (windows-11-arm)
@@ -100,9 +128,27 @@ jobs:
           Add-Content $env:GITHUB_PATH (Join-Path $env:RUNNER_TEMP "zig-aarch64-windows-$env:ZIG_VERSION")
       - name: test
         shell: pwsh
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           $h = (git rev-parse --short=12 HEAD)
-          zig build test "-Dgit-hash=$h" --summary all
+          $filters = @("$env:TEST_FILTER" -split '\s+' | Where-Object { $_ } | ForEach-Object { "-Dtest-filter=$_" })
+          zig build test "-Dgit-hash=$h" @filters --summary all
+      - name: collect the console dumps of a failed run
+        if: failure()
+        shell: pwsh
+        run: |
+          $dst = Join-Path $env:RUNNER_TEMP 'conpty-dumps'
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Get-ChildItem $env:TEMP -Filter 'pz-conpty-*' -ErrorAction SilentlyContinue | Copy-Item -Destination $dst -Recurse -Force
+      - name: keep the console dumps of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conpty-dumps-${{ runner.arch }}
+          path: ${{ runner.temp }}/conpty-dumps
+          if-no-files-found: ignore
+          retention-days: 7
 
   build-aarch64-windows:
     name: build aarch64-windows (ReleaseSafe)
