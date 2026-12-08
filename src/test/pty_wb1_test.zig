@@ -105,12 +105,14 @@ fn run(n_tools: usize, rows: u16, batch: usize) !void {
         batch_turn = try batchLine(alloc, batch);
         turns[0] = batch_turn.?;
     }
-    if (batch == 0) for (0..n_tools) |i| {
+    if (batch == 0) {
+    for (0..n_tools) |i| {
         var id: [16]u8 = undefined;
         const idn = try std.fmt.bufPrint(&id, "call_{d}", .{i});
         turn_bufs[i] = try kit.toolCallTurn(alloc, "read", "{\"path\":\"data.txt\"}", idn);
         made += 1;
         turns[i] = turn_bufs[i];
+    }
     }
     const final_turn = try kit.textTurn(alloc, &.{"WB1 final answer.\n"});
     defer alloc.free(final_turn);
