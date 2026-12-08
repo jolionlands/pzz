@@ -672,7 +672,7 @@ test "TTB edit lone oldText remains distinct and returns actual Pi not found" {
     try editNotFound(std.testing.allocator);
 }
 test "TTB edit not found allocation failures preserve file" {
-    try @import("session/pi_json_diag.zig").checkAllAllocationFailures(std.testing.allocator, editNotFound, .{});
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, editNotFound, .{});
 }
 const RunnerFn = @typeInfo(@FieldType(tools.bash.Runner.Vt, "run")).pointer.child;
 const Launch = @typeInfo(RunnerFn).@"fn".param_types[2].?;
@@ -867,10 +867,7 @@ test "TTB NUL path actual handlers refuse without touching truncated sentinel" {
     inline for (.{ tools.Kind.read, tools.Kind.write, tools.Kind.edit }) |kind| try nulPathRow(std.testing.allocator, kind);
 }
 test "TTB NUL path handler allocation failures clean up" {
-    inline for (.{ tools.Kind.read, tools.Kind.write, tools.Kind.edit }) |kind| {
-        std.debug.print("EVIDENCE TTB NUL path kind={s}\n", .{@tagName(kind)});
-        try @import("session/pi_json_diag.zig").checkAllAllocationFailures(std.testing.allocator, nulPathRow, .{kind});
-    }
+    inline for (.{ tools.Kind.read, tools.Kind.write, tools.Kind.edit }) |kind| try std.testing.checkAllAllocationFailures(std.testing.allocator, nulPathRow, .{kind});
 }
 
 fn environmentBlockRow(a: A) !void {
