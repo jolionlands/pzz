@@ -837,7 +837,7 @@ const NativeRoute = struct {
     pi_auth: ?*PiAuth = null,
 
     fn init(alloc: std.mem.Allocator, runtime: *NativeProviderRuntime, ready: *bool, registry: *const models_json.Registry, hooks: core.providers.auth.Hooks, api_key: ?[]const u8, el: ?*event_loop.EventLoop, provider: []const u8, model: []const u8, missing: *core.providers.Provider) !NativeRoute {
-        const provider_copy = try alloc.dupe(u8, routeProvider(registry, provider, model));
+        const provider_copy = try alloc.dupe(u8, resolveProviderForModel(provider, model));
         errdefer alloc.free(provider_copy);
         const model_copy = try alloc.dupe(u8, core.providers.model_id.modelId(registry.models, model));
         return .{ .alloc = alloc, .runtime = runtime, .ready = ready, .registry = registry, .hooks = hooks, .api_key = api_key, .el = el, .current_provider = provider_copy, .current_model = model_copy, .missing = missing, .subscription = .init(ready.* and runtime.isSub()) };
@@ -853,7 +853,7 @@ const NativeRoute = struct {
     }
 
     fn selectMode(self: *NativeRoute, provider_name: []const u8, model: []const u8, force: bool) !void {
-        const resolved_provider = routeProvider(self.registry, provider_name, model);
+        const resolved_provider = resolveProviderForModel(provider_name, model);
         const prepared_hub = self.prepared_hub != null and hubnames.isHub(resolved_provider);
         if (!force and !prepared_hub and std.mem.eql(u8, self.current_provider, resolved_provider) and std.mem.eql(u8, self.current_model, model)) return;
         const provider_copy = try self.alloc.dupe(u8, resolved_provider);
@@ -952,11 +952,9 @@ const NativeRoute = struct {
 
     fn start(self: *NativeRoute, req: core.providers.Request) !*core.providers.Stream {
         var next = req;
-        // The hub's own request turns a lane reference into the lane's id, so
-        // the provider is decided from the model the turn names, before that.
-        const provider_name = routeProvider(self.registry, req.provider orelse self.current_provider, req.model);
+        const provider_name = req.provider orelse self.current_provider;
         if (self.prepared_hub) |prepared| {
-            if (std.mem.eql(u8, provider_name, hubnames.real("hub"))) {
+            if (std.mem.eql(u8, resolveProviderForModel(provider_name, req.model), hubnames.real("hub"))) {
                 // B5: the run's model is in no catalog. The turn fails with
                 // the line that names it (`hubMissingText`, the line the
                 // start shows), never with a bare error name. B5b: also when
@@ -5993,9 +5991,9 @@ fn execWithIoTuiHooksOwned(
     // provider is called with the id of the model the session names.
     var registry = try buildProviderModelListsPrepared(alloc, home, selectedModelsPath(&run_cmd), run_cmd.prepared_hub, .{ .no_extensions = run_cmd.no_extensions });
     defer registry.deinit();
-    // A model reference names its provider (`routeProvider`): a session
-    // saved with the provider the run had before a pick resumes on the
-    // provider that serves the picked model, and the footer says so.
+    // A model reference names its provider (`Registry.refProvider`): a
+    // session saved with the provider the run had before a pick resumes on
+    // the provider that serves the picked model, and the footer says so.
     var ref_provider_owned: ?[]u8 = null;
     defer if (ref_provider_owned) |p| alloc.free(p);
     if (registry.refProvider(run_cmd.cfg.provider, run_cmd.cfg.model)) |ref_provider| {
@@ -10641,7 +10639,7 @@ fn runRpc(
 
     var thinking = run_cmd.thinking;
     var popts = thinking.toProviderOpts();
-    const selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan };
+    const selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
     const approval_bind = try loadApprovalBindAlloc(alloc, home);
@@ -10919,6 +10917,10 @@ fn runRpc(
                     try replaceOwnedText(alloc, &provider_label, &provider_owned, req.provider.?);
                 }
                 try replaceOwnedText(alloc, &model, &model_owned, next);
+                // A reference names its provider unless the client named one.
+                if (!has_alias_provider) if (native_route) |rpc_route| {
+                    _ = try followModelRef(alloc, rpc_route.registry, model, &provider_label, &provider_owned);
+                };
                 const done_attrs = [_]core.audit.Attribute{
                     .{
                         .key = "provider",
@@ -18191,19 +18193,6 @@ fn resolveProviderForModel(provider: []const u8, model: []const u8) []const u8 {
     return resolveDefaultProvider(provider);
 }
 
-/// The provider a turn goes to: `resolveProviderForModel`, unless the model
-/// is a catalog reference that provider does not serve.
-///
-/// A picked model is kept as its `provider/id` reference, and the reference
-/// names the provider that serves it. Sent to another provider, the prefix
-/// was cut off and that provider was asked for a model it does not have: a
-/// session resumed on `ollama-cloud` beside a picked hub lane asked Ollama
-/// Cloud for the lane and failed with 404.
-fn routeProvider(reg: *const models_json.Registry, provider: []const u8, model: []const u8) []const u8 {
-    const resolved = resolveProviderForModel(provider, model);
-    return reg.refProvider(resolved, model) orelse resolved;
-}
-
 fn modelCtxWindow(model: []const u8) u64 {
     // The ids pz spells with a version the registry only matches by prefix,
     // then the registry itself (which knows the OpenAI and Anthropic
@@ -20091,9 +20080,10 @@ test "selected Hub runtime route refreshes rotated credentials for the same mode
 }
 
 // The owner's resumed session sent `ollama-cloud` beside the hub lane the
-// picker had set: the route kept `ollama-cloud`, cut the prefix off and asked
-// Ollama Cloud for the lane, which answered 404 ("does not exist").
-test "a turn goes to the provider a picked model reference names" {
+// picker had set. The run's provider wrapper cut the reference to the lane's
+// id and kept `ollama-cloud`; the route read the id's first segment as a
+// provider and a direct server answered 404 ("does not exist").
+test "a turn on a stale provider goes to the hub a picked lane reference names" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -20105,17 +20095,14 @@ test "a turn goes to the provider a picked model reference names" {
     var registry = try buildProviderModelListsPrepared(alloc, null, null, &state, .{});
     defer registry.deinit();
 
-    const routes = try std.fmt.allocPrint(alloc, "{s}|{s}|{s}", .{
-        routeProvider(&registry, "ollama-cloud", "hub/deepseek/chosen"),
-        routeProvider(&registry, "hub", "deepseek/chosen"),
-        // A bare id is the run's provider's own to serve or refuse.
-        routeProvider(&registry, "ollama-cloud", "deepseek/chosen"),
-    });
-    defer alloc.free(routes);
+    // What the run's wrapper (`model_id.IdProvider`) sends the route.
+    const to = core.providers.model_id.target(registry.models, "ollama-cloud", "hub/deepseek/chosen");
+    const sent = try std.fmt.allocPrint(alloc, "{s} {s}", .{ to.provider orelse "-", to.id });
+    defer alloc.free(sent);
     try (@import("ohsnap"){}).snap(@src(),
         \\[]u8
-        \\  "hub|hub|ollama-cloud"
-    ).expectEqual(routes);
+        \\  "hub deepseek/chosen"
+    ).expectEqual(sent);
 
     var runtime: NativeProviderRuntime = undefined;
     var ready = false;
@@ -20124,9 +20111,35 @@ test "a turn goes to the provider a picked model reference names" {
     var route = try NativeRoute.init(alloc, &runtime, &ready, &registry, .{}, null, null, "seed", "seed", &missing.provider);
     defer route.deinit();
     route.prepared_hub = &state;
-    try route.select("ollama-cloud", "hub/deepseek/chosen");
+    try route.select(to.provider.?, to.id);
     try std.testing.expectEqualStrings("hub", route.current_provider);
     try std.testing.expectEqualStrings("fixture-token-for-the-hub", runtime.custom.openai.endpoint.api_key.?);
+}
+
+// The picker, the cycle and `/model <name>` set the model and kept the
+// run's provider, so a hub lane picked on an `ollama-cloud` run was shown,
+// saved and sent as `ollama-cloud`.
+test "a picked model reference moves the run's provider with it" {
+    const alloc = std.testing.allocator;
+    var reg = try testRegistry(alloc,
+        \\{"providers":{"hub":{"baseUrl":"https://hub.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"host/lane"}]},
+        \\ "router":{"baseUrl":"https://router.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"hub/host/lane"}]}}}
+    );
+    defer reg.deinit();
+    var provider: []const u8 = "ollama-cloud";
+    var provider_owned: ?[]u8 = null;
+    defer if (provider_owned) |p| alloc.free(p);
+
+    try std.testing.expectEqualStrings("hub", (try followModelRef(alloc, &reg, "hub/host/lane", &provider, &provider_owned)).?);
+    try std.testing.expectEqualStrings("hub", provider);
+    // The run's provider's own model, or a model no entry names, leaves it.
+    try std.testing.expect(try followModelRef(alloc, &reg, "host/lane", &provider, &provider_owned) == null);
+    try std.testing.expect(try followModelRef(alloc, &reg, "nobody/none", &provider, &provider_owned) == null);
+    try std.testing.expectEqualStrings("hub", provider);
+    // A provider that serves the name as its own id keeps it.
+    provider = "router";
+    try std.testing.expect(try followModelRef(alloc, &reg, "hub/host/lane", &provider, &provider_owned) == null);
+    try std.testing.expectEqualStrings("router", provider);
 }
 
 fn ca2ValueEql(a: std.json.Value, b: std.json.Value) bool {

@@ -2268,6 +2268,24 @@ pub const ModelEntry = struct {
     ref: []const u8,
 };
 
+/// The entry `model` names by its reference, for a request on `provider`.
+///
+/// pz keeps a picked model as its `provider/id` reference. A provider whose
+/// own entry carries `model` as its id serves it (an id may itself contain a
+/// slash), and the result is null; otherwise it is the entry whose reference
+/// is `model`, or null when no entry has that reference. A null `provider`
+/// skips the first test.
+pub fn refEntry(entries: []const ModelEntry, provider: ?[]const u8, model: []const u8) ?ModelEntry {
+    var named: ?ModelEntry = null;
+    for (entries) |e| {
+        if (provider) |want| if (e.provider) |have| {
+            if (std.mem.eql(u8, have, want) and std.mem.eql(u8, e.id, model)) return null;
+        };
+        if (named == null and std.mem.eql(u8, e.ref, model)) named = e;
+    }
+    return named;
+}
+
 /// A `--model` spec taken apart: `id`, `provider/id`, or either of those with
 /// a `:thinking` suffix.
 pub const ModelSpec = struct {
@@ -2389,13 +2407,8 @@ pub const Registry = struct {
     /// the provider that serves it. Null when `provider` stands, when the
     /// reference is `provider`'s own, or when no entry has that reference.
     pub fn refProvider(self: Registry, provider: []const u8, model: []const u8) ?[]const u8 {
-        var named: ?[]const u8 = null;
-        for (self.models) |e| {
-            const name = e.provider orelse continue;
-            if (std.mem.eql(u8, name, provider) and std.mem.eql(u8, e.id, model)) return null;
-            if (named == null and std.mem.eql(u8, e.ref, model)) named = name;
-        }
-        const name = named orelse return null;
+        const entry = refEntry(self.models, provider, model) orelse return null;
+        const name = entry.provider orelse return null;
         return if (std.mem.eql(u8, name, provider)) null else name;
     }
 
