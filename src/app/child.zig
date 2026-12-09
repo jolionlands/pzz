@@ -523,6 +523,17 @@ fn roleArgs(
         try argv.append(alloc, "--thinking");
         try argv.append(alloc, level);
     }
+    // The definition's tool lists: a read-only agent gets only the tools it
+    // names. A name the run does not have is reported and dropped, as a
+    // command line's `--tools` is.
+    if (req.tools) |list| {
+        try argv.append(alloc, "--tools");
+        try argv.append(alloc, list);
+    }
+    if (req.exclude_tools) |list| {
+        try argv.append(alloc, "--exclude-tools");
+        try argv.append(alloc, list);
+    }
     const name = req.profile orelse return null;
     if (!validRoleName(name)) return error.BadRoleName;
     return try appendOverlayArgs(alloc, argv, cwd, name);
@@ -699,6 +710,36 @@ test "P20 the child takes the resolved definition over the RPC, not from a role 
     try std.testing.expectError(error.BadRoleMode, roleArgs(alloc, &none, cwd, .{ .id = "r", .prompt = "p", .profile = "x", .system_prompt = "b", .system_prompt_mode = "merge" }));
     try std.testing.expectError(error.BadRoleMode, roleArgs(alloc, &none, cwd, .{ .id = "r", .prompt = "p", .profile = "x", .system_prompt = "b" }));
     try std.testing.expectError(error.BadRoleName, roleArgs(alloc, &none, cwd, .{ .id = "r", .prompt = "p", .profile = "../x" }));
+}
+
+// A read-only agent (`tools: read, grep, find, ls`) ran with every tool:
+// the child never saw the list. It now becomes the child's own `--tools`
+// and `--exclude-tools`, so the run publishes only those tools.
+test "P20 the child takes the definition's tool lists as --tools and --exclude-tools" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(cwd);
+
+    var argv: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer argv.deinit(alloc);
+    const read_only: agent.Run = .{ .id = "r", .prompt = "p", .profile = "x", .tools = "read, grep, find, ls", .exclude_tools = "bash" };
+    try std.testing.expect((try roleArgs(alloc, &argv, cwd, read_only)) == null);
+    try std.testing.expectEqual(@as(usize, 4), argv.items.len);
+    try std.testing.expectEqualStrings("--tools", argv.items[0]);
+    try std.testing.expectEqualStrings("read, grep, find, ls", argv.items[1]);
+    try std.testing.expectEqualStrings("--exclude-tools", argv.items[2]);
+    try std.testing.expectEqualStrings("bash", argv.items[3]);
+
+    // The child's own parser takes the list: only the named built-ins remain.
+    var cmd = try cli.parse(alloc, tmp.dir, &.{ "--tools", "read,grep", "--print", "hi" }, .{});
+    defer cmd.deinit(alloc);
+    const builtin = core.tools.builtin;
+    switch (cmd) {
+        .run => |run| try std.testing.expectEqual(builtin.mask_read | builtin.mask_grep, run.tool_mask),
+        else => return error.TestUnexpectedResult,
+    }
 }
 
 test "P20-A a child of an agent with a refinement overlay gets the overlay appended after its role" {

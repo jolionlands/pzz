@@ -14,12 +14,13 @@
 //! job and no process behind.
 //!
 //! Frontmatter the child applies: the body (the system prompt, replacing or
-//! appended to the child's own as `systemPromptMode` says), `model`, and
-//! `thinking`. Frontmatter the child does not apply: `tools`, `excludeTools`,
-//! `skills`, `inheritProjectContext`, `inheritGlobalContext`, `inheritSkills`.
-//! They are read and shown by `/subagents`, and the child runs with pz's own
-//! tools, skills and context files whatever they say. `disabled: true` is
-//! applied by the parent: the agent is neither listed nor launched.
+//! appended to the child's own as `systemPromptMode` says), `model`,
+//! `thinking`, and `tools` / `excludeTools` (the child's `--tools` and
+//! `--exclude-tools`). Frontmatter the child does not apply: `skills`,
+//! `inheritProjectContext`, `inheritGlobalContext`, `inheritSkills`. They are
+//! read and shown by `/subagents`, and the child runs with pz's own skills and
+//! context files whatever they say. `disabled: true` is applied by the parent:
+//! the agent is neither listed nor launched.
 const std = @import("std");
 const iog = @import("iog");
 
@@ -538,6 +539,47 @@ test "a profile agent resolves with its body, model and thinking, and the frontm
             try std.testing.expectEqualStrings("high", agent.thinking.?);
             try std.testing.expectEqualStrings("append", agent.promptMode());
             try std.testing.expectEqual(Source.user, agent.source);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "a definition's tools and excludeTools reach the call, and an empty list is none" {
+    var dirs = try TestDirs.init();
+    defer dirs.deinit();
+    const a = dirs.arena.allocator();
+    try dirs.write("agent/agents/reviewer.md",
+        \\---
+        \\description: Reviews a diff
+        \\tools: read, grep, find, ls
+        \\excludeTools: bash
+        \\---
+        \\You are the reviewer.
+    );
+    try dirs.write("agent/agents/open.md",
+        \\---
+        \\description: Any tool
+        \\tools:
+        \\---
+        \\You are open.
+    );
+    const found = try discover(a, dirs.cwd, dirs.agent_dir);
+    const subagents = @import("subagents.zig");
+    switch (try resolve(a, found, "reviewer")) {
+        .found => |agent| {
+            var args: subagents.SubagentArgs = .{ .agent = "reviewer", .task = "t" };
+            subagents.applyDefinition(&args, agent);
+            try std.testing.expectEqualStrings("read, grep, find, ls", args.tools.?);
+            try std.testing.expectEqualStrings("bash", args.exclude_tools.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try resolve(a, found, "open")) {
+        .found => |agent| {
+            var args: subagents.SubagentArgs = .{ .agent = "open", .task = "t" };
+            subagents.applyDefinition(&args, agent);
+            try std.testing.expect(args.tools == null);
+            try std.testing.expect(args.exclude_tools == null);
         },
         else => return error.TestUnexpectedResult,
     }

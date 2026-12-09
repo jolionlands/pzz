@@ -170,6 +170,10 @@ pub const SubagentArgs = struct {
     system_prompt_mode: ?[]const u8 = null,
     /// The definition's thinking level; set only when the call named no model.
     thinking: ?[]const u8 = null,
+    /// The definition's `tools` and `excludeTools`: the child's `--tools` and
+    /// `--exclude-tools`. Borrowed like `system_prompt`.
+    tools: ?[]const u8 = null,
+    exclude_tools: ?[]const u8 = null,
 
     /// The agent id the child runs under: the profile it plays.
     pub fn agentId(self: SubagentArgs) []const u8 {
@@ -424,6 +428,8 @@ pub const Job = struct {
     system_prompt: ?[]u8 = null,
     system_prompt_mode: ?[]u8 = null,
     thinking: ?[]u8 = null,
+    tools: ?[]u8 = null,
+    exclude_tools: ?[]u8 = null,
     /// The request id on the RPC channel.
     request_id: []u8,
     /// How long the run may take (ms).
@@ -566,6 +572,8 @@ pub const Job = struct {
         if (self.system_prompt) |text| alloc.free(text);
         if (self.system_prompt_mode) |text| alloc.free(text);
         if (self.thinking) |text| alloc.free(text);
+        if (self.tools) |text| alloc.free(text);
+        if (self.exclude_tools) |text| alloc.free(text);
         alloc.free(self.request_id);
         if (self.output_path) |path| alloc.free(path);
         if (self.saved_output_path) |path| alloc.free(path);
@@ -690,8 +698,11 @@ pub const AgentDirs = struct {
 /// named no model (the call's `model` suffix wins over the agent's default).
 /// The slices are the definition's, so they live as long as the discovery.
 ///
-/// Not applied, because the child cannot: `tools`, `excludeTools`, `skills`
-/// and the three `inherit*` fields. See `subagent_agents.zig`.
+/// `tools` and `excludeTools` become the child's `--tools` and
+/// `--exclude-tools`, so a read-only agent gets only the tools it names.
+///
+/// Not applied, because the child cannot: `skills` and the three `inherit*`
+/// fields. See `subagent_agents.zig`.
 pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
     const named_model = args.model != null;
     if (!named_model and agent.hasModel()) args.model = agent.model;
@@ -699,6 +710,12 @@ pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
         args.system_prompt = agent.body;
         args.system_prompt_mode = agent.promptMode();
     }
+    if (agent.tools) |list| if (std.mem.trim(u8, list, " \t").len != 0) {
+        args.tools = list;
+    };
+    if (agent.exclude_tools) |list| if (std.mem.trim(u8, list, " \t").len != 0) {
+        args.exclude_tools = list;
+    };
     if (!named_model) {
         if (agent.thinking_off) {
             args.thinking = "off";
@@ -1180,6 +1197,8 @@ pub const Run = struct {
         if (args.system_prompt) |text| job.system_prompt = try self.alloc.dupe(u8, text);
         if (args.system_prompt_mode) |text| job.system_prompt_mode = try self.alloc.dupe(u8, text);
         if (args.thinking) |text| job.thinking = try self.alloc.dupe(u8, text);
+        if (args.tools) |text| job.tools = try self.alloc.dupe(u8, text);
+        if (args.exclude_tools) |text| job.exclude_tools = try self.alloc.dupe(u8, text);
         if (args.output_path) |path| {
             job.output_path = try self.alloc.dupe(u8, path);
             job.output_mode = args.output_mode;
@@ -1465,6 +1484,8 @@ fn requestFor(job: *const Job) rpc.Request {
         .system_prompt = job.system_prompt,
         .system_prompt_mode = job.system_prompt_mode,
         .thinking = job.thinking,
+        .tools = job.tools,
+        .exclude_tools = job.exclude_tools,
         .tool_budget_hard = if (job.tool_budget) |b| b.hard else null,
         .tool_budget_soft = if (job.tool_budget) |b| b.soft else null,
         .tool_budget_block = if (job.tool_budget) |b| b.block else null,

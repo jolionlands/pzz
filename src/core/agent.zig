@@ -163,6 +163,13 @@ pub const Run = struct {
     /// The thinking level of the definition, when the call named no model.
     thinking: ?[]const u8 = null,
 
+    /// The definition's `tools`: the only tools the child may use, comma
+    /// separated, as the child's `--tools` takes them. Null when it names none.
+    tools: ?[]const u8 = null,
+
+    /// The definition's `excludeTools`, as the child's `--exclude-tools`.
+    exclude_tools: ?[]const u8 = null,
+
     /// Per-run controls travel with the RPC request; a reused child can run
     /// different limits on the next job without restarting its process.
     tool_budget_hard: ?f64 = null,
@@ -238,6 +245,13 @@ pub const Request = struct {
 
     /// The thinking level of the definition, when the call named no model.
     thinking: ?[]const u8 = null,
+
+    /// The definition's `tools`: the only tools the child may use, comma
+    /// separated, as the child's `--tools` takes them. Null when it names none.
+    tools: ?[]const u8 = null,
+
+    /// The definition's `excludeTools`, as the child's `--exclude-tools`.
+    exclude_tools: ?[]const u8 = null,
 
     tool_budget_hard: ?f64 = null,
     tool_budget_soft: ?f64 = null,
@@ -382,6 +396,8 @@ pub const Stub = struct {
                 .system_prompt = req.system_prompt,
                 .system_prompt_mode = req.system_prompt_mode,
                 .thinking = req.thinking,
+                .tools = req.tools,
+                .exclude_tools = req.exclude_tools,
                 .tool_budget_hard = req.tool_budget_hard,
                 .tool_budget_soft = req.tool_budget_soft,
                 .tool_budget_block = req.tool_budget_block,
@@ -2805,6 +2821,10 @@ test "stub handshake run output done flow" {
         \\    .system_prompt_mode: ?[]const u8
         \\      null
         \\    .thinking: ?[]const u8
+        \\      null
+        \\    .tools: ?[]const u8
+        \\      null
+        \\    .exclude_tools: ?[]const u8
         \\      null
         \\    .tool_budget_hard: ?f64
         \\      null
