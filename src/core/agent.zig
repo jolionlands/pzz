@@ -170,6 +170,15 @@ pub const Run = struct {
     /// The definition's `excludeTools`, as the child's `--exclude-tools`.
     exclude_tools: ?[]const u8 = null,
 
+    /// The parent's pi profile directory (absolute): the child runs with it,
+    /// so it reads the `models.json`, auth and tool names the parent resolved
+    /// the agent against. Null when the parent named none.
+    pi_profile: ?[]const u8 = null,
+
+    /// The parent run is native: the child runs native too, whatever pi
+    /// profile its environment would select.
+    native: bool = false,
+
     /// Per-run controls travel with the RPC request; a reused child can run
     /// different limits on the next job without restarting its process.
     tool_budget_hard: ?f64 = null,
@@ -252,6 +261,15 @@ pub const Request = struct {
 
     /// The definition's `excludeTools`, as the child's `--exclude-tools`.
     exclude_tools: ?[]const u8 = null,
+
+    /// The parent's pi profile directory (absolute): the child runs with it,
+    /// so it reads the `models.json`, auth and tool names the parent resolved
+    /// the agent against. Null when the parent named none.
+    pi_profile: ?[]const u8 = null,
+
+    /// The parent run is native: the child runs native too, whatever pi
+    /// profile its environment would select.
+    native: bool = false,
 
     tool_budget_hard: ?f64 = null,
     tool_budget_soft: ?f64 = null,
@@ -398,6 +416,8 @@ pub const Stub = struct {
                 .thinking = req.thinking,
                 .tools = req.tools,
                 .exclude_tools = req.exclude_tools,
+                .pi_profile = req.pi_profile,
+                .native = req.native,
                 .tool_budget_hard = req.tool_budget_hard,
                 .tool_budget_soft = req.tool_budget_soft,
                 .tool_budget_block = req.tool_budget_block,
@@ -2826,6 +2846,9 @@ test "stub handshake run output done flow" {
         \\      null
         \\    .exclude_tools: ?[]const u8
         \\      null
+        \\    .pi_profile: ?[]const u8
+        \\      null
+        \\    .native: bool = false
         \\    .tool_budget_hard: ?f64
         \\      null
         \\    .tool_budget_soft: ?f64

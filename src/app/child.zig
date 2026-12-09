@@ -452,6 +452,7 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
     try argv.append(alloc, "--prompt");
     try argv.append(alloc, task);
     try argv.append(alloc, "--no-session");
+    try profileArgs(alloc, &argv, req);
     if (req.model) |name| {
         try argv.append(alloc, "--model");
         try argv.append(alloc, name);
@@ -498,6 +499,18 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
     }
 }
 
+/// The profile the parent ran with, as arguments of the child's own command
+/// line. The child is a process of its own: without them it would select a
+/// profile from its environment, not the `--pi-profile` the parent was given.
+fn profileArgs(alloc: std.mem.Allocator, argv: *std.ArrayListUnmanaged([]const u8), req: agent.Run) !void {
+    if (req.pi_profile) |dir| {
+        try argv.append(alloc, "--pi-profile");
+        try argv.append(alloc, dir);
+    } else if (req.native) {
+        try argv.append(alloc, "--native");
+    }
+}
+
 /// The role the parent resolved for the run, as arguments of the child's own
 /// command line: the definition's system prompt (`replace` becomes
 /// `--system-prompt`, `append` becomes `--append-system-prompt`) and its
@@ -524,8 +537,9 @@ fn roleArgs(
         try argv.append(alloc, level);
     }
     // The definition's tool lists: a read-only agent gets only the tools it
-    // names. A name the run does not have is reported and dropped, as a
-    // command line's `--tools` is.
+    // names. They follow a command line's `--tools` rules: in a pi-profile
+    // run a name the run does not have is reported and dropped, and a native
+    // run refuses it.
     if (req.tools) |list| {
         try argv.append(alloc, "--tools");
         try argv.append(alloc, list);
@@ -731,6 +745,22 @@ test "P20 the child takes the definition's tool lists as --tools and --exclude-t
     try std.testing.expectEqualStrings("read, grep, find, ls", argv.items[1]);
     try std.testing.expectEqualStrings("--exclude-tools", argv.items[2]);
     try std.testing.expectEqualStrings("bash", argv.items[3]);
+
+    // The child runs in the parent's profile, or native when the parent is:
+    // it does not see the parent's `--pi-profile` otherwise.
+    var prof: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer prof.deinit(alloc);
+    try profileArgs(alloc, &prof, .{ .id = "r", .prompt = "p", .pi_profile = "/profiles/isolated" });
+    try std.testing.expectEqual(@as(usize, 2), prof.items.len);
+    try std.testing.expectEqualStrings("--pi-profile", prof.items[0]);
+    try std.testing.expectEqualStrings("/profiles/isolated", prof.items[1]);
+    prof.clearRetainingCapacity();
+    try profileArgs(alloc, &prof, .{ .id = "r", .prompt = "p", .native = true });
+    try std.testing.expectEqual(@as(usize, 1), prof.items.len);
+    try std.testing.expectEqualStrings("--native", prof.items[0]);
+    prof.clearRetainingCapacity();
+    try profileArgs(alloc, &prof, .{ .id = "r", .prompt = "p" });
+    try std.testing.expectEqual(@as(usize, 0), prof.items.len);
 
     // The child's own parser takes the list: only the named built-ins remain.
     var cmd = try cli.parse(alloc, tmp.dir, &.{ "--tools", "read,grep", "--print", "hi" }, .{});

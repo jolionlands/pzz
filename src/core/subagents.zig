@@ -688,6 +688,17 @@ pub const ForegroundResult = struct {
 
 /// Where the agent definitions of a run are: the run's working directory
 /// (`.pi/agents`, `.agents`) and the profile's agent directory (`agents`).
+/// The pi profile a run's children run with.
+pub const ChildProfile = union(enum) {
+    /// The child selects as a plain `pz` does (`PI_CODING_AGENT_DIR` or
+    /// `~/.pi/agent`). Only runs with no parent run, such as tests, use it.
+    default,
+    /// The parent run is native, so the child is too.
+    native,
+    /// The parent's profile directory (absolute; borrowed from the parent run).
+    dir: []const u8,
+};
+
 pub const AgentDirs = struct {
     cwd: []const u8,
     agent_dir: ?[]const u8 = null,
@@ -773,6 +784,11 @@ pub const Run = struct {
     /// Where the run's agent definitions are. The `subagent` tool resolves a
     /// name against them before it starts anything; null refuses every name.
     agent_dirs: ?AgentDirs = null,
+    /// The profile the children run with: the parent's, so a child reads the
+    /// `models.json`, auth and tool names its agent was resolved against. The
+    /// child is a process of its own and does not see the parent's
+    /// `--pi-profile`.
+    child_profile: ChildProfile = .default,
     /// What the root's own provider calls have used so far; the `usageBudget`
     /// of a call is checked against this plus the children's usage. Null
     /// counts the children alone.
@@ -1474,8 +1490,9 @@ fn failedOutcome(err: anyerror) Outcome {
     return .{ .state = .err, .code = failureCode(err), .message = failureMessage(err) };
 }
 
-/// The RPC request of a job: the resolved definition travels with the name.
-fn requestFor(job: *const Job) rpc.Request {
+/// The RPC request of a job: the resolved definition travels with the name,
+/// and the run's profile with it.
+pub fn requestFor(profile: ChildProfile, job: *const Job) rpc.Request {
     return .{
         .id = job.request_id,
         .prompt = job.prompt,
@@ -1486,6 +1503,11 @@ fn requestFor(job: *const Job) rpc.Request {
         .thinking = job.thinking,
         .tools = job.tools,
         .exclude_tools = job.exclude_tools,
+        .pi_profile = switch (profile) {
+            .dir => |dir| dir,
+            .default, .native => null,
+        },
+        .native = profile == .native,
         .tool_budget_hard = if (job.tool_budget) |b| b.hard else null,
         .tool_budget_soft = if (job.tool_budget) |b| b.soft else null,
         .tool_budget_block = if (job.tool_budget) |b| b.block else null,
@@ -1547,7 +1569,7 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
     var ps = rpc.ProgressStream.init(&child.stub, job.agent_id, &sink.cb);
 
     const res = child.runReqControlled(
-        requestFor(job),
+        requestFor(run.child_profile, job),
         job.timeout_ms,
         &ps,
         &control.control,
