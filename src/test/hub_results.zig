@@ -488,23 +488,40 @@ fn faultAdapter(fault_alloc: std.mem.Allocator) !void {
     }
 }
 
-fn faultHttp(fault_alloc: std.mem.Allocator) !void {
+/// The adapter over a result that came over HTTP: the faulted allocations are
+/// the adapter's own. The exchange itself runs once, before the sweep.
+fn faultHttp(fault_alloc: std.mem.Allocator, original: *const client.CallResult) !void {
+    var adapted = try rich.adapt(fault_alloc, .supervisor_status, input(original.*), 8);
+    defer adapted.deinit(fault_alloc);
+}
+
+/// The sweep runs over a backing that declines every in-place resize: whether
+/// one succeeds depends on the heap layout, which made the count of
+/// allocations differ from run to run on Windows (`sweepDeclining` elsewhere).
+fn sweep(comptime scenario: anytype, extra: anytype) !void {
+    var backing = std.testing.FailingAllocator.init(alloc, .{ .resize_fail_index = 0 });
+    try testing.checkAllAllocationFailures(backing.allocator(), scenario, extra);
+}
+
+test "MW03A output allocation failures clean partial rich results" {
+    // Break caught: JSON fallback swallows OOM or successful/failed owned outputs leak.
+    try sweep(faultAdapter, .{});
+    try faultAdapter(alloc);
+
+    // The HTTP exchange is outside the sweep. Inside it, how many allocations
+    // a read made depended on how the bytes arrived from the socket, so the
+    // checker's counting pass and its failing passes disagreed on the Windows
+    // x64 runner (two red runs on 12-08, green on the same commit elsewhere).
     var fixture = try Fixture.init(&.{"supervisor_status"}, &.{.{ .result_json = detail_only }});
     defer fixture.deinit();
     try fixture.start();
     var reader: Reader = .{};
     const connection = try fixture.connect(&reader, "hub", true);
     defer connection.close();
-    const original = try directCall(connection, "supervisor_status", fault_alloc);
-    defer original.deinit(fault_alloc);
-    var adapted = try rich.adapt(fault_alloc, .supervisor_status, input(original), 8);
-    defer adapted.deinit(fault_alloc);
-}
-
-test "MW03A output allocation failures clean partial rich results" {
-    // Break caught: JSON fallback swallows OOM or successful/failed owned outputs leak.
-    try testing.checkAllAllocationFailures(alloc, faultAdapter, .{});
-    try testing.checkAllAllocationFailures(alloc, faultHttp, .{});
+    const original = try directCall(connection, "supervisor_status", alloc);
+    defer original.deinit(alloc);
+    try sweep(faultHttp, .{&original});
+    try faultHttp(alloc, &original);
 }
 
 fn nested(levels: usize) ![]u8 {

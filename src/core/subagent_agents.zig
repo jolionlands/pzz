@@ -206,8 +206,14 @@ pub const Agent = struct {
         return self.inherit_skills orelse false;
     }
 
+    /// True when the definition names a model of its own. `model: inherit`
+    /// (the package's and Claude Code's spelling of "no model of its own")
+    /// names none: the child then runs on the model the call names, else on
+    /// the run's default, exactly as with no `model` line. Passed through,
+    /// it reached the child as `--model inherit` and the child failed.
     pub fn hasModel(self: Agent) bool {
-        return if (self.model) |model| trimmed(model).len != 0 else false;
+        const model = trimmed(self.model orelse return false);
+        return model.len != 0 and !std.ascii.eqlIgnoreCase(model, "inherit");
     }
 
     pub fn modelOrInherit(self: Agent) []const u8 {
@@ -580,6 +586,31 @@ test "a definition's tools and excludeTools reach the call, and an empty list is
             subagents.applyDefinition(&args, agent);
             try std.testing.expect(args.tools == null);
             try std.testing.expect(args.exclude_tools == null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "model: inherit names no model, so the child gets no --model" {
+    var dirs = try TestDirs.init();
+    defer dirs.deinit();
+    const a = dirs.arena.allocator();
+    try dirs.write("agent/agents/scout.md",
+        \\---
+        \\description: Finds the files a task touches
+        \\model: inherit
+        \\---
+        \\You are the scout.
+    );
+    const found = try discover(a, dirs.cwd, dirs.agent_dir);
+    switch (try resolve(a, found, "scout")) {
+        .found => |agent| {
+            try std.testing.expect(!agent.hasModel());
+            try std.testing.expectEqualStrings("default / inherit", agent.modelOrInherit());
+            var args: @import("subagents.zig").SubagentArgs = .{ .agent = "scout", .task = "t" };
+            @import("subagents.zig").applyDefinition(&args, agent);
+            try std.testing.expect(args.model == null);
+            try std.testing.expectEqualStrings("You are the scout.", args.system_prompt.?);
         },
         else => return error.TestUnexpectedResult,
     }
