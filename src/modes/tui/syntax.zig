@@ -224,7 +224,7 @@ fn tokenizeGeneric(line: []const u8, buf: []Token) []const Token {
             i += 1;
             while (i < line.len and isIdentChar(line[i])) : (i += 1) {}
         } else {
-            i += 1;
+            i += charLen(line, i);
         }
         buf[n] = .{ .start = start, .end = i, .kind = .text };
         n += 1;
@@ -303,8 +303,9 @@ fn tokenizeLang(line: []const u8, buf: []Token, comptime lang: Lang) []const Tok
                 break :sw .{ .start = i - 1, .end = i, .kind = .punct };
             },
             else => {
-                i += 1;
-                break :sw .{ .start = i - 1, .end = i, .kind = .text };
+                const start = i;
+                i += charLen(line, i);
+                break :sw .{ .start = start, .end = i, .kind = .text };
             },
         };
         buf[n] = tok;
@@ -365,8 +366,9 @@ fn tokenizeJson(line: []const u8, buf: []Token) []const Token {
                 break :sw .{ .start = i - 1, .end = i, .kind = .punct };
             },
             else => {
-                i += 1;
-                break :sw .{ .start = i - 1, .end = i, .kind = .text };
+                const start = i;
+                i += charLen(line, i);
+                break :sw .{ .start = start, .end = i, .kind = .text };
             },
         };
         buf[n] = tok;
@@ -430,6 +432,17 @@ fn isHexDigit(c: u8) bool {
 
 fn isIdentStart(c: u8) bool {
     return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_';
+}
+
+/// The bytes of the character at `line[i]`: a whole UTF-8 sequence, so a
+/// token never ends inside one, or one byte where the bytes are not UTF-8.
+/// A token that ended inside a sequence handed the renderer a slice it
+/// cannot decode (`─` is E2 94 80: three one-byte tokens).
+fn charLen(line: []const u8, i: usize) usize {
+    const n = std.unicode.utf8ByteSequenceLength(line[i]) catch return 1;
+    if (n == 1 or i + n > line.len) return 1;
+    _ = std.unicode.utf8Decode(line[i..][0..n]) catch return 1;
+    return n;
 }
 
 fn isIdentChar(c: u8) bool {
@@ -851,4 +864,28 @@ test "json: negative number and null" {
         \\10|keyword|20..24|"null"
         \\11|punct|24..25|"}""
     , line, toks);
+}
+
+// A token that ended inside a UTF-8 sequence handed the renderer bytes it
+// could not decode, and the TUI panicked drawing a code block ("index out of
+// bounds: index 3, len 1" for the first byte of `─`).
+test "tokens never split a UTF-8 sequence, and a byte that is not UTF-8 is a token of its own" {
+    var buf: [64]Token = undefined;
+    const line = "a\u{2500}b \u{e9}; [\u{1F600}] -\u{fc} x";
+    for ([_]Lang{ .zig, .python, .bash, .json, .javascript, .unknown }) |lang| {
+        const toks = tokenize(line, lang, &buf);
+        try std.testing.expect(toks.len > 0);
+        for (toks) |tok| try std.testing.expect(std.unicode.utf8ValidateSlice(line[tok.start..tok.end]));
+    }
+    // Lone and cut-off bytes: E2 before a space, a stray 94, and E2 94 at
+    // the end of the line. Each is a token of one byte.
+    const bad = "x\xe2 \x94y\xe2\x94";
+    for ([_]Lang{ .zig, .json, .unknown }) |lang| {
+        const toks = tokenize(bad, lang, &buf);
+        var lone: usize = 0;
+        for (toks) |tok| {
+            if (tok.end - tok.start == 1 and bad[tok.start] >= 0x80) lone += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 4), lone);
+    }
 }
