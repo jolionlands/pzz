@@ -315,16 +315,11 @@ fn renderInline(frm: *frame.Frame, x: usize, y: usize, text: []const u8, max_w: 
         }
 
         // Regular character
-        const n = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
-        const end = @min(i + n, text.len);
-        const view = std.unicode.Utf8View.initUnchecked(text[i..end]);
-        var it = view.iterator();
-        if (it.nextCodepoint()) |cp| {
-            const cw = wc.wcwidth(cp);
-            if (col + cw > max_w) break;
-            col += try putCp(frm, x + col, y, cp, cw, base_st);
-        }
-        i = end;
+        const ch = charAt(text, i);
+        const cw = wc.wcwidth(ch.cp);
+        if (col + cw > max_w) break;
+        col += try putCp(frm, x + col, y, ch.cp, cw, base_st);
+        i += ch.len;
     }
 
     return col;
@@ -495,19 +490,35 @@ fn trimLeadingSpaces(s: []const u8) []const u8 {
     return s[i..];
 }
 
+/// One character of a text being drawn, and its length in bytes.
+const Char = struct { cp: u21, len: usize };
+
+/// The character at `text[i]`. Bytes that are not UTF-8 (a lone or cut-off
+/// sequence, an overlong form, a surrogate) are one U+FFFD each, as a lossy
+/// UTF-8 decode reads them: a draw never trusts its text to be UTF-8. The
+/// unchecked decode it replaces panicked on them ("index out of bounds:
+/// index 3, len 1" for a lone E2).
+fn charAt(text: []const u8, i: usize) Char {
+    const bad: Char = .{ .cp = 0xFFFD, .len = 1 };
+    const n = std.unicode.utf8ByteSequenceLength(text[i]) catch return bad;
+    if (i + n > text.len) return bad;
+    const cp = std.unicode.utf8Decode(text[i..][0..n]) catch return bad;
+    return .{ .cp = cp, .len = n };
+}
+
 fn writeStr(frm: *frame.Frame, x: usize, y: usize, text: []const u8, max_w: usize, st: frame.Style) Renderer.RenderError!usize {
     if (max_w == 0 or text.len == 0) return 0;
     if (x >= frm.w or y >= frm.h) return error.OutOfBounds;
 
     var col: usize = 0;
-    const view = std.unicode.Utf8View.initUnchecked(text);
-    var it = view.iterator();
-    while (col < max_w) {
-        const cp = it.nextCodepoint() orelse break;
-        const cw = wc.wcwidth(cp);
+    var i: usize = 0;
+    while (col < max_w and i < text.len) {
+        const ch = charAt(text, i);
+        i += ch.len;
+        const cw = wc.wcwidth(ch.cp);
         if (col + cw > max_w) break;
         if (x + col >= frm.w) break;
-        col += try putCp(frm, x + col, y, cp, cw, st);
+        col += try putCp(frm, x + col, y, ch.cp, cw, st);
     }
     return col;
 }
@@ -702,6 +713,35 @@ test "code fence toggles code block mode" {
     _ = try md.renderLine(&frm, 0, 2, "```", 30, .{});
     try testing.expect(!md.in_code_block);
     try testing.expectEqual(syntax.Lang.unknown, md.code_lang);
+}
+
+// The TUI panicked drawing a code block with `─` in it ("index out of
+// bounds: index 3, len 1"): the tokenizer split the character into one-byte
+// tokens and the writer decoded each as if it were whole.
+test "a code block draws characters outside ASCII, and bytes that are not UTF-8 as U+FFFD" {
+    var frm = try frame.Frame.init(testing.allocator, 20, 5);
+    defer frm.deinit(testing.allocator);
+    var md = Renderer{};
+    _ = try md.renderLine(&frm, 0, 0, "```zig", 20, .{});
+    _ = try md.renderLine(&frm, 0, 1, "a \u{2500} \u{e9}", 20, .{});
+    try testing.expectEqual(@as(u21, 0x2500), (try frm.cell(2, 1)).cp);
+    try testing.expectEqual(@as(u21, 0xE9), (try frm.cell(4, 1)).cp);
+    _ = try md.renderLine(&frm, 0, 2, "x \xe2 y", 20, .{});
+    try testing.expectEqual(@as(u21, 0xFFFD), (try frm.cell(2, 2)).cp);
+    try testing.expectEqual(@as(u21, 'y'), (try frm.cell(4, 2)).cp);
+    _ = try md.renderLine(&frm, 0, 3, "ab\xe2\x94", 20, .{});
+    try testing.expectEqual(@as(u21, 0xFFFD), (try frm.cell(2, 3)).cp);
+    try testing.expectEqual(@as(u21, 0xFFFD), (try frm.cell(3, 3)).cp);
+    _ = try md.renderLine(&frm, 0, 4, "```", 20, .{});
+
+    // Outside a code block the inline renderer reads the same bytes.
+    var line_frm = try frame.Frame.init(testing.allocator, 20, 1);
+    defer line_frm.deinit(testing.allocator);
+    var inline_md = Renderer{};
+    _ = try inline_md.renderLine(&line_frm, 0, 0, "ok \u{2500}\xe2\x94", 20, .{});
+    try testing.expectEqual(@as(u21, 0x2500), (try line_frm.cell(3, 0)).cp);
+    try testing.expectEqual(@as(u21, 0xFFFD), (try line_frm.cell(4, 0)).cp);
+    try testing.expectEqual(@as(u21, 0xFFFD), (try line_frm.cell(5, 0)).cp);
 }
 
 test "code block without lang hint uses generic highlighting" {
