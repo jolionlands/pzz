@@ -765,9 +765,9 @@ test "P20 the child takes the definition's tool lists as --tools and --exclude-t
     // The child's own parser takes the list: only the named built-ins remain.
     var cmd = try cli.parse(alloc, tmp.dir, &.{ "--tools", "read,grep", "--print", "hi" }, .{});
     defer cmd.deinit(alloc);
-    const builtin = core.tools.builtin;
+    const tools = core.tools.builtin;
     switch (cmd) {
-        .run => |run| try std.testing.expectEqual(builtin.mask_read | builtin.mask_grep, run.tool_mask),
+        .run => |run_cmd| try std.testing.expectEqual(tools.mask_read | tools.mask_grep, run_cmd.tool_mask),
         else => return error.TestUnexpectedResult,
     }
 }
