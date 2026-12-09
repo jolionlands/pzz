@@ -163,6 +163,22 @@ pub const Run = struct {
     /// The thinking level of the definition, when the call named no model.
     thinking: ?[]const u8 = null,
 
+    /// The definition's `tools`: the only tools the child may use, comma
+    /// separated, as the child's `--tools` takes them. Null when it names none.
+    tools: ?[]const u8 = null,
+
+    /// The definition's `excludeTools`, as the child's `--exclude-tools`.
+    exclude_tools: ?[]const u8 = null,
+
+    /// The parent's pi profile directory (absolute): the child runs with it,
+    /// so it reads the `models.json`, auth and tool names the parent resolved
+    /// the agent against. Null when the parent named none.
+    pi_profile: ?[]const u8 = null,
+
+    /// The parent run is native: the child runs native too, whatever pi
+    /// profile its environment would select.
+    native: bool = false,
+
     /// Per-run controls travel with the RPC request; a reused child can run
     /// different limits on the next job without restarting its process.
     tool_budget_hard: ?f64 = null,
@@ -238,6 +254,22 @@ pub const Request = struct {
 
     /// The thinking level of the definition, when the call named no model.
     thinking: ?[]const u8 = null,
+
+    /// The definition's `tools`: the only tools the child may use, comma
+    /// separated, as the child's `--tools` takes them. Null when it names none.
+    tools: ?[]const u8 = null,
+
+    /// The definition's `excludeTools`, as the child's `--exclude-tools`.
+    exclude_tools: ?[]const u8 = null,
+
+    /// The parent's pi profile directory (absolute): the child runs with it,
+    /// so it reads the `models.json`, auth and tool names the parent resolved
+    /// the agent against. Null when the parent named none.
+    pi_profile: ?[]const u8 = null,
+
+    /// The parent run is native: the child runs native too, whatever pi
+    /// profile its environment would select.
+    native: bool = false,
 
     tool_budget_hard: ?f64 = null,
     tool_budget_soft: ?f64 = null,
@@ -382,6 +414,10 @@ pub const Stub = struct {
                 .system_prompt = req.system_prompt,
                 .system_prompt_mode = req.system_prompt_mode,
                 .thinking = req.thinking,
+                .tools = req.tools,
+                .exclude_tools = req.exclude_tools,
+                .pi_profile = req.pi_profile,
+                .native = req.native,
                 .tool_budget_hard = req.tool_budget_hard,
                 .tool_budget_soft = req.tool_budget_soft,
                 .tool_budget_block = req.tool_budget_block,
@@ -2725,6 +2761,52 @@ test "info output and truncation survive roundtrip" {
     ).expectEqual(done_parsed.value.msg);
 }
 
+// The definition's tool lists and the parent's profile cross the RPC: the
+// stub copies them into the run frame, and they survive the JSON the child
+// reads. Dropping one of the copies left the child with every tool, or in
+// another profile, and no test noticed.
+test "a run frame carries the tool lists and the pi profile through the stub and JSON" {
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var stub = try Stub.init("tool-parent", hash);
+    _ = try stub.hello();
+    _ = try stub.recv(Frame.init(4, .{ .hello = .{ .role = .child, .agent_id = "agent-child", .policy_hash = hash } }));
+    const frame = try stub.run(.{
+        .id = "job-1",
+        .prompt = "p",
+        .tools = "read,grep",
+        .exclude_tools = "bash",
+        .pi_profile = "/profiles/isolated",
+    });
+    const raw = try encodeAlloc(testing.allocator, frame);
+    defer testing.allocator.free(raw);
+    var parsed = try decodeSlice(testing.allocator, raw);
+    defer parsed.deinit();
+    const got = switch (parsed.value.msg) {
+        .run => |value| value,
+        else => return error.TestUnexpectedResult,
+    };
+    try testing.expectEqualStrings("read,grep", got.tools orelse return error.TestUnexpectedResult);
+    try testing.expectEqualStrings("bash", got.exclude_tools orelse return error.TestUnexpectedResult);
+    try testing.expectEqualStrings("/profiles/isolated", got.pi_profile orelse return error.TestUnexpectedResult);
+    try testing.expect(!got.native);
+
+    // A native parent: the frame says so, and names no profile.
+    var native_stub = try Stub.init("tool-parent", hash);
+    _ = try native_stub.hello();
+    _ = try native_stub.recv(Frame.init(4, .{ .hello = .{ .role = .child, .agent_id = "agent-child", .policy_hash = hash } }));
+    const native_raw = try encodeAlloc(testing.allocator, try native_stub.run(.{ .id = "job-2", .prompt = "p", .native = true }));
+    defer testing.allocator.free(native_raw);
+    var native_parsed = try decodeSlice(testing.allocator, native_raw);
+    defer native_parsed.deinit();
+    switch (native_parsed.value.msg) {
+        .run => |value| {
+            try testing.expect(value.native);
+            try testing.expect(value.pi_profile == null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
 test "stub handshake run output done flow" {
     const OhSnap = @import("ohsnap");
 
@@ -2806,6 +2888,13 @@ test "stub handshake run output done flow" {
         \\      null
         \\    .thinking: ?[]const u8
         \\      null
+        \\    .tools: ?[]const u8
+        \\      null
+        \\    .exclude_tools: ?[]const u8
+        \\      null
+        \\    .pi_profile: ?[]const u8
+        \\      null
+        \\    .native: bool = false
         \\    .tool_budget_hard: ?f64
         \\      null
         \\    .tool_budget_soft: ?f64

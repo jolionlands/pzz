@@ -5627,6 +5627,8 @@ fn execWithIoTuiHooksOwned(
         .cwd = subagents_cwd,
         .agent_dir = if (run_cmd.profile) |*profile| profile.profile_dir else null,
     };
+    // The children run in this run's profile, or native when it is native.
+    subagents_run.child_profile = if (run_cmd.profile) |*profile| .{ .dir = profile.profile_dir } else .native;
     // §6 R-15: the package applies its watchdog launch rules to every launch
     // (`rules.js:55-64`), so the `subagent` tool's children are checked the
     // same way `/run`'s are.

@@ -759,3 +759,29 @@ test "P20 a child whose stream ends before any frame fails with a code, never an
     try std.testing.expect(std.mem.startsWith(u8, message, "child_exited: the child agent closed its channel before it sent a result"));
     try std.testing.expect(!std.mem.startsWith(u8, message, ":"));
 }
+
+// A child is a process of its own: it never saw the parent's `--pi-profile`,
+// so it ran in whatever profile its environment selected, with that
+// profile's `models.json`, auth and tool names. The request now names the
+// parent's profile, or that the parent is native.
+test "P20 a child's request names the parent's pi profile, or that the parent is native" {
+    var id = "j1".*;
+    var agent_id = "scout".*;
+    var prompt = "look".*;
+    var request_id = "r1".*;
+    var list = "read,grep".*;
+    const job: subagents.Job = .{ .id = &id, .agent_id = &agent_id, .prompt = &prompt, .request_id = &request_id, .tools = &list };
+
+    const in_dir = subagents.requestFor(.{ .dir = "/profiles/isolated" }, &job);
+    try std.testing.expectEqualStrings("/profiles/isolated", in_dir.pi_profile orelse return error.TestUnexpectedResult);
+    try std.testing.expect(!in_dir.native);
+    try std.testing.expectEqualStrings("read,grep", in_dir.tools orelse return error.TestUnexpectedResult);
+
+    const native = subagents.requestFor(.native, &job);
+    try std.testing.expect(native.pi_profile == null);
+    try std.testing.expect(native.native);
+
+    const plain = subagents.requestFor(.default, &job);
+    try std.testing.expect(plain.pi_profile == null);
+    try std.testing.expect(!plain.native);
+}

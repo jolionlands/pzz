@@ -14,12 +14,13 @@
 //! job and no process behind.
 //!
 //! Frontmatter the child applies: the body (the system prompt, replacing or
-//! appended to the child's own as `systemPromptMode` says), `model`, and
-//! `thinking`. Frontmatter the child does not apply: `tools`, `excludeTools`,
-//! `skills`, `inheritProjectContext`, `inheritGlobalContext`, `inheritSkills`.
-//! They are read and shown by `/subagents`, and the child runs with pz's own
-//! tools, skills and context files whatever they say. `disabled: true` is
-//! applied by the parent: the agent is neither listed nor launched.
+//! appended to the child's own as `systemPromptMode` says), `model`,
+//! `thinking`, and `tools` / `excludeTools` (the child's `--tools` and
+//! `--exclude-tools`). Frontmatter the child does not apply: `skills`,
+//! `inheritProjectContext`, `inheritGlobalContext`, `inheritSkills`. They are
+//! read and shown by `/subagents`, and the child runs with pz's own skills and
+//! context files whatever they say. `disabled: true` is applied by the parent:
+//! the agent is neither listed nor launched.
 const std = @import("std");
 const iog = @import("iog");
 
@@ -549,6 +550,47 @@ test "a profile agent resolves with its body, model and thinking, and the frontm
     }
 }
 
+test "a definition's tools and excludeTools reach the call, and an empty list is none" {
+    var dirs = try TestDirs.init();
+    defer dirs.deinit();
+    const a = dirs.arena.allocator();
+    try dirs.write("agent/agents/reviewer.md",
+        \\---
+        \\description: Reviews a diff
+        \\tools: read, grep, find, ls
+        \\excludeTools: bash
+        \\---
+        \\You are the reviewer.
+    );
+    try dirs.write("agent/agents/open.md",
+        \\---
+        \\description: Any tool
+        \\tools:
+        \\---
+        \\You are open.
+    );
+    const found = try discover(a, dirs.cwd, dirs.agent_dir);
+    const subagents = @import("subagents.zig");
+    switch (try resolve(a, found, "reviewer")) {
+        .found => |agent| {
+            var args: subagents.SubagentArgs = .{ .agent = "reviewer", .task = "t" };
+            subagents.applyDefinition(&args, agent);
+            try std.testing.expectEqualStrings("read, grep, find, ls", args.tools.?);
+            try std.testing.expectEqualStrings("bash", args.exclude_tools.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try resolve(a, found, "open")) {
+        .found => |agent| {
+            var args: subagents.SubagentArgs = .{ .agent = "open", .task = "t" };
+            subagents.applyDefinition(&args, agent);
+            try std.testing.expect(args.tools == null);
+            try std.testing.expect(args.exclude_tools == null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
 test "model: inherit names no model, so the child gets no --model" {
     var dirs = try TestDirs.init();
     defer dirs.deinit();
@@ -572,6 +614,43 @@ test "model: inherit names no model, so the child gets no --model" {
         },
         else => return error.TestUnexpectedResult,
     }
+}
+
+// A list that mixes names with `+name`/`-name` ended a pi-profile child
+// through the parser's error exit, and the parent saw only a closed channel.
+// A trailing comma made a native child refuse the list.
+test "a mixed tools list is refused by name before a child starts, and empty entries are dropped" {
+    var dirs = try TestDirs.init();
+    defer dirs.deinit();
+    const a = dirs.arena.allocator();
+    try dirs.write("agent/agents/mixed.md",
+        \\---
+        \\description: Mixed list
+        \\tools: read, -bash
+        \\---
+        \\You are mixed.
+    );
+    try dirs.write("agent/agents/trailing.md",
+        \\---
+        \\description: Trailing commas
+        \\tools: read, grep,
+        \\excludeTools: bash,
+        \\---
+        \\You are trailing.
+    );
+    const subagents = @import("subagents.zig");
+    const where: subagents.AgentDirs = .{ .cwd = dirs.cwd, .agent_dir = dirs.agent_dir };
+
+    var mixed: subagents.SubagentArgs = .{ .agent = "mixed", .task = "t" };
+    const why = (try subagents.resolveArgs(a, where, &mixed)) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, why, "Agent 'mixed'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "cannot be mixed with +name or -name entries") != null);
+    try std.testing.expect(mixed.tools == null);
+
+    var trailing: subagents.SubagentArgs = .{ .agent = "trailing", .task = "t" };
+    try std.testing.expect((try subagents.resolveArgs(a, where, &trailing)) == null);
+    try std.testing.expectEqualStrings("read,grep", trailing.tools orelse return error.TestUnexpectedResult);
+    try std.testing.expectEqualStrings("bash", trailing.exclude_tools orelse return error.TestUnexpectedResult);
 }
 
 test "the project definition wins over the user one, and two of one scope are ambiguous" {

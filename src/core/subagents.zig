@@ -170,6 +170,10 @@ pub const SubagentArgs = struct {
     system_prompt_mode: ?[]const u8 = null,
     /// The definition's thinking level; set only when the call named no model.
     thinking: ?[]const u8 = null,
+    /// The definition's `tools` and `excludeTools`: the child's `--tools` and
+    /// `--exclude-tools`. Borrowed like `system_prompt`.
+    tools: ?[]const u8 = null,
+    exclude_tools: ?[]const u8 = null,
 
     /// The agent id the child runs under: the profile it plays.
     pub fn agentId(self: SubagentArgs) []const u8 {
@@ -424,6 +428,8 @@ pub const Job = struct {
     system_prompt: ?[]u8 = null,
     system_prompt_mode: ?[]u8 = null,
     thinking: ?[]u8 = null,
+    tools: ?[]u8 = null,
+    exclude_tools: ?[]u8 = null,
     /// The request id on the RPC channel.
     request_id: []u8,
     /// How long the run may take (ms).
@@ -566,6 +572,8 @@ pub const Job = struct {
         if (self.system_prompt) |text| alloc.free(text);
         if (self.system_prompt_mode) |text| alloc.free(text);
         if (self.thinking) |text| alloc.free(text);
+        if (self.tools) |text| alloc.free(text);
+        if (self.exclude_tools) |text| alloc.free(text);
         alloc.free(self.request_id);
         if (self.output_path) |path| alloc.free(path);
         if (self.saved_output_path) |path| alloc.free(path);
@@ -678,6 +686,17 @@ pub const ForegroundResult = struct {
     job_id: []const u8 = "",
 };
 
+/// The pi profile a run's children run with.
+pub const ChildProfile = union(enum) {
+    /// The child selects as a plain `pz` does (`PI_CODING_AGENT_DIR` or
+    /// `~/.pi/agent`). Only runs with no parent run, such as tests, use it.
+    default,
+    /// The parent run is native, so the child is too.
+    native,
+    /// The parent's profile directory (absolute; borrowed from the parent run).
+    dir: []const u8,
+};
+
 /// Where the agent definitions of a run are: the run's working directory
 /// (`.pi/agents`, `.agents`) and the profile's agent directory (`agents`).
 pub const AgentDirs = struct {
@@ -690,8 +709,11 @@ pub const AgentDirs = struct {
 /// named no model (the call's `model` suffix wins over the agent's default).
 /// The slices are the definition's, so they live as long as the discovery.
 ///
-/// Not applied, because the child cannot: `tools`, `excludeTools`, `skills`
-/// and the three `inherit*` fields. See `subagent_agents.zig`.
+/// `tools` and `excludeTools` become the child's `--tools` and
+/// `--exclude-tools`, so a read-only agent gets only the tools it names.
+///
+/// Not applied, because the child cannot: `skills` and the three `inherit*`
+/// fields. See `subagent_agents.zig`.
 pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
     const named_model = args.model != null;
     if (!named_model and agent.hasModel()) args.model = agent.model;
@@ -699,6 +721,12 @@ pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
         args.system_prompt = agent.body;
         args.system_prompt_mode = agent.promptMode();
     }
+    if (agent.tools) |list| if (std.mem.trim(u8, list, " \t").len != 0) {
+        args.tools = list;
+    };
+    if (agent.exclude_tools) |list| if (std.mem.trim(u8, list, " \t").len != 0) {
+        args.exclude_tools = list;
+    };
     if (!named_model) {
         if (agent.thinking_off) {
             args.thinking = "off";
@@ -708,6 +736,41 @@ pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
     }
 }
 
+/// Why a definition's `tools` list cannot be a child's `--tools`, or null
+/// when it can. A list holds plain names and `*` patterns, or only
+/// `+name`/`-name` entries, which take exact names (`getToolListError` of
+/// Pi v1.4.0 `core/settings-manager.js:45-55`).
+fn toolListProblem(list: []const u8) ?[]const u8 {
+    var total: usize = 0;
+    var modifiers: usize = 0;
+    var it = std.mem.splitScalar(u8, list, ',');
+    while (it.next()) |part| {
+        const name = std.mem.trim(u8, part, " \t\r\n");
+        if (name.len == 0) continue;
+        total += 1;
+        if (name[0] != '+' and name[0] != '-') continue;
+        modifiers += 1;
+        if (std.mem.indexOfScalar(u8, name, '*') != null) return "+name and -name entries take exact tool names, not patterns";
+    }
+    if (modifiers != 0 and modifiers < total) return "tool names cannot be mixed with +name or -name entries";
+    return null;
+}
+
+/// The list with its entries trimmed and the empty ones dropped, joined by
+/// commas; null when no entry is left.
+fn cleanToolList(scratch: Allocator, list: []const u8) Allocator.Error!?[]const u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var it = std.mem.splitScalar(u8, list, ',');
+    while (it.next()) |part| {
+        const name = std.mem.trim(u8, part, " \t\r\n");
+        if (name.len == 0) continue;
+        if (out.items.len != 0) try out.append(scratch, ',');
+        try out.appendSlice(scratch, name);
+    }
+    if (out.items.len == 0) return null;
+    return try out.toOwnedSlice(scratch);
+}
+
 /// Resolves `args.agent` and applies the definition. Returns the refusal text
 /// (owned by `scratch`) when the name does not resolve, and null when it does.
 /// Nothing has started when this returns: no job, no child.
@@ -715,7 +778,17 @@ pub fn resolveArgs(scratch: Allocator, dirs: AgentDirs, args: *SubagentArgs) All
     const found = try agent_defs.discover(scratch, dirs.cwd, dirs.agent_dir);
     switch (try agent_defs.resolve(scratch, found, args.agent)) {
         .found => |agent| {
+            // A list the child's parser refuses is refused here, by name: in a
+            // pi-profile child the parser's error ends the process, and the
+            // parent would see only a closed channel.
+            if (agent.tools) |list| if (toolListProblem(list)) |why| {
+                return try std.fmt.allocPrint(scratch, "Agent '{s}' ({s}) has a tools list pz cannot use: {s}.", .{ agent.name, agent.file_path, why });
+            };
             applyDefinition(args, agent);
+            // Pi drops the empty entries of a list (`cli/args.js:117-120`); a
+            // native child would refuse them.
+            if (args.tools) |list| args.tools = try cleanToolList(scratch, list);
+            if (args.exclude_tools) |list| args.exclude_tools = try cleanToolList(scratch, list);
             return null;
         },
         .missing => {
@@ -756,6 +829,11 @@ pub const Run = struct {
     /// Where the run's agent definitions are. The `subagent` tool resolves a
     /// name against them before it starts anything; null refuses every name.
     agent_dirs: ?AgentDirs = null,
+    /// The profile the children run with: the parent's, so a child reads the
+    /// `models.json`, auth and tool names its agent was resolved against. The
+    /// child is a process of its own and does not see the parent's
+    /// `--pi-profile`.
+    child_profile: ChildProfile = .default,
     /// What the root's own provider calls have used so far; the `usageBudget`
     /// of a call is checked against this plus the children's usage. Null
     /// counts the children alone.
@@ -1180,6 +1258,8 @@ pub const Run = struct {
         if (args.system_prompt) |text| job.system_prompt = try self.alloc.dupe(u8, text);
         if (args.system_prompt_mode) |text| job.system_prompt_mode = try self.alloc.dupe(u8, text);
         if (args.thinking) |text| job.thinking = try self.alloc.dupe(u8, text);
+        if (args.tools) |text| job.tools = try self.alloc.dupe(u8, text);
+        if (args.exclude_tools) |text| job.exclude_tools = try self.alloc.dupe(u8, text);
         if (args.output_path) |path| {
             job.output_path = try self.alloc.dupe(u8, path);
             job.output_mode = args.output_mode;
@@ -1455,8 +1535,9 @@ fn failedOutcome(err: anyerror) Outcome {
     return .{ .state = .err, .code = failureCode(err), .message = failureMessage(err) };
 }
 
-/// The RPC request of a job: the resolved definition travels with the name.
-fn requestFor(job: *const Job) rpc.Request {
+/// The RPC request of a job: the resolved definition travels with the name,
+/// and the run's profile with it.
+pub fn requestFor(profile: ChildProfile, job: *const Job) rpc.Request {
     return .{
         .id = job.request_id,
         .prompt = job.prompt,
@@ -1465,6 +1546,13 @@ fn requestFor(job: *const Job) rpc.Request {
         .system_prompt = job.system_prompt,
         .system_prompt_mode = job.system_prompt_mode,
         .thinking = job.thinking,
+        .tools = job.tools,
+        .exclude_tools = job.exclude_tools,
+        .pi_profile = switch (profile) {
+            .dir => |dir| dir,
+            .default, .native => null,
+        },
+        .native = profile == .native,
         .tool_budget_hard = if (job.tool_budget) |b| b.hard else null,
         .tool_budget_soft = if (job.tool_budget) |b| b.soft else null,
         .tool_budget_block = if (job.tool_budget) |b| b.block else null,
@@ -1526,7 +1614,7 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
     var ps = rpc.ProgressStream.init(&child.stub, job.agent_id, &sink.cb);
 
     const res = child.runReqControlled(
-        requestFor(job),
+        requestFor(run.child_profile, job),
         job.timeout_ms,
         &ps,
         &control.control,
