@@ -686,8 +686,6 @@ pub const ForegroundResult = struct {
     job_id: []const u8 = "",
 };
 
-/// Where the agent definitions of a run are: the run's working directory
-/// (`.pi/agents`, `.agents`) and the profile's agent directory (`agents`).
 /// The pi profile a run's children run with.
 pub const ChildProfile = union(enum) {
     /// The child selects as a plain `pz` does (`PI_CODING_AGENT_DIR` or
@@ -699,6 +697,8 @@ pub const ChildProfile = union(enum) {
     dir: []const u8,
 };
 
+/// Where the agent definitions of a run are: the run's working directory
+/// (`.pi/agents`, `.agents`) and the profile's agent directory (`agents`).
 pub const AgentDirs = struct {
     cwd: []const u8,
     agent_dir: ?[]const u8 = null,
@@ -736,6 +736,41 @@ pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
     }
 }
 
+/// Why a definition's `tools` list cannot be a child's `--tools`, or null
+/// when it can. A list holds plain names and `*` patterns, or only
+/// `+name`/`-name` entries, which take exact names (`getToolListError` of
+/// Pi v1.4.0 `core/settings-manager.js:45-55`).
+fn toolListProblem(list: []const u8) ?[]const u8 {
+    var total: usize = 0;
+    var modifiers: usize = 0;
+    var it = std.mem.splitScalar(u8, list, ',');
+    while (it.next()) |part| {
+        const name = std.mem.trim(u8, part, " \t\r\n");
+        if (name.len == 0) continue;
+        total += 1;
+        if (name[0] != '+' and name[0] != '-') continue;
+        modifiers += 1;
+        if (std.mem.indexOfScalar(u8, name, '*') != null) return "+name and -name entries take exact tool names, not patterns";
+    }
+    if (modifiers != 0 and modifiers < total) return "tool names cannot be mixed with +name or -name entries";
+    return null;
+}
+
+/// The list with its entries trimmed and the empty ones dropped, joined by
+/// commas; null when no entry is left.
+fn cleanToolList(scratch: Allocator, list: []const u8) Allocator.Error!?[]const u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var it = std.mem.splitScalar(u8, list, ',');
+    while (it.next()) |part| {
+        const name = std.mem.trim(u8, part, " \t\r\n");
+        if (name.len == 0) continue;
+        if (out.items.len != 0) try out.append(scratch, ',');
+        try out.appendSlice(scratch, name);
+    }
+    if (out.items.len == 0) return null;
+    return try out.toOwnedSlice(scratch);
+}
+
 /// Resolves `args.agent` and applies the definition. Returns the refusal text
 /// (owned by `scratch`) when the name does not resolve, and null when it does.
 /// Nothing has started when this returns: no job, no child.
@@ -743,7 +778,17 @@ pub fn resolveArgs(scratch: Allocator, dirs: AgentDirs, args: *SubagentArgs) All
     const found = try agent_defs.discover(scratch, dirs.cwd, dirs.agent_dir);
     switch (try agent_defs.resolve(scratch, found, args.agent)) {
         .found => |agent| {
+            // A list the child's parser refuses is refused here, by name: in a
+            // pi-profile child the parser's error ends the process, and the
+            // parent would see only a closed channel.
+            if (agent.tools) |list| if (toolListProblem(list)) |why| {
+                return try std.fmt.allocPrint(scratch, "Agent '{s}' ({s}) has a tools list pz cannot use: {s}.", .{ agent.name, agent.file_path, why });
+            };
             applyDefinition(args, agent);
+            // Pi drops the empty entries of a list (`cli/args.js:117-120`); a
+            // native child would refuse them.
+            if (args.tools) |list| args.tools = try cleanToolList(scratch, list);
+            if (args.exclude_tools) |list| args.exclude_tools = try cleanToolList(scratch, list);
             return null;
         },
         .missing => {

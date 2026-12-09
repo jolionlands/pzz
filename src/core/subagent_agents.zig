@@ -585,6 +585,43 @@ test "a definition's tools and excludeTools reach the call, and an empty list is
     }
 }
 
+// A list that mixes names with `+name`/`-name` ended a pi-profile child
+// through the parser's error exit, and the parent saw only a closed channel.
+// A trailing comma made a native child refuse the list.
+test "a mixed tools list is refused by name before a child starts, and empty entries are dropped" {
+    var dirs = try TestDirs.init();
+    defer dirs.deinit();
+    const a = dirs.arena.allocator();
+    try dirs.write("agent/agents/mixed.md",
+        \\---
+        \\description: Mixed list
+        \\tools: read, -bash
+        \\---
+        \\You are mixed.
+    );
+    try dirs.write("agent/agents/trailing.md",
+        \\---
+        \\description: Trailing commas
+        \\tools: read, grep,
+        \\excludeTools: bash,
+        \\---
+        \\You are trailing.
+    );
+    const subagents = @import("subagents.zig");
+    const where: subagents.AgentDirs = .{ .cwd = dirs.cwd, .agent_dir = dirs.agent_dir };
+
+    var mixed: subagents.SubagentArgs = .{ .agent = "mixed", .task = "t" };
+    const why = (try subagents.resolveArgs(a, where, &mixed)) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, why, "Agent 'mixed'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "cannot be mixed with +name or -name entries") != null);
+    try std.testing.expect(mixed.tools == null);
+
+    var trailing: subagents.SubagentArgs = .{ .agent = "trailing", .task = "t" };
+    try std.testing.expect((try subagents.resolveArgs(a, where, &trailing)) == null);
+    try std.testing.expectEqualStrings("read,grep", trailing.tools orelse return error.TestUnexpectedResult);
+    try std.testing.expectEqualStrings("bash", trailing.exclude_tools orelse return error.TestUnexpectedResult);
+}
+
 test "the project definition wins over the user one, and two of one scope are ambiguous" {
     var dirs = try TestDirs.init();
     defer dirs.deinit();

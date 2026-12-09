@@ -2761,6 +2761,52 @@ test "info output and truncation survive roundtrip" {
     ).expectEqual(done_parsed.value.msg);
 }
 
+// The definition's tool lists and the parent's profile cross the RPC: the
+// stub copies them into the run frame, and they survive the JSON the child
+// reads. Dropping one of the copies left the child with every tool, or in
+// another profile, and no test noticed.
+test "a run frame carries the tool lists and the pi profile through the stub and JSON" {
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var stub = try Stub.init("tool-parent", hash);
+    _ = try stub.hello();
+    _ = try stub.recv(Frame.init(4, .{ .hello = .{ .role = .child, .agent_id = "agent-child", .policy_hash = hash } }));
+    const frame = try stub.run(.{
+        .id = "job-1",
+        .prompt = "p",
+        .tools = "read,grep",
+        .exclude_tools = "bash",
+        .pi_profile = "/profiles/isolated",
+    });
+    const raw = try encodeAlloc(testing.allocator, frame);
+    defer testing.allocator.free(raw);
+    var parsed = try decodeSlice(testing.allocator, raw);
+    defer parsed.deinit();
+    const got = switch (parsed.value.msg) {
+        .run => |value| value,
+        else => return error.TestUnexpectedResult,
+    };
+    try testing.expectEqualStrings("read,grep", got.tools orelse return error.TestUnexpectedResult);
+    try testing.expectEqualStrings("bash", got.exclude_tools orelse return error.TestUnexpectedResult);
+    try testing.expectEqualStrings("/profiles/isolated", got.pi_profile orelse return error.TestUnexpectedResult);
+    try testing.expect(!got.native);
+
+    // A native parent: the frame says so, and names no profile.
+    var native_stub = try Stub.init("tool-parent", hash);
+    _ = try native_stub.hello();
+    _ = try native_stub.recv(Frame.init(4, .{ .hello = .{ .role = .child, .agent_id = "agent-child", .policy_hash = hash } }));
+    const native_raw = try encodeAlloc(testing.allocator, try native_stub.run(.{ .id = "job-2", .prompt = "p", .native = true }));
+    defer testing.allocator.free(native_raw);
+    var native_parsed = try decodeSlice(testing.allocator, native_raw);
+    defer native_parsed.deinit();
+    switch (native_parsed.value.msg) {
+        .run => |value| {
+            try testing.expect(value.native);
+            try testing.expect(value.pi_profile == null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
 test "stub handshake run output done flow" {
     const OhSnap = @import("ohsnap");
 
