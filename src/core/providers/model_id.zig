@@ -56,8 +56,12 @@ pub const IdProvider = struct {
         const self: *IdProvider = @fieldParentPtr("provider", p);
         var out = req;
         const to = target(self.entries, req.provider, req.model);
-        out.provider = to.provider;
         out.model = to.id;
+        // Only a request that names its provider has it corrected. One that
+        // names none (a compaction) is the route's current provider, and a
+        // bare id that reads as another provider's reference must not move
+        // it to that provider's endpoint and credential.
+        if (req.provider != null) out.provider = to.provider;
         return self.inner.start(out);
     }
 
@@ -128,7 +132,7 @@ test "a model reference goes to the provider it names, unless the request's prov
         \\router lab/big -> router lab/big
         \\ollama-cloud lab/big -> lab big
         \\anthropic claude-sonnet-4-5 -> anthropic claude-sonnet-4-5
-        \\- hub/host/lane -> hub host/lane
+        \\- hub/host/lane -> - host/lane
         \\
     , out.buffered());
 }

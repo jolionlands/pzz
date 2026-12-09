@@ -28867,7 +28867,10 @@ const TurnCtx = struct {
         // Navigation may change both transport and authentication mode. Select
         // before the loop wraps the prompt, including a late-created client.
         if (self.native_route) |route| {
-            try route.select(opts.provider_label, core.providers.model_id.modelId(route.registry.models, opts.model));
+            // The pair the run's wrapper sends (`model_id.IdProvider`), so the
+            // client made here is the one the turn uses.
+            const to = core.providers.model_id.target(route.registry.models, opts.provider_label, opts.model);
+            try route.select(to.provider orelse opts.provider_label, to.id);
             return route.isSub();
         }
         return self.skip_prompt_guard;
