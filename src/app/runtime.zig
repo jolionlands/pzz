@@ -5995,9 +5995,13 @@ fn execWithIoTuiHooksOwned(
     defer registry.deinit();
     // A model reference names its provider (`routeProvider`): a session
     // saved with the provider the run had before a pick resumes on the
-    // provider that serves the picked model, and the footer says so. The
-    // name borrows the registry, which outlives the run.
-    if (registry.refProvider(run_cmd.cfg.provider, run_cmd.cfg.model)) |ref_provider| run_cmd.cfg.provider = ref_provider;
+    // provider that serves the picked model, and the footer says so.
+    var ref_provider_owned: ?[]u8 = null;
+    defer if (ref_provider_owned) |p| alloc.free(p);
+    if (registry.refProvider(run_cmd.cfg.provider, run_cmd.cfg.model)) |ref_provider| {
+        ref_provider_owned = try alloc.dupe(u8, ref_provider);
+        run_cmd.cfg.provider = ref_provider_owned.?;
+    }
     // A Pi profile's own credential store: pi reads `<agent dir>/auth.json`
     // next to the profile's models.json, so the profile decides which
     // credential a provider id has. A missing file is an empty store; a file
