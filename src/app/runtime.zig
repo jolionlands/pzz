@@ -20097,7 +20097,7 @@ test "a turn goes to the provider a picked model reference names" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try iog.writeFile(tmp.dir, "mock-token", "fixture-token\n");
+    try iog.writeFile(tmp.dir, "mock-token", "fixture-token-for-the-hub\n");
     const path = try iog.realpathAlloc(alloc, tmp.dir, "mock-token");
     defer alloc.free(path);
     var state = try testHubState(alloc, .{ .file = path });
@@ -20126,7 +20126,7 @@ test "a turn goes to the provider a picked model reference names" {
     route.prepared_hub = &state;
     try route.select("ollama-cloud", "hub/deepseek/chosen");
     try std.testing.expectEqualStrings("hub", route.current_provider);
-    try std.testing.expectEqualStrings("fixture-token", runtime.custom.openai.endpoint.api_key.?);
+    try std.testing.expectEqualStrings("fixture-token-for-the-hub", runtime.custom.openai.endpoint.api_key.?);
 }
 
 fn ca2ValueEql(a: std.json.Value, b: std.json.Value) bool {
