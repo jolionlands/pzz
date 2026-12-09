@@ -837,7 +837,7 @@ const NativeRoute = struct {
     pi_auth: ?*PiAuth = null,
 
     fn init(alloc: std.mem.Allocator, runtime: *NativeProviderRuntime, ready: *bool, registry: *const models_json.Registry, hooks: core.providers.auth.Hooks, api_key: ?[]const u8, el: ?*event_loop.EventLoop, provider: []const u8, model: []const u8, missing: *core.providers.Provider) !NativeRoute {
-        const provider_copy = try alloc.dupe(u8, resolveProviderForModel(provider, model));
+        const provider_copy = try alloc.dupe(u8, routeProvider(registry, provider, model));
         errdefer alloc.free(provider_copy);
         const model_copy = try alloc.dupe(u8, core.providers.model_id.modelId(registry.models, model));
         return .{ .alloc = alloc, .runtime = runtime, .ready = ready, .registry = registry, .hooks = hooks, .api_key = api_key, .el = el, .current_provider = provider_copy, .current_model = model_copy, .missing = missing, .subscription = .init(ready.* and runtime.isSub()) };
@@ -853,7 +853,7 @@ const NativeRoute = struct {
     }
 
     fn selectMode(self: *NativeRoute, provider_name: []const u8, model: []const u8, force: bool) !void {
-        const resolved_provider = resolveProviderForModel(provider_name, model);
+        const resolved_provider = routeProvider(self.registry, provider_name, model);
         const prepared_hub = self.prepared_hub != null and hubnames.isHub(resolved_provider);
         if (!force and !prepared_hub and std.mem.eql(u8, self.current_provider, resolved_provider) and std.mem.eql(u8, self.current_model, model)) return;
         const provider_copy = try self.alloc.dupe(u8, resolved_provider);
@@ -952,9 +952,11 @@ const NativeRoute = struct {
 
     fn start(self: *NativeRoute, req: core.providers.Request) !*core.providers.Stream {
         var next = req;
-        const provider_name = req.provider orelse self.current_provider;
+        // The hub's own request turns a lane reference into the lane's id, so
+        // the provider is decided from the model the turn names, before that.
+        const provider_name = routeProvider(self.registry, req.provider orelse self.current_provider, req.model);
         if (self.prepared_hub) |prepared| {
-            if (std.mem.eql(u8, resolveProviderForModel(provider_name, req.model), hubnames.real("hub"))) {
+            if (std.mem.eql(u8, provider_name, hubnames.real("hub"))) {
                 // B5: the run's model is in no catalog. The turn fails with
                 // the line that names it (`hubMissingText`, the line the
                 // start shows), never with a bare error name. B5b: also when
@@ -4157,6 +4159,23 @@ fn runtimeCtlAudit(
     });
 }
 
+/// After a pick, the cycle or `/model` set the run's model: the provider a
+/// picked reference names becomes the run's provider (`Registry.refProvider`),
+/// as a preset sets both. The picker kept the provider the run had, so a
+/// pick of a hub lane on an `ollama-cloud` run was saved, shown and sent as
+/// `ollama-cloud`. Returns the new provider, or null when it stands.
+fn followModelRef(
+    alloc: std.mem.Allocator,
+    models: *const models_json.Registry,
+    model: []const u8,
+    provider: *([]const u8),
+    provider_owned: *?[]u8,
+) !?[]const u8 {
+    const name = models.refProvider(provider.*, model) orelse return null;
+    try replaceOwnedText(alloc, provider, provider_owned, name);
+    return provider.*;
+}
+
 fn replaceOwnedText(
     alloc: std.mem.Allocator,
     current: *([]const u8),
@@ -5929,7 +5948,7 @@ fn execWithIoTuiHooksOwned(
             // Exact IDs can open an existing conversation or create an empty file.
             if (run_cmd.session == .auto and (run_cmd.session_id != null or run_cmd.fork != null) and saved.entries.items.len != 0)
                 run_cmd.session = .cont;
-            persisted_selection = try session_view.selection(alloc, saved);
+            persisted_selection = try session_view.selection(alloc, saved, null);
             restored_plan = try tools_rt.plan.restoreSelected(saved, core.session.document.leaf(saved));
             if (!run_cmd.model_set) if (persisted_selection.model) |model| {
                 run_cmd.cfg.model = model;
@@ -5974,6 +5993,11 @@ fn execWithIoTuiHooksOwned(
     // provider is called with the id of the model the session names.
     var registry = try buildProviderModelListsPrepared(alloc, home, selectedModelsPath(&run_cmd), run_cmd.prepared_hub, .{ .no_extensions = run_cmd.no_extensions });
     defer registry.deinit();
+    // A model reference names its provider (`routeProvider`): a session
+    // saved with the provider the run had before a pick resumes on the
+    // provider that serves the picked model, and the footer says so. The
+    // name borrows the registry, which outlives the run.
+    if (registry.refProvider(run_cmd.cfg.provider, run_cmd.cfg.model)) |ref_provider| run_cmd.cfg.provider = ref_provider;
     // A Pi profile's own credential store: pi reads `<agent dir>/auth.json`
     // next to the profile's models.json, so the profile decides which
     // credential a provider id has. A missing file is an empty store; a file
@@ -7776,7 +7800,7 @@ fn runTui(
     else
         run_cmd.thinking;
     var popts = thinking.toProviderOpts();
-    var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .catalog = model_catalog };
+    var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .catalog = model_catalog, .models = &registry };
     selection_refs.presence = &presence;
     reload_target.selection = selection_refs;
     // Pi mode: the loop runs Pi's own automatic compaction; pz's percentage trigger stays off.
@@ -8812,6 +8836,7 @@ fn runTui(
                                         const argv: core.audit.Str = .{ .text = sel, .vis = .@"pub" };
                                         try runtimeCtlAudit(&ctl_audit, alloc, "model", .cfg, runtimeCfgResName(), argv, .start, null, &.{});
                                         try replaceOwnedText(alloc, &model, &model_owned, sel);
+                                        if (try followModelRef(alloc, &registry, model, &provider_label, &provider_owned)) |ref_provider| try ui.setProvider(ref_provider);
                                         const attrs = [_]core.audit.Attribute{
                                             .{
                                                 .key = "provider",
@@ -9546,6 +9571,7 @@ fn runTui(
                         .cycle_model => {
                             if (pre) |p| alloc.free(p);
                             model = try cycleModel(alloc, model, &model_owned, cycle_scope.refs);
+                            if (try followModelRef(alloc, &registry, model, &provider_label, &provider_owned)) |ref_provider| try ui.setProvider(ref_provider);
                             applyScopeThinking(cycle_scope, model, &thinking, &popts, &ui);
                             ui.panels.ctx_limit = modelCtxWindow(model);
                             syncModelFacts(&ui, model_catalog, provider_label, model);
@@ -9688,6 +9714,7 @@ fn runTui(
                         .reverse_cycle_model => {
                             if (pre) |p| alloc.free(p);
                             model = try reverseCycleModel(alloc, model, &model_owned, cycle_scope.refs);
+                            if (try followModelRef(alloc, &registry, model, &provider_label, &provider_owned)) |ref_provider| try ui.setProvider(ref_provider);
                             ui.panels.ctx_limit = modelCtxWindow(model);
                             syncModelFacts(&ui, model_catalog, provider_label, model);
                             try ui.setModel(model);
@@ -12016,6 +12043,9 @@ fn handleSlashCommandWithStore(
             const argv: core.audit.Str = .{ .text = arg, .vis = .@"pub" };
             try runtimeCtlAudit(ctl_audit, alloc, "model", .cfg, runtimeCfgResName(), argv, .start, null, &.{});
             try replaceOwnedText(alloc, model, model_owned, arg);
+            if (resume_view) |slash_view| if (slash_view.refs.models) |slash_models| {
+                _ = try followModelRef(alloc, slash_models, model.*, provider, provider_owned);
+            };
             const attrs = [_]core.audit.Attribute{
                 .{
                     .key = "provider",
@@ -14874,7 +14904,7 @@ fn resumeSession(
     var doc = try core.session.display.load(alloc, opened, next_sid, .{}, null);
     defer doc.deinit();
     if (view_target) |target| {
-        var view = try session_view.prepare(alloc, target.ui, &doc, "");
+        var view = try session_view.prepare(alloc, target.ui, &doc, "", target.refs.models);
         defer view.deinit();
         const notice = try std.fmt.allocPrint(alloc, "[resumed session {s}]", .{next_sid});
         defer alloc.free(notice);
@@ -14890,7 +14920,7 @@ fn resumeSession(
         target.refs.accept(alloc, &view.selected, target.ui);
         return;
     }
-    var selected = try session_view.selection(alloc, &doc);
+    var selected = try session_view.selection(alloc, &doc, if (rpc_refs) |r| r.models else null);
     defer selected.deinit();
     var plan = try preparePlanSelection(rpc_refs, &doc, null);
     defer if (plan) |*prepared| prepared.deinit();
@@ -14963,6 +14993,10 @@ const SelectionRefs = struct {
     /// The model catalog the footer reads its facts from: a Pi profile's
     /// models.json, or null on a native run.
     catalog: ?*const models_json.Registry = null,
+    /// The catalog the run routes against, the hub's lanes included: a
+    /// session's model reference names its provider in it
+    /// (`session_view.selection`). Null keeps the provider a session saved.
+    models: ?*const models_json.Registry = null,
 
     fn accept(self: SelectionRefs, alloc: std.mem.Allocator, selected: *session_view.Selection, ui: ?*tui_harness.Ui) void {
         if (selected.model) |model| {
@@ -15033,7 +15067,7 @@ fn undoTurns(alloc: std.mem.Allocator, ui: *tui_harness.Ui, dir_path: ?[]const u
         else => return err,
     };
     defer change.deinit();
-    var view = try session_view.prepare(alloc, ui, &change.doc, change.editor);
+    var view = try session_view.prepare(alloc, ui, &change.doc, change.editor, if (refs) |r| r.models else null);
     defer view.deinit();
     const n = change.steps;
     const message = switch (change.stop) {
@@ -15074,7 +15108,7 @@ fn restoreSelection(alloc: std.mem.Allocator, path: ?[]const u8, no_session: boo
     defer dir.close(iog.get());
     var doc = try core.session.document.load(alloc, dir, sid);
     defer doc.deinit();
-    var selected = try session_view.selection(alloc, &doc);
+    var selected = try session_view.selection(alloc, &doc, refs.models);
     defer selected.deinit();
     var plan = try preparePlanSelection(refs, &doc, ui);
     defer if (plan) |*prepared| prepared.deinit();
@@ -15090,7 +15124,7 @@ fn rpcNavigate(alloc: std.mem.Allocator, out: *std.Io.Writer, req: RpcReq, comma
         const count = req.count orelse undoSteps(req.arg orelse "") orelse return error.InvalidUndoCount;
         var change = try core.session.history.prepareUndo(alloc, dir, sid, count);
         defer change.deinit();
-        var selected = try session_view.selection(alloc, &change.doc);
+        var selected = try session_view.selection(alloc, &change.doc, refs.models);
         defer selected.deinit();
         var plan = try preparePlanSelection(refs, &change.doc, null);
         defer if (plan) |*prepared| prepared.deinit();
@@ -15102,7 +15136,7 @@ fn rpcNavigate(alloc: std.mem.Allocator, out: *std.Io.Writer, req: RpcReq, comma
         const target = req.targetId orelse req.arg orelse return error.MissingBranchTarget;
         var change = try core.session.history.prepareNavigate(alloc, dir, sid, if (std.mem.eql(u8, target, "@root")) null else target);
         defer change.deinit();
-        var selected = try session_view.selection(alloc, &change.doc);
+        var selected = try session_view.selection(alloc, &change.doc, refs.models);
         defer selected.deinit();
         var plan = try preparePlanSelection(refs, &change.doc, null);
         defer if (plan) |*prepared| prepared.deinit();
@@ -17183,7 +17217,7 @@ fn forkForTui(alloc: std.mem.Allocator, ui: *tui_harness.Ui, path: ?[]const u8, 
         };
     }
     try core.session.history.select(&doc, selected);
-    var view = try session_view.prepare(alloc, ui, &doc, prompt orelse "");
+    var view = try session_view.prepare(alloc, ui, &doc, prompt orelse "", if (refs) |r| r.models else null);
     defer view.deinit();
     try view.next.tr.infoText("[forked session]");
     var plan = try preparePlanSelection(refs, &doc, &view.next);
@@ -17216,7 +17250,7 @@ fn navigateForTui(alloc: std.mem.Allocator, ui: *tui_harness.Ui, path: ?[]const 
             try cursor.obj.put(change.doc.allocator(), "parentId", if (parent) |p| .{ .string = p } else .null);
         };
     }
-    var view = try session_view.prepare(alloc, ui, &change.doc, prompt orelse "");
+    var view = try session_view.prepare(alloc, ui, &change.doc, prompt orelse "", if (refs) |r| r.models else null);
     defer view.deinit();
     var plan = try preparePlanSelection(refs, &change.doc, &view.next);
     defer if (plan) |*prepared| prepared.deinit();
@@ -17239,7 +17273,7 @@ fn restoreSessionIntoUi(
 
     var doc = try core.session.display.load(alloc, dir, sid, .{}, null);
     defer doc.deinit();
-    var view = try session_view.prepare(alloc, ui, &doc, null);
+    var view = try session_view.prepare(alloc, ui, &doc, null, null);
     defer view.deinit();
     view.publish(ui, sid);
 }
@@ -18151,6 +18185,19 @@ fn resolveProviderForModel(provider: []const u8, model: []const u8) []const u8 {
         if (providerForBuiltinModel(resolveDefault(model))) |p| return p;
     }
     return resolveDefaultProvider(provider);
+}
+
+/// The provider a turn goes to: `resolveProviderForModel`, unless the model
+/// is a catalog reference that provider does not serve.
+///
+/// A picked model is kept as its `provider/id` reference, and the reference
+/// names the provider that serves it. Sent to another provider, the prefix
+/// was cut off and that provider was asked for a model it does not have: a
+/// session resumed on `ollama-cloud` beside a picked hub lane asked Ollama
+/// Cloud for the lane and failed with 404.
+fn routeProvider(reg: *const models_json.Registry, provider: []const u8, model: []const u8) []const u8 {
+    const resolved = resolveProviderForModel(provider, model);
+    return reg.refProvider(resolved, model) orelse resolved;
 }
 
 fn modelCtxWindow(model: []const u8) u64 {
@@ -20037,6 +20084,45 @@ test "selected Hub runtime route refreshes rotated credentials for the same mode
     try std.testing.expectError(error.CredentialReadFailed, route.select("hub", "deepseek/chosen"));
     try std.testing.expectEqualStrings("fixture-token-after-rotation", runtime.custom.openai.endpoint.api_key.?);
     try std.testing.expectEqualStrings("deepseek/chosen", route.current_model);
+}
+
+// The owner's resumed session sent `ollama-cloud` beside the hub lane the
+// picker had set: the route kept `ollama-cloud`, cut the prefix off and asked
+// Ollama Cloud for the lane, which answered 404 ("does not exist").
+test "a turn goes to the provider a picked model reference names" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.writeFile(tmp.dir, "mock-token", "fixture-token\n");
+    const path = try iog.realpathAlloc(alloc, tmp.dir, "mock-token");
+    defer alloc.free(path);
+    var state = try testHubState(alloc, .{ .file = path });
+    defer state.deinit();
+    var registry = try buildProviderModelListsPrepared(alloc, null, null, &state, .{});
+    defer registry.deinit();
+
+    const routes = try std.fmt.allocPrint(alloc, "{s}|{s}|{s}", .{
+        routeProvider(&registry, "ollama-cloud", "hub/deepseek/chosen"),
+        routeProvider(&registry, "hub", "deepseek/chosen"),
+        // A bare id is the run's provider's own to serve or refuse.
+        routeProvider(&registry, "ollama-cloud", "deepseek/chosen"),
+    });
+    defer alloc.free(routes);
+    try (@import("ohsnap"){}).snap(@src(),
+        \\[]u8
+        \\  "hub|hub|ollama-cloud"
+    ).expectEqual(routes);
+
+    var runtime: NativeProviderRuntime = undefined;
+    var ready = false;
+    defer if (ready) runtime.deinit();
+    var missing = MissingProvider{ .alloc = alloc, .msg = missing_provider_msg };
+    var route = try NativeRoute.init(alloc, &runtime, &ready, &registry, .{}, null, null, "seed", "seed", &missing.provider);
+    defer route.deinit();
+    route.prepared_hub = &state;
+    try route.select("ollama-cloud", "hub/deepseek/chosen");
+    try std.testing.expectEqualStrings("hub", route.current_provider);
+    try std.testing.expectEqualStrings("fixture-token", runtime.custom.openai.endpoint.api_key.?);
 }
 
 fn ca2ValueEql(a: std.json.Value, b: std.json.Value) bool {

@@ -4,6 +4,7 @@ const pi = @import("../core/session/pi_format.zig");
 const interop = @import("../core/session/pi_interop.zig");
 const schema = @import("../core/session/schema.zig");
 const args = @import("args.zig");
+const models_json = @import("../core/providers/models_json.zig");
 const tui = @import("../modes/tui/harness.zig");
 const overlay = @import("../modes/tui/overlay.zig");
 
@@ -31,7 +32,25 @@ pub fn sessionName(doc: *const pi.Session) []const u8 {
 }
 
 /// Follow the complete branch, including selection changes before compaction.
-pub fn selection(alloc: std.mem.Allocator, doc: *const pi.Session) !Selection {
+/// The model, provider and thinking level the session's leaf runs with.
+///
+/// `models` is the run's model catalog. A model the session keeps as its
+/// `provider/id` reference names its provider (`Registry.refProvider`), so a
+/// session saved with the provider the run had before the pick resumes on
+/// the provider that serves the model. Null keeps the provider as saved.
+pub fn selection(alloc: std.mem.Allocator, doc: *const pi.Session, models: ?*const models_json.Registry) !Selection {
+    var out = try savedSelection(alloc, doc);
+    errdefer out.deinit();
+    const reg = models orelse return out;
+    const model = out.model orelse return out;
+    const name = reg.refProvider(out.provider orelse "", model) orelse return out;
+    const owned = try alloc.dupe(u8, name);
+    if (out.provider) |old| alloc.free(old);
+    out.provider = owned;
+    return out;
+}
+
+fn savedSelection(alloc: std.mem.Allocator, doc: *const pi.Session) !Selection {
     var out = Selection{ .alloc = alloc };
     errdefer out.deinit();
     var index: std.StringHashMapUnmanaged(*const pi.Entry) = .empty;
@@ -188,13 +207,13 @@ pub const Prepared = struct {
     }
 };
 
-pub fn prepare(alloc: std.mem.Allocator, ui: *const tui.Ui, doc: *const pi.Session, prompt: ?[]const u8) !Prepared {
+pub fn prepare(alloc: std.mem.Allocator, ui: *const tui.Ui, doc: *const pi.Session, prompt: ?[]const u8, models: ?*const models_json.Registry) !Prepared {
     var next = ui.*;
     next.tr = ui.tr.emptyForReplay(alloc);
     errdefer next.tr.deinit();
     next.ed = @TypeOf(ui.ed).init(alloc);
     errdefer next.ed.deinit();
-    var selected = try selection(alloc, doc);
+    var selected = try selection(alloc, doc, models);
     errdefer selected.deinit();
     next.panels = try @TypeOf(ui.panels).initFull(alloc, selected.model orelse ui.panels.model.items, selected.provider orelse ui.panels.provider.items, ui.panels.cwd, ui.panels.branch);
     errdefer next.panels.deinit();
@@ -274,7 +293,7 @@ test "session depth: view renders deep calls without changing arguments and reje
         });
         var ui = try tui.Ui.init(alloc, 80, 12, "m", "p");
         defer ui.deinit();
-        var prepared = try prepare(alloc, &ui, &doc, null);
+        var prepared = try prepare(alloc, &ui, &doc, null, null);
         defer prepared.deinit();
         var rendered: std.Io.Writer.Allocating = .init(alloc);
         defer rendered.deinit();
@@ -288,7 +307,7 @@ test "session depth: view renders deep calls without changing arguments and reje
         // A caller can mutate a retained entry without going through appendEntry.
         const deep = try fixture.value(doc.allocator(), levels);
         try doc.entries.items[0].obj.put(doc.allocator(), "future", deep);
-        try std.testing.expectError(error.SessionJsonDepthExceeded, prepare(alloc, &ui, &doc, null));
+        try std.testing.expectError(error.SessionJsonDepthExceeded, prepare(alloc, &ui, &doc, null, null));
         const raw = try fixture.disk(alloc, args_json);
         defer alloc.free(raw);
         try std.testing.expectError(error.SessionJsonDepthExceeded, pi.parseSession(alloc, raw));
@@ -312,7 +331,7 @@ test "UX33 replaying a long session wraps nothing and publishing then wraps only
     defer ui.deinit();
     const Tr = @TypeOf(ui.tr);
     Tr.wrap_computations = 0;
-    var prepared = try prepare(alloc, &ui, &doc, null);
+    var prepared = try prepare(alloc, &ui, &doc, null, null);
     defer prepared.deinit();
     // Replay is lazy: no per-message wrapping while the transcript is built.
     try std.testing.expectEqual(@as(usize, 0), Tr.wrap_computations);
@@ -349,7 +368,7 @@ test "session-undo: prepared view replaces history and editor only on publish" {
     ui.panels.spark_footer = true;
     try ui.tr.infoText("old branch");
     try ui.ed.setText("old editor");
-    var prepared = try prepare(alloc, &ui, &doc, "restored prompt");
+    var prepared = try prepare(alloc, &ui, &doc, "restored prompt", null);
     defer prepared.deinit();
     try std.testing.expectEqualStrings("old editor", ui.ed.text());
     try std.testing.expectEqualStrings("old branch", ui.tr.blocks.items[0].buf.items);
@@ -389,11 +408,57 @@ test "session-undo: selection ignores custom and user fields named like model st
     const alloc = std.testing.allocator;
     var doc = try pi.parseSession(alloc, selection_fixture);
     defer doc.deinit();
-    var selected = try selection(alloc, &doc);
+    var selected = try selection(alloc, &doc, null);
     defer selected.deinit();
     const actual = try std.fmt.allocPrint(alloc, "model={s} provider={s} thinking={s}", .{ selected.model orelse "none", selected.provider orelse "none", if (selected.thinking) |level| @tagName(level) else "none" });
     defer alloc.free(actual);
     try @import("../test/helpers.zig").expectSnapText(@src(), "model=answer-model provider=answer-provider thinking=high", actual);
+}
+
+// The owner's resumed session saved `ollama-cloud` beside the hub lane the
+// picker had set: the footer read `ollama-cloud/hub/host/lane` and the
+// turn asked Ollama Cloud for the lane, which answered 404.
+test "a resumed session's model reference names its provider in the run's catalog" {
+    const alloc = std.testing.allocator;
+    const cfg = try models_json.parse(alloc,
+        \\{"hub":{"baseUrl":"https://hub.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"host/lane"}]}}
+    );
+    var reg = try models_json.buildRegistry(alloc, .{ .providers = &.{}, .models = &.{} }, cfg, null);
+    defer reg.deinit();
+    var doc = try pi.parseSession(alloc,
+        \\{"type":"session","version":3,"id":"picked","timestamp":"2026-12-09T00:00:00.000Z","cwd":"C:/tmp"}
+        \\{"type":"model_change","id":"m1","parentId":null,"timestamp":"2026-12-09T00:00:00.000Z","provider":"ollama-cloud","modelId":"hub/host/lane"}
+        \\
+    );
+    defer doc.deinit();
+    var ui = try tui.Ui.init(alloc, 80, 12, "old-model", "old-provider");
+    defer ui.deinit();
+    var prepared = try prepare(alloc, &ui, &doc, null, &reg);
+    defer prepared.deinit();
+    const actual = try std.fmt.allocPrint(alloc, "model={s} provider={s} footer={s} {s}", .{
+        prepared.selected.model orelse "none",
+        prepared.selected.provider orelse "none",
+        prepared.next.panels.providerName(),
+        prepared.next.panels.modelName(),
+    });
+    defer alloc.free(actual);
+    try @import("../test/helpers.zig").expectSnapText(@src(), "model=hub/host/lane provider=hub footer=hub hub/host/lane", actual);
+
+    // Without a catalog the provider stays as saved, and a provider that
+    // serves the model under that id stands.
+    var saved = try selection(alloc, &doc, null);
+    defer saved.deinit();
+    try std.testing.expectEqualStrings("ollama-cloud", saved.provider.?);
+    var own = try pi.parseSession(alloc,
+        \\{"type":"session","version":3,"id":"own","timestamp":"2026-12-09T00:00:00.000Z","cwd":"C:/tmp"}
+        \\{"type":"model_change","id":"m1","parentId":null,"timestamp":"2026-12-09T00:00:00.000Z","provider":"hub","modelId":"host/lane"}
+        \\
+    );
+    defer own.deinit();
+    var kept = try selection(alloc, &own, &reg);
+    defer kept.deinit();
+    try std.testing.expectEqualStrings("hub", kept.provider.?);
+    try std.testing.expectEqualStrings("host/lane", kept.model.?);
 }
 
 test "session-undo: preparing a view preserves the prior editor on every allocation failure" {
@@ -409,7 +474,7 @@ test "session-undo: preparing a view preserves the prior editor on every allocat
     var stable = std.testing.FailingAllocator.init(alloc, .{ .resize_fail_index = 0 });
     try std.testing.checkAllAllocationFailures(stable.allocator(), struct {
         fn check(failing: std.mem.Allocator, source: *const tui.Ui, session: *const pi.Session) !void {
-            var prepared = prepare(failing, source, session, "restored prompt") catch |err| {
+            var prepared = prepare(failing, source, session, "restored prompt", null) catch |err| {
                 try std.testing.expectEqualStrings("prior editor", source.ed.text());
                 try std.testing.expectEqualStrings("prior transcript", source.tr.blocks.items[0].buf.items);
                 return err;
