@@ -59,7 +59,12 @@ pub fn rightText(buf: []u8, preset: ?[]const u8, provider: []const u8, model: []
 
 /// The model of the border: `provider/model:thinking`, or "no-model"
 /// (`formatModel`, `src/utils/format.ts:8-10`).
-pub fn formatModel(buf: []u8, provider: []const u8, model: []const u8, thinking: []const u8) []const u8 {
+pub fn formatModel(buf: []u8, provider: []const u8, ref: []const u8, thinking: []const u8) []const u8 {
+    // pz keeps a picked model as its `provider/id` reference, and the
+    // package formats the provider and the model's own id: a pick of a hub
+    // lane read `hub/hub/host/lane`.
+    const own = ref.len > provider.len + 1 and std.mem.startsWith(u8, ref, provider) and ref[provider.len] == '/';
+    const model = if (own) ref[provider.len + 1 ..] else ref;
     if (provider.len == 0 or model.len == 0) return "no-model";
     if (thinking.len == 0) return std.fmt.bufPrint(buf, "{s}/{s}", .{ provider, model }) catch "no-model";
     return std.fmt.bufPrint(buf, "{s}/{s}:{s}", .{ provider, model, thinking }) catch "no-model";
@@ -84,6 +89,17 @@ test "P18 spark editor names the model the way the package does" {
     try testing.expectEqualStrings("hub/deepseek-v4.1-flash:max", formatModel(&buf, "hub", "deepseek-v4.1-flash", "max"));
     try testing.expectEqualStrings("hub/deepseek-v4.1-flash", formatModel(&buf, "hub", "deepseek-v4.1-flash", ""));
     try testing.expectEqualStrings("no-model", formatModel(&buf, "", "", "high"));
+}
+
+test "the border names a picked model reference once: provider, then the model's own id" {
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("hub/host/lane:xhigh", formatModel(&buf, "hub", "hub/host/lane", "xhigh"));
+    try testing.expectEqualStrings("hub/host/lane", formatModel(&buf, "hub", "host/lane", ""));
+    // Another provider's prefix, or a name that only starts like the
+    // provider, is the model's own.
+    try testing.expectEqualStrings("cloud/hub/host/lane", formatModel(&buf, "cloud", "hub/host/lane", ""));
+    try testing.expectEqualStrings("hub/hubx/lane", formatModel(&buf, "hub", "hubx/lane", ""));
+    try testing.expectEqualStrings("hub/hub/", formatModel(&buf, "hub", "hub/", ""));
 }
 
 test "P18 spark editor puts the active preset before the model" {

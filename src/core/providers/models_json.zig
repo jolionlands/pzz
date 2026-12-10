@@ -2268,6 +2268,24 @@ pub const ModelEntry = struct {
     ref: []const u8,
 };
 
+/// The entry `model` names by its reference, for a request on `provider`.
+///
+/// pz keeps a picked model as its `provider/id` reference. A provider whose
+/// own entry carries `model` as its id serves it (an id may itself contain a
+/// slash), and the result is null; otherwise it is the entry whose reference
+/// is `model`, or null when no entry has that reference. A null `provider`
+/// skips the first test.
+pub fn refEntry(entries: []const ModelEntry, provider: ?[]const u8, model: []const u8) ?ModelEntry {
+    var named: ?ModelEntry = null;
+    for (entries) |e| {
+        if (provider) |want| if (e.provider) |have| {
+            if (std.mem.eql(u8, have, want) and std.mem.eql(u8, e.id, model)) return null;
+        };
+        if (named == null and std.mem.eql(u8, e.ref, model)) named = e;
+    }
+    return named;
+}
+
 /// A `--model` spec taken apart: `id`, `provider/id`, or either of those with
 /// a `:thinking` suffix.
 pub const ModelSpec = struct {
@@ -2378,6 +2396,20 @@ pub const Registry = struct {
             }
         }
         return null;
+    }
+
+    /// The provider a model reference names, when `provider` does not serve
+    /// the model under that exact id.
+    ///
+    /// pz keeps a picked model as its `provider/id` reference. A provider
+    /// whose own entry carries `model` as its id stands (an id may itself
+    /// contain a slash); otherwise the entry whose reference is `model` names
+    /// the provider that serves it. Null when `provider` stands, when the
+    /// reference is `provider`'s own, or when no entry has that reference.
+    pub fn refProvider(self: Registry, provider: []const u8, model: []const u8) ?[]const u8 {
+        const entry = refEntry(self.models, provider, model) orelse return null;
+        const name = entry.provider orelse return null;
+        return if (std.mem.eql(u8, name, provider)) null else name;
     }
 
     /// Every model spelling `--model` accepts, in list order: built-in bare ids
@@ -3231,6 +3263,39 @@ test "registry: resolves provider/id and the provider/id:thinking form" {
     try testing.expect(reg.resolveModel("acme/claude-opus-4-6") == null);
     try testing.expect(reg.resolveModel("anthropic/acme-large") == null);
     try testing.expect(reg.resolveModel("acme/missing") == null);
+}
+
+// A resumed session kept `ollama-cloud` beside a model picked from the hub
+// (`hub/host/lane`): the picker changed the model and left the provider, and
+// the turn asked Ollama Cloud for `host/lane`, which answered 404.
+test "registry: a model reference names its provider unless the provider serves that id" {
+    const cfg = try parse(std.testing.allocator,
+        \\{
+        \\  "router": { "baseUrl": "https://router.test/v1", "api": "openai-completions", "apiKey": "k",
+        \\    "models": [ { "id": "lab/big" } ] },
+        \\  "lab": { "baseUrl": "https://lab.test/v1", "api": "openai-completions", "apiKey": "k",
+        \\    "models": [ { "id": "big" } ] },
+        \\  "hub": { "baseUrl": "https://hub.test/v1", "api": "openai-completions", "apiKey": "k",
+        \\    "models": [ { "id": "host/lane" } ] }
+        \\}
+    );
+    var reg = try buildRegistry(std.testing.allocator, test_builtins, cfg, null);
+    defer reg.deinit();
+
+    // The reference of another provider's model names that provider.
+    try testing.expectEqualStrings("hub", reg.refProvider("ollama-cloud", "hub/host/lane").?);
+    try testing.expectEqualStrings("lab", reg.refProvider("ollama-cloud", "lab/big").?);
+    try testing.expectEqualStrings("hub", reg.refProvider("", "hub/host/lane").?);
+    // The provider's own reference, or its own id, changes nothing.
+    try testing.expect(reg.refProvider("hub", "hub/host/lane") == null);
+    try testing.expect(reg.refProvider("hub", "host/lane") == null);
+    // An id with a slash that a provider serves stands, though it reads as
+    // another provider's reference.
+    try testing.expect(reg.refProvider("router", "lab/big") == null);
+    // A name no entry carries is the provider's to refuse.
+    try testing.expect(reg.refProvider("ollama-cloud", "host/lane") == null);
+    try testing.expect(reg.refProvider("ollama-cloud", "nobody/none") == null);
+    try testing.expect(reg.refProvider("ollama-cloud", "claude-opus-4-6") == null);
 }
 
 test "parseModelSpec: a colon that is not a thinking level stays in the id" {
