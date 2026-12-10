@@ -4,9 +4,19 @@
 //! provider or the store. Idle triggerTurn:true reserves a custom run; idle
 //! unset/false only persists/renders. Active default delivery is steering and
 //! active triggerTurn:false waits for the completed-turn boundary.
+//!
+//! The same queue carries the `subagent-notify` completion notices of the
+//! session's background subagent jobs (`noticeSink`): `triggerTurn:true`,
+//! `deliverAs:"followUp"`, as the package's `sendCompletion` sends them
+//! (`notify.js:470-496`). An idle session starts a turn with the notice; a
+//! running turn takes it at its follow-up boundary. A notice that arrives
+//! after that boundary, while the turn is still winding down, wakes the
+//! session once the turn is over (`activity`), so no notice waits for the
+//! user's next prompt.
 const std = @import("std");
 const iog = @import("iog");
 const loop = @import("../core/loop.zig");
+const subagents = @import("../core/subagents.zig");
 const cmds = @import("subagents_cmds.zig");
 const wd = @import("subagent_watchdog.zig");
 
@@ -25,6 +35,19 @@ pub const Bridge = struct {
     count: usize = 0,
     active_depth: usize = 0,
     next_id: u64 = 0,
+    /// The first notice that could not be queued (`noticeSink`'s failure
+    /// path); `checkError` hands it to the consumer once. Guarded by `mutex`.
+    failure: ?anyerror = null,
+    /// A print or JSON run's wait for its background work before its loop
+    /// ends (`loop.MessageSource.settle`). Null in an interactive session,
+    /// where a notice wakes the session whenever it arrives.
+    settle_hook: ?Settle = null,
+
+    /// The wait `loop.MessageSource.settle` runs; `cancel` is the run's.
+    pub const Settle = struct {
+        context: ?*anyopaque,
+        settle_fn: *const fn (context: ?*anyopaque, cancel: ?*loop.CancelSrc) anyerror!void,
+    };
 
     const Origin = enum { active, idle_context, idle_start };
     const Node = struct {
@@ -33,10 +56,15 @@ pub const Bridge = struct {
         origin: Origin,
         claimed: bool = false,
         text: []u8,
-        kind: enum { warning, clarification },
+        kind: enum { warning, clarification, subagent_notify },
         /// §6 R-07: a finding the child's own watchdog raised.
         source: wd.Delivery.Origin = .main,
         phase: loop.MessagePhase,
+        /// A message that must start a turn even when it missed the running
+        /// turn's follow-up boundary: a completion notice
+        /// (`triggerTurn:true`). Watchdog messages left over by a turn keep
+        /// waiting for the next intentional run.
+        wake: bool = false,
     };
 
     pub fn init(alloc: std.mem.Allocator) Bridge {
@@ -61,13 +89,26 @@ pub const Bridge = struct {
 
     /// Independent context: existing P17/AgentHooks callbacks are unchanged.
     pub fn source(self: *Bridge) loop.MessageSource {
-        return .{ .context = self, .drain_fn = drain, .check_fn = check, .active_fn = activity };
+        return .{ .context = self, .drain_fn = drain, .check_fn = check, .active_fn = activity, .settle_fn = settleSource };
+    }
+
+    /// Where the session's subagent run posts its completion notices
+    /// (`core/subagents.zig` `Run.setNoticeSink`). Called on the jobs' worker
+    /// threads.
+    pub fn noticeSink(self: *Bridge) subagents.NoticeSink {
+        return .{ .context = self, .post_fn = postNotice, .fail_fn = failNotice };
     }
 
     /// Only the run which installed this sink owns the process-global producer
     /// error latch. Call on both success and error paths after restoring the sink.
-    pub fn checkError(_: *Bridge) !void {
+    /// A notice that could not be queued fails the consumer here too.
+    pub fn checkError(self: *Bridge) !void {
         if (cmds.takeWatchdogDeliveryError()) |err| return err;
+        self.mutex.lockUncancelable(iog.get());
+        const failed = self.failure;
+        self.failure = null;
+        self.mutex.unlock(iog.get());
+        if (failed) |err| return err;
     }
 
     /// Pi agent.js:141-142 defaults both queues to one-at-a-time. The
@@ -151,6 +192,10 @@ pub const Bridge = struct {
                 if (committed) self.removeLocked(previous, node) else {
                     node.origin = .active;
                     node.claimed = false;
+                    // A notice whose start failed waits for the next
+                    // intentional run like any other leftover: no automatic
+                    // retry loop.
+                    node.wake = false;
                 }
                 return;
             }
@@ -178,6 +223,23 @@ pub const Bridge = struct {
         if (active) self.active_depth += 1 else {
             std.debug.assert(self.active_depth > 0);
             self.active_depth -= 1;
+            if (self.active_depth == 0) self.wakeLeftoverLocked();
+        }
+    }
+
+    /// The session went idle with a waking message the turn did not take (it
+    /// arrived after the follow-up boundary, or the turn ended early): the
+    /// first one becomes the next idle start, and the session is woken for it.
+    /// The rest stay queued as follow-ups of the turn that start begins.
+    fn wakeLeftoverLocked(self: *Bridge) void {
+        if (self.hasStartLocked()) return;
+        var next = self.first;
+        while (next) |node| : (next = node.next) {
+            if (node.origin != .active or !node.wake) continue;
+            node.origin = .idle_start;
+            node.claimed = false;
+            self.notify();
+            return;
         }
     }
 
@@ -194,6 +256,7 @@ pub const Bridge = struct {
         const custom_type = switch (node.kind) {
             .warning => if (node.source == .child) "subagent_watchdog_child_warning" else "subagent_watchdog_warning",
             .clarification => if (node.source == .child) "subagent_watchdog_child_clarification" else "subagent_watchdog_clarification",
+            .subagent_notify => subagents.notice_custom_type,
         };
         return .{
             .custom_type = custom_type,
@@ -219,6 +282,30 @@ pub const Bridge = struct {
 
     fn send(ctx: ?*anyopaque, text: []const u8, how: wd.Delivery) anyerror!void {
         const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        try self.enqueue(text, switch (how.kind) {
+            .warning => .warning,
+            .clarification => .clarification,
+        }, how);
+    }
+
+    /// `NoticeSink.post_fn`: the package's `sendMessage({customType:
+    /// "subagent-notify"}, {triggerTurn:true, deliverAs:"followUp"})`.
+    fn postNotice(ctx: ?*anyopaque, text: []const u8) anyerror!void {
+        const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        try self.enqueue(text, .subagent_notify, .{ .deliver_as = .follow_up, .trigger_turn = true });
+    }
+
+    /// `NoticeSink.fail_fn`: keeps the first failure for `checkError` and
+    /// wakes the session, so the consumer meets it without waiting for input.
+    fn failNotice(ctx: ?*anyopaque, err: anyerror) void {
+        const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(iog.get());
+        defer self.mutex.unlock(iog.get());
+        if (self.failure == null) self.failure = err;
+        self.notify();
+    }
+
+    fn enqueue(self: *Bridge, text: []const u8, kind: @FieldType(Node, "kind"), how: wd.Delivery) !void {
         self.mutex.lockUncancelable(iog.get());
         defer self.mutex.unlock(iog.get());
         const id = std.math.add(u64, self.next_id, 1) catch return error.MessageIdOverflow;
@@ -231,21 +318,27 @@ pub const Bridge = struct {
             .id = id,
             .origin = if (active) .active else if (how.trigger_turn == true) .idle_start else .idle_context,
             .text = owned,
-            .kind = switch (how.kind) {
-                .warning => .warning,
-                .clarification => .clarification,
-            },
+            .kind = kind,
             .source = how.origin,
             .phase = if (how.trigger_turn == false) .context else switch (how.deliver_as) {
                 .default, .steer => .steering,
                 .follow_up => .follow_up,
             },
+            .wake = kind == .subagent_notify,
         };
         if (self.last) |last| last.next = node else self.first = node;
         self.last = node;
         self.next_id = id;
         self.count += 1;
         self.notify();
+    }
+
+    /// `loop.MessageSource.settle`: the run's wait for its background work
+    /// before the loop's last follow-up check. No hook, no wait.
+    fn settleSource(ctx: ?*anyopaque, cancel: ?*loop.CancelSrc) anyerror!void {
+        const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        const hook = self.settle_hook orelse return;
+        try hook.settle_fn(hook.context, cancel);
     }
 
     fn drain(ctx: ?*anyopaque, phase: loop.MessagePhase, consumer: loop.MessageConsumer) anyerror!loop.MessageDrain {

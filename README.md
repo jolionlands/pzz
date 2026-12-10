@@ -93,7 +93,7 @@ You need [Zig 0.17.0](https://ziglang.org/download/). Sign in from the TUI, or s
 ### Subagents
 - `subagent` runs a child agent from a Markdown definition in your profile's `agents/`, the project's `.pi/agents` or `.agents`.
 - `{action:"list"}` lists the agents; an unknown name answers with the real ones.
-- `async:true` runs children in the background; `bg_wait` collects them. Profiles, steering, cost reports and a watchdog come with the `/subagents` commands.
+- Children run in the background by default: when one ends, its result arrives in the conversation as a `subagent-notify` message and wakes the parent. `{action:"status"}` and `bg_wait` look at them on demand. Profiles, steering, cost reports and a watchdog come with the `/subagents` commands.
 
 </td>
 <td valign="top">

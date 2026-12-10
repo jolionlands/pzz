@@ -143,7 +143,7 @@ test "P20-C cost: a run's own children report their usage in the package's lines
     try fixture.scoutAgent();
     run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     var tool_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &run };
-    var args = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"task\":\"work\"}", .{});
+    var args = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"task\":\"work\",\"async\":false}", .{});
     defer args.deinit();
     var launched = try subagents.executeSubagent(&tool_ctx, args.value);
     defer launched.deinit(a);
@@ -179,7 +179,7 @@ test "P20-C cost: a job that reported no usage leaves the package's empty report
     try fixture.scoutAgent();
     run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     var tool_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &run };
-    var args = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"task\":\"work\"}", .{});
+    var args = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"task\":\"work\",\"async\":false}", .{});
     defer args.deinit();
     var launched = try subagents.executeSubagent(&tool_ctx, args.value);
     defer launched.deinit(a);
@@ -207,8 +207,8 @@ test "P20-C cost: two jobs are numbered in the order they completed" {
     run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     var tool_ctx: plugin.Ctx = .{ .alloc = a, .subagents = &run };
     const tasks = [_][]const u8{
-        "{\"agent\":\"worker\",\"task\":\"first\"}",
-        "{\"agent\":\"scout\",\"task\":\"second\"}",
+        "{\"agent\":\"worker\",\"task\":\"first\",\"async\":false}",
+        "{\"agent\":\"scout\",\"task\":\"second\",\"async\":false}",
     };
     for (tasks) |task| {
         var args = try std.json.parseFromSlice(std.json.Value, a, task, .{});
@@ -387,7 +387,7 @@ test "P20-C the session's spawn limit and async capacity refuse a launch with th
     run.agent_dirs = .{ .cwd = fixture.cwd, .agent_dir = fixture.agent_dir };
     run.max_spawns = 2;
     var ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = &run };
-    var one = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"a\"}", .{});
+    var one = try std.json.parseFromSlice(std.json.Value, alloc, "{\"agent\":\"scout\",\"task\":\"a\",\"async\":false}", .{});
     defer one.deinit();
     var first = try subagents.executeSubagent(&ctx, one.value);
     defer first.deinit(alloc);
@@ -1647,7 +1647,7 @@ test "P20-C launch rule (tool): the subagent tool checks the rules too, for bloc
     var ctx: plugin.Ctx = .{ .alloc = a, .subagents = &run };
 
     // block: the tool refuses with the package's line and no child starts.
-    var denied = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"model\":\"acme/m2\",\"task\":\"write the file\"}", .{});
+    var denied = try std.json.parseFromSlice(std.json.Value, a, "{\"agent\":\"worker\",\"model\":\"acme/m2\",\"task\":\"write the file\",\"async\":false}", .{});
     defer denied.deinit();
     var refused = try subagents.executeSubagent(&ctx, denied.value);
     defer refused.deinit(a);
@@ -1852,7 +1852,7 @@ test "P20-C actual parent and child enforce the Job RPC custom read block list" 
     const a = arena.allocator();
     const hdr = [_][]const u8{ "Content-Type: text/event-stream", "Connection: close" };
     const resps = [_]http_mock.Response{
-        .{ .status = "200 OK", .headers = &hdr, .body = try toolSse(a, "parent-call", "subagent", "{\"agent\":\"scout\",\"task\":\"Read first.txt and second.txt, then finish.\",\"model\":\"stub/stub-chat\",\"toolBudget\":{\"hard\":1,\"block\":[\"read\"]}}") },
+        .{ .status = "200 OK", .headers = &hdr, .body = try toolSse(a, "parent-call", "subagent", "{\"agent\":\"scout\",\"task\":\"Read first.txt and second.txt, then finish.\",\"model\":\"stub/stub-chat\",\"async\":false,\"toolBudget\":{\"hard\":1,\"block\":[\"read\"]}}") },
         .{ .status = "200 OK", .headers = &hdr, .body = try toolSse(a, "first", "read", "{\"path\":\"first.txt\"}") },
         .{ .status = "200 OK", .headers = &hdr, .body = try toolSse(a, "second", "read", "{\"path\":\"second.txt\"}") },
         .{ .status = "200 OK", .headers = &hdr, .body = try chatSse(a, "Child finished.") },
@@ -1888,6 +1888,64 @@ test "P20-C actual parent and child enforce the Job RPC custom read block list" 
     try expectContains(server.request(3), "Tool budget hard limit reached after 2 tool calls (hard 1). The 'read' tool is blocked");
     try std.testing.expect(std.mem.indexOf(u8, server.request(3), "SECOND-FILE-MUST-STAY-UNREAD") == null);
     try expectContains(server.request(4), "Child finished.");
+}
+
+test "P20-NOTIFY actual JSON run: an async child's answer reaches the parent as a subagent-notify message" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var profile = try e2e.Profile.init(alloc, &tmp);
+    defer profile.deinit();
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hdr = [_][]const u8{ "Content-Type: text/event-stream", "Connection: close" };
+    // The parent calls `subagent` without `async` (the default is async), then
+    // ends its turn. The parent's second request and the child's only one race
+    // for the next two responses, so both get the same answer. The run waits
+    // for the child (`Run.settle`), and the child's notice starts the parent's
+    // last request.
+    const resps = [_]http_mock.Response{
+        .{ .status = "200 OK", .headers = &hdr, .body = try toolSse(a, "parent-call", "subagent", "{\"agent\":\"scout\",\"task\":\"Answer ACK.\",\"model\":\"stub/stub-chat\"}") },
+        .{ .status = "200 OK", .headers = &hdr, .body = try chatSse(a, "ACK-FROM-STUB") },
+        .{ .status = "200 OK", .headers = &hdr, .body = try chatSse(a, "ACK-FROM-STUB") },
+        .{ .status = "200 OK", .headers = &hdr, .body = try chatSse(a, "Parent read the result.") },
+    };
+    var server = try http_mock.Server.initSeqOwned(alloc, &resps);
+    defer server.deinit();
+    const url = try server.urlAlloc(a, "/v1");
+    const models = try std.fmt.allocPrint(
+        a,
+        "{{\"providers\":{{\"stub\":{{\"baseUrl\":\"{s}\",\"api\":\"openai-completions\",\"apiKey\":\"sk-fake\",\"models\":[{{\"id\":\"stub-chat\"}}]}}}}}}",
+        .{url},
+    );
+    try profile.writeModels(models);
+    try iog.makePath(tmp.dir, "home/.pi/agent/npm/node_modules/pi-subagents");
+    try iog.writeFile(tmp.dir, "home/.pi/agent/npm/node_modules/pi-subagents/package.json", "{\"name\":\"pi-subagents\",\"version\":\"0.73.1\",\"pi\":{\"extensions\":[\"./index.js\"]}}");
+    try iog.writeFile(tmp.dir, "home/.pi/agent/npm/node_modules/pi-subagents/index.js", "// package identity fixture");
+    try profile.writeSettings("{\"packages\":[\"npm:pi-subagents@0.73.1\"]}");
+    try iog.makePath(tmp.dir, "cwd/.agents");
+    try iog.writeFile(tmp.dir, "cwd/.agents/scout.md", "Answer the task.");
+    const thread = try server.spawn();
+    var result = try profile.run(&.{ "--mode", "json", "--model", "stub/stub-chat", "--tools", "subagent", "--no-session", "--prompt", "Delegate one task." });
+    defer result.deinit(alloc);
+    try server.join(thread);
+    if (result.code != 0 or server.requestCount() != 4) {
+        std.debug.print("P20-NOTIFY json run: code={d} requests={d}\nstdout={s}\nstderr={s}\n", .{ result.code, server.requestCount(), result.stdout, result.stderr });
+    }
+    try std.testing.expectEqual(@as(u8, 0), result.code);
+    try std.testing.expectEqual(@as(usize, 4), server.requestCount());
+    // The tool answered with the receipt, not the child's answer. The
+    // parent's second request is the second or the third one the hub saw.
+    const receipt = "Async: scout [subagent-1]";
+    try std.testing.expect(std.mem.indexOf(u8, server.request(1), receipt) != null or std.mem.indexOf(u8, server.request(2), receipt) != null);
+    // The parent's last request carries the notice, built from the child's answer.
+    try expectContains(server.request(3), "Background task completed: **scout** (subagent-1)");
+    try expectContains(server.request(3), "ACK-FROM-STUB");
+    try expectContains(server.request(3), "Parent action: Read the saved results above");
+    // The JSON event stream shows it as a custom message of the package's type.
+    try expectContains(result.stdout, "\"customType\":\"subagent-notify\"");
+    try expectContains(result.stdout, "Parent read the result.");
 }
 
 test "P20-C nested watchdog text sinks restore the outer run's callback" {
@@ -2021,7 +2079,7 @@ test "P20-C child watchdog: a child that stops before the boundary leaves its ru
     cmds.installChildWatchdog(a, fixture.cwd, fixture.agent_dir, &run);
     const id = try run.spawnBackground(.{ .agent = "worker", .task = "work" });
     try run.stop(id);
-    const waited = try run.wait(id, 20_000);
+    const waited = try run.wait(id, 20_000, null);
     try std.testing.expectEqual(subagents.JobState.canceled, waited.state);
     const child = cmds.childWatchdogOf(run.jobList()[0]).?;
     try std.testing.expectEqual(wd.ChildStatus.idle, try child.child.status());

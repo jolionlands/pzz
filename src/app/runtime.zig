@@ -5890,10 +5890,21 @@ fn execWithIoTuiHooksOwned(
     // ends the run, where the boundary review runs. The watchdog is off unless
     // the settings turn it on; a print run says what it found on stderr.
     var watchdog_store: subagent_watchdog_store.Store = undefined;
+    // P20: a print or JSON run waits for its background subagent jobs before
+    // its loop ends, so their completion notices reach the model as
+    // follow-ups instead of dying with the run (`SubagentSettle`).
+    var subagents_settle: SubagentSettle = .{ .run = &subagents_run };
+    defer watchdog_owner.bridge.settle_hook = null;
     if (plugin_state.subagents and run_cmd.profile != null) {
         watchdog_owner.install(if (run_cmd.mode != .tui) &watchdogStderrSink else null);
         audit_hooks.watchdog_messages = &watchdog_owner.bridge;
         hooks.watchdog_messages = &watchdog_owner.bridge;
+        // P20: a background job's end reaches the parent as a
+        // `subagent-notify` custom message through the same queue: an idle
+        // session starts a turn with it, a running turn takes it as a
+        // follow-up (`notify.js:470-496`). `Run.deinit` stops the posting.
+        subagents_run.setNoticeSink(watchdog_owner.bridge.noticeSink());
+        if (run_cmd.mode == .print or run_cmd.mode == .json) watchdog_owner.bridge.settle_hook = subagents_settle.hook();
         watchdog_store = subagent_watchdog_store.Store.init(alloc, store.?, subagents_cwd);
         store = &watchdog_store.session_store;
         if (try subagents_cmds.watchdogRuntime(subagents_cmds.Ctx.fromGlobals(alloc))) |watchdog| try watchdog.bindSession(subagents_cwd);
@@ -10401,6 +10412,39 @@ fn startIdleWatchdog(live: *LiveTurn, turn: *TurnCtx, idle_mode: *core.loop.Mode
     };
     return true;
 }
+
+/// P20: a print or JSON run's wait for its background subagent jobs at the end
+/// of its loop (`watchdog_messages.Bridge.Settle`, `core.subagents.Run.settle`):
+/// the package drains a headless session's work at `agent_end` and runs the
+/// completion turn after it (`auto-drain.js`, `index.js:743-760`). Each job
+/// queues its notice before it ends, so the loop's follow-up check that
+/// follows the wait finds them all.
+const SubagentSettle = struct {
+    run: *core.subagents.Run,
+
+    fn hook(self: *SubagentSettle) watchdog_messages.Bridge.Settle {
+        return .{ .context = self, .settle_fn = settle };
+    }
+
+    fn settle(ctx: ?*anyopaque, cancel: ?*core.loop.CancelSrc) anyerror!void {
+        const self: *SubagentSettle = @ptrCast(@alignCast(ctx.?));
+        var adapter: CancelAdapter = .{ .source = cancel };
+        // A wait that ends on the run's cancel or past the jobs' own deadlines
+        // leaves the rest to `Run.deinit`, which stops them.
+        _ = try self.run.settle(&adapter.cancel_src);
+    }
+
+    /// The loop's cancel source, read through the tools' cancel interface.
+    const CancelAdapter = struct {
+        cancel_src: core.tools.CancelSrc = .{ .vt = &core.tools.CancelSrc.Bind(@This(), isCanceled).vt },
+        source: ?*core.loop.CancelSrc,
+
+        fn isCanceled(self: *@This()) bool {
+            const source = self.source orelse return false;
+            return source.isCanceled();
+        }
+    };
+};
 
 const RpcInput = struct {
     alloc: std.mem.Allocator,
@@ -51643,6 +51687,9 @@ fn loadBlackholeEffectiveConfig(
 const FinishDelivery = struct {
     const a = std.testing.allocator;
     const warning = "public-runtime-watchdog-warning";
+    /// A completion notice as the subagent run posts it (P20-NOTIFY).
+    const notice = "Background task completed: **scout** (subagent-1)\n\npublic-runtime-subagent-answer\n\nParent action: " ++ core.subagents.completion_action;
+    const notice_marker = "public-runtime-subagent-answer";
     provider: core.providers.Provider = .{ .vt = &core.providers.Provider.Bind(@This(), start).vt },
     stream: core.providers.Stream = .{ .vt = &core.providers.Stream.Bind(@This(), next, nop).vt },
     session_store: core.session.SessionStore = .{ .vt = &core.session.SessionStore.Bind(@This(), append, replay, nop).vt },
@@ -51656,21 +51703,47 @@ const FinishDelivery = struct {
     stopped: bool = false,
     replay_index: usize = 0,
     replay_limit: usize = 0,
+    /// P20-NOTIFY: on the first stop, post `notice` through the bridge's notice
+    /// sink (a background job that ended while the turn ran) instead of the
+    /// watchdog warning.
+    post_notice: bool = false,
+    /// P20-SETTLE: on the first stop, start a background job on this run
+    /// instead; its notice arrives when its child ends.
+    spawn: ?*core.subagents.Run = null,
+    /// The request (1-based) that first carried `notice_marker`, or 0.
+    notice_request: usize = 0,
+    /// The texts the last request carried.
+    last_texts: std.ArrayList(u8) = .empty,
     fn nop(_: *@This()) void {}
     fn deinit(self: *@This()) void {
         for (self.events.items) |ev| ev.free(a);
         self.events.deinit(a);
+        self.last_texts.deinit(a);
     }
     fn start(self: *@This(), req: core.providers.Request) !*core.providers.Stream {
         self.requests += 1;
         self.stopped = false;
+        self.last_texts.clearRetainingCapacity();
         for (req.msgs) |msg| for (msg.parts) |part| switch (part) {
-            .text => |value| if (std.mem.indexOf(u8, value, warning) != null) {
-                self.warning_seen = true;
+            .text => |value| {
+                if (std.mem.indexOf(u8, value, warning) != null) self.warning_seen = true;
+                if (self.notice_request == 0 and std.mem.indexOf(u8, value, notice_marker) != null) self.notice_request = self.requests;
+                try self.last_texts.appendSlice(a, value);
+                try self.last_texts.append(a, '\n');
             },
             else => {},
         };
         return &self.stream;
+    }
+    /// How many custom entries of this type the session recorded.
+    fn customCount(self: *const @This(), custom_type: []const u8) usize {
+        var found: usize = 0;
+        for (self.events.items) |event| if (event.custom) |entries| {
+            for (entries) |entry| {
+                if (std.mem.eql(u8, entry.custom_type, custom_type)) found += 1;
+            }
+        };
+        return found;
     }
     fn next(self: *@This()) !?core.providers.Event {
         if (self.stopped) return null;
@@ -51681,8 +51754,14 @@ const FinishDelivery = struct {
         try self.events.append(a, try ev.dupe(a));
         if (!self.queued and ev.data == .stop) {
             self.queued = true;
-            const sink = self.bridge.sink();
-            try sink.send_fn(sink.context, warning, .{});
+            if (self.spawn) |run| {
+                _ = try run.spawnBackground(.{ .agent = "scout", .task = "print task" });
+            } else if (self.post_notice) {
+                try self.bridge.noticeSink().post(notice);
+            } else {
+                const sink = self.bridge.sink();
+                try sink.send_fn(sink.context, warning, .{});
+            }
         }
     }
     fn replay(self: *@This(), _: []const u8) !*core.session.Reader {
@@ -52251,6 +52330,150 @@ test "RUNTIME-IDLE RPC explicit trigger starts custom context without prompt" {
 test "RUNTIME-IDLE RPC unset and false persist and render without provider" {
     try FinishIdleModes.exercise(true, null);
     try FinishIdleModes.exercise(true, false);
+}
+
+/// P20-NOTIFY at the mock-terminal level: the real TUI loop over an in-memory
+/// Ui, a provider fixture and the session's message bridge. An idle session
+/// starts a turn with a completion notice; a busy one takes it as a follow-up
+/// of the turn that runs (the package's `triggerTurn:true`,
+/// `deliverAs:"followUp"`).
+const NoticeModes = struct {
+    const Driver = struct {
+        bridge: *watchdog_messages.Bridge,
+        busy: bool,
+        step: usize = 0,
+        failure: ?anyerror = null,
+
+        fn next(raw: *anyopaque, view: *const TuiTestView) tui_input.Event {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.step += 1;
+            if (!self.busy and self.step == 1) {
+                if (view.live.isBusy()) {
+                    self.failure = error.ExpectedIdleSession;
+                    return .err;
+                }
+                self.bridge.noticeSink().post(FinishDelivery.notice) catch |err| {
+                    self.failure = err;
+                    return .err;
+                };
+                return .notify;
+            }
+            const turn_step: usize = if (self.busy) 1 else 2;
+            if (self.step == turn_step) {
+                if (!view.live.isBusy()) {
+                    self.failure = error.MissingNoticeTurn;
+                    return .err;
+                }
+                Mw03t1.awaitDone(view.live) catch |err| {
+                    self.failure = err;
+                    return .err;
+                };
+                return .notify;
+            }
+            return .err;
+        }
+
+        fn scopeExit(_: *anyopaque, _: *const TuiTestView) void {}
+    };
+
+    fn exercise(busy: bool) !void {
+        const a = std.testing.allocator;
+        var isolated = std.testing.tmpDir(.{});
+        defer isolated.cleanup();
+        var guard = try path_guard.CwdGuard.enter(isolated.dir);
+        defer guard.deinit();
+        var profile = try UxPiFixture.init(a);
+        defer profile.deinit(a);
+        var run = try profile.run(a, null);
+        defer run.cfg.deinit(a);
+        defer run.profile.?.deinit();
+        run.prompt = null;
+        run.max_turns = 4;
+        var sid = try a.dupe(u8, "notice-mode");
+        defer a.free(sid);
+        var bridge = watchdog_messages.Bridge.init(a);
+        defer bridge.deinit();
+        // An idle session gets the notice from the driver; a busy one from the
+        // provider, at the first stop of the turn the prompt started.
+        var provider: FinishDelivery = .{ .bridge = &bridge, .queued = !busy, .post_notice = busy };
+        defer provider.deinit();
+        var rt = core.tools.builtin.Runtime.init(.{ .alloc = a, .pi = .{ .order = &.{} } });
+        defer rt.deinit();
+        var pol = try RuntimePolicy.load(a, null);
+        defer pol.deinit();
+        var output: std.Io.Writer.Allocating = .init(a);
+        defer output.deinit();
+        var input = std.Io.Reader.fixed("");
+        var driver: Driver = .{ .bridge = &bridge, .busy = busy };
+        const test_hooks: TuiTestHooks = .{ .context = &driver, .next_event = Driver.next, .scope_exit = Driver.scopeExit };
+        var commands: resources.ResourceCommands = .{};
+        try runTui(a, run, &sid, &provider.provider, &provider.session_store, &pol, &rt, &commands, &input, &output.writer, null, true, null, false, .{ .watchdog_messages = &bridge }, .{ .live = true, .raw_mode = false, .submit_text = if (busy) "public prompt" else null, .test_hooks = &test_hooks, .stop_after_completions = 1 }, null, null, null);
+        if (driver.failure) |err| return err;
+        var prompts: usize = 0;
+        for (provider.events.items) |event| {
+            if (event.data == .prompt) prompts += 1;
+        }
+        // Idle: one turn, started by the notice, with no user prompt. Busy: the
+        // prompt's request, then the notice's follow-up request in the same turn.
+        try std.testing.expectEqual(@as(usize, if (busy) 2 else 1), provider.requests);
+        try std.testing.expectEqual(@as(usize, if (busy) 1 else 0), prompts);
+        try std.testing.expectEqual(@as(usize, if (busy) 2 else 1), provider.notice_request);
+        try std.testing.expectEqual(@as(usize, 1), provider.customCount(core.subagents.notice_custom_type));
+        try std.testing.expectEqual(@as(usize, 0), bridge.pendingCount());
+        // The notice is on the screen.
+        try std.testing.expect(std.mem.indexOf(u8, output.written(), FinishDelivery.notice_marker) != null);
+    }
+};
+
+test "P20-NOTIFY TUI an idle session starts a turn with a completion notice" {
+    try NoticeModes.exercise(false);
+}
+
+test "P20-NOTIFY TUI a busy session takes a completion notice as a follow-up of the running turn" {
+    try NoticeModes.exercise(true);
+}
+
+test "P20-SETTLE print run waits for its background job and answers the job's notice" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var guard = try path_guard.CwdGuard.enter(tmp.dir);
+    defer guard.deinit();
+    var pol = try RuntimePolicy.load(a, null);
+    defer pol.deinit();
+    const profile_dir = try iog.cwdAlloc(a);
+    defer a.free(profile_dir);
+    var cmd = try piTestRun(try piTestProfile(profile_dir));
+    defer cmd.cfg.deinit(a);
+    defer cmd.profile.?.deinit();
+    cmd.max_turns = 5;
+    var rt = core.tools.builtin.Runtime.init(.{ .alloc = a, .pi = .{ .order = &.{} } });
+    defer rt.deinit();
+    var bridge = watchdog_messages.Bridge.init(a);
+    defer bridge.deinit();
+    // The run's subagent jobs post into the session's bridge, and the print
+    // run's settle waits for them: the wiring a print run with the
+    // `pi-subagents` package gets.
+    var harness: subagents_cmds.Harness = .{ .mode = .echo };
+    var jobs = core.subagents.Run.init(a, harness.spawner(), subagents_cmds.test_policy_hash);
+    defer jobs.deinit();
+    jobs.setNoticeSink(bridge.noticeSink());
+    var waiter: SubagentSettle = .{ .run = &jobs };
+    bridge.settle_hook = waiter.hook();
+    // The first response's stop starts a background job: the model called
+    // `subagent` and its turn is over.
+    var fixture = FinishDelivery{ .bridge = &bridge, .spawn = &jobs };
+    defer fixture.deinit();
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    try runPrint(a, cmd, "public-runtime-session", &fixture.provider, &fixture.session_store, &pol, &rt, &output.writer, null, .{ .watchdog_messages = &bridge }, false, false);
+    // The run waited for the job instead of ending; the job's notice, built
+    // from the child's answer, started a second request.
+    try std.testing.expectEqual(@as(usize, 2), fixture.requests);
+    try std.testing.expectEqual(core.subagents.JobState.done, jobs.jobList()[0].getState());
+    try std.testing.expect(std.mem.indexOf(u8, fixture.last_texts.items, "Background task completed: **scout** (subagent-1)\n\necho:print task\n\nParent action: ") != null);
+    try std.testing.expectEqual(@as(usize, 1), fixture.customCount(core.subagents.notice_custom_type));
+    try std.testing.expectEqual(@as(usize, 0), bridge.pendingCount());
 }
 
 test "RUNTIME-IDLE RPC waiter wakes for custom delivery without fabricating EOF" {

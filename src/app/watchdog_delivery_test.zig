@@ -704,3 +704,133 @@ test "P20-INIT rejected custom start resets an earlier committed receipt" {
     try std.testing.expectEqual(@as(usize, 0), f.starts);
     try std.testing.expectEqual(@as(usize, 0), f.custom_count);
 }
+
+test "P20-NOTIFY an idle notice starts a turn, a busy one waits for the follow-up boundary, a late one wakes the idle session" {
+    var bridge = Bridge.init(a);
+    defer bridge.deinit();
+    var f: Fixture = .{ .enqueue_on_stop = false };
+    defer f.deinit();
+    f.bridge = &bridge;
+    var consumer: IdleConsumer = .{ .fixture = &f };
+    var counter: WakeCounter = .{};
+    _ = bridge.setNotifier(counter.notifier());
+    defer _ = bridge.setNotifier(null);
+    const notices = bridge.noticeSink();
+    const source = bridge.source();
+
+    // Idle: the notice reserves the start of a turn, as `subagent-notify`.
+    try notices.post("idle notice");
+    try std.testing.expectEqual(@as(usize, 1), counter.count);
+    const claim = (try bridge.idle(consumer.consumer())) orelse return error.ExpectedIdleStart;
+    try std.testing.expectEqualStrings("subagent-notify", claim.message.custom_type);
+    try std.testing.expectEqualStrings("idle notice", claim.message.text);
+    try std.testing.expect(claim.message.display);
+    try bridge.finishStart(claim.id, true);
+    try std.testing.expectEqual(@as(usize, 0), bridge.pendingCount());
+
+    // Busy: no start of its own; the turn's follow-up boundary takes it, and
+    // its steering boundary does not.
+    source.setActive(true);
+    try notices.post("busy notice");
+    try std.testing.expect((try bridge.idle(consumer.consumer())) == null);
+    try std.testing.expectEqual(@as(usize, 0), (try source.drain(.steering, consumer.consumer())).count);
+    try std.testing.expectEqual(@as(usize, 1), (try source.drain(.follow_up, consumer.consumer())).count);
+    try std.testing.expectEqual(@as(usize, 1), f.custom_count);
+    source.setActive(false);
+    try std.testing.expect((try bridge.idle(consumer.consumer())) == null);
+    try std.testing.expectEqual(@as(usize, 0), bridge.pendingCount());
+
+    // Late: it came after the boundary of a turn that was ending. The session
+    // is woken for it once the turn is over, and it starts the next turn.
+    source.setActive(true);
+    try notices.post("late notice");
+    const woken = counter.count;
+    source.setActive(false);
+    try std.testing.expectEqual(woken + 1, counter.count);
+    const late = (try bridge.idle(consumer.consumer())) orelse return error.ExpectedLateStart;
+    try std.testing.expectEqualStrings("late notice", late.message.text);
+    try bridge.finishStart(late.id, true);
+    try std.testing.expectEqual(@as(usize, 0), bridge.pendingCount());
+
+    // A late notice whose start failed waits for the next intentional run:
+    // no retry loop.
+    source.setActive(true);
+    try notices.post("unlucky notice");
+    source.setActive(false);
+    const unlucky = (try bridge.idle(consumer.consumer())) orelse return error.ExpectedLateStart;
+    try bridge.finishStart(unlucky.id, false);
+    source.setActive(true);
+    source.setActive(false);
+    try std.testing.expect((try bridge.idle(consumer.consumer())) == null);
+    try std.testing.expectEqual(@as(usize, 1), bridge.pendingCount());
+    try std.testing.expectEqual(@as(usize, 1), (try source.drain(.follow_up, consumer.consumer())).count);
+
+    // A watchdog message a turn left over still waits for the next intentional
+    // run, as before.
+    source.setActive(true);
+    const sink = bridge.sink();
+    try sink.send_fn(sink.context, warning, .{ .deliver_as = .follow_up, .trigger_turn = true });
+    source.setActive(false);
+    try std.testing.expect((try bridge.idle(consumer.consumer())) == null);
+    try std.testing.expectEqual(@as(usize, 1), bridge.pendingCount());
+}
+
+test "P20-NOTIFY a notice that could not be queued fails the consumer once" {
+    var bridge = Bridge.init(a);
+    defer bridge.deinit();
+    var counter: WakeCounter = .{};
+    _ = bridge.setNotifier(counter.notifier());
+    defer _ = bridge.setNotifier(null);
+    bridge.noticeSink().fail(error.DeliberateNoticeFailure);
+    bridge.noticeSink().fail(error.SecondNoticeFailure);
+    // The session is woken to meet the failure.
+    try std.testing.expectEqual(@as(usize, 2), counter.count);
+    try std.testing.expectError(error.DeliberateNoticeFailure, bridge.checkError());
+    try bridge.checkError();
+}
+
+/// A settle hook that stands in for `Run.settle`: a background job ends during
+/// the wait and queues its notice.
+const NoticeOnSettle = struct {
+    bridge: *Bridge,
+    calls: usize = 0,
+    cancel_seen: bool = false,
+
+    fn hook(self: *NoticeOnSettle) Bridge.Settle {
+        return .{ .context = self, .settle_fn = settle };
+    }
+
+    fn settle(ctx: ?*anyopaque, cancel: ?*loop.CancelSrc) anyerror!void {
+        const self: *NoticeOnSettle = @ptrCast(@alignCast(ctx.?));
+        self.calls += 1;
+        if (cancel != null) self.cancel_seen = true;
+        if (self.calls == 1) try self.bridge.noticeSink().post("Background task completed: **scout** (subagent-1)\n\nsettled answer");
+    }
+};
+
+test "P20-SETTLE a headless loop settles its background work before its last follow-up check and answers the notice" {
+    var bridge = Bridge.init(a);
+    defer bridge.deinit();
+    var waiter: NoticeOnSettle = .{ .bridge = &bridge };
+    bridge.settle_hook = waiter.hook();
+    var f: Fixture = .{ .enqueue_on_stop = false };
+    defer f.deinit();
+    try f.run(&bridge);
+    // The first request ends the run's work; the wait queues the notice, the
+    // follow-up check takes it, and a second request answers it. The second
+    // boundary settles again and finds nothing.
+    try std.testing.expectEqual(@as(usize, 2), f.starts);
+    try std.testing.expectEqual(@as(usize, 2), waiter.calls);
+    try std.testing.expect(std.mem.indexOf(u8, f.texts[0].?, "settled answer") == null);
+    try std.testing.expect(std.mem.indexOf(u8, f.texts[1].?, "settled answer") != null);
+    try std.testing.expectEqual(@as(usize, 1), f.custom_count);
+    try std.testing.expectEqual(@as(usize, 0), bridge.pendingCount());
+
+    // Without a hook (an interactive session) the loop does not wait.
+    var plain = Bridge.init(a);
+    defer plain.deinit();
+    var g: Fixture = .{ .enqueue_on_stop = false };
+    defer g.deinit();
+    try g.run(&plain);
+    try std.testing.expectEqual(@as(usize, 1), g.starts);
+}

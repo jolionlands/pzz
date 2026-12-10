@@ -21,8 +21,10 @@
 //!   the agents, and `{action:"list"}` lists them without a call.
 //! * `task` is the task the child works on.
 //! * `model` names the model the child runs on.
-//! * `async` runs the child in the background: the call returns a job id at
-//!   once and `bg_wait` collects the answer later.
+//! * `async` (default true) runs the child in the background: the call
+//!   returns a job id at once, and when the child ends its result reaches
+//!   the parent's conversation as a `subagent-notify` message (see
+//!   `NoticeSink`). `async:false` blocks the turn until the child answers.
 //! * `timeoutMs` is how long the run may take.
 //!
 //! The run model:
@@ -31,7 +33,15 @@
 //!   (`core/agent.zig`). In the foreground the call waits for the child's
 //!   final answer; in the background it returns a job id and the child keeps
 //!   running.
-//! * `bg_wait` waits for a background job, with a timeout.
+//! * A background job that ends (done, failed, stopped, timed out) posts one
+//!   notice through the run's `NoticeSink`: the parent's session records it
+//!   as a `custom_message` and wakes the parent, the way the package's
+//!   `pi.sendMessage({customType:"subagent-notify"}, {triggerTurn:true})`
+//!   does (`notify.js:470-496`).
+//! * `bg_wait` waits for background jobs, with a timeout, and returns their
+//!   results. A cancelled tool call (Esc) ends the wait.
+//! * `subagent({action:"status", id?})` answers one job's state and result,
+//!   or the state of every job of the run.
 //! * A running job can be steered (a message is handed to the child) and
 //!   stopped (the child is asked to stop, then killed).
 //! * Every child is cleaned up: when the tool call is cancelled, when the job
@@ -66,8 +76,9 @@ pub const package_name = "pi-subagents";
 pub const subagent_description =
     \\Run one child agent on one task. Call {agent,task} with optional model, timeoutMs (alias maxRuntimeMs), toolBudget, usageBudget, checkpointBeforeDeadlineMs and async.
     \\agent must be a name that {action:"list"} returns: call it first to see the agents, their descriptions and models. An unknown name is refused and the answer lists the available ones.
-    \\async:true starts the child in the background and returns a job id at once; the turn goes on. Collect the answer with bg_wait({id}) (or bg_wait({all:true})). Use async:true for independent or long tasks; several subagent calls in one reply run in parallel.
-    \\async:false (the default) blocks the turn until the child answers or timeoutMs (at most 30 minutes) ends it.
+    \\async defaults to true: the child starts in the background, the call returns a job id at once and the turn goes on. When the child ends, its result arrives in this conversation as a message that names the job, so do not sleep, poll or call bg_wait for it. Several subagent calls in one reply run in parallel.
+    \\async:false blocks the turn until the child answers or timeoutMs (at most 30 minutes) ends it; use it only when this turn cannot go on without the answer.
+    \\{action:"status",id:"subagent-1"} returns one job's state and, once it ended, its result; {action:"status"} lists every job of this session.
     \\Only delegate when the operator asked for it or applicable instructions allow it. This tool has no workflows, chains, lanes, missions, schedules, guides or model listing.
 ;
 
@@ -84,21 +95,23 @@ pub const subagent_prompt_guidelines = [_][]const u8{
 
 /// The description of the `bg_wait` tool: the three fields pz acts on.
 pub const bg_wait_description =
-    \\Wait for background subagent jobs (started with async:true) and return their outcome.
-    \\{ id: "subagent-1" } waits for that job; { all: true } waits for every background job of this session. timeoutMs (at most 30 minutes, default 30 minutes) stops the wait; the jobs keep running and the answer says which are still active.
+    \\Wait for background subagent jobs and return their results. A background job's result already arrives in this conversation on its own when the job ends: call bg_wait only when this turn cannot go on without it.
+    \\{ id: "subagent-1" } waits for that job; { all: true } waits for every background job of this session. timeoutMs (at most 30 minutes, default 30 minutes) stops the wait; the jobs keep running and the answer says which are still active. A cancelled call stops the wait at once.
 ;
 
 /// The parameter schema of `subagent`: the fields pz acts on
-/// (`supported_subagent_fields`, plus `action` and `capabilities` for
-/// `{action:"list"}`). The property texts are the package's where the field is.
+/// (`supported_subagent_fields`, plus `action`, `capabilities` and `id` for
+/// `{action:"list"}` and `{action:"status"}`). The property texts are the
+/// package's where the field is and says what pz does.
 pub const subagent_schema_json =
     \\{"type":"object","properties":{
     \\"agent":{"description":"Agent name from {action:\"list\"}.","type":"string"},
     \\"task":{"description":"The task the child works on; requires agent.","type":"string"},
-    \\"action":{"description":"Only \"list\": the agents this session can run. Do not combine with agent or task.","type":"string","enum":["list"]},
+    \\"action":{"description":"\"list\": the agents this session can run. \"status\": one job's state and result (with id), or every job of this session. Do not combine with agent or task.","type":"string","enum":["list","status"]},
     \\"capabilities":{"description":"With action list: accepted and ignored; the list always shows name, source, description and model.","type":"boolean"},
+    \\"id":{"description":"With action status: the job id a subagent call returned, e.g. subagent-1. Omit it for every job of this session.","type":"string"},
     \\"model":{"description":"Child model provider/id; bare id only if unique. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default.","type":"string"},
-    \\"async":{"description":"Background; default asyncByDefault. false only to block parent.","type":"boolean"},
+    \\"async":{"description":"Background, default true: the call returns a job id at once and the result arrives in this conversation when the child ends. false blocks the turn until the child answers.","type":"boolean"},
     \\"timeoutMs":{"minimum":1,"description":"Foreground and single async runs use config timeoutMs, else 30m; async composites have no default parent deadline. Alias maxRuntimeMs; must agree.","type":"integer"},
     \\"maxRuntimeMs":{"minimum":1,"description":"Alias timeoutMs (same defaults).","type":"integer"},
     \\"toolBudget":{"type":"object","properties":{"soft":{"type":"integer","minimum":1},"hard":{"type":"integer","minimum":1},"block":{"anyOf":[{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},{"type":"string","enum":["*"]}]}},"required":["hard"],"additionalProperties":false,"description":"soft <= hard; after hard block read/grep/find/ls or '*' for all."},
@@ -144,7 +157,9 @@ pub const SubagentArgs = struct {
     task: []const u8,
     /// The model the child runs on. Null when the caller named none.
     model: ?[]const u8 = null,
-    /// The package's `async`: the child runs in the background.
+    /// The package's `async`: the child runs in the background. The tool's
+    /// default is true (`parseSubagentArgs`); a caller that builds the
+    /// arguments itself (`/run`, the refine proposal) says what it wants.
     background: bool = false,
     /// How long the run may take (ms).
     timeout_ms: i64 = default_run_timeout_ms,
@@ -223,7 +238,9 @@ pub fn parseSubagentArgs(args: Value) ArgsError!SubagentArgs {
         if (model.len == 0) return error.InvalidArgs;
         out.model = model;
     }
-    if (try optBool(args.object, "async")) |background| out.background = background;
+    // The package's `asyncByDefault`: a call that does not say runs in the
+    // background, and its result reaches the conversation when it ends.
+    out.background = (try optBool(args.object, "async")) orelse true;
     const timeout = try optNumber(args.object, "timeoutMs");
     const alias = try optNumber(args.object, "maxRuntimeMs");
     if (timeout != null and alias != null and timeout.? != alias.?) return error.InvalidArgs;
@@ -369,6 +386,36 @@ pub const UsageReader = struct {
     }
 };
 
+/// Where a background job's completion notice goes: the parent session's
+/// message queue (`app/watchdog_delivery.zig` `Bridge.noticeSink`), which
+/// records it as a `custom_message` of type `notice_custom_type` and wakes an
+/// idle parent or queues it behind a running turn, as the package's
+/// `pi.sendMessage(message, {triggerTurn:true})` does (`notify.js:470-496`).
+///
+/// Both functions are called on the job's worker thread, once per job, before
+/// the job publishes its terminal state: whoever sees a background job ended
+/// knows its notice is already queued. The sink copies the text.
+pub const NoticeSink = struct {
+    context: ?*anyopaque,
+    /// Queues the notice. The text is borrowed for the call.
+    post_fn: *const fn (context: ?*anyopaque, text: []const u8) anyerror!void,
+    /// A notice that could not be built or queued. The worker thread has no
+    /// caller to return the error to, so the sink keeps it for its consumer,
+    /// which fails with it (`Bridge.checkError`).
+    fail_fn: *const fn (context: ?*anyopaque, err: anyerror) void,
+
+    pub fn post(self: NoticeSink, text: []const u8) !void {
+        return self.post_fn(self.context, text);
+    }
+
+    pub fn fail(self: NoticeSink, err: anyerror) void {
+        self.fail_fn(self.context, err);
+    }
+};
+
+/// The `customType` of a completion notice (`notify.js:479`).
+pub const notice_custom_type = "subagent-notify";
+
 /// The state of a job.
 pub const JobState = enum(u8) {
     running,
@@ -391,6 +438,18 @@ pub const JobState = enum(u8) {
             .done => "complete",
             .err => "failed",
             .canceled => "canceled",
+            .running => "running",
+        };
+    }
+
+    /// The word a completion notice uses for this state
+    /// (`buildCompletionDetails`, `notify.js:525-535`: `completed`, `failed`,
+    /// `stopped`). A timed-out child is `failed`, and its error says so.
+    pub fn noticeWord(self: JobState) []const u8 {
+        return switch (self) {
+            .done => "completed",
+            .err => "failed",
+            .canceled => "stopped",
             .running => "running",
         };
     }
@@ -475,6 +534,9 @@ pub const Job = struct {
     /// The job's state. The worker thread publishes the terminal state with a
     /// release store; a reader acquires it before it reads the result.
     state: std.atomic.Value(u8) = std.atomic.Value(u8).init(@backingInt(JobState.running)),
+    /// Set once the job's completion notice went to the run's `NoticeSink`:
+    /// a job notifies its parent once.
+    notified: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// The child's final answer. Written before the state becomes terminal.
     result: ?[]u8 = null,
     /// Why the job failed, when it failed.
@@ -654,10 +716,14 @@ pub const ChildWatchdog = struct {
 };
 
 /// The outcome of a wait.
-pub const WaitResult = struct {    job: *Job,
+pub const WaitResult = struct {
+    job: *Job,
     state: JobState,
     /// True when the job was still running when the time was up.
     timed_out: bool,
+    /// True when the wait's cancel source fired (Esc on the tool call) before
+    /// the job ended. The job keeps running.
+    canceled: bool = false,
 };
 
 /// The outcome of a foreground run.
@@ -853,6 +919,10 @@ pub const Run = struct {
     /// (`maxActiveAsyncRunsPerSession`, `active-async-capacity.js`). Null is no
     /// limit.
     max_active_async: ?u64 = null,
+    /// Where a background job's completion notice goes. Null posts none: the
+    /// answer waits for `bg_wait` or `{action:"status"}`. Guarded by `mu`
+    /// (`setNoticeSink`), since the worker threads read it.
+    notice: ?NoticeSink = null,
 
     pub fn init(alloc: Allocator, spawner: Spawner, policy_hash: []const u8) Run {
         return .{
@@ -863,8 +933,11 @@ pub const Run = struct {
     }
 
     /// Stops every running job, joins the worker threads and frees the jobs.
-    /// Every child of the run is dead when this returns.
+    /// Every child of the run is dead when this returns. The run stops
+    /// posting notices first: the jobs it stops here end with the run, and
+    /// their parent is going away.
     pub fn deinit(self: *Run) void {
+        self.setNoticeSink(null);
         for (self.jobs.items) |job| job.stop_requested.store(true, .release);
         for (self.jobs.items) |job| {
             if (job.thread) |thread| {
@@ -930,6 +1003,42 @@ pub const Run = struct {
     /// The jobs of this run, oldest first. The slices are borrowed.
     pub fn jobList(self: *Run) []const *Job {
         return self.jobs.items;
+    }
+
+    /// Sets where completion notices go; null stops them. A job that ends
+    /// after this reads the new sink.
+    pub fn setNoticeSink(self: *Run, sink: ?NoticeSink) void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        self.notice = sink;
+    }
+
+    /// Whether a background job's result reaches the parent's conversation on
+    /// its own when the job ends.
+    pub fn notifies(self: *Run) bool {
+        return self.noticeSink() != null;
+    }
+
+    fn noticeSink(self: *Run) ?NoticeSink {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        return self.notice;
+    }
+
+    /// Ends a job. A background job (one that started in the background, or a
+    /// foreground run the user detached) posts its completion notice first,
+    /// once, and only then publishes `state`: whoever sees the job ended knows
+    /// its notice is queued. `fg_mu` is held across both, so a concurrent
+    /// detach either came first (the run is a background run and notifies) or
+    /// finds the job ended and is refused.
+    fn endJob(self: *Run, job: *Job, state: JobState) void {
+        const sink = self.noticeSink();
+        job.fg_mu.lockUncancelable(iog.get());
+        defer job.fg_mu.unlock(iog.get());
+        if (sink) |target| {
+            if (job.isBackground() and !job.notified.swap(true, .acq_rel)) postNotice(self.alloc, target, job, state);
+        }
+        job.publish(state);
     }
 
     /// §6 R-07: builds the child's watchdog before the child starts
@@ -1048,57 +1157,114 @@ pub const Run = struct {
         // one.
         self.startChildWatchdog(job);
         const ctx = try self.alloc.create(WorkerCtx);
-        errdefer self.alloc.destroy(ctx);
         ctx.* = .{ .run = self, .job = job };
-        job.thread = try std.Thread.spawn(.{}, workerMain, .{ctx});
+        job.thread = std.Thread.spawn(.{}, workerMain, .{ctx}) catch |err| {
+            // The job never ran: it ends failed, so no wait and no `settle`
+            // takes it for a job that is still working. The caller answers
+            // the launch failure, so it posts no notice.
+            self.alloc.destroy(ctx);
+            job.finishErr(self.alloc, err);
+            return err;
+        };
         return job.id;
     }
 
-    /// Waits for a background job, up to `timeout_ms`.
-    pub fn wait(self: *Run, job_id: []const u8, timeout_ms: i64) !WaitResult {
+    /// Waits for a background job, up to `timeout_ms`. A `cancel` that fires
+    /// (Esc on the `bg_wait` call) ends the wait at once with `canceled`; the
+    /// job keeps running.
+    pub fn wait(self: *Run, job_id: []const u8, timeout_ms: i64, cancel: ?*tools.CancelSrc) !WaitResult {
         const job = self.findJob(job_id) orelse return error.UnknownJob;
         if (!job.isBackground()) return error.NotBackground;
         const deadline = iog.unixMilli() + timeout_ms;
         while (true) {
             const state = job.getState();
             if (state.terminal()) return .{ .job = job, .state = state, .timed_out = false };
+            if (canceledBy(cancel)) return .{ .job = job, .state = state, .timed_out = false, .canceled = true };
             if (iog.unixMilli() >= deadline) return .{ .job = job, .state = state, .timed_out = true };
-            iog.sleepNs(wait_poll_ns) catch {};
+            try iog.sleepNs(wait_poll_ns);
         }
     }
 
-    /// Waits for every background job of the run, up to `timeout_ms`.
+    /// Waits for every background job of the run, up to `timeout_ms`, or
+    /// until `cancel` fires.
     ///
-    /// The outcome is the list of the jobs that were waited for, the ones
-    /// that finished and the ones that are still running.
-    pub fn waitAll(self: *Run, timeout_ms: i64) !WaitAllResult {
+    /// The outcome is the list of the jobs that were waited for (owned by
+    /// `alloc`: `WaitAllResult.deinit`), how many finished, and whether the
+    /// time ran out or the wait was cancelled.
+    pub fn waitAll(self: *Run, alloc: Allocator, timeout_ms: i64, cancel: ?*tools.CancelSrc) !WaitAllResult {
         const started = iog.unixMilli();
         const deadline = started + timeout_ms;
-        var waited: std.ArrayListUnmanaged(*Job) = .empty;
-        errdefer waited.deinit(self.alloc);
-        for (self.jobList()) |job| {
+        // The job list grows while tool calls run: take it under the lock.
+        const all = try self.snapshotJobs(alloc);
+        var kept: usize = 0;
+        for (all) |job| {
             if (!job.isBackground()) continue;
-            try waited.append(self.alloc, job);
+            all[kept] = job;
+            kept += 1;
         }
+        const waited = alloc.realloc(all, kept) catch |err| {
+            alloc.free(all);
+            return err;
+        };
+        errdefer alloc.free(waited);
+        var canceled = false;
         while (true) {
             var running = false;
-            for (waited.items) |job| {
+            for (waited) |job| {
                 if (!job.getState().terminal()) running = true;
             }
             if (!running) break;
+            if (canceledBy(cancel)) {
+                canceled = true;
+                break;
+            }
             if (iog.unixMilli() >= deadline) break;
-            iog.sleepNs(wait_poll_ns) catch {};
+            try iog.sleepNs(wait_poll_ns);
         }
         var finished: usize = 0;
-        for (waited.items) |job| {
+        for (waited) |job| {
             if (job.getState().terminal()) finished += 1;
         }
         return .{
-            .jobs = waited.items,
+            .jobs = waited,
             .finished = finished,
             .elapsed_ms = iog.unixMilli() - started,
-            .timed_out = finished < waited.items.len,
+            .timed_out = !canceled and finished < waited.len,
+            .canceled = canceled,
         };
+    }
+
+    /// A print or JSON run's drain before its loop ends (the package's
+    /// `drainOutstandingWork` at `agent_end`, `auto-drain.js`): waits until
+    /// no background job of the run is running, so every one has queued its
+    /// notice, or until `cancel` fires. Jobs started during the wait are
+    /// waited for too.
+    ///
+    /// The wait is bounded by the jobs' own deadlines: a child's run ends at
+    /// its start plus its `timeoutMs` (the RPC deadline), and
+    /// `settle_grace_ms` covers stopping and reaping it. A job past that is
+    /// left to `deinit`, which stops it.
+    pub fn settle(self: *Run, cancel: ?*tools.CancelSrc) !Settled {
+        while (true) {
+            const deadline = self.runningDeadline() orelse return .settled;
+            if (canceledBy(cancel)) return .canceled;
+            if (iog.unixMilli() >= deadline) return .timed_out;
+            try iog.sleepNs(wait_poll_ns);
+        }
+    }
+
+    /// The latest deadline of the background jobs still running, or null when
+    /// none is.
+    fn runningDeadline(self: *Run) ?i64 {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        var latest: ?i64 = null;
+        for (self.jobs.items) |job| {
+            if (!job.isBackground() or job.getState().terminal()) continue;
+            const ends = job.started_ms +| job.timeout_ms +| settle_grace_ms;
+            latest = if (latest) |known| @max(known, ends) else ends;
+        }
+        return latest;
     }
 
     /// Hands a message to a running job's child. The child takes the message
@@ -1286,18 +1452,45 @@ pub fn asyncCapacityText(alloc: Allocator, used: u64, limit: u64) ![]u8 {
 
 /// The outcome of a wait for every background job of a run.
 pub const WaitAllResult = struct {
-    /// The jobs that were waited for. The slice is borrowed.
-    jobs: []const *Job,
+    /// The jobs that were waited for. The slice is owned by the allocator
+    /// `waitAll` was given; the jobs are the run's.
+    jobs: []*Job,
     /// How many of them finished.
     finished: usize,
     /// How long the wait took (ms).
     elapsed_ms: i64,
     /// True when the time was up before every job finished.
     timed_out: bool,
+    /// True when the wait's cancel source fired before every job finished.
+    canceled: bool = false,
+
+    pub fn deinit(self: *WaitAllResult, alloc: Allocator) void {
+        alloc.free(self.jobs);
+        self.* = undefined;
+    }
 };
+
+/// How `Run.settle` ended.
+pub const Settled = enum {
+    /// No background job is running: each one queued its notice.
+    settled,
+    /// The cancel source fired.
+    canceled,
+    /// The jobs' own deadlines passed with a job still running.
+    timed_out,
+};
+
+/// How long past a job's own deadline `Run.settle` waits for its worker to
+/// stop and reap the child (ms).
+pub const settle_grace_ms: i64 = 30_000;
 
 /// How often a wait checks whether the job is done (ns).
 const wait_poll_ns: u64 = 5 * std.time.ns_per_ms;
+
+fn canceledBy(cancel: ?*tools.CancelSrc) bool {
+    const source = cancel orelse return false;
+    return source.isCanceled();
+}
 
 // ---------------------------------------------------------------------------
 // The output contract (`single-output.js`)
@@ -1569,7 +1762,8 @@ pub fn requestFor(profile: ChildProfile, job: *const Job) rpc.Request {
 fn drive(run: *Run, job: *Job, control: *Control) void {
     defer control.deinit();
     var child = run.spawner.spawn(run.alloc, job.agent_id, run.policy_hash) catch |err| {
-        job.finishErr(run.alloc, err);
+        job.err_msg = std.fmt.allocPrint(run.alloc, "{s}", .{@errorName(err)}) catch null;
+        run.endJob(job, .err);
         return;
     };
 
@@ -1596,12 +1790,12 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
             // back, or the answer is saved, and the display gets the
             // reference.
             applyOutput(run.alloc, job, answer);
-            job.publish(.done);
+            run.endJob(job, .done);
         } else if (message) |why| {
             job.err_msg = why;
-            job.publish(.err);
+            run.endJob(job, .err);
         } else {
-            job.publish(outcome.state);
+            run.endJob(job, outcome.state);
         }
     }
 
@@ -1681,6 +1875,200 @@ pub fn failedRunText(alloc: Allocator, message: []const u8, output: []const u8) 
 pub fn answerText(alloc: Allocator, text: []const u8) ![]u8 {
     if (text.len == 0) return alloc.dupe(u8, "(no output)");
     return alloc.dupe(u8, text);
+}
+
+/// The line the package ends a waking completion notice with
+/// (`COMPLETION_ACTION`, `shared/parent-wake.js:2`; `sendCompletion`,
+/// `notify.js:472-474`).
+pub const completion_action = "Read the saved results above and resume the already-authorized parent task, or report completion. If approval is required, explicitly ask the user. Do not silently yield, rerun completed work, or infer new authorization.";
+
+/// How many bytes of a job's result (or of what a failed child wrote) a
+/// notice and a `bg_wait` answer carry. `{action:"status", id}` returns the
+/// whole text.
+pub const preview_max_bytes: usize = 16 * 1024;
+
+/// The longest error line a notice carries (`ERROR_LINE_MAX_BYTES`,
+/// `notify.js:21`).
+const error_line_max_bytes: usize = 300;
+
+/// What a notice, a `bg_wait` answer and a status answer say about a job
+/// that ended. The slices are borrowed.
+pub const JobView = struct {
+    id: []const u8,
+    agent: []const u8,
+    state: JobState,
+    /// A foreground run the user detached: the package's `Detached
+    /// foreground task` (`notify.js:221`).
+    detached: bool = false,
+    /// The child's answer, when it finished.
+    result: ?[]const u8 = null,
+    /// Why the job failed.
+    err_msg: ?[]const u8 = null,
+    /// What the child wrote while it worked.
+    output: []const u8 = "",
+};
+
+/// The view of a job that ends with `state`. `output` is what the child
+/// wrote, read by the caller (the worker owns it; another thread copies it
+/// under `output_mu`).
+fn viewOf(job: *Job, state: JobState, output: []const u8) JobView {
+    return .{
+        .id = job.id,
+        .agent = job.agent_id,
+        .state = state,
+        .detached = !job.background and job.detached.load(.acquire),
+        .result = job.result,
+        .err_msg = job.err_msg,
+        .output = output,
+    };
+}
+
+/// The completion notice of a job: the package's `formatSingleCompletion`
+/// (`notify.js:217-245`) for one child — the headline, the result preview, or
+/// the error line and what the child wrote — then the `Parent action:` line
+/// of a notice that wakes the parent. The preview is bounded by
+/// `preview_max_bytes`, and a cut preview says where the whole text is.
+pub fn noticeText(alloc: Allocator, view: JobView) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.print(alloc, "{s} {s}: **{s}** ({s})\n\n", .{
+        if (view.detached) "Detached foreground task" else "Background task",
+        view.state.noticeWord(),
+        view.agent,
+        view.id,
+    });
+    try writeBody(alloc, &out, view, preview_max_bytes);
+    try out.print(alloc, "\n\nParent action: {s}", .{completion_action});
+    return out.toOwnedSlice(alloc);
+}
+
+/// Builds and posts a job's notice on its worker thread. A failure goes to
+/// the sink's consumer (`NoticeSink.fail`); this thread has no caller.
+fn postNotice(alloc: Allocator, sink: NoticeSink, job: *Job, state: JobState) void {
+    // The worker is the only writer of `output`, and it is done writing.
+    const text = noticeText(alloc, viewOf(job, state, job.output.items)) catch |err| return sink.fail(err);
+    defer alloc.free(text);
+    sink.post(text) catch |err| sink.fail(err);
+}
+
+/// The body of a report on a job that ended: the answer of a finished job,
+/// or the error line and what the child wrote. Each is cut at `max` bytes on
+/// a UTF-8 boundary.
+fn writeBody(alloc: Allocator, out: *std.ArrayListUnmanaged(u8), view: JobView, max: usize) !void {
+    switch (view.state) {
+        .running => {},
+        .done => try writeCut(alloc, out, view.id, view.result orelse "", max),
+        .err, .canceled => {
+            if (view.err_msg) |message| {
+                const line = std.mem.trim(u8, firstLine(message), " \t\r");
+                try out.print(alloc, "Error: {s}\n\n", .{utf8Prefix(line, error_line_max_bytes)});
+            }
+            try writeCut(alloc, out, view.id, std.mem.trim(u8, view.output, " \t\r\n"), max);
+        },
+    }
+}
+
+fn writeCut(alloc: Allocator, out: *std.ArrayListUnmanaged(u8), id: []const u8, text: []const u8, max: usize) !void {
+    if (text.len == 0) return out.appendSlice(alloc, "(no output)");
+    const shown = utf8Prefix(text, max);
+    try out.appendSlice(alloc, shown);
+    if (shown.len == text.len) return;
+    try out.print(alloc, "\n\n[Preview: the first {d} of {d} bytes. subagent({{ action: \"status\", id: \"{s}\" }}) returns the whole text.]", .{ shown.len, text.len, id });
+}
+
+fn firstLine(text: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
+    return text[0..end];
+}
+
+/// The longest prefix of `text` of at most `max` bytes that does not end
+/// inside a UTF-8 sequence.
+pub fn utf8Prefix(text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    var end = max;
+    // A continuation byte (10xxxxxx) at the cut belongs to a sequence that
+    // starts before it: cut before that sequence's lead byte.
+    while (end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
+    return text[0..end];
+}
+
+/// How a job runs: `background`, `detached` (a foreground run the user took
+/// out of the foreground) or `foreground`.
+fn modeWord(job: *const Job) []const u8 {
+    if (job.background) return "background";
+    if (job.detached.load(.acquire)) return "detached";
+    return "foreground";
+}
+
+/// One job's line: `subagent-1 · scout · background · completed in 4.1s`.
+fn writeJobLine(alloc: Allocator, out: *std.ArrayListUnmanaged(u8), job: *Job) !void {
+    const state = job.getState();
+    const now = iog.unixMilli();
+    // `ended_ms` is written before the terminal state is published.
+    const end = if (state.terminal()) job.ended_ms orelse now else now;
+    const elapsed = try formatDuration(alloc, @max(0, end - job.started_ms));
+    defer alloc.free(elapsed);
+    try out.print(alloc, "{s} \u{00B7} {s} \u{00B7} {s} \u{00B7} {s} {s} {s}", .{
+        job.id,
+        job.agent_id,
+        modeWord(job),
+        state.noticeWord(),
+        if (state.terminal()) "in" else "for",
+        elapsed,
+    });
+}
+
+/// A job's line and the body of its report, cut at `max` bytes, for a job
+/// another thread may still read: what the child wrote is copied under its
+/// lock.
+fn writeJobReport(alloc: Allocator, out: *std.ArrayListUnmanaged(u8), job: *Job, max: usize) !void {
+    try writeJobLine(alloc, out, job);
+    const state = job.getState();
+    if (!state.terminal()) return;
+    const output = try job.outputCopy(alloc);
+    defer alloc.free(output);
+    try out.append(alloc, '\n');
+    try writeBody(alloc, out, viewOf(job, state, output), max);
+}
+
+/// `{action:"status", id}`: the job's line, its task, and the whole result
+/// once it ended; while it runs, where the result will go.
+pub fn jobStatusText(alloc: Allocator, run: *Run, job: *Job) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try writeJobLine(alloc, &out, job);
+    const task = firstLine(job.prompt);
+    const shown = utf8Prefix(task, 200);
+    try out.print(alloc, "\nTask: {s}{s}\n\n", .{ shown, if (shown.len < job.prompt.len) " [...]" else "" });
+    const state = job.getState();
+    if (state.terminal()) {
+        const output = try job.outputCopy(alloc);
+        defer alloc.free(output);
+        try writeBody(alloc, &out, viewOf(job, state, output), std.math.maxInt(usize));
+    } else if (!job.isBackground()) {
+        try out.appendSlice(alloc, "It is the foreground run of a subagent call; its answer goes to that call.");
+    } else if (run.notifies()) {
+        try out.appendSlice(alloc, "It has not ended. When it does, its result arrives in this conversation; do not poll for it.");
+    } else {
+        try out.print(alloc, "It has not ended. bg_wait({{ id: \"{s}\" }}) waits for it.", .{job.id});
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+/// `{action:"status"}`: one line per job of the run, oldest first.
+pub fn runStatusText(alloc: Allocator, run: *Run) ![]u8 {
+    const jobs = try run.snapshotJobs(alloc);
+    defer alloc.free(jobs);
+    if (jobs.len == 0) return alloc.dupe(u8, "No subagent jobs in this session.");
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.print(alloc, "Subagent jobs of this session ({d}):", .{jobs.len});
+    for (jobs) |job| {
+        try out.appendSlice(alloc, "\n- ");
+        try writeJobLine(alloc, &out, job);
+    }
+    try out.appendSlice(alloc, "\nsubagent({ action: \"status\", id: \"...\" }) returns one job's result.");
+    return out.toOwnedSlice(alloc);
 }
 
 /// `input.warn?.(violation)` (`rules.js:62`): a warning rule lets the launch go
@@ -1765,10 +2153,10 @@ fn applyLimitFields(scratch: Allocator, out: Allocator, args: Value, parsed: *Su
 /// The `subagent` tool: start a child pz agent.
 pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
     const run = ctx.subagents orelse return error.SubagentsUnavailable;
-    // `{action:"list"}` is the one action: it carries no task. An action next
+    // `{action:"list"}` and `{action:"status"}` carry no task. An action next
     // to a task stays refused below, as the package's own rule says.
     if (args == .object and args.object.get("action") != null and args.object.get("task") == null) {
-        return executeList(ctx, run, args);
+        return executeAction(ctx, run, args);
     }
     if (unsupportedSubagentField(args)) |field| {
         return .{
@@ -1803,7 +2191,7 @@ pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
         const job_id = run.spawnBackground(parsed) catch |err| {
             return .{ .text = try launchFailureText(ctx.alloc, run, err, "did not start", parsed.usage_budget), .is_err = true };
         };
-        return .{ .text = try ruleWarnedText(ctx.alloc, run, try asyncStartedText(ctx.alloc, parsed.agent, job_id)) };
+        return .{ .text = try ruleWarnedText(ctx.alloc, run, try asyncStartedText(ctx.alloc, parsed.agent, job_id, run.notifies())) };
     }
     const outcome = run.runForeground(parsed, ctx.cancel) catch |err| {
         return .{ .text = try launchFailureText(ctx.alloc, run, err, "did not run", parsed.usage_budget), .is_err = true };
@@ -1830,27 +2218,64 @@ pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
     }
 }
 
-/// `{action:"list"}`: the agents the run can name. The only action pz acts on;
-/// the list is pz's own plain text, since the package's `list` result is not
-/// documented in this repository. `capabilities` is accepted and changes
-/// nothing.
-fn executeList(ctx: *const plugin.Ctx, run: *Run, args: Value) anyerror!plugin.Outcome {
-    const action = args.object.get("action").?;
-    if (action != .string or !std.mem.eql(u8, action.string, "list")) {
-        return .{
-            .text = try ctx.alloc.dupe(u8, "subagent: the only action pz's native subagent tool has is {\"action\":\"list\"}."),
-            .is_err = true,
-        };
-    }
+/// One action of the `subagent` tool: the fields it accepts, the call it
+/// takes, and its handler.
+const Action = struct {
+    fields: []const []const u8,
+    usage: []const u8,
+    handler: *const fn (ctx: *const plugin.Ctx, run: *Run, args: Value) anyerror!plugin.Outcome,
+};
+
+/// The actions pz acts on. Every other one is refused by name.
+const actions = std.StaticStringMap(Action).initComptime(.{
+    .{ "list", Action{ .fields = &.{ "action", "capabilities" }, .usage = "{\"action\":\"list\"} alone", .handler = executeList } },
+    .{ "status", Action{ .fields = &.{ "action", "id" }, .usage = "{\"action\":\"status\"} with an optional id", .handler = executeStatus } },
+});
+
+/// `{action:...}` without a task: looks the action up and checks its fields.
+fn executeAction(ctx: *const plugin.Ctx, run: *Run, args: Value) anyerror!plugin.Outcome {
+    const value = args.object.get("action").?;
+    const name = if (value == .string) value.string else "";
+    const action = actions.get(name) orelse return .{
+        .text = try ctx.alloc.dupe(u8, "subagent: pz's native subagent tool has two actions: {\"action\":\"list\"} and {\"action\":\"status\",\"id\":\"subagent-1\"} (id optional)."),
+        .is_err = true,
+    };
     var it = args.object.iterator();
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
-        if (std.mem.eql(u8, key, "action") or std.mem.eql(u8, key, "capabilities")) continue;
+        if (isSupported(action.fields, key)) continue;
         return .{
-            .text = try std.fmt.allocPrint(ctx.alloc, "subagent: `{s}` is not accepted with action list; pass {{\"action\":\"list\"}} alone.", .{key}),
+            .text = try std.fmt.allocPrint(ctx.alloc, "subagent: `{s}` is not accepted with action {s}; pass {s}.", .{ key, name, action.usage }),
             .is_err = true,
         };
     }
+    return action.handler(ctx, run, args);
+}
+
+/// `{action:"status", id?}`: one job's state and, once it ended, its whole
+/// result (`jobStatusText`); without an id, one line per job of the run
+/// (`runStatusText`). A one-shot look: it never waits.
+fn executeStatus(ctx: *const plugin.Ctx, run: *Run, args: Value) anyerror!plugin.Outcome {
+    const id: ?[]const u8 = if (args.object.get("id")) |value| switch (value) {
+        .null => null,
+        .string => |text| if (text.len == 0) null else text,
+        else => return .{
+            .text = try ctx.alloc.dupe(u8, "subagent: `id` must be a job id string, e.g. \"subagent-1\"."),
+            .is_err = true,
+        },
+    } else null;
+    const job_id = id orelse return .{ .text = try runStatusText(ctx.alloc, run) };
+    const job = run.findJob(job_id) orelse return .{
+        .text = try std.fmt.allocPrint(ctx.alloc, "subagent: {s} is not a job of this session; {{\"action\":\"status\"}} lists them.", .{job_id}),
+        .is_err = true,
+    };
+    return .{ .text = try jobStatusText(ctx.alloc, run, job) };
+}
+
+/// `{action:"list"}`: the agents the run can name. The list is pz's own plain
+/// text, since the package's `list` result is not documented in this
+/// repository. `capabilities` is accepted and changes nothing.
+fn executeList(ctx: *const plugin.Ctx, run: *Run, _: Value) anyerror!plugin.Outcome {
     const dirs = run.agent_dirs orelse return .{
         .text = try ctx.alloc.dupe(u8, "subagent: this run has no agent definition directories, so there is nothing to list."),
         .is_err = true,
@@ -1896,21 +2321,29 @@ pub fn detachedText(alloc: Allocator, agent: []const u8, job_id: []const u8) ![]
 }
 
 /// The text of a run that started in the background: the package's
-/// `formatAsyncStartedMessage`, with the headline of its one-child async
-/// path (`Async: <agent> [<id>]`).
+/// `formatAsyncStartedMessage` (`async-execution.js:150-159`), with the
+/// headline of its one-child async path (`Async: <agent> [<id>]`).
 ///
-/// The guidance is the package's non-interactive one: pz has no native
-/// completion notification for a background job, so `bg_wait` is the way to
-/// collect the answer.
-pub fn asyncStartedText(alloc: Allocator, agent: []const u8, job_id: []const u8) ![]u8 {
+/// `notifies` says whether the run posts the job's completion notice into the
+/// conversation (`Run.notifies`). When it does, the guidance is the package's
+/// interactive one: return control, the result wakes the parent. When it does
+/// not, the receipt names the two ways pz has to collect the result.
+pub fn asyncStartedText(alloc: Allocator, agent: []const u8, job_id: []const u8, notifies: bool) ![]u8 {
+    if (notifies) return std.fmt.allocPrint(
+        alloc,
+        "Async: {s} [{s}]\n" ++
+            "\n" ++
+            "Detached. Return control now: when the child ends, its result arrives in this conversation as a message and wakes you, so do not sleep, poll, or call bg_wait for it.\n" ++
+            "One-shot check: subagent({{ action: \"status\", id: \"{s}\" }}).",
+        .{ agent, job_id, job_id },
+    );
     return std.fmt.allocPrint(
         alloc,
         "Async: {s} [{s}]\n" ++
             "\n" ++
-            "The async run is detached. Do not run sleep timers or polling loops just to wait for it.\n" ++
-            "This is a non-interactive run: Pi auto-drains current-session subagent work at agent_end so detached children are not abandoned. Use bg_wait only when this turn must receive provider, detached, or other background-work results that have no native completion notification.\n" ++
-            "Use subagent({{ action: \"status\", id: \"...\" }}) when you need a one-shot status/result or to inspect a blocked/stale run; do not poll in a loop.",
-        .{ agent, job_id },
+            "Detached. This run does not post the result into the conversation: collect it with bg_wait({{ id: \"{s}\" }}) when you need it. Do not run sleep timers or polling loops.\n" ++
+            "One-shot check: subagent({{ action: \"status\", id: \"{s}\" }}).",
+        .{ agent, job_id, job_id, job_id },
     );
 }
 
@@ -1930,71 +2363,85 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
         };
     };
     if (parsed.id) |id| {
-        const waited = run.wait(id, parsed.timeout_ms) catch |err| {
-            return .{
-                .text = try std.fmt.allocPrint(ctx.alloc, "bg_wait: {s} is not a job of this run ({s}).", .{ id, @errorName(err) }),
+        const waited = run.wait(id, parsed.timeout_ms, ctx.cancel) catch |err| switch (err) {
+            error.UnknownJob, error.NotBackground => return .{
+                .text = try std.fmt.allocPrint(ctx.alloc, "bg_wait: {s} is not a background job of this run ({s}).", .{ id, @errorName(err) }),
                 .is_err = true,
-            };
+            },
+            else => return err,
         };
-        if (waited.timed_out) {
-            return .{
-                .text = try std.fmt.allocPrint(ctx.alloc, "Wait window elapsed after {d}ms with 1 async run(s) and 0 provider item(s) still active: {s}. The work keeps going; call bg_wait again or inspect subagent status.", .{ parsed.timeout_ms, id }),
-            };
-        }
-        return .{ .text = try bgWaitJobText(ctx.alloc, waited.job) };
-    }
-    const all = run.waitAll(parsed.timeout_ms) catch |err| {
-        return .{
-            .text = try std.fmt.allocPrint(ctx.alloc, "bg_wait: the background work of this run could not be waited for ({s}).", .{@errorName(err)}),
+        if (waited.canceled) return .{
+            .text = try std.fmt.allocPrint(ctx.alloc, "bg_wait: the wait was cancelled; {s} keeps running. {s}", .{ id, laterText(run) }),
             .is_err = true,
         };
-    };
-    if (all.timed_out) {
-        var ids: std.ArrayListUnmanaged(u8) = .empty;
-        defer ids.deinit(ctx.alloc);
-        for (all.jobs) |job| {
-            if (job.getState().terminal()) continue;
-            if (ids.items.len > 0) try ids.appendSlice(ctx.alloc, ", ");
-            try ids.appendSlice(ctx.alloc, job.id);
-        }
-        return .{
-            .text = try std.fmt.allocPrint(ctx.alloc, "Wait window elapsed after {d}ms with {d} async run(s) and 0 provider item(s) still active: {s}. The work keeps going; call bg_wait again or inspect subagent status.", .{ parsed.timeout_ms, all.jobs.len - all.finished, ids.items }),
+        if (waited.timed_out) return .{
+            .text = try std.fmt.allocPrint(ctx.alloc, "Wait window elapsed after {d}ms with 1 async run(s) and 0 provider item(s) still active: {s}. The work keeps going. {s}", .{ parsed.timeout_ms, id, laterText(run) }),
         };
+        return .{ .text = try bgWaitJobText(ctx.alloc, waited.job) };
     }
-    return .{ .text = try bgWaitAllText(ctx.alloc, all) };
+    var all = try run.waitAll(ctx.alloc, parsed.timeout_ms, ctx.cancel);
+    defer all.deinit(ctx.alloc);
+    return .{ .text = try bgWaitAllText(ctx.alloc, run, all, parsed.timeout_ms), .is_err = all.canceled };
 }
 
-/// The text of a wait for one job: the package's shape, with the job's own
-/// answer.
+/// Where a background job's result goes when a wait ends before the job does.
+fn laterText(run: *Run) []const u8 {
+    if (run.notifies()) return "Its result arrives in this conversation when it ends; subagent({ action: \"status\", id: \"...\" }) shows a job now.";
+    return "Call bg_wait again, or subagent({ action: \"status\", id: \"...\" }) to see a job now.";
+}
+
+/// The text of a wait for one job that ended: the package's summary line,
+/// then the job's line and its result, cut at `preview_max_bytes`.
 fn bgWaitJobText(alloc: Allocator, job: *Job) ![]u8 {
-    const elapsed = try formatDuration(alloc, @intCast(@max(0, (job.ended_ms orelse iog.unixMilli()) - job.started_ms)));
+    const elapsed = try formatDuration(alloc, @max(0, (job.ended_ms orelse iog.unixMilli()) - job.started_ms));
     defer alloc.free(elapsed);
     const summary = try terminalSummary(alloc, &.{job});
     defer alloc.free(summary);
-    return std.fmt.allocPrint(alloc, "Waited {s} for run \"{s}\"; {s}. Outcome: {s}. Completion/control events have been observed; inspect status if a notification is not visible yet.", .{
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.print(alloc, "Waited {s} for run \"{s}\"; {s}. Outcome: {s}.\n\n", .{
         elapsed,
         job.id,
         if (job.getState() == .err) "attention required" else "done",
         summary,
     });
+    try writeJobReport(alloc, &out, job, preview_max_bytes);
+    return out.toOwnedSlice(alloc);
 }
 
-/// The text of a wait for every background job of the run.
-fn bgWaitAllText(alloc: Allocator, all: WaitAllResult) ![]u8 {
-    const elapsed = try formatDuration(alloc, @intCast(@max(0, all.elapsed_ms)));
-    defer alloc.free(elapsed);
-    const summary = try terminalSummary(alloc, all.jobs);
-    defer alloc.free(summary);
-    var outcome: []u8 = "";
-    if (summary.len > 0) {
-        outcome = try std.fmt.allocPrint(alloc, " Outcome: {s}.", .{summary});
+/// The text of a wait for every background job of the run: the summary line
+/// (or why the wait ended early, and which jobs still run), then the line and
+/// the result of each job that ended, cut at `preview_max_bytes`.
+fn bgWaitAllText(alloc: Allocator, run: *Run, all: WaitAllResult, timeout_ms: i64) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    if (all.canceled or all.timed_out) {
+        var ids: std.ArrayListUnmanaged(u8) = .empty;
+        defer ids.deinit(alloc);
+        for (all.jobs) |job| {
+            if (job.getState().terminal()) continue;
+            if (ids.items.len > 0) try ids.appendSlice(alloc, ", ");
+            try ids.appendSlice(alloc, job.id);
+        }
+        if (all.canceled) {
+            try out.print(alloc, "bg_wait: the wait was cancelled; {d} async run(s) keep running: {s}. {s}", .{ all.jobs.len - all.finished, ids.items, laterText(run) });
+        } else {
+            try out.print(alloc, "Wait window elapsed after {d}ms with {d} async run(s) and 0 provider item(s) still active: {s}. The work keeps going. {s}", .{ timeout_ms, all.jobs.len - all.finished, ids.items, laterText(run) });
+        }
+    } else {
+        const elapsed = try formatDuration(alloc, @max(0, all.elapsed_ms));
+        defer alloc.free(elapsed);
+        const summary = try terminalSummary(alloc, all.jobs);
+        defer alloc.free(summary);
+        try out.print(alloc, "Waited {s} for {d} async run(s); done.", .{ elapsed, all.jobs.len });
+        if (summary.len > 0) try out.print(alloc, " Outcome: {s}.", .{summary});
     }
-    defer alloc.free(outcome);
-    return std.fmt.allocPrint(alloc, "Waited {s} for {d} async run(s); done.{s} Completion/control events have been observed; inspect status if a notification is not visible yet.", .{
-        elapsed,
-        all.jobs.len,
-        outcome,
-    });
+    for (all.jobs) |job| {
+        if (!job.getState().terminal()) continue;
+        try out.appendSlice(alloc, "\n\n");
+        try writeJobReport(alloc, &out, job, preview_max_bytes);
+    }
+    return out.toOwnedSlice(alloc);
 }
 
 /// The `subagent` tool of row P20.

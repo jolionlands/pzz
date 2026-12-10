@@ -1781,7 +1781,7 @@ fn launchRun(a: Allocator, run: *subagents.Run, args: subagents.SubagentArgs) Er
             .text = try std.fmt.allocPrint(a, "subagent: the child agent did not start ({s}).", .{@errorName(err)}),
             .is_error = true,
         } };
-        return .{ .reply = .{ .text = try subagents.asyncStartedText(a, args.agent, job_id) } };
+        return .{ .reply = .{ .text = try subagents.asyncStartedText(a, args.agent, job_id, run.notifies()) } };
     }
     const outcome = run.runForeground(args, null) catch |err| return .{ .reply = .{
         .text = try std.fmt.allocPrint(a, "subagent: the child agent did not run ({s}).", .{@errorName(err)}),
@@ -3550,7 +3550,7 @@ test "P20B /run --bg answers with the package's async-started text" {
     const reply = try execute(ctx, .run, "worker write the file --bg");
     // `asyncStartedText` (part A) is the package's `formatAsyncStartedMessage`.
     try std.testing.expect(std.mem.startsWith(u8, reply.text, "Async: worker [subagent-1]\n"));
-    const waited = try run.wait("subagent-1", 20_000);
+    const waited = try run.wait("subagent-1", 20_000, null);
     try std.testing.expectEqual(subagents.JobState.done, waited.state);
 }
 
@@ -3580,7 +3580,7 @@ test "P20B /subagents-stop stops a running job and answers its own targets when 
     // The stop itself reaches the run.
     const stopped = try execute(ctx, .subagents_stop, "subagent-1");
     try expectReply(stopped, "Stopped subagent run 'subagent-1'.");
-    const waited = try run.wait("subagent-1", 20_000);
+    const waited = try run.wait("subagent-1", 20_000, null);
     try std.testing.expectEqual(subagents.JobState.canceled, waited.state);
     // With nothing running the package's message is the answer.
     const idle = try execute(ctx, .subagents_stop, "");
@@ -4219,8 +4219,8 @@ test "P20-A /subagents-detach detaches the newest foreground run and its child k
     try expectReply(try execute(ctx, .subagents_detach, "subagent-2"), "No active foreground run found for 'subagent-2'.");
     try run.stop("subagent-1");
     try run.stop("subagent-2");
-    _ = try run.wait("subagent-1", 20_000);
-    _ = try run.wait("subagent-2", 20_000);
+    _ = try run.wait("subagent-1", 20_000, null);
+    _ = try run.wait("subagent-2", 20_000, null);
 }
 
 test "P20-A /subagents-detach matches an id by prefix and refuses an ambiguous one" {
@@ -4259,8 +4259,8 @@ test "P20-A /subagents-detach matches an id by prefix and refuses an ambiguous o
     second.join();
     try run.stop("subagent-1");
     try run.stop("subagent-2");
-    _ = try run.wait("subagent-1", 20_000);
-    _ = try run.wait("subagent-2", 20_000);
+    _ = try run.wait("subagent-1", 20_000, null);
+    _ = try run.wait("subagent-2", 20_000, null);
 }
 
 // ---- /subagents-refine ----

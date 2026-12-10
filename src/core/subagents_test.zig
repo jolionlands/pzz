@@ -19,9 +19,10 @@ const tools = @import("tools.zig");
 const policy_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// The fields pz's `subagent` schema declares: the ones the tool acts on, and
-/// `action` and `capabilities` for `{action:"list"}`.
+/// `action`, `capabilities` and `id` for `{action:"list"}` and
+/// `{action:"status"}`.
 const package_subagent_fields = [_][]const u8{
-    "agent", "task", "action", "capabilities", "model", "async", "timeoutMs", "maxRuntimeMs",
+    "agent", "task", "action", "capabilities", "id", "model", "async", "timeoutMs", "maxRuntimeMs",
     "toolBudget", "usageBudget", "checkpointBeforeDeadlineMs",
 };
 
@@ -269,9 +270,10 @@ test "P20 a background subagent run and bg_wait collect the answer" {
     var started = try subagents.executeSubagent(&ctx, start.value);
     defer started.deinit(alloc);
     try std.testing.expect(!started.is_err);
-    // The package's own text of a run that started in the background.
+    // The package's own headline of a run that started in the background. This
+    // run posts no notices, so the receipt says how to collect the result.
     try std.testing.expect(std.mem.indexOf(u8, started.text, "Async: scout [subagent-1]") != null);
-    try std.testing.expect(std.mem.indexOf(u8, started.text, "The async run is detached.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, started.text, "collect it with bg_wait({ id: \"subagent-1\" })") != null);
 
     // `bg_wait` collects the answer of the job.
     var wait_args = try std.json.parseFromSlice(std.json.Value, alloc, "{\"id\":\"subagent-1\",\"timeoutMs\":5000}", .{});
@@ -279,10 +281,11 @@ test "P20 a background subagent run and bg_wait collect the answer" {
     var waited = try subagents.executeBgWait(&ctx, wait_args.value);
     defer waited.deinit(alloc);
     try std.testing.expect(!waited.is_err);
-    // The package's shape: the wait, the run, and its outcome.
+    // The package's shape: the wait, the run, and its outcome, then the answer.
     try std.testing.expect(std.mem.indexOf(u8, waited.text, "Waited ") != null);
     try std.testing.expect(std.mem.indexOf(u8, waited.text, "for run \"subagent-1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, waited.text, "Outcome: 1 complete.") != null);
+    try std.testing.expect(std.mem.endsWith(u8, waited.text, "\necho:do it"));
 
     // A job id this run does not know is an error, not an empty answer.
     var unknown = try std.json.parseFromSlice(std.json.Value, alloc, "{\"id\":\"subagent-99\"}", .{});
@@ -323,13 +326,13 @@ test "P20 bg_wait reports a running job and a stop ends it" {
 
     // The child answers nothing, so the job is still running when the wait is
     // over.
-    const waited = try run.wait(job_id, 100);
+    const waited = try run.wait(job_id, 100, null);
     try std.testing.expect(waited.timed_out);
     try std.testing.expectEqual(subagents.JobState.running, waited.state);
 
     // A stop ends the job and kills the child.
     try run.stop(job_id);
-    const stopped = try run.wait(job_id, 5000);
+    const stopped = try run.wait(job_id, 5000, null);
     try std.testing.expect(!stopped.timed_out);
     try std.testing.expectEqual(subagents.JobState.canceled, stopped.state);
     if (builtin.os.tag != .windows) {
@@ -353,7 +356,7 @@ test "P20 a steer reaches the running child" {
 
     // A steer for a job that is not running is refused.
     try run.stop(job_id);
-    _ = try run.wait(job_id, 5000);
+    _ = try run.wait(job_id, 5000, null);
     try std.testing.expectError(error.NotRunning, run.steer(job_id, "too late"));
 }
 
@@ -429,7 +432,7 @@ test "P20-A a foreground run detaches: the call returns, the child keeps working
     const job = try waitForJob(&run, &harness, "subagent-1", 10_000);
     // A foreground run is not a `bg_wait` target.
     try std.testing.expect(!job.isBackground());
-    try std.testing.expectError(error.NotBackground, run.wait("subagent-1", 10));
+    try std.testing.expectError(error.NotBackground, run.wait("subagent-1", 10, null));
 
     try std.testing.expect(run.detach("subagent-1"));
     call.join();
@@ -444,14 +447,14 @@ test "P20-A a foreground run detaches: the call returns, the child keeps working
     try std.testing.expect(job.isBackground());
     try std.testing.expectEqual(subagents.JobState.running, job.getState());
     // The child was not killed: a wait finds the job still working.
-    const waited = try run.wait("subagent-1", 200);
+    const waited = try run.wait("subagent-1", 200, null);
     try std.testing.expect(waited.timed_out);
     try std.testing.expectEqual(subagents.JobState.running, waited.state);
 
     // A second detach finds nothing to detach, and the stop still works.
     try std.testing.expect(!run.detach("subagent-1"));
     try run.stop("subagent-1");
-    const stopped = try run.wait("subagent-1", 10_000);
+    const stopped = try run.wait("subagent-1", 10_000, null);
     try std.testing.expectEqual(subagents.JobState.canceled, stopped.state);
 }
 
@@ -469,7 +472,7 @@ test "P20-A a run that cannot be detached says so" {
     const background = try run.spawnBackground(.{ .agent = "scout", .task = "bg" });
     try std.testing.expect(!run.detach(background));
     try std.testing.expect(!run.detach("subagent-99"));
-    _ = try run.wait(background, 10_000);
+    _ = try run.wait(background, 10_000, null);
 
     // A run whose tool call was already cancelled stays attached and
     // abortable (`execution.js:491-493`).
@@ -509,7 +512,7 @@ test "P20-A the subagent tool answers a detached run with the detach receipt" {
         is_err: bool = true,
         fn main(self: *@This()) void {
             var ctx: plugin.Ctx = .{ .alloc = std.testing.allocator, .subagents = self.run };
-            var args = std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"agent\":\"scout\",\"task\":\"long\"}", .{}) catch return;
+            var args = std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"agent\":\"scout\",\"task\":\"long\",\"async\":false}", .{}) catch return;
             defer args.deinit();
             var outcome = subagents.executeSubagent(&ctx, args.value) catch return;
             self.text = std.testing.allocator.dupe(u8, outcome.text) catch null;
@@ -532,7 +535,7 @@ test "P20-A the subagent tool answers a detached run with the detach receipt" {
         caller.text orelse return error.TestUnexpectedResult,
     );
     try run.stop("subagent-1");
-    _ = try run.wait("subagent-1", 10_000);
+    _ = try run.wait("subagent-1", 10_000, null);
 }
 
 /// One lock site of the run model, called from a canceled task while the test holds its lock.
@@ -667,7 +670,7 @@ test "P20 a profile agent resolves: the child gets the body without frontmatter,
 
     // The definition's model and thinking level apply, the mode is the
     // package's default (`replace`), and the frontmatter is not in the prompt.
-    var got = try callTool(alloc, &run, "{\"agent\":\"deepseek-worker\",\"task\":\"go\"}");
+    var got = try callTool(alloc, &run, "{\"agent\":\"deepseek-worker\",\"task\":\"go\",\"async\":false}");
     defer got.deinit(alloc);
     try std.testing.expect(!got.is_err);
     try std.testing.expectEqualStrings("def|deepseek-worker|acme/m2|high|replace|You are the worker.", got.text);
@@ -675,7 +678,7 @@ test "P20 a profile agent resolves: the child gets the body without frontmatter,
 
     // A model the call names wins, and then the agent's thinking default
     // does not apply: the model's own suffix decides.
-    var named = try callTool(alloc, &run, "{\"agent\":\"deepseek-worker\",\"task\":\"go\",\"model\":\"other/m\"}");
+    var named = try callTool(alloc, &run, "{\"agent\":\"deepseek-worker\",\"task\":\"go\",\"model\":\"other/m\",\"async\":false}");
     defer named.deinit(alloc);
     try std.testing.expect(!named.is_err);
     try std.testing.expectEqualStrings("def|deepseek-worker|other/m||replace|You are the worker.", named.text);
@@ -784,4 +787,390 @@ test "P20 a child's request names the parent's pi profile, or that the parent is
     const plain = subagents.requestFor(.default, &job);
     try std.testing.expect(plain.pi_profile == null);
     try std.testing.expect(!plain.native);
+}
+
+// ---------------------------------------------------------------------------
+// Completion notices, `{action:"status"}`, `bg_wait` results, cancel, settle
+// ---------------------------------------------------------------------------
+
+const helpers = @import("../test/helpers.zig");
+
+/// A notice sink that keeps every notice it is given. The jobs' worker
+/// threads post into it.
+const NoticeLog = struct {
+    mu: std.Io.Mutex = .init,
+    texts: std.ArrayListUnmanaged([]u8) = .empty,
+    failure: ?anyerror = null,
+
+    fn sink(self: *NoticeLog) subagents.NoticeSink {
+        return .{ .context = self, .post_fn = post, .fail_fn = fail };
+    }
+
+    fn post(ctx: ?*anyopaque, text: []const u8) anyerror!void {
+        const self: *NoticeLog = @ptrCast(@alignCast(ctx.?));
+        const copy = try std.testing.allocator.dupe(u8, text);
+        errdefer std.testing.allocator.free(copy);
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        try self.texts.append(std.testing.allocator, copy);
+    }
+
+    fn fail(ctx: ?*anyopaque, err: anyerror) void {
+        const self: *NoticeLog = @ptrCast(@alignCast(ctx.?));
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        if (self.failure == null) self.failure = err;
+    }
+
+    fn count(self: *NoticeLog) usize {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        return self.texts.items.len;
+    }
+
+    /// How many notices hold this text.
+    fn countWith(self: *NoticeLog, needle: []const u8) usize {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        var found: usize = 0;
+        for (self.texts.items) |text| {
+            if (std.mem.indexOf(u8, text, needle) != null) found += 1;
+        }
+        return found;
+    }
+
+    fn deinit(self: *NoticeLog) void {
+        for (self.texts.items) |text| std.testing.allocator.free(text);
+        self.texts.deinit(std.testing.allocator);
+    }
+};
+
+/// A cancel source another thread trips: the Esc of a tool call.
+const AtomicCancel = struct {
+    flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    cancel_src: tools.CancelSrc = .{ .vt = &Bind.vt },
+
+    const Bind = tools.CancelSrc.Bind(AtomicCancel, isCanceled);
+
+    fn isCanceled(self: *AtomicCancel) bool {
+        return self.flag.load(.acquire);
+    }
+
+    fn fireAfter(self: *AtomicCancel, ms: u64) void {
+        // A sleep the Io cancels ends early; the flag then fires sooner, which
+        // only shortens the wait under test.
+        iog.sleepNs(ms * std.time.ns_per_ms) catch |err| switch (err) {
+            error.Canceled => {},
+        };
+        self.flag.store(true, .release);
+    }
+};
+
+test "P20-NOTIFY the notices of a completed, a failed and a stopped job are the package's shape" {
+    const alloc = std.testing.allocator;
+    const done = try subagents.noticeText(alloc, .{ .id = "subagent-1", .agent = "scout", .state = .done, .result = "echo:count the files" });
+    defer alloc.free(done);
+    try helpers.expectSnapText(@src(), "Background task completed: **scout** (subagent-1)\n\necho:count the files\n\nParent action: Read the saved results above and resume the already-authorized parent task, or report completion. If approval is required, explicitly ask the user. Do not silently yield, rerun completed work, or infer new authorization.", done);
+
+    // A failure leads with its first error line, then what the child wrote.
+    const failed = try subagents.noticeText(alloc, .{
+        .id = "subagent-2",
+        .agent = "worker",
+        .state = .err,
+        .err_msg = "child_timeout: the child agent did not answer in time\nsecond line",
+        .output = "  partial work\n",
+    });
+    defer alloc.free(failed);
+    try helpers.expectSnapText(@src(), "Background task failed: **worker** (subagent-2)\n\nError: child_timeout: the child agent did not answer in time\n\npartial work\n\nParent action: Read the saved results above and resume the already-authorized parent task, or report completion. If approval is required, explicitly ask the user. Do not silently yield, rerun completed work, or infer new authorization.", failed);
+
+    // A stopped foreground run the user had detached, which wrote nothing.
+    const stopped = try subagents.noticeText(alloc, .{ .id = "subagent-3", .agent = "scout", .state = .canceled, .detached = true });
+    defer alloc.free(stopped);
+    try helpers.expectSnapText(@src(), "Detached foreground task stopped: **scout** (subagent-3)\n\n(no output)\n\nParent action: Read the saved results above and resume the already-authorized parent task, or report completion. If approval is required, explicitly ask the user. Do not silently yield, rerun completed work, or infer new authorization.", stopped);
+}
+
+test "P20-NOTIFY a long result is cut on a UTF-8 boundary and the notice says where the whole text is" {
+    const alloc = std.testing.allocator;
+    const limit = subagents.preview_max_bytes;
+    // ASCII up to one byte before the limit, then a three-byte character the
+    // limit would split, then more text.
+    const long = try alloc.alloc(u8, limit - 1 + 3 + 10);
+    defer alloc.free(long);
+    @memset(long, 'x');
+    const euro = "\u{20AC}";
+    @memcpy(long[limit - 1 ..][0..euro.len], euro);
+    try std.testing.expectEqual(limit - 1, subagents.utf8Prefix(long, limit).len);
+
+    const text = try subagents.noticeText(alloc, .{ .id = "subagent-1", .agent = "scout", .state = .done, .result = long });
+    defer alloc.free(text);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(text));
+    try std.testing.expect(std.mem.indexOf(u8, text, euro) == null);
+    const note = try std.fmt.allocPrint(alloc, "[Preview: the first {d} of {d} bytes. subagent({{ action: \"status\", id: \"subagent-1\" }}) returns the whole text.]", .{ limit - 1, long.len });
+    defer alloc.free(note);
+    try std.testing.expect(std.mem.indexOf(u8, text, note) != null);
+}
+
+test "P20-NOTIFY each background job notifies once, from its worker, before it ends" {
+    const alloc = std.testing.allocator;
+    var log: NoticeLog = .{};
+    defer log.deinit();
+
+    // A foreground run and three background jobs that answer.
+    var echo: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, echo.spawner(), policy_hash);
+    defer run.deinit();
+    run.setNoticeSink(log.sink());
+    try std.testing.expect(run.notifies());
+    const foreground = try run.runForeground(.{ .agent = "scout", .task = "foreground" }, null);
+    alloc.free(foreground.text);
+    alloc.free(foreground.output);
+    for ([_][]const u8{ "one", "two", "three" }) |task| _ = try run.spawnBackground(.{ .agent = "scout", .task = task });
+    var all = try run.waitAll(alloc, 20_000, null);
+    defer all.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 3), all.finished);
+    // A job that ended has queued its notice: the count is exact the moment the
+    // wait returns. The foreground run answered its own call and posts none.
+    try std.testing.expectEqual(@as(usize, 3), log.count());
+    for ([_][]const u8{ "(subagent-2)\n\necho:one", "(subagent-3)\n\necho:two", "(subagent-4)\n\necho:three" }) |needle| {
+        try std.testing.expectEqual(@as(usize, 1), log.countWith(needle));
+    }
+    try std.testing.expectEqual(@as(usize, 0), log.countWith("(subagent-1)"));
+    // Waiting again and asking for the status adds none.
+    var again = try run.waitAll(alloc, 1000, null);
+    again.deinit(alloc);
+    const status = try subagents.runStatusText(alloc, &run);
+    alloc.free(status);
+    try std.testing.expectEqual(@as(usize, 3), log.count());
+
+    // A child that fails, one that times out and one that is stopped notify
+    // once each too.
+    var broken: Harness = .{ .mode = .exit_on_run };
+    var failing = subagents.Run.init(alloc, broken.spawner(), policy_hash);
+    defer failing.deinit();
+    failing.setNoticeSink(log.sink());
+    const failed_id = try failing.spawnBackground(.{ .agent = "worker", .task = "fail" });
+    try std.testing.expectEqual(subagents.JobState.err, (try failing.wait(failed_id, 20_000, null)).state);
+
+    var quiet: Harness = .{ .mode = .silent };
+    var slow = subagents.Run.init(alloc, quiet.spawner(), policy_hash);
+    slow.setNoticeSink(log.sink());
+    const timed = try slow.spawnBackground(.{ .agent = "scout", .task = "late", .timeout_ms = 300 });
+    const stopped = try slow.spawnBackground(.{ .agent = "scout", .task = "stop me" });
+    try slow.stop(stopped);
+    try std.testing.expectEqual(subagents.JobState.err, (try slow.wait(timed, 20_000, null)).state);
+    try std.testing.expectEqual(subagents.JobState.canceled, (try slow.wait(stopped, 20_000, null)).state);
+    // A job the run's end stops posts nothing: its parent is going away.
+    _ = try slow.spawnBackground(.{ .agent = "scout", .task = "left running" });
+    slow.deinit();
+
+    try std.testing.expectEqual(@as(usize, 6), log.count());
+    try std.testing.expectEqual(@as(usize, 1), log.countWith("Background task failed: **worker** (subagent-1)\n\nError: child_exited: "));
+    try std.testing.expectEqual(@as(usize, 1), log.countWith("Background task failed: **scout** (subagent-1)\n\nError: child_timeout: the child agent did not answer in time"));
+    try std.testing.expectEqual(@as(usize, 1), log.countWith("Background task stopped: **scout** (subagent-2)"));
+    try std.testing.expectEqual(@as(usize, 0), log.countWith("stopped: **scout** (subagent-3)"));
+    try std.testing.expect(log.failure == null);
+}
+
+test "P20-NOTIFY a detached foreground run notifies once it ends" {
+    const alloc = std.testing.allocator;
+    var log: NoticeLog = .{};
+    defer log.deinit();
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    run.setNoticeSink(log.sink());
+    var call: ForegroundCall = .{ .run = &run, .args = .{ .agent = "scout", .task = "a long task" } };
+    try call.start();
+    defer call.join();
+    _ = try waitForJob(&run, &harness, "subagent-1", 10_000);
+    try std.testing.expect(run.detach("subagent-1"));
+    call.join();
+    const outcome = call.result orelse return error.TestUnexpectedResult;
+    alloc.free(outcome.text);
+    alloc.free(outcome.output);
+    try run.stop("subagent-1");
+    _ = try run.wait("subagent-1", 10_000, null);
+    try std.testing.expectEqual(@as(usize, 1), log.count());
+    try std.testing.expectEqual(@as(usize, 1), log.countWith("Detached foreground task stopped: **scout** (subagent-1)"));
+}
+
+test "P20-STATUS one job by id with its whole result, and every job of the run" {
+    const alloc = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    try dirs.useFor(&run, &.{"scout"});
+
+    var none = try callTool(alloc, &run, "{\"action\":\"status\"}");
+    defer none.deinit(alloc);
+    try std.testing.expect(!none.is_err);
+    try std.testing.expectEqualStrings("No subagent jobs in this session.", none.text);
+
+    // `async` is the default: the call returns the receipt and the job runs.
+    var started = try callTool(alloc, &run, "{\"agent\":\"scout\",\"task\":\"look here\\nand there\"}");
+    defer started.deinit(alloc);
+    try std.testing.expect(!started.is_err);
+    try std.testing.expect(std.mem.startsWith(u8, started.text, "Async: scout [subagent-1]\n"));
+    try std.testing.expect(std.mem.indexOf(u8, started.text, "subagent({ action: \"status\", id: \"subagent-1\" })") != null);
+    _ = try run.wait("subagent-1", 20_000, null);
+
+    var one = try callTool(alloc, &run, "{\"action\":\"status\",\"id\":\"subagent-1\"}");
+    defer one.deinit(alloc);
+    try std.testing.expect(!one.is_err);
+    try std.testing.expect(std.mem.startsWith(u8, one.text, "subagent-1 \u{00B7} scout \u{00B7} background \u{00B7} completed in "));
+    try std.testing.expect(std.mem.endsWith(u8, one.text, "\nTask: look here [...]\n\necho:look here\nand there"));
+
+    var listed = try callTool(alloc, &run, "{\"action\":\"status\"}");
+    defer listed.deinit(alloc);
+    try std.testing.expect(std.mem.startsWith(u8, listed.text, "Subagent jobs of this session (1):\n- subagent-1 \u{00B7} scout \u{00B7} background \u{00B7} completed in "));
+    try std.testing.expect(std.mem.endsWith(u8, listed.text, "\nsubagent({ action: \"status\", id: \"...\" }) returns one job's result."));
+
+    // Refusals: an unknown job, an id that is not a string, a field the action
+    // does not take, an action pz does not have.
+    for ([_][]const u8{
+        "{\"action\":\"status\",\"id\":\"subagent-9\"}",
+        "{\"action\":\"status\",\"id\":5}",
+        "{\"action\":\"status\",\"agent\":\"scout\"}",
+        "{\"action\":\"models\"}",
+    }) |json| {
+        var refused = try callTool(alloc, &run, json);
+        defer refused.deinit(alloc);
+        try std.testing.expect(refused.is_err);
+    }
+
+    // A running job: where its result will go, with and without notices.
+    var quiet: Harness = .{ .mode = .silent };
+    var slow = subagents.Run.init(alloc, quiet.spawner(), policy_hash);
+    defer slow.deinit();
+    try dirs.useFor(&slow, &.{"scout"});
+    var running = try callTool(alloc, &slow, "{\"agent\":\"scout\",\"task\":\"wait\"}");
+    defer running.deinit(alloc);
+    var plain = try callTool(alloc, &slow, "{\"action\":\"status\",\"id\":\"subagent-1\"}");
+    defer plain.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, plain.text, " \u{00B7} running for ") != null);
+    try std.testing.expect(std.mem.endsWith(u8, plain.text, "It has not ended. bg_wait({ id: \"subagent-1\" }) waits for it."));
+    var log: NoticeLog = .{};
+    defer log.deinit();
+    slow.setNoticeSink(log.sink());
+    var notified = try callTool(alloc, &slow, "{\"action\":\"status\",\"id\":\"subagent-1\"}");
+    defer notified.deinit(alloc);
+    try std.testing.expect(std.mem.endsWith(u8, notified.text, "When it does, its result arrives in this conversation; do not poll for it."));
+    slow.setNoticeSink(null);
+}
+
+test "P20-WAIT bg_wait returns the results of the jobs it waited for, each cut at the preview limit" {
+    const alloc = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    try dirs.useFor(&run, &.{"scout"});
+    var ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = &run };
+
+    var first = try callTool(alloc, &run, "{\"agent\":\"scout\",\"task\":\"first\"}");
+    defer first.deinit(alloc);
+    // A task whose echo is longer than the preview limit.
+    const big = try alloc.alloc(u8, subagents.preview_max_bytes + 100);
+    defer alloc.free(big);
+    @memset(big, 'y');
+    const big_json = try std.fmt.allocPrint(alloc, "{{\"agent\":\"scout\",\"task\":\"{s}\"}}", .{big});
+    defer alloc.free(big_json);
+    var second = try callTool(alloc, &run, big_json);
+    defer second.deinit(alloc);
+
+    var wait_args = try std.json.parseFromSlice(std.json.Value, alloc, "{\"all\":true,\"timeoutMs\":20000}", .{});
+    defer wait_args.deinit();
+    var waited = try subagents.executeBgWait(&ctx, wait_args.value);
+    defer waited.deinit(alloc);
+    try std.testing.expect(!waited.is_err);
+    try std.testing.expect(std.mem.startsWith(u8, waited.text, "Waited "));
+    try std.testing.expect(std.mem.indexOf(u8, waited.text, " for 2 async run(s); done. Outcome: 2 complete.\n\nsubagent-1 \u{00B7} scout \u{00B7} background \u{00B7} completed in ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, waited.text, "\necho:first\n\nsubagent-2 \u{00B7} scout \u{00B7} background \u{00B7} completed in ") != null);
+    const note = try std.fmt.allocPrint(alloc, "[Preview: the first {d} of {d} bytes. subagent({{ action: \"status\", id: \"subagent-2\" }}) returns the whole text.]", .{ subagents.preview_max_bytes, subagents.preview_max_bytes + 100 + "echo:".len });
+    defer alloc.free(note);
+    try std.testing.expect(std.mem.endsWith(u8, waited.text, note));
+    try std.testing.expect(waited.text.len < subagents.preview_max_bytes + 1024);
+
+    // `{action:"status", id}` returns the whole text.
+    var whole = try callTool(alloc, &run, "{\"action\":\"status\",\"id\":\"subagent-2\"}");
+    defer whole.deinit(alloc);
+    try std.testing.expect(std.mem.endsWith(u8, whole.text, big));
+}
+
+test "P20-WAIT wait, waitAll and bg_wait end promptly when the call is cancelled" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    const id = try run.spawnBackground(.{ .agent = "scout", .task = "a long task" });
+
+    // The wait would take thirty minutes; a cancel from another thread ends it.
+    var cancel: AtomicCancel = .{};
+    const tripper = try std.Thread.spawn(.{}, AtomicCancel.fireAfter, .{ &cancel, @as(u64, 50) });
+    const before = iog.unixMilli();
+    const waited = try run.wait(id, subagents.max_wait_timeout_ms, &cancel.cancel_src);
+    tripper.join();
+    try std.testing.expect(waited.canceled);
+    try std.testing.expect(!waited.timed_out);
+    try std.testing.expectEqual(subagents.JobState.running, waited.state);
+    try std.testing.expect(iog.unixMilli() - before < 10_000);
+
+    var all_cancel: AtomicCancel = .{};
+    const all_tripper = try std.Thread.spawn(.{}, AtomicCancel.fireAfter, .{ &all_cancel, @as(u64, 50) });
+    const all_before = iog.unixMilli();
+    var all = try run.waitAll(alloc, subagents.max_wait_timeout_ms, &all_cancel.cancel_src);
+    defer all.deinit(alloc);
+    all_tripper.join();
+    try std.testing.expect(all.canceled);
+    try std.testing.expect(!all.timed_out);
+    try std.testing.expectEqual(@as(usize, 0), all.finished);
+    try std.testing.expect(iog.unixMilli() - all_before < 10_000);
+
+    // The tool: a cancelled call answers at once, and the job keeps running.
+    var tripped: AtomicCancel = .{};
+    tripped.flag.store(true, .release);
+    var ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = &run, .cancel = &tripped.cancel_src };
+    for ([_][]const u8{ "{\"id\":\"subagent-1\"}", "{\"all\":true}" }) |json| {
+        var args = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
+        defer args.deinit();
+        var answer = try subagents.executeBgWait(&ctx, args.value);
+        defer answer.deinit(alloc);
+        try std.testing.expect(answer.is_err);
+        try std.testing.expect(std.mem.startsWith(u8, answer.text, "bg_wait: the wait was cancelled; "));
+    }
+    try std.testing.expectEqual(subagents.JobState.running, run.findJob(id).?.getState());
+}
+
+test "P20-SETTLE settle waits for every running background job and stops on cancel" {
+    const alloc = std.testing.allocator;
+    var log: NoticeLog = .{};
+    defer log.deinit();
+    var echo: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(alloc, echo.spawner(), policy_hash);
+    defer run.deinit();
+    run.setNoticeSink(log.sink());
+    // Nothing running: settled at once.
+    try std.testing.expectEqual(subagents.Settled.settled, try run.settle(null));
+    _ = try run.spawnBackground(.{ .agent = "scout", .task = "one" });
+    _ = try run.spawnBackground(.{ .agent = "scout", .task = "two" });
+    try std.testing.expectEqual(subagents.Settled.settled, try run.settle(null));
+    // Every job ended, and so every notice is queued.
+    for (run.jobList()) |job| try std.testing.expect(job.getState().terminal());
+    try std.testing.expectEqual(@as(usize, 2), log.count());
+
+    // A job that does not end: the run's cancel stops the wait.
+    var quiet: Harness = .{ .mode = .silent };
+    var slow = subagents.Run.init(alloc, quiet.spawner(), policy_hash);
+    defer slow.deinit();
+    _ = try slow.spawnBackground(.{ .agent = "scout", .task = "wait" });
+    var cancel: AtomicCancel = .{};
+    const tripper = try std.Thread.spawn(.{}, AtomicCancel.fireAfter, .{ &cancel, @as(u64, 50) });
+    const before = iog.unixMilli();
+    const settled = try slow.settle(&cancel.cancel_src);
+    tripper.join();
+    try std.testing.expectEqual(subagents.Settled.canceled, settled);
+    try std.testing.expect(iog.unixMilli() - before < 10_000);
 }

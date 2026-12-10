@@ -2064,3 +2064,39 @@ test "PI140-P39-usage-and-context-edit" {
     }
     try std.testing.expect(wrote_usage and wrote_edit);
 }
+
+test "P20-NOTIFY a subagent-notify custom message survives export, the v3 file and import" {
+    const alloc = std.testing.allocator;
+    const notice = "Background task completed: **scout** (subagent-1)\n\necho:look\n\nParent action: Read the saved results above and resume the already-authorized parent task, or report completion.";
+    // The loop records a custom message's text as JSON (`appendCustom`).
+    const data = try std.json.Stringify.valueAlloc(alloc, notice, .{});
+    defer alloc.free(data);
+    const event: schema.Event = .{ .at_ms = 1, .custom = &.{.{ .custom_type = "subagent-notify", .data_json = data, .message = true, .display = true }} };
+    var doc = try exportSession(alloc, &.{event}, .{ .session_id = "s", .cwd = "synthetic", .timestamp = "2026-12-09T00:00:00.000Z" });
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(usize, 1), doc.entries.items.len);
+
+    // The session file Pi reads: written, then parsed back.
+    const bytes = try pi.writeSessionAlloc(alloc, &doc);
+    defer alloc.free(bytes);
+    var reread = try pi.parseSession(alloc, bytes);
+    defer reread.deinit();
+    try std.testing.expectEqual(@as(usize, 1), reread.entries.items.len);
+    const entry = &reread.entries.items[0];
+    const content = entry.field("content") orelse return error.TestUnexpectedResult;
+    const display = entry.field("display") orelse return error.TestUnexpectedResult;
+    const shape = try std.fmt.allocPrint(alloc, "{s}|{s}|display={any}|content matches={any}", .{
+        @tagName(entry.kind),
+        entry.customType() orelse "",
+        display == .bool and display.bool,
+        content == .string and std.mem.eql(u8, content.string, notice),
+    });
+    defer alloc.free(shape);
+    try @import("../../test/helpers.zig").expectSnapText(@src(), "custom_message|subagent-notify|display=true|content matches=true", shape);
+
+    // Imported, the notice is the user-role text Pi turns a custom message into.
+    const events = try importEvents(alloc, &reread);
+    defer freeEvents(alloc, events);
+    try std.testing.expectEqual(@as(usize, 1), events.len);
+    try std.testing.expectEqualStrings(notice, events[0].data.prompt.text);
+}

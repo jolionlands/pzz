@@ -926,6 +926,11 @@ pub const MessageSource = struct {
     drain_fn: *const fn (?*anyopaque, MessagePhase, MessageConsumer) anyerror!MessageDrain,
     check_fn: ?*const fn (?*anyopaque) anyerror!void = null,
     active_fn: ?*const fn (?*anyopaque, bool) void = null,
+    /// Called once the run would end (no tool call, no steering), before its
+    /// last follow-up check: a headless run's wait for background work whose
+    /// results arrive as follow-ups (the `pi-subagents` package's
+    /// `drainOutstandingWork` at `agent_end`). `cancel` is the run's.
+    settle_fn: ?*const fn (?*anyopaque, cancel: ?*CancelSrc) anyerror!void = null,
 
     pub fn drain(self: MessageSource, phase: MessagePhase, consumer: MessageConsumer) !MessageDrain {
         return self.drain_fn(self.context, phase, consumer);
@@ -935,6 +940,9 @@ pub const MessageSource = struct {
     }
     pub fn check(self: MessageSource) !void {
         if (self.check_fn) |f| try f(self.context);
+    }
+    pub fn settle(self: MessageSource, cancel: ?*CancelSrc) !void {
+        if (self.settle_fn) |f| try f(self.context, cancel);
     }
 };
 
@@ -2172,9 +2180,15 @@ pub const LoopCtx = struct {
     /// Pi agent-loop.js:191 checks steering after the complete tool batch;
     /// :196 checks follow-ups only when no natural tool request remains.
     fn queuedRequest(self: *LoopCtx, stopping: bool) !bool {
-        if ((try self.drainMessages(.steering)).count != 0 or
-            (stopping and (try self.drainMessages(.follow_up)).count != 0))
-        {
+        if ((try self.drainMessages(.steering)).count != 0) {
+            self.queued_messages_ready = true;
+            return true;
+        }
+        if (!stopping) return false;
+        // The run would end here: a headless run first waits for its
+        // background work, whose results arrive as follow-ups.
+        if (self.opts.messages) |source| try source.settle(self.opts.cancel);
+        if ((try self.drainMessages(.follow_up)).count != 0) {
             self.queued_messages_ready = true;
             return true;
         }

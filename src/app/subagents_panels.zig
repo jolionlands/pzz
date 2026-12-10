@@ -1340,7 +1340,7 @@ test "P20-A /subagents-fleet lists the run's jobs, steers a running one and stop
     _ = try panel.handleKey(.{ .char = 'D' });
     try testing.expect(job.getState() == .running);
     _ = try panel.handleKey(.{ .char = 'y' });
-    const waited = try run.wait(bg_id, 20_000);
+    const waited = try run.wait(bg_id, 20_000, null);
     try testing.expectEqual(subagents.JobState.canceled, waited.state);
     _ = try panel.tick(iog.unixMilli() + 10_000);
     try panel.renderBox(&frm, 0, 0, 130, 36);
@@ -1407,6 +1407,6 @@ test "P20-A /subagents-fleet shows a live foreground run and a detached one" {
     try testing.expect(std.mem.indexOf(u8, screen, "Step: 0 (worker) | running") != null);
     _ = try panel.handleKey(.{ .char = 'D' });
     _ = try panel.handleKey(.enter);
-    const waited = try run.wait("subagent-1", 20_000);
+    const waited = try run.wait("subagent-1", 20_000, null);
     try testing.expectEqual(subagents.JobState.canceled, waited.state);
 }
