@@ -1700,7 +1700,7 @@ fn spawnWindowsGroup(
 
 /// Appends one argument with the MSVCRT quoting rules that CreateProcessW's
 /// command-line parser reverses.
-fn appendWinArg(alloc: std.mem.Allocator, cmd: *std.ArrayList(u8), arg: []const u8) !void {
+pub fn appendWinArg(alloc: std.mem.Allocator, cmd: *std.ArrayList(u8), arg: []const u8) !void {
     const quote = arg.len == 0 or std.mem.indexOfAny(u8, arg, " \t\"") != null;
     if (!quote) return cmd.appendSlice(alloc, arg);
     try cmd.append(alloc, '"');

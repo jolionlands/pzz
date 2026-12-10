@@ -83,6 +83,7 @@ const files_widget = @import("../modes/tui/files_widget.zig");
 const tui_startup_anim = @import("../modes/tui/startup_anim.zig");
 const center_index = @import("center_index.zig");
 const center_presence = @import("center_presence.zig");
+const session_window = @import("session_window.zig");
 const center_sessions = @import("center_sessions.zig");
 const tui_mcp = @import("tui_mcp.zig");
 const tui_keys = @import("tui_keys.zig");
@@ -8462,6 +8463,10 @@ fn runTui(
                                 .new_session => |project| {
                                     if (!pol.allowsCmd("new")) {
                                         try ui.tr.infoText("blocked by policy: /new");
+                                    } else if (builtin.os.tag == .windows) {
+                                        // Owner (2026-12-09): the session left
+                                        // behind keeps running, turn and all.
+                                        try openSessionWindow(alloc, &ui, &ctl_audit, project, run_cmd.launch_args, run_cmd.relative_resource_base);
                                     } else if (try newSessionBlock(live_turn.isBusy() or settings_turn.current != null or pending.total() != 0, &bg_mgr)) |reason| {
                                         try ui.tr.infoText(reason);
                                     } else if (center_presence.samePathText(cwd_path, project)) {
@@ -23887,6 +23892,39 @@ fn newSessionBlock(busy: bool, jobs: *bg.Manager) !?[]const u8 {
     if (busy) return "Finish the current turn and queued messages before starting a new session.";
     if (try jobs.hasRunning()) return "A background job is running. Let it finish or start pz in another terminal.";
     return null;
+}
+
+/// The command center's "new session" on Windows: a second pz in a window of
+/// its own, started in `project` with this run's command line, so this
+/// session keeps running (`session_window`). A launch whose resource
+/// arguments are relative names files of the folder pz was started in, so
+/// only that folder can take them.
+fn openSessionWindow(
+    alloc: std.mem.Allocator,
+    ui: *tui_harness.Ui,
+    ctl_audit: anytype,
+    project: []const u8,
+    launch_args: []const []const u8,
+    relative_base: ?[]const u8,
+) !void {
+    if (relative_base) |base| if (!center_presence.samePathText(base, project)) {
+        try ui.tr.infoText("This launch uses relative paths. Start pz in another terminal to use a different project.");
+        return;
+    };
+    try runtimeCtlAudit(ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
+    session_window.open(alloc, project, launch_args) catch |err| {
+        const msg = try report.cli(alloc, "open a new session window", err);
+        defer alloc.free(msg);
+        try infoTextSafe(alloc, ui, msg);
+        try runtimeCtlAudit(ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+        return;
+    };
+    try runtimeCtlAudit(ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .ok, null, &.{});
+    const folder = try files_widget.sanitizeTerminalLabel(alloc, project);
+    defer alloc.free(folder);
+    const text = try std.fmt.allocPrint(alloc, "New session in {s} opened in a new window. This session keeps running.", .{folder});
+    defer alloc.free(text);
+    try ui.tr.infoText(text);
 }
 
 fn requestFreshProject(alloc: std.mem.Allocator, target: *cli.ProjectSwitch, project: []const u8, relative_base: ?[]const u8, session_dir: ?[]const u8, sid: []const u8) !void {

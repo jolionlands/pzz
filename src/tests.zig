@@ -11,6 +11,7 @@ comptime {
     _ = @import("core/tools/plugins/web_access_gemini_web_test.zig");
     _ = @import("core/tools/plugins/web_access_google_account_test.zig");
     _ = @import("app/cli.zig");
+    _ = @import("app/session_window.zig");
     _ = @import("app/pi_model_choice.zig");
     _ = @import("app/pi_package_dir_test.zig");
     _ = @import("app/config.zig");
