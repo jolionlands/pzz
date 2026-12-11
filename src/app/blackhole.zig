@@ -222,6 +222,11 @@ pub const Config = struct {
     memory: bool = true,
     /// `debugLog: false` (`:304`).
     debug_log: bool = false,
+    /// `providerIdleTimeoutMs` (pi-blackhole PR #48): body-idle cap for
+    /// background worker streams. Null = unset (inherit pi's
+    /// `httpIdleTimeoutMs` default); 0 = disabled; > 0 = milliseconds of
+    /// silence allowed between stream events before the read is interrupted.
+    provider_idle_timeout_ms: ?u64 = null,
     /// A worker model override slot (`model`, `observerModel`, …).
     model: ?WorkerModel = null,
     observer_model: ?WorkerModel = null,
@@ -358,6 +363,7 @@ pub fn parseConfig(alloc: Allocator, raw: []const u8) !ParsedConfig {
     // `parsed.memory = false` overwrites any explicit `memory` (`:645-648`).
     if (passive) out.cfg.memory = false;
     if (boolValue(obj.get("debugLog"))) |value| out.cfg.debug_log = value;
+    if (nonNegativeInt(obj.get("providerIdleTimeoutMs"))) |value| out.cfg.provider_idle_timeout_ms = value;
     if (obj.get("model")) |value| out.cfg.model = parseWorkerModel(value);
     if (obj.get("observerModel")) |value| out.cfg.observer_model = parseWorkerModel(value);
     if (obj.get("reflectorModel")) |value| out.cfg.reflector_model = parseWorkerModel(value);
