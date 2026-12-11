@@ -515,3 +515,31 @@ test "PZZ-4 file failures keep original bytes and the editable draft" {
         try std.testing.expectEqualStrings("manual", f.flow.values.get("compaction").?.string);
     }
 }
+
+test "PZZ-4 a broken layer cannot seed an editable draft" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    try iog.writeFile(f.tmp.dir, "agent/pi-blackhole/" ++ st.config_file, "");
+    _ = try f.key(.{ .char = '2' });
+    try std.testing.expect(f.flow.screen == .selector);
+    try std.testing.expect(try f.has("Invalid"));
+    try std.testing.expectEqualStrings("", f.globalFile().?);
+}
+
+test "PZZ-4 project reset preserves extensions until explicit deletion" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const paths = f.flow.paths;
+    var values = try st.defaults(a);
+    try values.put(a, "extra", .{ .integer = 17 });
+    try st.writeConfig(a, f.project_dir, values);
+    try st.resetScope(a, paths, .project);
+    const kept = (try st.readConfig(a, f.project_dir)).?;
+    try std.testing.expectEqual(@as(usize, 1), kept.count());
+    try std.testing.expectEqual(@as(i64, 17), kept.get("extra").?.integer);
+    try st.deleteScope(a, paths, .project);
+    try std.testing.expect(try st.readConfig(a, f.project_dir) == null);
+}

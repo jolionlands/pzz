@@ -204,9 +204,13 @@ pub const Flow = struct {
     }
 
     fn openEdit(self: *Flow, scope: st.Scope) anyerror!void {
+        // Never start an editable draft from fallback defaults.
+        self.values = st.layerValues(self.a, self.paths, self.env, layerFor(scope)) catch |err| {
+            self.message = st.problem(err) orelse return err;
+            return;
+        };
         self.screen = .edit;
         self.scope = scope;
-        self.values = try self.displayLayer(self.a, layerFor(scope));
         self.initial = try st.cloneObject(self.a, self.values);
         self.touched = .empty;
         self.search = .empty;
@@ -742,6 +746,7 @@ pub const Flow = struct {
         const inner = box.frameContentWidth(width);
         var body: std.ArrayList(box.Row) = .empty;
         try body.append(scratch, try box.single(scratch, try repeatStr(scratch, "─", inner), .dim));
+        if (self.message) |message| try body.append(scratch, try box.single(scratch, message, .warning));
         for (entries, 0..) |entry, i| {
             if (i > 0) try body.append(scratch, try box.single(scratch, "", .text));
             var avail_index: ?usize = null;
