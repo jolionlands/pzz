@@ -703,7 +703,10 @@ fn requestStall(body: bool, interrupt: bool) !void {
         .{ .sleep = 150 },
         .{ .snapshot = "request" },
         if (interrupt) .{ .inject = "\x1b" } else .{ .sleep = 50 },
-        .{ .sleep = 2050 },
+        // ConPTY delivers screen updates asynchronously. Observe the outcome
+        // before sampling, then allow even the delayed reply to arrive.
+        .{ .wait_for = .{ .text = if (interrupt) "Operation aborted" else "Request timed out", .timeout_ms = 8000 } },
+        .{ .sleep = if (interrupt) 2050 else 1000 },
         .{ .snapshot = "outcome" },
         .{ .inject = "\x03\x03" },
         .{ .sleep = 500 },
@@ -713,6 +716,7 @@ fn requestStall(body: bool, interrupt: bool) !void {
     try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
     const active = out.snapshots[0].grid;
     const done = out.snapshots[1].grid;
+    errdefer std.debug.print("deadline outcome (body={}, cancel={}):\n{s}\n", .{ body, interrupt, done });
     try std.testing.expect(std.mem.indexOf(u8, active, "s left") != null);
     try std.testing.expect(std.mem.indexOf(u8, active, "to stop") != null);
     try std.testing.expect(std.mem.indexOf(u8, done, "LATE_ANSWER") == null);
