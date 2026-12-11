@@ -120,6 +120,14 @@ pub const Sink = struct {
     append: *const fn (ctx: *anyopaque, custom_type: []const u8, data_json: []const u8) anyerror!void,
 };
 
+/// Live progress lines, emitted as they happen (stage starts before any
+/// provider I/O, failure notices as they occur) rather than only buffered
+/// into `Outcome.notices` for after the run returns.
+pub const Progress = struct {
+    ctx: *anyopaque,
+    emit: *const fn (ctx: *anyopaque, line: []const u8) anyerror!void,
+};
+
 pub const Options = struct {
     config: bh.Config,
     /// Session entries in order; `content` is the rendered text the observer sees.
@@ -129,6 +137,8 @@ pub const Options = struct {
     /// Production model callback (root runtime).
     transport: ?Transport = null,
     sink: ?Sink = null,
+    /// Live progress sink; null keeps notices buffered-only (tests).
+    progress: ?Progress = null,
     /// Folded active ledger state (`plugins/blackhole.zig` `fold`).
     observations: []const plug.Observation = &.{},
     reflections: []const plug.Reflection = &.{},
@@ -312,8 +322,20 @@ const Ctx = struct {
     }
 };
 
+/// Buffer a notice and, when a live progress sink is set, show it now.
+fn addNotice(c: *Ctx, line: []const u8) !void {
+    try c.notices.append(c.a, line);
+    if (c.opts.progress) |p| try p.emit(p.ctx, line);
+}
+
 fn stageStart(c: *Ctx, st: bh.Stage) !void {
     try c.ev("{s}.start", .{bh.stageName(st)});
+    // Visible before any provider I/O for this stage, so a long worker
+    // call never looks like a hang with no sign consolidation is running.
+    if (c.opts.progress) |p| {
+        const line = try std.fmt.allocPrint(c.a, "Observational memory: {s} starting", .{bh.stageName(st)});
+        try p.emit(p.ctx, line);
+    }
 }
 
 /// Execute one tool call; returns the tool-result text for the model.
@@ -469,7 +491,7 @@ fn attempt(c: *Ctx, st: bh.Stage, mdl: ?bh.WorkerModel, req: Request, acc: *Acc,
             .cancel => return error.Cancelled,
             .fail => |msg| {
                 if (acc.count(st) == 0) {
-                    try c.notices.append(c.a, try std.fmt.allocPrint(c.a, "{s} API error: {s}", .{ bh.stageName(st), msg }));
+                    try addNotice(c, try std.fmt.allocPrint(c.a, "{s} API error: {s}", .{ bh.stageName(st), msg }));
                     return error.AttemptFailed;
                 }
                 return;
@@ -659,7 +681,7 @@ fn replayPending(c: *Ctx, cur: *Cursors, replayed: *usize) !void {
             const past = if (indexOfId(c.opts.entries, cp.*)) |ci| (at != null and ci >= at.?) else false;
             if (at == null or past) {
                 const why = if (at == null) "coverage point gone" else "cursor already past it";
-                try c.notices.append(c.a, try std.fmt.allocPrint(c.a, "Observational memory: dropped pending {s} batch ({s})", .{ bh.stageName(st), why }));
+                try addNotice(c, try std.fmt.allocPrint(c.a, "Observational memory: dropped pending {s} batch ({s})", .{ bh.stageName(st), why }));
             } else {
                 // The ledger already holds it when an earlier run's sink
                 // succeeded but the cursor save failed: do not append twice.
@@ -710,7 +732,7 @@ fn runStage(c: *Ctx, st: bh.Stage, w: *Work, in: *StageInput, allowed: []const [
         if (mdl) |m| if (m.cooldown_hours != null and c.opts.now_epoch_s != 0) {
             const key = try m.key(a);
             if (state.cooldownUntil(c.st, key) > c.opts.now_epoch_s) {
-                try c.notices.append(a, try bh.cooldownNotice(a, st, m));
+                try addNotice(c, try bh.cooldownNotice(a, st, m));
                 continue;
             }
         };

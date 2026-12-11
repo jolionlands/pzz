@@ -367,7 +367,8 @@ test "P17 live real session settings override environment before a forced run" {
 test "P17 live provider errors remain visible and do not commit memory" {
     const a = std.testing.allocator;
     var rel: Rel = undefined;
-    try seed(a, &rel, "provider-error", branch_jsonl);
+    const original = "{\"type\":\"message\",\"id\":\"done\",\"parentId\":\"c\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer survives\"}]}}\n";
+    try seed(a, &rel, "provider-error", branch_jsonl ++ original);
     defer a.free(rel.dir);
     defer rel.tmp.cleanup();
     var fs = try core.session.fs_store.Store.init(.{ .alloc = a, .dir = try rel.tmp.dir.openDir(iog.get(), ".", .{}) });
@@ -378,6 +379,18 @@ test "P17 live provider errors remain visible and do not commit memory" {
     defer sp.deinit();
     var ar = args(fs.sessionStore(), rel.dir, "provider-error", &sp.provider);
     ar.force = .observer;
+    const Probe = struct {
+        script: *Script,
+        before: bool = false,
+        failure: bool = false,
+        fn emit(raw: *anyopaque, text: []const u8) !void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            if (std.mem.indexOf(u8, text, "observer starting") != null) self.before = self.script.calls == 0;
+            if (std.mem.indexOf(u8, text, "scripted provider unavailable") != null) self.failure = true;
+        }
+    };
+    var probe = Probe{ .script = &sp };
+    ar.progress = .{ .ctx = &probe, .emit = Probe.emit };
     var out = try live.afterTurn(a, ar);
     defer out.deinit(a);
     try std.testing.expectEqual(@as(usize, 1), sp.calls);
@@ -387,6 +400,10 @@ test "P17 live provider errors remain visible and do not commit memory" {
     var visible = false;
     for (out.notices) |notice| visible = visible or std.mem.indexOf(u8, notice, "scripted provider unavailable") != null;
     try std.testing.expect(visible);
+    try std.testing.expect(probe.before and probe.failure);
+    const file = try rel.tmp.dir.readFileAlloc(iog.get(), "provider-error.jsonl", a, .limited(65536));
+    defer a.free(file);
+    try std.testing.expect(std.mem.indexOf(u8, file, original) != null);
 }
 
 test "P17 live generation fence discards a completed provider reply before append" {
@@ -425,4 +442,94 @@ test "P17 live generation fence discards a completed provider reply before appen
     var folded = try plug.fold(a, after.entries.items);
     defer folded.deinit(a);
     try std.testing.expectEqual(@as(usize, 0), folded.active_observations.len);
+}
+
+// ── provider idle timeout + live consolidation progress ────────────────
+
+const bh = @import("blackhole.zig");
+const prov = @import("blackhole_provider.zig");
+
+const net = @import("../core/providers/net_connect.zig");
+
+const Stall = struct {
+    const Bind = api.Stream.BindAbortable(Stall, next, finish, abort);
+    provider: api.Provider = .{ .vt = &api.Provider.Bind(Stall, start).vt },
+    stream: api.Stream = .{ .vt = &Bind.vt },
+    aborter: api.Aborter = .{ .vt = &Bind.aborter_vt },
+    aborted: std.atomic.Value(bool) = .init(false),
+    trickle: bool = false,
+    cancel: std.atomic.Value(bool) = .init(false),
+    ask_cancel: bool = false,
+    sent: bool = false,
+
+    fn start(self: *Stall, _: api.Request) !*api.Stream {
+        return &self.stream;
+    }
+    fn finish(_: *Stall) void {}
+    fn abort(self: *Stall) void {
+        self.aborted.store(true, .release);
+    }
+    fn canceled(ctx: ?*anyopaque) bool {
+        const self: *Stall = @ptrCast(@alignCast(ctx.?));
+        return self.cancel.load(.acquire);
+    }
+    fn next(self: *Stall) !?api.Event {
+        if (self.sent) return null;
+        self.sent = true;
+        if (self.ask_cancel) self.cancel.store(true, .release);
+        // Identical delays. Only one stream receives partial bytes between events.
+        for (0..12) |_| {
+            try iog.sleepNs(30 * std.time.ns_per_ms);
+            if (self.aborted.load(.acquire)) return null;
+            if (self.trickle) net.read_progress.?.store(net.awakeMs(), .release);
+        }
+        return .{ .text = "complete" };
+    }
+};
+
+fn adapterTurn(a: std.mem.Allocator, stall: *Stall, idle_ms: u64, cancel: ?prov.CancelHook) !@import("blackhole_loop_model.zig").Turn {
+    var ad = prov.ProviderAdapter.init(a, &stall.provider, "sess", "m");
+    defer ad.deinit();
+    ad.idle_timeout_ms = idle_ms;
+    ad.cancel = cancel;
+    const cfg: bh.Config = .{};
+    try ad.transport().begin(ad.transport().ctx, .{
+        .stage = .observer,
+        .model = null,
+        .system = "s",
+        .user = "u",
+        .tool_name = "record_observations",
+        .tool_description = "d",
+        .tool_schema_json = "{}",
+        .max_tokens = 16,
+        .config = &cfg,
+    });
+    return ad.transport().next(ad.transport().ctx, a, null);
+}
+
+test "PZZ idle budget resets on partial data and interrupted EOF is classified" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]u64{ 150, 0, bh.resolvedIdleTimeoutMs(.{}) }) |limit| {
+        var silent = Stall{};
+        const result = try adapterTurn(a, &silent, limit, null);
+        if (limit == 150) {
+            try std.testing.expect(result == .fail and silent.aborted.load(.acquire));
+        } else try std.testing.expect(result == .text);
+    }
+    var trickle = Stall{ .trickle = true };
+    try std.testing.expect((try adapterTurn(a, &trickle, 150, null)) == .text);
+    var stop = Stall{ .ask_cancel = true };
+    try std.testing.expect((try adapterTurn(a, &stop, 0, .{ .ctx = &stop, .is_canceled = Stall.canceled })) == .cancel);
+    try std.testing.expect(stop.aborted.load(.acquire));
+    try std.testing.expect(net.read_progress == null);
+}
+
+test "PZZ idle setting distinguishes inherited, zero and explicit timeouts" {
+    for ([_][]const u8{ "{}", "{\"providerIdleTimeoutMs\":0}", "{\"providerIdleTimeoutMs\":150}", "{\"providerIdleTimeoutMs\":1.8446744073709552e19}" }, [_]u64{ 300000, 0, 150, 300000 }) |raw, expected| {
+        var parsed = try bh.parseConfig(std.testing.allocator, raw);
+        defer parsed.deinit();
+        try std.testing.expectEqual(expected, bh.resolvedIdleTimeoutMs(parsed.cfg));
+    }
 }

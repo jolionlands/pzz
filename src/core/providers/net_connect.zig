@@ -80,6 +80,26 @@ const SocketInterrupt = struct {
 };
 
 fn operateInterruptible(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+    if (read_progress) |stamp| {
+        if (op == .net_read) {
+            const result = try operateWithInterrupt(userdata, op);
+            if (result.net_read) |read| {
+                if (read.data_len != 0) stamp.store(awakeMs(), .release);
+            } else |_| {} // The caller receives the original read error.
+            return result;
+        }
+    }
+    return operateWithInterrupt(userdata, op);
+}
+
+/// Scoped to a synchronous reader so partial SSE lines count as progress.
+pub threadlocal var read_progress: ?*std.atomic.Value(i64) = null;
+
+pub fn awakeMs() i64 {
+    return @intCast(@divTrunc(std.Io.Clock.now(.awake, iog.get()).nanoseconds, std.time.ns_per_ms));
+}
+
+fn operateWithInterrupt(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
     const slot = providers.start_interrupt.slot orelse return real_operate(userdata, op);
     const handle = switch (op) {
         .net_read => |read| read.socket_handle,

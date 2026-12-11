@@ -222,6 +222,11 @@ pub const Config = struct {
     memory: bool = true,
     /// `debugLog: false` (`:304`).
     debug_log: bool = false,
+    /// `providerIdleTimeoutMs` (pi-blackhole PR #48): body-idle cap for
+    /// background worker streams. Null = unset (inherit pi's
+    /// `httpIdleTimeoutMs` default); 0 = disabled; > 0 = milliseconds of
+    /// silence allowed between stream events before the read is interrupted.
+    provider_idle_timeout_ms: ?u64 = null,
     /// A worker model override slot (`model`, `observerModel`, …).
     model: ?WorkerModel = null,
     observer_model: ?WorkerModel = null,
@@ -358,6 +363,7 @@ pub fn parseConfig(alloc: Allocator, raw: []const u8) !ParsedConfig {
     // `parsed.memory = false` overwrites any explicit `memory` (`:645-648`).
     if (passive) out.cfg.memory = false;
     if (boolValue(obj.get("debugLog"))) |value| out.cfg.debug_log = value;
+    if (nonNegativeInt(obj.get("providerIdleTimeoutMs"))) |value| out.cfg.provider_idle_timeout_ms = value;
     if (obj.get("model")) |value| out.cfg.model = parseWorkerModel(value);
     if (obj.get("observerModel")) |value| out.cfg.observer_model = parseWorkerModel(value);
     if (obj.get("reflectorModel")) |value| out.cfg.reflector_model = parseWorkerModel(value);
@@ -392,6 +398,32 @@ fn positiveInt(value: ?Value) ?i64 {
         .integer => |i| if (i > 0) i else null,
         else => null,
     };
+}
+
+/// `nonNegativeInt` (`src/core/unified-config.ts:520-530`): a finite integer
+/// >= 0 as u64; 0 is a real value (disabled), not "unset".
+fn nonNegativeInt(value: ?Value) ?u64 {
+    const v = value orelse return null;
+    return switch (v) {
+        .integer => |i| if (i >= 0) @intCast(i) else null,
+        .float => |f| if (std.math.isFinite(f) and f >= 0 and @floor(f) == f and
+            f < 18446744073709551616.0)
+            @intFromFloat(f)
+        else
+            null,
+        else => null,
+    };
+}
+
+/// Pi's default `httpIdleTimeoutMs` (300 s), inherited when
+/// `providerIdleTimeoutMs` is unset (`plugin_http.zig:30`).
+pub const default_http_idle_timeout_ms: u64 = 300_000;
+
+/// The body-idle cap a worker stream runs under: the explicit
+/// `providerIdleTimeoutMs` when set (0 = disabled), else pi's
+/// `httpIdleTimeoutMs` default. The result 0 always means disabled.
+pub fn resolvedIdleTimeoutMs(cfg: Config) u64 {
+    return cfg.provider_idle_timeout_ms orelse default_http_idle_timeout_ms;
 }
 
 /// `LEGACY_SCAFFOLD_COMPACT_AFTER_TOKENS` (`src/core/unified-config.ts:315`).
