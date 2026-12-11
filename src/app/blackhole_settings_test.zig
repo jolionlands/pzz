@@ -198,6 +198,19 @@ test "P17-D settings: the layers, the validation, the save, reset and delete are
         const paths: st.Paths = .{ .global_dir = gdir, .project_dir = pdir };
         const name = get(scenario, "name").string;
 
+        // Deliberate safety divergence from the frozen package: never
+        // replace malformed files with defaults on save or reset.
+        if (std.mem.eql(u8, name, "malformed and empty files")) {
+            const loaded = try st.loadWithWarnings(arena, paths, env);
+            try std.testing.expectEqual(@as(usize, 2), loaded.warnings.len);
+            try std.testing.expectError(error.ConfigMalformed, st.inspect(arena, paths, env));
+            try std.testing.expectError(error.ConfigMalformed, st.save(arena, paths, .global, loaded.config));
+            try std.testing.expectError(error.ConfigMalformed, st.resetScope(arena, paths, .project));
+            try expectFile(get(scenario, "global"), try readFileText(arena, gdir), name);
+            try expectFile(get(scenario, "project"), try readFileText(arena, pdir), name);
+            continue;
+        }
+
         for (get(scenario, "steps").array.items) |step| {
             steps_run += 1;
             const op = get(step, "op").string;

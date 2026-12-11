@@ -220,17 +220,33 @@ fn filePath(arena: Allocator, dir: []const u8) Allocator.Error![]const u8 {
     return std.fs.path.join(arena, &.{ dir, config_file });
 }
 
-/// `readConfig` (`config.ts:96-133`): the file's object, or null when it is
-/// absent, empty, not JSON or not an object.
-pub fn readConfig(arena: Allocator, dir: []const u8) Allocator.Error!?ObjectMap {
+/// Why a settings file that exists could not be used. Only a missing file is
+/// absence; every other unreadable or malformed file is a failure, so a save
+/// or reset built on "no file" can never silently discard its contents.
+pub const ReadError = error{ ConfigUnreadable, ConfigMalformed } || Allocator.Error;
+
+/// `readConfig` (`config.ts:96-133`), strict: the file's object, or null only
+/// when the file is absent. An unreadable file is `ConfigUnreadable`, an
+/// empty, non-JSON or non-object file is `ConfigMalformed`.
+pub fn readConfig(arena: Allocator, dir: []const u8) ReadError!?ObjectMap {
     const path = try filePath(arena, dir);
-    const file = iog.openFileAbsolute(path, .{}) catch return null;
+    if (@import("builtin").is_test and test_fault == .read) return error.ConfigUnreadable;
+    const file = iog.openFileAbsolute(path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return error.ConfigUnreadable,
+    };
     defer iog.close(file);
-    const raw = iog.readFileAllocHandle(arena, file, 8 * 1024 * 1024) catch return null;
+    const raw = iog.readFileAllocHandle(arena, file, 8 * 1024 * 1024) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.ConfigUnreadable,
+    };
     const trimmed = std.mem.trim(u8, raw, " \t\r\n\x0b\x0c");
-    if (trimmed.len == 0) return null;
-    const parsed = std.json.parseFromSliceLeaky(Value, arena, trimmed, .{}) catch return null;
-    if (parsed != .object) return null;
+    if (trimmed.len == 0) return error.ConfigMalformed;
+    const parsed = std.json.parseFromSliceLeaky(Value, arena, trimmed, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.ConfigMalformed,
+    };
+    if (parsed != .object) return error.ConfigMalformed;
     return parsed.object;
 }
 
@@ -283,24 +299,55 @@ fn normalizeNumbers(arena: Allocator, v: Value) Allocator.Error!Value {
 
 pub const WriteError = error{ConfigWriteFailed} || Allocator.Error;
 
-/// The package's text when a write fails (`config-manager.ts:752-757`).
-pub const write_failed_text = "Failed to save " ++ config_file ++ " — the config file may be read-only (e.g., managed by Nix). Runtime state was updated for this session only.";
+pub fn problem(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.ConfigUnreadable => "Cannot read " ++ config_file ++ ". Check access and size.",
+        error.ConfigMalformed => "Invalid " ++ config_file ++ ". Fix the JSON object before saving.",
+        error.ConfigWriteFailed => "Cannot save " ++ config_file ++ ". Check write permissions and space.",
+        error.ConfigDeleteFailed => "Cannot delete " ++ config_file ++ ". Check directory permissions.",
+        else => null,
+    };
+}
 
-/// `writeConfig` (`config.ts:152-170`).
+// Keep fault injection local to the test thread.
+pub threadlocal var test_fault: enum { none, read, before_replace, delete } = .none;
+
+fn replaceConfig(path: []const u8, text: []const u8) !void {
+    const io = iog.get();
+    var dir = try iog.cwd().openDir(io, path, .{});
+    defer dir.close(io);
+    const permissions: std.Io.File.Permissions = if (dir.openFile(io, config_file, .{
+        .mode = .read_write,
+        .follow_symlinks = false,
+    })) |file| blk: {
+        defer iog.close(file);
+        break :blk (try file.stat(io)).permissions;
+    } else |err| switch (err) {
+        error.FileNotFound => .default_file,
+        else => return err,
+    };
+    var replacement = try dir.createFileAtomic(io, config_file, .{ .replace = true, .permissions = permissions });
+    defer replacement.deinit(io);
+    try iog.fileWriteAll(replacement.file, text);
+    try iog.fileWriteAll(replacement.file, "\n");
+    try replacement.file.sync(io);
+    if (@import("builtin").is_test and test_fault == .before_replace) return error.Interrupted;
+    try replacement.replace(io);
+}
+
 pub fn writeConfig(arena: Allocator, dir: []const u8, data: ObjectMap) WriteError!void {
     const text = try stringify(arena, data);
     makeDirs(dir);
-    const path = try filePath(arena, dir);
-    const file = iog.createFileAbsolute(path, .{ .truncate = true }) catch return error.ConfigWriteFailed;
-    defer iog.close(file);
-    file.writeStreamingAll(iog.get(), text) catch return error.ConfigWriteFailed;
-    file.writeStreamingAll(iog.get(), "\n") catch return error.ConfigWriteFailed;
+    replaceConfig(dir, text) catch return error.ConfigWriteFailed;
 }
 
-/// `deleteConfig` (`config.ts:173-181`).
-pub fn deleteConfig(arena: Allocator, dir: []const u8) void {
-    const path = filePath(arena, dir) catch return;
-    iog.deleteFileAbsolute(path) catch {};
+pub fn deleteConfig(arena: Allocator, dir: []const u8) !void {
+    const path = try filePath(arena, dir);
+    if (@import("builtin").is_test and test_fault == .delete) return error.ConfigDeleteFailed;
+    iog.deleteFileAbsolute(path) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return error.ConfigDeleteFailed,
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -704,12 +751,19 @@ pub const Loaded = struct {
 /// `loadWithWarnings` (`config-manager.ts:438-475`): the effective config.
 pub fn loadWithWarnings(arena: Allocator, paths: Paths, env: Env) anyerror!Loaded {
     var loaded = try defaults(arena);
-    if (try readConfig(arena, paths.global_dir)) |global| loaded = try deepMerge(arena, loaded, global);
-    if (paths.project_dir) |dir| {
-        if (try readConfig(arena, dir)) |project| loaded = try deepMerge(arena, loaded, project);
+    var warnings: std.ArrayList(Warning) = .empty;
+    // Let sessions open while identifying the broken scope. Mutations and
+    // inspection still require a successful read.
+    for ([_]?[]const u8{ paths.global_dir, paths.project_dir }, [_][]const u8{ "global", "project" }) |maybe_dir, scope| {
+        const dir = maybe_dir orelse continue;
+        const layer = readConfig(arena, dir) catch |err| {
+            const message = problem(err) orelse return err;
+            try warnings.append(arena, .{ .key = scope, .message = try std.fmt.allocPrint(arena, "{s}: {s}", .{ scope, message }) });
+            continue;
+        };
+        if (layer) |values| loaded = try deepMerge(arena, loaded, values);
     }
     const config = try validate(arena, loaded, env);
-    var warnings: std.ArrayList(Warning) = .empty;
     for (&fields) |*field| {
         const value = fieldValue(config, field);
         if (validateFieldValue(arena, field, config, value)) |warning| {
@@ -939,7 +993,7 @@ pub fn resetScope(arena: Allocator, paths: Paths, scope: Scope) anyerror!void {
         const session = paths.session orelse return error.SessionNotAvailable;
         return session.save(.empty);
     }
-    const dir = paths.dirOf(scope) orelse return;
+    const dir = paths.dirOf(scope) orelse return error.ConfigWriteFailed;
     var unknown: ObjectMap = .empty;
     if (try readConfig(arena, dir)) |existing| {
         var it = existing.iterator();
@@ -950,7 +1004,7 @@ pub fn resetScope(arena: Allocator, paths: Paths, scope: Scope) anyerror!void {
     if (unknown.count() > 0) {
         try writeConfig(arena, dir, unknown);
     } else {
-        deleteConfig(arena, dir);
+        try deleteConfig(arena, dir);
     }
 }
 
@@ -960,6 +1014,6 @@ pub fn deleteScope(arena: Allocator, paths: Paths, scope: Scope) anyerror!void {
         const session = paths.session orelse return error.SessionNotAvailable;
         return session.save(.empty);
     }
-    const dir = paths.dirOf(scope) orelse return;
-    deleteConfig(arena, dir);
+    const dir = paths.dirOf(scope) orelse return error.ConfigWriteFailed;
+    try deleteConfig(arena, dir);
 }

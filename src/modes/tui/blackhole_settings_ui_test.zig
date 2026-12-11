@@ -449,6 +449,14 @@ test "P17 session settings: keyboard selects and saves the live session scope" {
     try std.testing.expect(try f.key(.{ .char = 'y' }) == .close);
     try std.testing.expectEqual(@as(usize, 1), memory.calls);
     try std.testing.expectEqualStrings("manual", memory.saved.get("compaction").?.string);
+    const arena = f.arena.allocator();
+    const saved = memory.saved;
+    try st.resetScope(arena, f.flow.paths, .session);
+    try std.testing.expectEqual(@as(usize, 0), memory.saved.count());
+    memory.saved = saved;
+    try st.deleteScope(arena, f.flow.paths, .session);
+    try std.testing.expectEqual(@as(usize, 0), memory.saved.count());
+    try std.testing.expectEqual(@as(usize, 3), memory.calls);
     try std.testing.expect(f.globalFile() == null);
 }
 
@@ -470,4 +478,40 @@ test "P17 session settings: reset propagates session persistence errors" {
     _ = try f.key(.enter);
     try std.testing.expect(try f.has("Really reset Session to defaults?"));
     try std.testing.expectError(error.SessionStorageFailed, f.key(.{ .char = '2' }));
+}
+
+test "PZZ-4 file failures keep original bytes and the editable draft" {
+    for (0..5) |case| {
+        var f: Fixture = undefined;
+        try f.init(std.testing.allocator);
+        defer f.deinit();
+        _ = try f.key(.{ .char = '2' });
+        _ = try f.key(.enter);
+        const original = if (case == 0) "{" else "{\"compaction\":\"auto\"}";
+        try iog.writeFile(f.tmp.dir, "agent/pi-blackhole/" ++ st.config_file, original);
+        st.test_fault = switch (case) {
+            0 => .none,
+            1 => .read,
+            2 => .before_replace,
+            else => .delete,
+        };
+        defer st.test_fault = .none;
+        if (case == 4) {
+            _ = try f.key(.tab);
+            for (0..3) |_| _ = try f.key(.right);
+            _ = try f.key(.enter);
+        } else {
+            _ = try f.key(if (case == 3) .ctrl_r else .ctrl_s);
+        }
+        try std.testing.expect(try f.key(.{ .char = if (case < 3) 'y' else '2' }) == .keep);
+        try std.testing.expect(try f.has("Unsaved"));
+        try std.testing.expect(try f.has(switch (case) {
+            0 => "Invalid",
+            1 => "Cannot read",
+            2 => "Cannot save",
+            else => "Cannot delete",
+        }));
+        try std.testing.expectEqualStrings(original, f.globalFile().?);
+        try std.testing.expectEqualStrings("manual", f.flow.values.get("compaction").?.string);
+    }
 }
