@@ -5,6 +5,7 @@
 //! provider's own per-request routing resolves `Request.provider` + `model`.
 const std = @import("std");
 const iog = @import("iog");
+const net = @import("../core/providers/net_connect.zig");
 const api = @import("../core/providers/api.zig");
 const model = @import("blackhole_loop_model.zig");
 const core_loop = @import("../core/loop.zig");
@@ -28,14 +29,8 @@ pub const ProviderAdapter = struct {
     session_provider: []const u8,
     session_model: []const u8,
     cancel: ?CancelHook = null,
+    idle_timeout_ms: u64 = 0,
     generation_hook: ?GenerationHook = null,
-    /// Body-idle cap (ms) for worker streams, resolved in
-    /// `blackhole_live.zig` from `providerIdleTimeoutMs` (unset inherits
-    /// pi's 300 s `httpIdleTimeoutMs` default). 0 = disabled. The cap
-    /// restarts on every stream event, so a trickling stream of any total
-    /// duration passes while a silent one is interrupted.
-    idle_timeout_ms: u64 = 300_000,
-    idle_timed_out: bool = false,
     /// Sum of provider usage over every turn since init.
     usage: api.Usage = .{},
     turns: usize = 0,
@@ -140,24 +135,29 @@ pub const ProviderAdapter = struct {
             .opts = opts,
         }) catch |e| return failTurn(a, e);
         defer stream.deinit();
+        var watch = Watch{ .adapter = self, .stream = stream, .last = .init(net.awakeMs()) };
+        const previous = net.read_progress;
+        if (self.idle_timeout_ms != 0) net.read_progress = &watch.last;
+        defer net.read_progress = previous;
+        const watcher = if (stream.aborter() != null and (self.idle_timeout_ms != 0 or self.cancel != null))
+            try std.Thread.spawn(.{}, Watch.run, .{&watch})
+        else
+            null;
+        defer if (watcher) |thread| {
+            watch.done.store(true, .release);
+            thread.join();
+        };
         self.turns += 1;
         var text: std.ArrayList(u8) = .empty;
         var calls: std.ArrayList(api.ToolCall) = .empty;
         while (true) {
-            if (self.canceled()) {
-                if (stream.aborter()) |ab| ab.abort();
-                return .cancel;
-            }
-            const ev = (nextEvent(self, stream) catch |e| return failTurn(a, e)) orelse break;
-            if (self.canceled()) {
-                if (stream.aborter()) |ab| ab.abort();
-                return .cancel;
-            }
-            if (self.idle_timed_out) {
-                self.idle_timed_out = false;
-                if (text.items.len > 0) return .{ .text = text.items };
-                return .{ .fail = try std.fmt.allocPrint(a, "provider idle timeout after {d}ms", .{self.idle_timeout_ms}) };
-            }
+            if (self.canceled()) return .cancel;
+            const read = stream.next();
+            // A shutdown can appear as an error, a canceled stop, or EOF.
+            if (self.canceled() or watch.interrupted.load(.acquire) == .cancel) return .cancel;
+            if (watch.interrupted.load(.acquire) == .timeout or watch.expired())
+                return .{ .fail = "provider idle timeout" };
+            const ev = (read catch |e| return failTurn(a, e)) orelse break;
             switch (ev) {
                 .text => |t| try text.appendSlice(a, t),
                 .thinking, .tool_result => {},
@@ -194,62 +194,6 @@ pub const ProviderAdapter = struct {
         return .{ .text = text.items };
     }
 
-    /// One stream read, interrupted from a watcher thread on cancel or on
-    /// body-idle expiry. A provider stream's `next` blocks in the body read
-    /// (the SSE reader has no deadline of its own), so checking between
-    /// events can never interrupt a silent stream; the watcher aborts the
-    /// socket instead (`stream.aborter()`), exactly as a user cancel does.
-    /// The idle deadline is armed before the read and re-armed only when an
-    /// event actually arrives, so progress — not elapsed time — is what
-    /// keeps a trickling stream alive. With the cap disabled and no cancel
-    /// hook there is nothing to interrupt with, and the read stays direct.
-    fn nextEvent(self: *ProviderAdapter, stream: *api.Stream) !?api.Event {
-        if (self.idle_timeout_ms == 0 and self.cancel == null) return stream.next();
-        var job: ReadJob = .{
-            .self = self,
-            .stream = stream,
-            .deadline_ns = idleDeadline(iog.get(), self.idle_timeout_ms),
-        };
-        var thread = std.Thread.spawn(.{}, ReadJob.run, .{&job}) catch return error.ThreadSpawnFailed;
-        defer thread.join();
-        const io = iog.get();
-        while (!job.done.load(.acquire)) {
-            if (self.canceled()) {
-                if (stream.aborter()) |ab| ab.abort();
-                break;
-            }
-            if (self.idle_timeout_ms != 0 and job.deadline_ns.load(.acquire) <= nowNs(io)) {
-                self.idle_timed_out = true;
-                if (stream.aborter()) |ab| ab.abort();
-                break;
-            }
-            if (job.done.load(.acquire)) break;
-            std.Io.sleep(io, .fromNanoseconds(2 * std.time.ns_per_ms), .awake) catch break;
-        }
-        if (job.err) |e| return e;
-        return job.result;
-    }
-
-    const ReadJob = struct {
-        self: *ProviderAdapter,
-        stream: *api.Stream,
-        result: ?api.Event = null,
-        err: ?anyerror = null,
-        done: std.atomic.Value(bool) = .init(false),
-        deadline_ns: std.atomic.Value(i64),
-
-        fn run(job: *ReadJob) void {
-            job.result = job.stream.next() catch |e| {
-                job.err = e;
-                job.done.store(true, .release);
-                return;
-            };
-            const io = iog.get();
-            job.deadline_ns.store(idleDeadline(io, job.self.idle_timeout_ms), .release);
-            job.done.store(true, .release);
-        }
-    };
-
     // pi-agent-core agent-loop.js:487-494 returns an error tool result for an
     // undeclared name so the same conversation can correct it. Keep the call
     // and its id in the normal result queue, but never execute its arguments.
@@ -265,13 +209,29 @@ pub const ProviderAdapter = struct {
     }
 };
 
-/// Awake-clock deadline `ms` from now; 0 (disabled) never expires.
-fn idleDeadline(io: std.Io, ms: u64) i64 {
-    if (ms == 0) return std.math.maxInt(i64);
-    const span = std.math.mul(i64, std.math.cast(i64, ms) orelse std.math.maxInt(i64), std.time.ns_per_ms) catch std.math.maxInt(i64);
-    return nowNs(io) +% span;
-}
+const Watch = struct {
+    adapter: *const ProviderAdapter,
+    stream: *api.Stream,
+    last: std.atomic.Value(i64),
+    done: std.atomic.Value(bool) = .init(false),
+    interrupted: std.atomic.Value(enum(u8) { none, timeout, cancel }) = .init(.none),
 
-fn nowNs(io: std.Io) i64 {
-    return std.math.cast(i64, std.Io.Clock.now(.awake, io).nanoseconds) orelse std.math.maxInt(i64);
-}
+    fn expired(self: *const Watch) bool {
+        const ms = self.adapter.idle_timeout_ms;
+        if (ms == 0) return false;
+        const elapsed = net.awakeMs() -| self.last.load(.acquire);
+        return elapsed >= 0 and @as(u64, @intCast(elapsed)) >= ms;
+    }
+
+    fn run(self: *Watch) void {
+        while (!self.done.load(.acquire)) {
+            const cancel = self.adapter.canceled();
+            if (cancel or self.expired()) {
+                self.interrupted.store(if (cancel) .cancel else .timeout, .release);
+                self.stream.aborter().?.abort();
+                return;
+            }
+            iog.sleepNs(5 * std.time.ns_per_ms) catch return;
+        }
+    }
+};

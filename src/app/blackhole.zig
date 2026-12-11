@@ -407,7 +407,7 @@ fn nonNegativeInt(value: ?Value) ?u64 {
     return switch (v) {
         .integer => |i| if (i >= 0) @intCast(i) else null,
         .float => |f| if (std.math.isFinite(f) and f >= 0 and @floor(f) == f and
-            f <= @as(f64, @floatFromInt(std.math.maxInt(u64))))
+            f < 18446744073709551616.0)
             @intFromFloat(f)
         else
             null,
