@@ -97,6 +97,10 @@ pub const Ui = struct {
     pi_retry_buf: [96]u8 = undefined,
     pi_retry_len: usize = 0,
     pi_retry_secs: u64 = 0,
+    request_clock: core.loop.RequestClock = .{},
+    provider_timeout_ms: ?u64 = null,
+    tool_since_ms: i64 = 0,
+    wait_buf: [160]u8 = undefined,
 
     /// Replace the queued-message display (Pi updatePendingMessagesDisplay).
     pub fn setQueue(self: *Ui, steering: []const []u8, follow_up: []const []u8) !void {
@@ -348,6 +352,8 @@ pub const Ui = struct {
         if (ev == .stop or ev == .err) self.panels.endTurnProgress();
         try self.tr.append(ev);
         try self.panels.append(ev);
+        if (ev == .tool_call) self.tool_since_ms = core.loop.RequestClock.now();
+        if (self.panels.run_state != .tool) self.tool_since_ms = 0;
         if (ev == .stop and ev.stop.reason == .max_out) {
             try self.tr.infoText("[max tokens reached]");
         }
@@ -1217,7 +1223,7 @@ pub const Ui = struct {
         // P18: the owner's `pi-spark` package draws the active preset and the
         // model on the right of the editor's top border
         // (`src/features/editor/index.ts:83-92`).
-        if (self.spark_editor) try self.drawSparkBorderRight(y);
+        if (self.spark_editor and self.request_clock.read() == 0 and self.tool_since_ms == 0) try self.drawSparkBorderRight(y);
     }
 
     /// The right side of the editor's top border: the active preset and the
@@ -1234,6 +1240,27 @@ pub const Ui = struct {
         _ = try self.frm.write(x, y, text, theme.get().style(.dim, .{}));
     }
 
+    fn requestStatus(self: *Ui, stamp: i64, now: i64) []const u8 {
+        const tool = stamp == 0;
+        const label: []const u8 = if (tool) "Tool" else if (stamp < 0) "Streaming" else "Waiting";
+        const since = if (tool) self.tool_since_ms else @as(i64, @intCast(@abs(stamp)));
+        const elapsed: u64 = @intCast(@max(0, now - since));
+        var buf: [48]u8 = undefined;
+        const left: []const u8 = if (!tool and self.provider_timeout_ms != null) blk: {
+            const ms = self.provider_timeout_ms.? -| elapsed;
+            break :blk std.fmt.bufPrint(&buf, " | {d}s left", .{ms / 1000 + @as(u64, @intFromBool(ms % 1000 != 0))}) catch unreachable;
+        } else "";
+        const key = self.tr.retry_stop_key;
+        const seconds = elapsed / 1000;
+        if (key.len != 0) {
+            const full = std.fmt.bufPrint(&self.wait_buf, "{s} {d}s{s} | {s} to stop", .{ label, seconds, left, key }) catch "";
+            if (full.len != 0 and visibleCells(full) + 7 <= self.frm.w) return full;
+        }
+        const short = std.fmt.bufPrint(&self.wait_buf, "{s} {d}s{s}", .{ label, seconds, left }) catch unreachable;
+        if (short.len + 7 <= self.frm.w) return short;
+        return std.fmt.bufPrint(&self.wait_buf, "{s} {d}s", .{ label, seconds }) catch unreachable;
+    }
+
     const PiStatusLine = struct {
         message: []const u8,
         spinner_fg: frame.Color,
@@ -1247,7 +1274,14 @@ pub const Ui = struct {
             return .{ .message = self.pi_retry_buf[0..self.pi_retry_len], .spinner_fg = t.warn };
         }
         switch (self.panels.run_state) {
-            .streaming, .tool => return .{ .message = "Working", .spinner_fg = t.accent },
+            .streaming, .tool => {
+                const stamp = self.request_clock.read();
+                const msg = if (stamp != 0 or (self.panels.run_state == .tool and self.tool_since_ms != 0))
+                    self.requestStatus(stamp, core.loop.RequestClock.now())
+                else
+                    "Working";
+                return .{ .message = msg, .spinner_fg = t.accent };
+            },
             else => {},
         }
         if (compact_on) {
@@ -4666,4 +4700,26 @@ test "regular command center keeps streaming out of the dashboard and preserves 
     defer a.free(doc);
     try std.testing.expect(std.mem.indexOf(u8, doc, "shell marker") != null);
     try std.testing.expect(std.mem.indexOf(u8, doc, "Agent command center") == null);
+}
+
+test "PZZ deadline frames distinguish wait, stream, tool and retry on narrow terminals" {
+    var ui = try Ui.init(std.testing.allocator, 32, 12, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    ui.panels.run_state = .streaming;
+    ui.provider_timeout_ms = 7000;
+    try std.testing.expectEqualStrings("Waiting 2s | 5s left", ui.requestStatus(1000, 3000));
+    try std.testing.expectEqualStrings("Streaming 0s | 7s left", ui.requestStatus(-3000, 3000));
+    ui.request_clock.stamp.store(core.loop.RequestClock.now(), .release);
+    var raw: [16384]u8 = undefined;
+    var out = TestBuf.init(raw[0..]);
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Waiting ") != null);
+    try ui.startRetry(3000, 1, 3, 2000);
+    try std.testing.expect(std.mem.indexOf(u8, ui.piStatusLine(false).?.message, "Waiting") == null);
+    ui.endRetry();
+    ui.provider_timeout_ms = null;
+    try std.testing.expect(std.mem.indexOf(u8, ui.requestStatus(5000, 5000), "left") == null);
+    ui.tool_since_ms = 5000;
+    try std.testing.expect(std.mem.startsWith(u8, ui.requestStatus(0, 6100), "Tool 1s"));
 }

@@ -665,3 +665,58 @@ test "IR1 PTY: pz --tui-mode regular streams 80 lines into scrollback and uses n
         try std.testing.expectEqual(@as(usize, 0), count(stream_bytes[from..], "\x1b[3J"));
     }
 }
+
+test "PZZ deadline interrupts a header or body stall with one actionable outcome" {
+    try requestStall(false, false);
+    try requestStall(true, false);
+}
+
+test "PZZ deadline Escape wins while waiting for headers" {
+    try requestStall(false, true);
+}
+
+fn requestStall(body: bool, interrupt: bool) !void {
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, if (body) &.{ "partial", "LATE_ANSWER" } else &.{"LATE_ANSWER"});
+    defer fx.deinit();
+    try fx.settings(if (interrupt)
+        "{\"retry\":{\"enabled\":false,\"provider\":{\"timeoutMs\":6000}}}"
+    else
+        "{\"retry\":{\"enabled\":false,\"provider\":{\"timeoutMs\":1200}}}");
+    fx.stub.header_delay_ms = if (body) 0 else 1900;
+    fx.stub.gap_ms = if (body) 1900 else 1;
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 80;
+        harness.conpty.screen_rows = 24;
+    } else {
+        harness.tui.initial_cols = 80;
+        harness.tui.initial_rows = 24;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "go" ++ enter },
+        .{ .wait_for = .{ .text = if (body) "Streaming " else "Waiting ", .timeout_ms = 8000 } },
+        .{ .sleep = 150 },
+        .{ .snapshot = "request" },
+        if (interrupt) .{ .inject = "\x1b" } else .{ .sleep = 50 },
+        .{ .sleep = 2050 },
+        .{ .snapshot = "outcome" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    const active = out.snapshots[0].grid;
+    const done = out.snapshots[1].grid;
+    try std.testing.expect(std.mem.indexOf(u8, active, "s left") != null);
+    try std.testing.expect(std.mem.indexOf(u8, active, "to stop") != null);
+    try std.testing.expect(std.mem.indexOf(u8, done, "LATE_ANSWER") == null);
+    try std.testing.expect(std.mem.indexOf(u8, done, "s left") == null);
+    try std.testing.expectEqual(@as(usize, if (interrupt) 0 else 1), std.mem.count(u8, done, "Request timed out"));
+    try std.testing.expectEqual(@as(usize, if (interrupt) 1 else 0), std.mem.count(u8, done, "Operation aborted"));
+}

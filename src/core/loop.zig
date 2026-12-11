@@ -5,6 +5,7 @@ const iog = @import("iog");
 const policy = @import("policy.zig");
 const providers = @import("providers.zig");
 const Deadline = @import("providers/deadline.zig").Deadline;
+const deadline_message = "Request timed out. Retry or increase retry.provider.timeoutMs.";
 pub const RequestClock = @import("providers/deadline.zig").RequestClock;
 const prov_api = @import("providers/api.zig");
 const session = @import("session.zig");
@@ -2414,7 +2415,8 @@ pub const LoopCtx = struct {
                     // dialect writers read this off the request.
                     .pi_profile = self.opts.pi_turns,
                 }, .{ .slot = self.deadline.slot, .cancel = self.deadline.poll() }) catch |cause| {
-                    const start_err = if (self.deadline.expired()) error.Timeout else cause;
+                    const timed_out = self.deadline.expired();
+                    const start_err = if (timed_out) error.Timeout else cause;
                     self.deadline.end();
                     if (self.canceled()) {
                         _ = try self.finishTurn(.canceled);
@@ -2426,7 +2428,7 @@ pub const LoopCtx = struct {
                     // Pi: a request that cannot be made is an assistant error message with the
                     // transport text, and the retry machine reads it like any other (lazy.js:36-45).
                     if (self.opts.pi_turns and !isCanceled(self.opts)) if (pi_http_error.transportText(start_err, .request)) |text| {
-                        const named = try namedTransportText(self.opts.provider, text, turn_alloc);
+                        const named = if (timed_out) deadline_message else try namedTransportText(self.opts.provider, text, turn_alloc);
                         if (try self.transportFailure(named) == .retry) continue :state .idle;
                         self.turns +|= 1;
                         continue :state .done;
@@ -2457,12 +2459,14 @@ pub const LoopCtx = struct {
                     continue :state .done;
                 }
 
-                const read = self.stream.?.next();
+                // The start interrupt can retire just before the stream's
+                // aborter is registered. Do not block if expiry won that gap.
+                const read = if (self.deadline.expired()) error.Timeout else self.stream.?.next();
                 // A socket shutdown can look like EOF, cancellation or an I/O error.
                 // Classify it before accepting any late event or running held tools.
                 if (self.deadline.expired() and !self.canceled()) {
                     self.deadline.end();
-                    if (try self.transportFailure("Request timed out. Retry or increase retry.provider.timeoutMs.") == .retry) continue :state .idle;
+                    if (try self.transportFailure(deadline_message) == .retry) continue :state .idle;
                     self.turns +|= 1;
                     continue :state .done;
                 }
