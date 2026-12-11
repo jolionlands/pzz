@@ -400,6 +400,32 @@ fn positiveInt(value: ?Value) ?i64 {
     };
 }
 
+/// `nonNegativeInt` (`src/core/unified-config.ts:520-530`): a finite integer
+/// >= 0 as u64; 0 is a real value (disabled), not "unset".
+fn nonNegativeInt(value: ?Value) ?u64 {
+    const v = value orelse return null;
+    return switch (v) {
+        .integer => |i| if (i >= 0) @intCast(i) else null,
+        .float => |f| if (std.math.isFinite(f) and f >= 0 and @floor(f) == f and
+            f <= @as(f64, @floatFromInt(std.math.maxInt(u64))))
+            @intFromFloat(f)
+        else
+            null,
+        else => null,
+    };
+}
+
+/// Pi's default `httpIdleTimeoutMs` (300 s), inherited when
+/// `providerIdleTimeoutMs` is unset (`plugin_http.zig:30`).
+pub const default_http_idle_timeout_ms: u64 = 300_000;
+
+/// The body-idle cap a worker stream runs under: the explicit
+/// `providerIdleTimeoutMs` when set (0 = disabled), else pi's
+/// `httpIdleTimeoutMs` default. The result 0 always means disabled.
+pub fn resolvedIdleTimeoutMs(cfg: Config) u64 {
+    return cfg.provider_idle_timeout_ms orelse default_http_idle_timeout_ms;
+}
+
 /// `LEGACY_SCAFFOLD_COMPACT_AFTER_TOKENS` (`src/core/unified-config.ts:315`).
 pub const legacy_scaffold_compact_after_tokens: i64 = 81_000;
 

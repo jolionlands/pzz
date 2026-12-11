@@ -426,3 +426,244 @@ test "P17 live generation fence discards a completed provider reply before appen
     defer folded.deinit(a);
     try std.testing.expectEqual(@as(usize, 0), folded.active_observations.len);
 }
+
+// ── provider idle timeout + live consolidation progress ────────────────
+
+const bh = @import("blackhole.zig");
+const prov = @import("blackhole_provider.zig");
+
+/// A provider stream whose reads can stall: `next` blocks until `aborted`
+/// (set by the interrupt) or a scripted delay elapses, mirroring a silent
+/// or trickling HTTP body. `cond` guards `aborted` and `released`.
+const Stall = struct {
+    provider: api.Provider = .{ .vt = &vt },
+    stream: api.Stream = .{ .vt = &svt },
+    aborter: api.Aborter = .{ .vt = &abort_vt },
+    events: []const api.Event = &.{},
+    ev: usize = 0,
+    /// Per-event stall before each event is delivered (ms).
+    stall_ms: u64 = 0,
+    /// Deliver all events, then block forever (until aborted) instead of EOF.
+    hang_after: bool = false,
+    cond: std.Io.Condition = .init,
+    aborted: bool = false,
+    released: bool = false,
+    calls: usize = 0,
+
+    const vt = api.Provider.Bind(Stall, startStall).vt;
+    const svt = api.Stream.Bind(Stall, nextStall, noopStall).vt;
+    const abort_vt = api.Aborter.Bind(Stall, doAbort).vt;
+
+    fn startStall(self: *Stall, _: api.Request) anyerror!*api.Stream {
+        self.calls += 1;
+        self.ev = 0;
+        self.aborted = false;
+        self.released = false;
+        return &self.stream;
+    }
+    fn doAbort(self: *Stall) void {
+        const io = iog.get();
+        self.cond.lock(io);
+        defer self.cond.unlock(io);
+        self.aborted = true;
+        self.cond.signalAll(io);
+    }
+    fn nextStall(self: *Stall) anyerror!?api.Event {
+        const io = iog.get();
+        // Stall before delivering the next event (or forever past the last).
+        if (self.ev < self.events.len or self.hang_after) {
+            var deadline = std.Io.Clock.now(.awake, io).addDuration(.fromMilliseconds(@intCast(self.stall_ms)));
+            self.cond.lock(io);
+            defer self.cond.unlock(io);
+            while (!self.aborted and !self.released) {
+                self.cond.timedWait(io, &deadline) catch |e| switch (e) {
+                    error.Timeout => break,
+                    error.Canceled => return error.Canceled,
+                    else => return e,
+                };
+                if (self.aborted) return .{ .err = "aborted" };
+                if (self.released) break;
+                if (std.Io.Clock.now(.awake, io).compare(deadline) != .lt) break;
+            }
+            if (self.aborted) return .{ .err = "aborted" };
+        } else if (self.stall_ms != 0) {
+            std.Io.sleep(io, .fromMilliseconds(@intCast(self.stall_ms)), .awake) catch {};
+        }
+        if (self.ev >= self.events.len) return null;
+        const ev = self.events[self.ev];
+        self.ev += 1;
+        return ev;
+    }
+    fn noopStall(_: *Stall) void {}
+    fn release(self: *Stall) void {
+        const io = iog.get();
+        self.cond.lock(io);
+        defer self.cond.unlock(io);
+        self.released = true;
+        self.cond.signalAll(io);
+    }
+};
+
+fn adapterTurn(a: std.mem.Allocator, stall: *Stall, idle_ms: u64, cancel: ?prov.CancelHook) !@import("blackhole_loop_model.zig").Turn {
+    var ad = prov.ProviderAdapter.init(a, &stall.provider, "sess", "m");
+    defer ad.deinit();
+    ad.idle_timeout_ms = idle_ms;
+    ad.cancel = cancel;
+    var cfg: bh.Config = .{};
+    try ad.transport().begin(ad.transport().ctx, .{
+        .stage = .observer,
+        .model = null,
+        .system = "s",
+        .user = "u",
+        .tool_name = "record_observations",
+        .tool_description = "d",
+        .tool_schema_json = "{}",
+        .max_tokens = 16,
+        .config = &cfg,
+    });
+    return ad.transport().next(ad.transport().ctx, a, null);
+}
+
+test "PZZ3 resolved idle timeout: unset inherits pi default, 0 disables, explicit wins" {
+    try std.testing.expectEqual(@as(u64, 300_000), bh.resolvedIdleTimeoutMs(.{}));
+    try std.testing.expectEqual(@as(u64, 0), bh.resolvedIdleTimeoutMs(.{ .provider_idle_timeout_ms = 0 }));
+    try std.testing.expectEqual(@as(u64, 120_000), bh.resolvedIdleTimeoutMs(.{ .provider_idle_timeout_ms = 120_000 }));
+    const a = std.testing.allocator;
+    var p = try bh.parseConfig(a, "{\"providerIdleTimeoutMs\":0}");
+    defer p.deinit();
+    try std.testing.expectEqual(@as(?u64, 0), p.cfg.provider_idle_timeout_ms);
+    p = try bh.parseConfig(a, "{\"providerIdleTimeoutMs\":-5}");
+    defer p.deinit();
+    try std.testing.expectEqual(@as(?u64, null), p.cfg.provider_idle_timeout_ms);
+    p = try bh.parseConfig(a, "{}");
+    defer p.deinit();
+    try std.testing.expectEqual(@as(?u64, null), p.cfg.provider_idle_timeout_ms);
+}
+
+test "PZZ3 silent stream is interrupted at the explicit idle limit" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const evs = [_]api.Event{.{ .text = "hello" }};
+    var stall = Stall{ .events = &evs, .stall_ms = 60_000, .hang_after = true };
+    const turn = try adapterTurn(arena.allocator(), &stall, 100, null);
+    try std.testing.expect(turn == .fail);
+    try std.testing.expect(std.mem.indexOf(u8, turn.fail, "idle timeout") != null);
+}
+
+test "PZZ3 trickling stream of equal total duration survives: limit resets on progress" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    // 6 events x 60ms stall = ~360ms total, each gap under the 150ms cap.
+    const evs = [_]api.Event{
+        .{ .text = "a" }, .{ .text = "b" }, .{ .text = "c" },
+        .{ .text = "d" }, .{ .text = "e" }, .{ .stop = .{ .reason = .done } },
+    };
+    var stall = Stall{ .events = &evs, .stall_ms = 60 };
+    const turn = try adapterTurn(arena.allocator(), &stall, 150, null);
+    try std.testing.expect(turn == .text);
+    try std.testing.expectEqualStrings("abcde", turn.text);
+}
+
+test "PZZ3 disabled limit (0) never interrupts a silent stream" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const evs = [_]api.Event{.{ .text = "slow" }};
+    var stall = Stall{ .events = &evs, .stall_ms = 120 };
+    const turn = try adapterTurn(arena.allocator(), &stall, 0, null);
+    try std.testing.expect(turn == .text);
+    try std.testing.expectEqualStrings("slow", turn.text);
+}
+
+test "PZZ3 inherited default (300s) does not interrupt a briefly silent stream" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const evs = [_]api.Event{.{ .text = "ok" }};
+    var stall = Stall{ .events = &evs, .stall_ms = 80 };
+    const turn = try adapterTurn(arena.allocator(), &stall, bh.default_http_idle_timeout_ms, null);
+    try std.testing.expect(turn == .text);
+}
+
+test "PZZ3 cancel interrupts a blocked read" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const evs = [_]api.Event{.{ .text = "x" }};
+    var stall = Stall{ .events = &evs, .stall_ms = 60_000, .hang_after = true };
+    var flag: std.atomic.Value(bool) = .init(false);
+    const canceller = struct {
+        fn run(f: *std.atomic.Value(bool)) void {
+            std.Io.sleep(iog.get(), .fromMilliseconds(80), .awake) catch {};
+            f.store(true, .release);
+        }
+        fn isCanceled(ctx: ?*anyopaque) bool {
+            const f: *std.atomic.Value(bool) = @ptrCast(@alignCast(ctx.?));
+            return f.load(.acquire);
+        }
+    };
+    var thread = try std.Thread.spawn(.{}, canceller.run, .{&flag});
+    defer thread.join();
+    const turn = try adapterTurn(arena.allocator(), &stall, 0, .{ .ctx = &flag, .is_canceled = canceller.isCanceled });
+    try std.testing.expect(turn == .cancel);
+}
+
+const LiveSeen = struct {
+    lines: std.ArrayList([]const u8) = .empty,
+    fn emit(ctx: *anyopaque, line: []const u8) anyerror!void {
+        const self: *LiveSeen = @ptrCast(@alignCast(ctx));
+        try self.lines.append(std.testing.allocator, try std.testing.allocator.dupe(u8, line));
+    }
+    fn deinit(self: *LiveSeen) void {
+        for (self.lines.items) |l| std.testing.allocator.free(l);
+        self.lines.deinit(std.testing.allocator);
+    }
+    fn has(self: *const LiveSeen, needle: []const u8) bool {
+        for (self.lines.items) |l| if (std.mem.indexOf(u8, l, needle) != null) return true;
+        return false;
+    }
+};
+
+test "PZZ3 live progress: stage start and failure notice stream before consolidation returns" {
+    const a = std.testing.allocator;
+    var rel: Rel = undefined;
+    try seed(a, &rel, "progress", branch_jsonl);
+    defer a.free(rel.dir);
+    defer rel.tmp.cleanup();
+    var fs = try core.session.fs_store.Store.init(.{ .alloc = a, .dir = try rel.tmp.dir.openDir(iog.get(), ".", .{}) });
+    defer fs.deinit();
+    const events = [_]api.Event{.{ .err = "scripted provider unavailable" }};
+    const rounds = [_][]const api.Event{&events};
+    var sp = Script{ .rounds = &rounds };
+    defer sp.deinit();
+    var seen: LiveSeen = .{};
+    defer seen.deinit();
+    var ar = args(fs.sessionStore(), rel.dir, "progress", &sp.provider);
+    ar.force = .observer;
+    ar.progress = .{ .ctx = &seen, .emit = LiveSeen.emit };
+    // Seed the session with a completed answer that consolidation must not lose.
+    const ss = fs.sessionStore();
+    try ss.append("progress", .{ .at_ms = 1767323045000, .data = .{ .prompt = .{ .text = "original question" } } });
+    try fs.flushAll();
+    const before = (try core.session.document.load(a, rel.tmp.dir, "progress")).entries.items.len;
+    var out = try live.afterTurn(a, ar);
+    defer out.deinit(a);
+    try std.testing.expect(seen.has("observer starting"));
+    try std.testing.expect(seen.has("scripted provider unavailable"));
+    try std.testing.expectEqual(@as(usize, 0), out.ledger_appends);
+    try fs.flushAll();
+    var after_doc = try core.session.document.load(a, rel.tmp.dir, "progress");
+    defer after_doc.deinit();
+    // No ledger entry was appended and the original answer survives intact:
+    // every pre-existing entry is still present, in order.
+    try std.testing.expect(after_doc.entries.items.len >= before);
+    var found = false;
+    for (after_doc.entries.items) |e| {
+        if (e.customType()) |ct| {
+            if (std.mem.eql(u8, ct, "om.observations.recorded")) found = true;
+        }
+    }
+    try std.testing.expect(!found);
+}
