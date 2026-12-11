@@ -280,6 +280,10 @@ pub const Run = struct {
     project_switch: ?*ProjectSwitch = null,
     new_from_center: bool = false,
     relative_resource_base: ?[]const u8 = null,
+    /// The command line this run was parsed from, without the program name.
+    /// The command center starts a new session's process with it
+    /// (`session_window`). Borrowed from the process's arguments.
+    launch_args: []const []const u8 = &.{},
     mode: Args.Mode,
     prompt: ?[]const u8,
     /// True when `prompt` is a copy this run owns, rather than a slice of
@@ -676,6 +680,11 @@ test "project switch reloads project settings and skips the original startup act
     defer fresh.deinit(alloc);
     try std.testing.expect(fresh.run.session == .auto);
     try std.testing.expect(fresh.run.new_from_center and !run.new_from_center);
+    // The command center copies the run's own command line into a new
+    // session's process (`session_window`); the fresh rule is applied there.
+    try std.testing.expectEqual(@as(usize, 11), fresh.run.launch_args.len);
+    try std.testing.expectEqualStrings("--native", fresh.run.launch_args[0]);
+    try std.testing.expectEqualStrings(saved, fresh.run.launch_args[7]);
     try std.testing.expect(run.relative_resource_base == null);
     try std.testing.expectEqualStrings(project, fresh.run.relative_resource_base.?);
     try tmp.dir.createDir(iog.get(), "worktree", .default_dir);
@@ -1150,6 +1159,7 @@ pub fn parseForProject(
             .project_switch = if (mode == .tui) project_switch else null,
             .new_from_center = if (selection) |session| session == .fresh else false,
             .relative_resource_base = relative_base,
+            .launch_args = argv,
             .mode = mode,
             .prompt = prompt,
             .prompt_owned = prompt_owned,

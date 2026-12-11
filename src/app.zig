@@ -9,6 +9,7 @@ pub const config = @import("app/config.zig");
 pub const report = @import("app/report.zig");
 pub const runtime = @import("app/runtime.zig");
 pub const session_export = @import("app/session_export.zig");
+pub const session_window = @import("app/session_window.zig");
 pub const update = @import("app/update.zig");
 
 pub fn run(init: std.process.Init) !void {
@@ -25,6 +26,10 @@ pub fn run(init: std.process.Init) !void {
         try child.run(alloc, argv);
         return;
     }
+    // The command center started this process for a new session in a window
+    // of its own (`session_window`): the first run starts fresh, whatever
+    // session flags the command line it copied carries.
+    const launch = session_window.takeFreshFlag(argv[1..]);
     var env = try config.Env.fromProcess(alloc);
     defer env.deinit(alloc);
 
@@ -41,7 +46,8 @@ pub fn run(init: std.process.Init) !void {
         // a clear end that wants a bulk release takes its own scoped arena (the Writer's flush, the
         // /resume load); nothing here may rely on `free` doing nothing. The allocator is thread-safe:
         // the agent runs on its own thread.
-        try runCommand(std.heap.smp_allocator, argv[1..], env, &project_switch, if (active) |target| target.session else null);
+        const selection: ?cli.ProjectSwitch.Session = if (active) |target| target.session else if (launch.fresh) .fresh else null;
+        try runCommand(std.heap.smp_allocator, launch.args, env, &project_switch, selection);
         const next = project_switch.take() orelse break;
         // The watchdog cache is keyed by profile and can outlive the session.
         // Its working directory and the two UI histories belong to the old project.
