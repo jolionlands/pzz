@@ -2307,7 +2307,7 @@ pub const Grouped = struct {
 /// `/blackhole-recall <query> [page:N] [scope:all] [mode:file|touched]`
 /// (`src/commands/vcc-recall.ts:50-215`).
 fn recallCommand(env: Env, arg: []const u8) ![]u8 {
-    const bytes = env.session_bytes orelse return env.alloc.dupe(u8, "No session file available.");
+    const bytes = env.session_bytes orelse return env.alloc.dupe(u8, recall.no_session_text);
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(env.alloc);
     var page: i64 = 1;
@@ -2353,7 +2353,7 @@ fn recallCommand(env: Env, arg: []const u8) ![]u8 {
     // failure propagates (lesser2 red4).
     var session = pi.parseSession(env.alloc, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return env.alloc.dupe(u8, "No session file available."),
+        else => return env.alloc.dupe(u8, recall.parseFailure(err)),
     };
     defer session.deinit();
     const branch = try branchOf(env.alloc, &session, scope);

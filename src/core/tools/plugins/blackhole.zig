@@ -116,7 +116,24 @@ pub const expand_floor_chars: usize = 2_000;
 pub const expand_entry_overhead: usize = 200;
 
 /// `ctx.sessionManager.getSessionFile()` absent (`src/tools/recall.ts:88-95`).
-pub const no_session_text = "No session file available.";
+pub const no_session_text = "Recall is unavailable because session saving is disabled. Enable session saving and try again.";
+
+pub fn readFailure(err: anyerror) []const u8 {
+    return switch (err) {
+        error.StorageDisabled => no_session_text,
+        error.FileNotFound => "The session file is missing. Save a turn or resume a saved session before using recall.",
+        error.AccessDenied, error.PermissionDenied => "Access to the session file was denied. Check read permissions and retry recall.",
+        error.StreamTooLong, error.FileTooBig, error.SessionTooLarge => "The session exceeds the recall size limit. Try a smaller saved session.",
+        else => "Could not read the session file. Check storage and retry recall.",
+    };
+}
+
+pub fn parseFailure(err: anyerror) []const u8 {
+    return switch (err) {
+        error.SessionTooLarge => readFailure(err),
+        else => "The session file is invalid or incomplete. Retry after saving finishes or resume a valid session.",
+    };
+}
 
 /// `MEMORY_ID_PATTERN` (`src/tools/recall.ts:316`): twelve lowercase hex.
 pub fn isMemoryId(text: []const u8) bool {
@@ -1845,7 +1862,7 @@ pub fn formatTouchedOutput(alloc: Allocator, touched: []const Touched, cwd: []co
 // ---------------------------------------------------------------------------
 
 /// The tool handler. `ctx.blackhole` is the run's session; a run without one
-/// answers the package's `No session file available.`
+/// explains how to enable session saving.
 fn handler(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
     const session = ctx.blackhole orelse return .{ .text = try ctx.alloc.dupe(u8, no_session_text) };
     var expand: std.ArrayList(i64) = .empty;
@@ -1888,9 +1905,17 @@ fn handler(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
 pub fn recallText(alloc: Allocator, s: *const Session, params: Params) ![]u8 {
     var loaded: ?[]u8 = null;
     defer if (loaded) |bytes| alloc.free(bytes);
-    if (s.loader) |loader| loaded = try loader.load(alloc);
+    if (s.loader) |loader| {
+        loaded = loader.load(alloc) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return alloc.dupe(u8, readFailure(err));
+        };
+    }
     const bytes = loaded orelse s.bytes orelse return alloc.dupe(u8, no_session_text);
-    var session = pi.parseSession(alloc, bytes) catch return alloc.dupe(u8, no_session_text);
+    var session = pi.parseSession(alloc, bytes) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return alloc.dupe(u8, parseFailure(err));
+    };
     defer session.deinit();
     const branch = try branchEntries(alloc, &session, params.scope);
     defer {
