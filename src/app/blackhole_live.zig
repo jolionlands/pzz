@@ -28,6 +28,9 @@ pub const Args = struct {
     force: ?bh.Stage,
     /// Optional native generation fence (session/model changes while in flight).
     generation: ?prov.GenerationHook = null,
+    /// Live progress lines (stage starts, failure notices) emitted as they
+    /// happen instead of only in the returned `Outcome`.
+    progress: ?loop.Progress = null,
     /// One turn's clock sample; null uses the production wall clock.
     now_ms: ?i64 = null,
     /// Process environment for `PI_BLACKHOLE_*`; null reads the real one.
@@ -110,6 +113,7 @@ pub fn afterTurn(gpa: Allocator, args: Args) !loop.Outcome {
     defer adapter.deinit();
     adapter.cancel = args.cancel;
     adapter.generation_hook = args.generation;
+    adapter.idle_timeout_ms = bh.resolvedIdleTimeoutMs(parsed.cfg);
     const now_ms = args.now_ms orelse iog.unixMilli();
     var sink: SinkCtx = .{ .store = args.store, .sid = args.sid, .at_ms = now_ms };
     var tbuf: [16]u8 = undefined;
@@ -118,6 +122,7 @@ pub fn afterTurn(gpa: Allocator, args: Args) !loop.Outcome {
         .entries = entries,
         .transport = adapter.transport(),
         .sink = .{ .ctx = &sink, .append = SinkCtx.append },
+        .progress = args.progress,
         .observations = folded.active_observations,
         .reflections = folded.reflections,
         .force_all_stages = args.force != null,
@@ -138,7 +143,10 @@ pub fn afterTurn(gpa: Allocator, args: Args) !loop.Outcome {
     if (loaded.warnings.len != 0) {
         var notices: std.ArrayList([]const u8) = .empty;
         try notices.appendSlice(own, out.notices);
-        for (loaded.warnings) |warning| try notices.append(own, try own.dupe(u8, warning.message));
+        for (loaded.warnings) |warning| {
+            try notices.append(own, try own.dupe(u8, warning.message));
+            if (args.progress) |p| try p.emit(p.ctx, warning.message);
+        }
         out.notices = notices.items;
     }
     return out;

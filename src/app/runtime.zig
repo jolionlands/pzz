@@ -143,15 +143,15 @@ const BlackholeSessionSource = struct {
     }
 };
 
-/// The session file's bytes, or null when the run has no file yet (Pi creates
-/// the JSONL with its first persisted entry, `src/core/load-messages.ts:120-126`).
-fn readBlackholeSession(alloc: std.mem.Allocator, dir_path: []const u8, sid: []const u8) ?[]u8 {
-    if (dir_path.len == 0 or sid.len == 0) return null;
-    var dir = std.Io.Dir.cwd().openDir(iog.get(), dir_path, .{}) catch return null;
+/// Preserve the reason a session cannot be loaded until the recall boundary.
+fn readBlackholeSession(alloc: std.mem.Allocator, dir_path: []const u8, sid: []const u8) !?[]u8 {
+    if (dir_path.len == 0) return error.StorageDisabled;
+    if (sid.len == 0) return error.FileNotFound;
+    var dir = try std.Io.Dir.cwd().openDir(iog.get(), dir_path, .{});
     defer dir.close(iog.get());
-    const name = std.fmt.allocPrint(alloc, "{s}.jsonl", .{sid}) catch return null;
+    const name = try std.fmt.allocPrint(alloc, "{s}.jsonl", .{sid});
     defer alloc.free(name);
-    return dir.readFileAlloc(iog.get(), name, alloc, .limited(core.session.pi_format.max_session_bytes)) catch null;
+    return try dir.readFileAlloc(iog.get(), name, alloc, .limited(core.session.pi_format.max_session_bytes));
 }
 const config = @import("config.zig");
 const models_json = @import("../core/providers/models_json.zig");
@@ -11924,7 +11924,15 @@ fn handleSlashCommandWithStore(
         defer alloc.free(cwd_now);
         var bh_config = try loadBlackholeEffectiveConfig(alloc, blackhole_cmd.agentDir(), cwd_now, audit_hooks.blackhole_settings_source);
         defer bh_config.deinit();
-        const session_bytes = if (session_dir_path) |path| readBlackholeSession(alloc, path, sid.*) else null;
+        const session_bytes = readBlackholeSession(alloc, session_dir_path orelse "", sid.*) catch |err| blk: {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            if (blackhole_cmd.parseCommand(cmd) == .recall) {
+                try writeTextLine(alloc, out, "{s}\n", .{blackhole_tool.readFailure(err)});
+                return .handled;
+            }
+            // Settings, help and other commands may run before the first save.
+            break :blk null;
+        };
         defer if (session_bytes) |bytes| alloc.free(bytes);
         const env: blackhole_cmd.Env = .{
             .alloc = alloc,

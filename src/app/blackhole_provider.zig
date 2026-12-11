@@ -4,6 +4,8 @@
 //! error / cancel map onto `loop.Turn`. No route logic lives here: the
 //! provider's own per-request routing resolves `Request.provider` + `model`.
 const std = @import("std");
+const iog = @import("iog");
+const net = @import("../core/providers/net_connect.zig");
 const api = @import("../core/providers/api.zig");
 const model = @import("blackhole_loop_model.zig");
 const core_loop = @import("../core/loop.zig");
@@ -27,6 +29,7 @@ pub const ProviderAdapter = struct {
     session_provider: []const u8,
     session_model: []const u8,
     cancel: ?CancelHook = null,
+    idle_timeout_ms: u64 = 0,
     generation_hook: ?GenerationHook = null,
     /// Sum of provider usage over every turn since init.
     usage: api.Usage = .{},
@@ -132,15 +135,29 @@ pub const ProviderAdapter = struct {
             .opts = opts,
         }) catch |e| return failTurn(a, e);
         defer stream.deinit();
+        var watch = Watch{ .adapter = self, .stream = stream, .last = .init(net.awakeMs()) };
+        const previous = net.read_progress;
+        if (self.idle_timeout_ms != 0) net.read_progress = &watch.last;
+        defer net.read_progress = previous;
+        const watcher = if (stream.aborter() != null and (self.idle_timeout_ms != 0 or self.cancel != null))
+            try std.Thread.spawn(.{}, Watch.run, .{&watch})
+        else
+            null;
+        defer if (watcher) |thread| {
+            watch.done.store(true, .release);
+            thread.join();
+        };
         self.turns += 1;
         var text: std.ArrayList(u8) = .empty;
         var calls: std.ArrayList(api.ToolCall) = .empty;
         while (true) {
-            if (self.canceled()) {
-                if (stream.aborter()) |ab| ab.abort();
-                return .cancel;
-            }
-            const ev = (stream.next() catch |e| return failTurn(a, e)) orelse break;
+            if (self.canceled()) return .cancel;
+            const read = stream.next();
+            // A shutdown can appear as an error, a canceled stop, or EOF.
+            if (self.canceled() or watch.interrupted.load(.acquire) == .cancel) return .cancel;
+            if (watch.interrupted.load(.acquire) == .timeout or watch.expired())
+                return .{ .fail = "provider idle timeout" };
+            const ev = (read catch |e| return failTurn(a, e)) orelse break;
             switch (ev) {
                 .text => |t| try text.appendSlice(a, t),
                 .thinking, .tool_result => {},
@@ -189,5 +206,32 @@ pub const ProviderAdapter = struct {
     fn failTurn(a: Allocator, e: anyerror) anyerror!model.Turn {
         if (e == error.OutOfMemory) return e;
         return .{ .fail = try a.dupe(u8, @errorName(e)) };
+    }
+};
+
+const Watch = struct {
+    adapter: *const ProviderAdapter,
+    stream: *api.Stream,
+    last: std.atomic.Value(i64),
+    done: std.atomic.Value(bool) = .init(false),
+    interrupted: std.atomic.Value(enum(u8) { none, timeout, cancel }) = .init(.none),
+
+    fn expired(self: *const Watch) bool {
+        const ms = self.adapter.idle_timeout_ms;
+        if (ms == 0) return false;
+        const elapsed = net.awakeMs() -| self.last.load(.acquire);
+        return elapsed >= 0 and @as(u64, @intCast(elapsed)) >= ms;
+    }
+
+    fn run(self: *Watch) void {
+        while (!self.done.load(.acquire)) {
+            const cancel = self.adapter.canceled();
+            if (cancel or self.expired()) {
+                self.interrupted.store(if (cancel) .cancel else .timeout, .release);
+                self.stream.aborter().?.abort();
+                return;
+            }
+            iog.sleepNs(5 * std.time.ns_per_ms) catch return;
+        }
     }
 };
