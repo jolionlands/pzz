@@ -13,6 +13,7 @@ const presence = @import("../../app/center_presence.zig");
 const pathsEqual = @import("../../core/worktree.zig").pathsEqual;
 
 pub const Row = struct {
+    peer_label: ?[]const u8 = null,
     phase: ?presence.Phase = null,
     activity_ms: ?i64 = null,
     last_outcome: ?presence.Outcome = null,
@@ -203,6 +204,10 @@ pub const Center = struct {
     fn visibleRow(self: *const Center, idx: usize) Row {
         var row = self.rows[idx];
         if (row.current) row.live_state = self.current_state;
+        if (row.peer_label) |label| {
+            row.title = label;
+            row.last_message = "";
+        }
         return row;
     }
 
@@ -262,8 +267,7 @@ pub const Center = struct {
                 if (!row.current and (row.live_state == null or priority(rec.state) > priority(row.live_state.?))) {
                     row.live_state = rec.state;
                     row.owner_pid = rec.pid;
-                    row.title = label;
-                    row.last_message = "";
+                    row.peer_label = label;
                     row.phase = rec.phase;
                     row.activity_ms = rec.activity_ms;
                     row.last_outcome = rec.last_outcome;
@@ -622,7 +626,8 @@ pub const Center = struct {
 fn matchesQuery(row: Row, query: []const u8) bool {
     var words = std.mem.tokenizeAny(u8, query, " \t\r\n");
     while (words.next()) |word| {
-        if (std.ascii.findIgnoreCase(row.title, word) == null and
+        if (std.ascii.findIgnoreCase(row.peer_label orelse "", word) == null and
+            std.ascii.findIgnoreCase(row.title, word) == null and
             std.ascii.findIgnoreCase(row.project, word) == null and
             std.ascii.findIgnoreCase(row.last_message, word) == null) return false;
     }
@@ -1132,8 +1137,8 @@ test "PZZ peer labels and progress are independent of saved messages and owner l
     };
     try std.testing.expect(try center.applyPresence(&peers, "project", false));
     var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("Session 12345678", center.rows[0].title);
-    try std.testing.expectEqualStrings("", center.rows[0].last_message);
+    try std.testing.expectEqualStrings("Session 12345678", center.visibleRow(0).title);
+    try std.testing.expectEqualStrings("", center.visibleRow(0).last_message);
     try std.testing.expectEqualStrings("Waiting", status(center.rows[0]));
     try std.testing.expectEqualStrings("Streaming", status(center.rows[1]));
     try std.testing.expectEqualStrings("5s ago", activity(center.rows[0], &buf, 6000));
@@ -1143,7 +1148,7 @@ test "PZZ peer labels and progress are independent of saved messages and owner l
     peers[0].title = "Build";
     try std.testing.expect(try center.applyPresence(&peers, "project", false));
     try std.testing.expectEqualStrings("Retry", status(center.rows[0]));
-    try std.testing.expectEqualStrings("Build", center.rows[0].title);
+    try std.testing.expectEqualStrings("Build", center.visibleRow(0).title);
     try std.testing.expect(try center.applyPresence(&.{}, "project", false));
     try std.testing.expectEqualStrings("2h ago", activity(center.rows[0], &buf, 6000));
 }
