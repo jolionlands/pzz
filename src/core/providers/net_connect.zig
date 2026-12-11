@@ -80,7 +80,71 @@ const SocketInterrupt = struct {
 };
 
 fn operateInterruptible(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
-    const slot = providers.start_interrupt.slot orelse return real_operate(userdata, op);
+    if (read_progress) |stamp| {
+        if (op == .net_read) {
+            const result = try operateWithInterrupt(userdata, op);
+            if (result.net_read) |read| {
+                if (read.data_len != 0) stamp.store(awakeMs(), .release);
+            } else |_| {} // The caller receives the original read error.
+            return result;
+        }
+    }
+    return operateWithInterrupt(userdata, op);
+}
+
+/// Scoped to a synchronous reader so partial SSE lines count as progress.
+pub threadlocal var read_progress: ?*std.atomic.Value(i64) = null;
+
+pub fn awakeMs() i64 {
+    return @intCast(@divTrunc(std.Io.Clock.now(.awake, iog.get()).nanoseconds, std.time.ns_per_ms));
+}
+
+// Threaded.netReadWindows reports a local abort as an unexpected NTSTATUS
+// and prints a stack trace over the editor in debug builds. Keep the same
+// cancellable AFD receive, translating local disconnects at the I/O boundary.
+fn windowsReceive(userdata: ?*anyopaque, read: std.Io.Operation.NetRead) std.Io.Cancelable!std.Io.Operation.Result {
+    const win = std.os.windows;
+    var buffers: [16]win.AFD.WSABUF(.@"var") = undefined;
+    var count: u32 = 0;
+    for (read.data) |bytes| {
+        if (bytes.len == 0) continue;
+        const len = @min(bytes.len, std.math.maxInt(u32));
+        buffers[count] = .{ .buf = bytes.ptr, .len = @intCast(len) };
+        count += 1;
+        if (count == buffers.len or len != bytes.len) break;
+    }
+    if (count == 0) return .{ .net_read = .{ .data_len = 0 } };
+    const info: win.AFD.RECV_INFO = .{
+        .BufferArray = &buffers,
+        .BufferCount = count,
+        .AfdFlags = .{ .NO_FAST_IO = true, .OVERLAPPED = true },
+        .TdiFlags = .{ .NORMAL = true },
+    };
+    const result = try real_operate(userdata, .{ .device_io_control = .{
+        .file = .{ .handle = read.socket_handle, .flags = .{ .nonblocking = true } },
+        .code = win.IOCTL.AFD.RECEIVE,
+        .in = std.mem.asBytes(&info),
+    } });
+    const status = result.device_io_control;
+    return .{ .net_read = switch (status.u.Status) {
+        .SUCCESS => .{ .data_len = status.Information },
+        .CANCELLED => return error.Canceled,
+        .LOCAL_DISCONNECT, .CONNECTION_DISCONNECTED, .CONNECTION_ABORTED,
+        .CONNECTION_RESET, .REMOTE_DISCONNECT => error.ConnectionResetByPeer,
+        .IO_TIMEOUT => error.ConnectionTimedOut,
+        .INSUFFICIENT_RESOURCES => error.SystemResources,
+        else => error.Unexpected,
+    } };
+}
+
+fn providerOperation(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+    if (builtin.os.tag == .windows and op == .net_read and op.net_read.control.len == 0)
+        return windowsReceive(userdata, op.net_read);
+    return real_operate(userdata, op);
+}
+
+fn operateWithInterrupt(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+    const slot = providers.start_interrupt.slot orelse return providerOperation(userdata, op);
     const handle = switch (op) {
         .net_read => |read| read.socket_handle,
         .net_write => |write| write.socket_handle,
@@ -90,7 +154,7 @@ fn operateInterruptible(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Canc
     slot.set(&wake.aborter);
     defer slot.set(null);
     if (providers.start_interrupt.cancel) |poll| if (poll.isCanceled()) return error.Canceled;
-    return real_operate(userdata, op);
+    return providerOperation(userdata, op);
 }
 const CloseFn = *const fn (?*anyopaque, []const std.Io.net.Socket) void;
 var real_net_close: CloseFn = undefined;

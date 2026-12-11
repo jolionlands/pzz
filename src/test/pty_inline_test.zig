@@ -716,7 +716,8 @@ fn requestStall(body: bool, interrupt: bool) !void {
     try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
     const active = out.snapshots[0].grid;
     const done = out.snapshots[1].grid;
-    errdefer std.debug.print("deadline outcome (body={}, cancel={}):\n{s}\n", .{ body, interrupt, done });
+    try std.testing.expect(std.mem.indexOf(u8, done, "runtime.zig:") == null);
+    try std.testing.expect(std.mem.indexOf(u8, done, "Thread.zig:") == null);
     try std.testing.expect(std.mem.indexOf(u8, active, "s left") != null);
     try std.testing.expect(std.mem.indexOf(u8, active, "to stop") != null);
     try std.testing.expect(std.mem.indexOf(u8, done, "LATE_ANSWER") == null);

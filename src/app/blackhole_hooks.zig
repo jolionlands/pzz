@@ -28,6 +28,19 @@ pub fn report(alloc: std.mem.Allocator, out: ?Notices, notice: []const u8) !void
     try iog.stderrWrite("\n");
 }
 
+/// Adapter from the loop's live progress sink to `report`: stage starts and
+/// failure notices reach the run's notice target while consolidation is
+/// still running, not after it returns.
+pub const ProgressCtx = struct {
+    alloc: std.mem.Allocator,
+    notices: ?Notices,
+
+    fn emit(ctx: *anyopaque, line: []const u8) anyerror!void {
+        const self: *ProgressCtx = @ptrCast(@alignCast(ctx));
+        return report(self.alloc, self.notices, line);
+    }
+};
+
 pub const Hooks = struct {
     alloc: std.mem.Allocator,
     notices: ?Notices = null,
@@ -116,6 +129,7 @@ pub const Hooks = struct {
             .sid = &sid,
         };
         defer source.deinit();
+        var pctx: ProgressCtx = .{ .alloc = self.alloc, .notices = self.notices };
         var outcome = try live.afterTurn(self.alloc, .{
             .store = self.store,
             .session_dir = self.session_dir,
@@ -127,9 +141,13 @@ pub const Hooks = struct {
             .model = self.model,
             .provider_label = self.provider_label,
             .cancel = if (self.cancel) |cancel| .{ .ctx = cancel, .is_canceled = isCanceled } else null,
+            .progress = .{ .ctx = &pctx, .emit = ProgressCtx.emit },
             .force = null,
         });
         defer outcome.deinit(self.alloc);
-        for (outcome.notices) |notice| try report(self.alloc, self.notices, notice);
+        // Every notice was already streamed live through `progress` above
+        // (stage starts, API failures, settings warnings), so reporting
+        // `outcome.notices` here would print each line twice. The buffered
+        // copy remains for non-live callers of `live.afterTurn`.
     }
 };

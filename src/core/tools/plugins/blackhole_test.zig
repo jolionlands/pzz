@@ -391,3 +391,43 @@ test "P17 the recall tool registers in the plugin table only for the package" {
     // mode keeps it and it opens no connection.
     try std.testing.expect(!plugin.table[index].network);
 }
+
+test "PZZ recall distinguishes storage and parse failures without disclosing content" {
+    const alloc = std.testing.allocator;
+    const Fixture = struct {
+        failure: anyerror,
+        fn fail(ctx: ?*const anyopaque, _: std.mem.Allocator) anyerror!?[]u8 {
+            const self: *const @This() = @ptrCast(@alignCast(ctx.?));
+            return self.failure;
+        }
+    };
+    const cases = [_]struct { anyerror, []const u8 }{
+        .{ error.StorageDisabled, "disabled" },
+        .{ error.FileNotFound, "missing" },
+        .{ error.AccessDenied, "denied" },
+        .{ error.StreamTooLong, "size limit" },
+        .{ error.InputOutput, "Check storage" },
+    };
+    for (cases) |c| {
+        const source = Fixture{ .failure = c[0] };
+        const s = bh.Session{ .cwd = "/private", .loader = .{ .context = &source, .load_fn = Fixture.fail } };
+        const text = try bh.recallText(alloc, &s, .{});
+        defer alloc.free(text);
+        try std.testing.expect(std.mem.indexOf(u8, text, c[1]) != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "/private") == null);
+    }
+    const corrupt = recallSession("secret content\n");
+    const invalid = try bh.recallText(alloc, &corrupt, .{});
+    defer alloc.free(invalid);
+    try std.testing.expect(std.mem.indexOf(u8, invalid, "invalid") != null);
+    try std.testing.expect(std.mem.indexOf(u8, invalid, "secret") == null);
+    const oom = Fixture{ .failure = error.OutOfMemory };
+    const s = bh.Session{ .loader = .{ .context = &oom, .load_fn = Fixture.fail } };
+    try std.testing.expectError(error.OutOfMemory, bh.recallText(alloc, &s, .{}));
+    const bytes = try sessionJson(alloc, seven_needles);
+    defer alloc.free(bytes);
+    const valid = recallSession(bytes);
+    const found = try bh.recallText(alloc, &valid, .{ .query = "needle" });
+    defer alloc.free(found);
+    try std.testing.expect(std.mem.indexOf(u8, found, "needle") != null);
+}
