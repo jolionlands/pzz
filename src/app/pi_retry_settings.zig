@@ -16,7 +16,9 @@ const Value = std.json.Value;
 pub const Error = error{InvalidPiRetrySettings, InvalidPiCompactionSettings};
 
 pub fn resolve(profile_retry: ?Value, global: ?Value, project: ?Value) (Error || prr.Error)!loop.PiRetry {
-    var out: loop.PiRetry = .{};
+    var out: loop.PiRetry = .{
+        .timeout_ms = (try resolveProviderRetry(profile_retry, global, project)).timeout_ms,
+    };
     const retries: prr.Layers = .{ profile_retry, prr.member(global, "retry"), prr.member(project, "retry") };
     if (!try prr.container(retries)) return out;
     if (prr.effective(prr.children(retries, "enabled"))) |v| switch (v) {
