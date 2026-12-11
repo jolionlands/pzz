@@ -149,7 +149,7 @@ pub const Center = struct {
         var project: ?[]const u8 = null;
         for (self.order) |idx| {
             const row = self.visibleRow(idx);
-            if (!matchesQuery(row, self.query.items)) continue;
+            if (!matchesQuery(self.rows[idx], self.query.items)) continue;
             self.counts[@backingInt(Filter.all)] += 1;
             const bucket = Filter.forRow(row);
             self.counts[@backingInt(bucket)] += 1;
