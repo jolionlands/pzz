@@ -720,3 +720,42 @@ fn requestStall(body: bool, interrupt: bool) !void {
     try std.testing.expectEqual(@as(usize, if (interrupt) 0 else 1), std.mem.count(u8, done, "Request timed out"));
     try std.testing.expectEqual(@as(usize, if (interrupt) 1 else 0), std.mem.count(u8, done, "Operation aborted"));
 }
+
+test "PZZ peer dashboard opens from the keyboard with a short live label" {
+    const presence = @import("../app/center_presence.zig");
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    const root = try std.fs.path.join(alloc, &.{ fx.home, ".pz", "presence" });
+    defer alloc.free(root);
+    var peer = try presence.Lease.acquireForProject(alloc, root, fx.cwd, "peer-abcdef01", .working, fx.cwd);
+    defer peer.deinit();
+    try peer.progress(.working, .waiting, 1, 0, null, iog.unixMilli() - 5000);
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 80;
+        harness.conpty.screen_rows = 24;
+    } else {
+        harness.tui.initial_cols = 80;
+        harness.tui.initial_rows = 24;
+    }
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "\x1b[D" },
+        .{ .wait_for = .{ .text = "Session abcdef01", .timeout_ms = 6000 } },
+        .{ .sleep = 350 },
+        .{ .snapshot = "peer" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 300 },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    const args = fx.argv();
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, args[0 .. args.len - 1], &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    const grid = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Waiting") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "s ago") != null);
+}

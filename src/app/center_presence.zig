@@ -13,7 +13,13 @@ pub const QuestionId = [16]u8;
 
 pub const State = enum { ready, working, needs_you };
 
+pub const Phase = enum { waiting, streaming, tool, retry, memory };
+pub const Outcome = enum { aborted, timeout };
+
 pub const Record = struct {
+    phase: ?Phase = null,
+    last_outcome: ?Outcome = null,
+    activity_ms: ?i64 = null,
     session_dir: []const u8,
     project: []const u8,
     sid: []const u8,
@@ -74,6 +80,8 @@ const private_dir: std.Io.File.Permissions = if (builtin.os.tag == .windows) .de
 pub const private_file: std.Io.File.Permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600);
 
 pub const Lease = struct {
+    published_bytes: u64 = 0,
+    request_start: u64 = 0,
     allocator: Allocator,
     active: Dir,
     locks: Dir,
@@ -148,10 +156,40 @@ pub const Lease = struct {
         try atomic.replace(io);
     }
 
+    /// Only real transitions or new bytes advance activity. Limit publication
+    /// during a stream to one write per second, even at high token rates.
+    pub fn progress(self: *Lease, state: State, phase: ?Phase, request: u64, bytes: u64, outcome: ?Outcome, now: i64) !void {
+        var record = self.record;
+        if (state == record.state and phase == record.phase and request == self.request_start and outcome == null) {
+            if (phase != .streaming or bytes == self.published_bytes or now -| (record.activity_ms orelse 0) < 1000) return;
+        }
+        record.phase = phase;
+        record.state = state;
+        record.activity_ms = now;
+        if (outcome) |result| record.last_outcome = result;
+        try self.publish(record);
+        self.record = record;
+        self.published_bytes = bytes;
+        self.request_start = request;
+    }
+
+    pub fn setName(self: *Lease, name: []const u8) !void {
+        if (std.mem.eql(u8, name, self.record.title)) return;
+        const copy = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(copy);
+        var record = self.record;
+        record.title = copy;
+        try self.publish(record);
+        self.allocator.free(self.record.title);
+        self.record = record;
+    }
+
     pub fn update(self: *Lease, state: State) !void {
         if (self.record.state == state) return;
         var record = self.record;
         record.state = state;
+        record.phase = null;
+        record.activity_ms = iog.unixMilli();
         try self.publish(record);
         self.record = record;
     }
@@ -160,6 +198,8 @@ pub const Lease = struct {
         var record = self.record;
         record.question_id = id;
         if (id != null) record.state = .needs_you;
+        record.phase = null;
+        record.activity_ms = iog.unixMilli();
         try self.publish(record);
         self.record = record;
     }
@@ -194,6 +234,7 @@ pub const Lease = struct {
         self.allocator.free(self.record.project);
         self.allocator.free(self.record.session_dir);
         self.allocator.free(self.record.sid);
+        self.allocator.free(self.record.title);
         self.allocator.free(self.record.terminal_title);
         self.* = undefined;
     }

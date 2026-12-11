@@ -98,6 +98,8 @@ pub const Ui = struct {
     pi_retry_len: usize = 0,
     pi_retry_secs: u64 = 0,
     request_clock: core.loop.RequestClock = .{},
+    peer_timeout: bool = false,
+    peer_aborted: bool = false,
     provider_timeout_ms: ?u64 = null,
     tool_since_ms: i64 = 0,
     wait_buf: [160]u8 = undefined,
@@ -349,6 +351,8 @@ pub const Ui = struct {
             .tool_call, .usage, .stop, .tool_result, .err => {},
         }
         if (ev == .usage) self.panels.noteTurnUsage(ev.usage);
+        if (ev == .err and std.mem.startsWith(u8, ev.err, "Request timed out.")) self.peer_timeout = true;
+        if (ev == .stop and ev.stop.reason == .canceled) self.peer_aborted = true;
         if (ev == .stop or ev == .err) self.panels.endTurnProgress();
         try self.tr.append(ev);
         try self.panels.append(ev);

@@ -11,6 +11,7 @@ const settings_source = @import("blackhole_settings_session.zig");
 /// drawn twice, the notice sits after the typed text). Without one, a notice
 /// goes to stderr.
 pub const Notices = struct {
+    busy: ?*std.atomic.Value(bool) = null,
     ctx: *anyopaque,
     emit: *const fn (ctx: *anyopaque, line: []const u8) anyerror!void,
 };
@@ -101,6 +102,9 @@ pub const Hooks = struct {
     }
 
     fn consolidate(self: *Hooks) !void {
+        const busy = if (self.notices) |sink| sink.busy else null;
+        if (busy) |flag| flag.store(true, .release);
+        defer if (busy) |flag| flag.store(false, .release);
         // Build the settings source for this turn's actual session. Session
         // navigation or actor routing can select another id between runs.
         var sid = try self.alloc.dupe(u8, self.sid);

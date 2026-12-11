@@ -1,5 +1,7 @@
 //! Project-grouped session browser. Row strings and their order belong to the caller.
 const std = @import("std");
+const iog = @import("iog");
+const files_widget = @import("files_widget.zig");
 const editor = @import("editor.zig");
 const FolderPicker = @import("session_folders.zig").Picker;
 const grapheme = @import("grapheme.zig");
@@ -11,6 +13,9 @@ const presence = @import("../../app/center_presence.zig");
 const pathsEqual = @import("../../core/worktree.zig").pathsEqual;
 
 pub const Row = struct {
+    phase: ?presence.Phase = null,
+    activity_ms: ?i64 = null,
+    last_outcome: ?presence.Outcome = null,
     sid: []const u8 = "",
     session_dir: []const u8 = "",
     title: []const u8,
@@ -228,7 +233,8 @@ pub const Center = struct {
     pub fn applyPresence(self: *Center, records: []const presence.Record, project: []const u8, all_projects: bool) !bool {
         if (self.snapshot_all == all_projects and sameDir(self.snapshot_project, project) and self.records.len == records.len) {
             for (self.records, records) |old, new| {
-                if (old.pid != new.pid or old.window != new.window or old.window_pid != new.window_pid or
+                if (old.phase != new.phase or old.activity_ms != new.activity_ms or old.last_outcome != new.last_outcome or
+                    old.pid != new.pid or old.window != new.window or old.window_pid != new.window_pid or
                     !std.meta.eql(old.question_id, new.question_id) or old.state != new.state or !presence.samePathText(old.sid, new.sid) or !sameDir(old.session_dir, new.session_dir) or
                     !sameDir(old.project, new.project) or
                     !std.mem.eql(u8, old.title, new.title)) break;
@@ -247,11 +253,20 @@ pub const Center = struct {
             rec.project = try a.dupe(u8, rec.project);
             rec.title = try a.dupe(u8, rec.title);
             if (rec.pid == presence.currentPid() or (!all_projects and !sameDir(rec.project, project))) continue;
+            const label = if (rec.title.len != 0)
+                try files_widget.sanitizeTerminalLabel(a, rec.title)
+            else
+                try std.fmt.allocPrint(a, "Session {s}", .{rec.sid[rec.sid.len -| 8 ..]});
             for (rows.items) |*row| {
                 if (!sameSession(row.*, rec.session_dir, rec.sid)) continue;
                 if (!row.current and (row.live_state == null or priority(rec.state) > priority(row.live_state.?))) {
                     row.live_state = rec.state;
                     row.owner_pid = rec.pid;
+                    row.title = label;
+                    row.last_message = "";
+                    row.phase = rec.phase;
+                    row.activity_ms = rec.activity_ms;
+                    row.last_outcome = rec.last_outcome;
                     row.question_id = rec.question_id;
                 }
                 break;
@@ -259,11 +274,13 @@ pub const Center = struct {
                 .sid = rec.sid,
                 .session_dir = rec.session_dir,
                 .project = rec.project,
-                .title = if (rec.title.len != 0) rec.title else rec.sid,
+                .title = label,
+                .phase = rec.phase,
+                .activity_ms = rec.activity_ms,
+                .last_outcome = rec.last_outcome,
                 .live_state = rec.state,
                 .owner_pid = rec.pid,
                 .question_id = rec.question_id,
-                .updated = "now",
             });
         }
         var restore: ?Row = null;
@@ -582,10 +599,14 @@ pub const Center = struct {
                         const style = if (focus) frame.Style{ .inverse = true, .bold = true } else ui.style(.text);
                         if (focus) for (x..list_end) |i| try frm.set(i, line, ' ', style);
                         _ = try ui.put(frm, start, line, title_end, if (focus) "›" else " ", style);
-                        _ = try ui.put(frm, start + 2, line, title_end, row.title, style);
+                        if (!wide_list and !row.current and row.live_state != null and title_end -| start >= 24) {
+                            _ = try ui.put(frm, start + 2, line, title_end - 10, row.title, style);
+                            _ = try ui.put(frm, title_end - 9, line, title_end, status(row), if (focus) style else statusStyle(row));
+                        } else _ = try ui.put(frm, start + 2, line, title_end, row.title, style);
                         if (wide_list) {
                             _ = try ui.put(frm, title_end + 1, line, list_end - 11, status(row), if (focus) style else statusStyle(row));
-                            _ = try ui.put(frm, list_end - 10, line, list_end, row.updated, if (focus) style else ui.style(.muted));
+                            var age: [32]u8 = undefined;
+                            _ = try ui.put(frm, list_end - 10, line, list_end, activity(row, &age, iog.unixMilli()), if (focus) style else ui.style(.muted));
                         }
                     },
                 }
@@ -612,7 +633,24 @@ fn projectName(row: Row) []const u8 {
     return if (row.project.len > 0) row.project else "Unknown project";
 }
 
+fn activity(row: Row, buf: []u8, now: i64) []const u8 {
+    if (row.current or row.live_state == null) return row.updated;
+    const at = row.activity_ms orelse return "unknown";
+    if (now < at) return "unknown";
+    const seconds = @divTrunc(now -| at, 1000);
+    const value = if (seconds < 60) seconds else if (seconds < 3600) @divTrunc(seconds, 60) else @divTrunc(seconds, 3600);
+    const unit: []const u8 = if (seconds < 60) "s" else if (seconds < 3600) "m" else "h";
+    return std.fmt.bufPrint(buf, "{d}{s} ago", .{ value, unit }) catch "unknown";
+}
+
 fn status(row: Row) []const u8 {
+    if (row.live_state == .working) if (row.phase) |phase| return switch (phase) {
+        .waiting => "Waiting",
+        .streaming => "Streaming",
+        .tool => "Tool",
+        .retry => "Retry",
+        .memory => "Memory",
+    };
     return Filter.forRow(row).label();
 }
 
@@ -675,10 +713,16 @@ const Document = struct {
             var buf: [48]u8 = undefined;
             try self.put(try std.fmt.bufPrint(&buf, "{s}  This session", .{status(row)}), statusStyle(row));
         } else try self.put(status(row), statusStyle(row));
+        if (!row.current and row.live_state != null) {
+            var buf: [32]u8 = undefined;
+            try self.put("Last activity", ui.style(.muted));
+            try self.put(activity(row, &buf, iog.unixMilli()), ui.style(.text));
+            if (row.last_outcome) |last| try self.wrapped(if (last == .timeout) "Last issue: timed out" else "Last issue: aborted", ui.style(.warning));
+        }
         if (!row.current and row.live_state == .needs_you) {
             try self.wrapped(if (row.question_id != null) "Enter to answer" else "Review in the owning terminal", ui.style(.muted));
         }
-        for ([_][]const u8{ "Project", "Updated", "Model", "Tokens", "Message preview" }, [_][]const u8{ projectName(row), row.updated, row.model, row.tokens, row.last_message }) |label, value| {
+        for ([_][]const u8{ "Project", if (row.live_state != null) "Saved" else "Updated", "Model", "Tokens", "Message preview" }, [_][]const u8{ projectName(row), row.updated, row.model, row.tokens, row.last_message }) |label, value| {
             if (value.len == 0) continue;
             self.line += 1;
             try self.put(label, ui.style(.muted));
@@ -1076,4 +1120,30 @@ test "command center restores the selected peer as saved unless the user navigat
     _ = try center.handleKey(.home);
     try saved.inheritView(&center);
     try std.testing.expect(saved.rows[(try saved.handleKey(.enter)).open].current);
+}
+
+test "PZZ peer labels and progress are independent of saved messages and owner lifetime" {
+    const rows = [_]Row{.{ .sid = "first-12345678", .title = "private question", .last_message = "private answer", .project = "project", .updated = "2h ago", .from_store = true }};
+    var center = try Center.init(std.testing.allocator, &rows);
+    defer center.deinit();
+    var peers = [_]presence.Record{
+        .{ .sid = rows[0].sid, .pid = 0, .session_dir = "", .project = "project", .state = .working, .phase = .waiting, .activity_ms = 1000 },
+        .{ .sid = "second-87654321", .pid = 0, .session_dir = "", .project = "project", .state = .working, .phase = .streaming },
+    };
+    try std.testing.expect(try center.applyPresence(&peers, "project", false));
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("Session 12345678", center.rows[0].title);
+    try std.testing.expectEqualStrings("", center.rows[0].last_message);
+    try std.testing.expectEqualStrings("Waiting", status(center.rows[0]));
+    try std.testing.expectEqualStrings("Streaming", status(center.rows[1]));
+    try std.testing.expectEqualStrings("5s ago", activity(center.rows[0], &buf, 6000));
+    try std.testing.expectEqualStrings("unknown", activity(center.rows[1], &buf, 6000));
+    peers[0].phase = .retry;
+    peers[0].last_outcome = .timeout;
+    peers[0].title = "Build";
+    try std.testing.expect(try center.applyPresence(&peers, "project", false));
+    try std.testing.expectEqualStrings("Retry", status(center.rows[0]));
+    try std.testing.expectEqualStrings("Build", center.rows[0].title);
+    try std.testing.expect(try center.applyPresence(&.{}, "project", false));
+    try std.testing.expectEqualStrings("2h ago", activity(center.rows[0], &buf, 6000));
 }
