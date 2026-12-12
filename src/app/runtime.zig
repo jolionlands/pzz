@@ -8735,17 +8735,18 @@ fn runTui(
                 const stamp = ui.request_clock.read();
                 const phase: ?center_presence.Phase = if (run_state == .ready) null else if (live_turn.memory_busy.load(.acquire)) .memory else if (ui.pi_retry != null) .retry else if (stamp > 0) .waiting else if (stamp < 0) .streaming else if (ui.panels.run_state == .tool) .tool else null;
                 const outcome: ?center_presence.Outcome = if (ui.peer_aborted) .aborted else if (ui.peer_timeout) .timeout else null;
-                try lease.progress(run_state, phase, @abs(stamp), ui.panels.prog_bytes, outcome, iog.unixMilli());
+                const limit = ui.request_clock.limit(stamp, ui.provider_timeout_ms);
+                try lease.progress(run_state, phase, @abs(stamp), ui.panels.prog_bytes, outcome, limit, iog.unixMilli());
             }
             ui.peer_aborted = false;
             ui.peer_timeout = false;
             if (ui.ov) |*ov| {
                 if (ov.center) |center| {
                     center.setCurrentStatus(run_state);
-                    const now = iog.unixMilli();
+                    const now = core.loop.RequestClock.now();
                     if (now >= next_presence_scan) {
-                        next_presence_scan = now + 500;
-                        if (try presence.refresh(center) or center.records.len > 1) try ui.draw(out);
+                        next_presence_scan = now +| 500;
+                        if (try presence.refresh(center) or center.records.len > 1 or center.hasCountdown()) try ui.draw(out);
                     }
                     if (center.reindex_needed and center_job == null) {
                         try startCenterIndex(alloc, &ui, run_cmd, presence.sessionDir(), sid.*, model, live_turn.isBusy(), center.all_projects, &center_job);
@@ -16637,7 +16638,8 @@ const ManualSurface = struct {
         if (self.presence.lease) |*lease| {
             const stamp = self.ui.request_clock.read();
             const phase: ?center_presence.Phase = if (stamp > 0) .waiting else if (stamp < 0) .streaming else null;
-            try lease.progress(.working, phase, @abs(stamp), 0, null, iog.unixMilli());
+            const limit = self.ui.request_clock.limit(stamp, self.ui.provider_timeout_ms);
+            try lease.progress(.working, phase, @abs(stamp), 0, null, limit, iog.unixMilli());
         }
         try self.ui.draw(self.out);
     }

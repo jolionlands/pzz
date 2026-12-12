@@ -21,6 +21,27 @@ pub const RequestClock = struct {
     }
 
     pub const now = nowMs;
+
+    /// Local terminal peers share the operating system's awake clock. Keep
+    /// this absolute so repainting a countdown needs no producer writes.
+    pub const Limit = struct {
+        until_ms: i64,
+        idle: bool,
+
+        pub fn secondsLeft(self: Limit, at: i64) u64 {
+            const ms: u64 = @intCast(@max(0, self.until_ms -| at));
+            return ms / 1000 + @as(u64, @intFromBool(ms % 1000 != 0));
+        }
+    };
+
+    pub fn limit(self: *const RequestClock, stamp: i64, budget: ?u64) ?Limit {
+        if (stamp == 0) return null;
+        const start = std.math.cast(i64, @abs(stamp)) orelse return null;
+        const total = if (budget) |ms| start +| (std.math.cast(i64, ms) orelse std.math.maxInt(i64)) else null;
+        const idle = self.idle_until.load(.acquire);
+        if (idle > 0 and (total == null or idle < total.?)) return .{ .until_ms = idle, .idle = true };
+        return .{ .until_ms = total orelse return null, .idle = false };
+    }
 };
 
 /// Installed only for synchronous provider startup and stream reads. A retry

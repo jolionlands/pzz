@@ -13,11 +13,13 @@ pub const QuestionId = [16]u8;
 
 pub const State = enum { ready, working, needs_you };
 
+pub const RequestClock = @import("../core/providers/deadline.zig").RequestClock;
 pub const Phase = enum { waiting, streaming, tool, retry, memory };
 pub const Outcome = enum { aborted, timeout };
 
 pub const Record = struct {
     phase: ?Phase = null,
+    limit: ?RequestClock.Limit = null,
     last_outcome: ?Outcome = null,
     activity_ms: ?i64 = null,
     session_dir: []const u8,
@@ -81,6 +83,7 @@ pub const private_file: std.Io.File.Permissions = if (builtin.os.tag == .windows
 
 pub const Lease = struct {
     published_bytes: u64 = 0,
+    last_progress_ms: i64 = 0,
     request_start: u64 = 0,
     allocator: Allocator,
     active: Dir,
@@ -158,17 +161,28 @@ pub const Lease = struct {
 
     /// Only real transitions or new bytes advance activity. Limit publication
     /// during a stream to one write per second, even at high token rates.
-    pub fn progress(self: *Lease, state: State, phase: ?Phase, request: u64, bytes: u64, outcome: ?Outcome, now: i64) !void {
+    pub fn progress(self: *Lease, state: State, phase: ?Phase, request: u64, bytes: u64, outcome: ?Outcome, limit: ?RequestClock.Limit, now: i64) !void {
+        return self.progressAt(state, phase, request, bytes, outcome, limit, now, RequestClock.now());
+    }
+
+    fn progressAt(self: *Lease, state: State, phase: ?Phase, request: u64, bytes: u64, outcome: ?Outcome, limit: ?RequestClock.Limit, now: i64, awake: i64) !void {
         var record = self.record;
+        const next = if (state == .working and (phase == .waiting or phase == .streaming)) limit else null;
         if (state == record.state and phase == record.phase and request == self.request_start and outcome == null) {
-            if (phase != .streaming or bytes == self.published_bytes or now -| (record.activity_ms orelse 0) < 1000) return;
+            const active = phase == .streaming and bytes != self.published_bytes;
+            if (!active and std.meta.eql(record.limit, next)) return;
+            // Publish the first deadline immediately. Coalesce subsequent
+            // socket reads with the streaming progress update.
+            if ((record.limit != null or next == null) and awake -| self.last_progress_ms < 1000) return;
         }
+        record.limit = next;
         record.phase = phase;
         record.state = state;
         record.activity_ms = now;
         if (outcome) |result| record.last_outcome = result;
         try self.publish(record);
         self.record = record;
+        self.last_progress_ms = awake;
         self.published_bytes = bytes;
         self.request_start = request;
     }
@@ -189,6 +203,7 @@ pub const Lease = struct {
         var record = self.record;
         record.state = state;
         record.phase = null;
+        record.limit = null;
         record.activity_ms = iog.unixMilli();
         try self.publish(record);
         self.record = record;
@@ -199,6 +214,7 @@ pub const Lease = struct {
         record.question_id = id;
         if (id != null) record.state = .needs_you;
         record.phase = null;
+        record.limit = null;
         record.activity_ms = iog.unixMilli();
         try self.publish(record);
         self.record = record;
@@ -441,6 +457,44 @@ test "missing registry and non-addressable terminal" {
     try std.testing.expect(!activate(a, .{ .session_dir = root, .project = root, .sid = "one", .state = .ready, .pid = currentPid() }));
 }
 
+test "PZZ peer timeout survives discovery, coalesces reads and clears outside a request" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const a = std.testing.allocator;
+    const root = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(root);
+    var lease = try Lease.acquire(a, root, root, "timed", .ready);
+    defer lease.deinit();
+    const first = RequestClock.Limit{ .until_ms = 10001, .idle = true };
+    const extended = RequestClock.Limit{ .until_ms = 11300, .idle = true };
+    try lease.progressAt(.working, .waiting, 1, 0, null, null, 1000, 1000);
+    try lease.progressAt(.working, .waiting, 1, 0, null, first, 1010, 1010);
+    try std.testing.expectEqual(first.until_ms, lease.record.limit.?.until_ms);
+    try std.testing.expect(lease.record.limit.?.idle);
+    try lease.progressAt(.working, .streaming, 1, 3, null, first, 1200, 1200);
+    try lease.progressAt(.working, .streaming, 1, 4, null, extended, 1400, 1400);
+    try std.testing.expectEqual(first.until_ms, lease.record.limit.?.until_ms);
+    try std.testing.expect(lease.record.limit.?.idle);
+    try lease.progressAt(.working, .streaming, 1, 6, null, extended, -298000, 2200);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const live = try scan(arena.allocator(), root);
+    try std.testing.expectEqual(@as(usize, 1), live.len);
+    try std.testing.expectEqual(@as(i64, -298000), live[0].activity_ms.?);
+    try std.testing.expectEqual(extended.until_ms, live[0].limit.?.until_ms);
+    try std.testing.expect(live[0].limit.?.idle);
+    try lease.progressAt(.working, .tool, 0, 6, null, extended, 2300, 2300);
+    try std.testing.expect(lease.record.limit == null);
+    try lease.progressAt(.working, .waiting, 2500, 0, null, first, 2500, 2500);
+    try lease.update(.needs_you);
+    try std.testing.expect(lease.record.limit == null);
+    try lease.progressAt(.working, .waiting, 2700, 0, null, extended, 2700, 2700);
+    try lease.progressAt(.ready, null, 0, 0, .timeout, extended, 2800, 2800);
+    const finished = try scan(arena.allocator(), root);
+    try std.testing.expect(finished[0].limit == null);
+    try std.testing.expect(finished[0].last_outcome == .timeout);
+}
+
 test "presence keeps prior records readable and owns the published terminal title" {
     const a = std.testing.allocator;
     const old = try std.json.parseFromSlice(Record, a,
@@ -448,6 +502,7 @@ test "presence keeps prior records readable and owns the published terminal titl
     , .{});
     defer old.deinit();
     try std.testing.expect(old.value.wezterm == null);
+    try std.testing.expect(old.value.limit == null);
     try std.testing.expectEqual(@as(usize, 0), old.value.terminal_title.len);
 
     var tmp = std.testing.tmpDir(.{});

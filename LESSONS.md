@@ -1,5 +1,28 @@
 # Lessons Learned
 
+## A peer's timeout and last activity are different clocks
+
+Publish the earlier request or idle limit while waiting or streaming.
+Use the operating system's awake clock to compare deadlines, refresh the
+dashboard and throttle progress writes. Keep wall time for activity
+labels. Peers that have no deadline stay readable. A countdown reaching
+zero is an estimate. Only the owner can report a confirmed timeout.
+
+The previous dashboard failed the real keyboard check at the missing
+countdown in both layouts. With Zig 0.17.0 on Linux, 66 focused checks
+passed and two were skipped. Two keyboard snapshots two seconds apart
+confirmed the limit decreased. Mock terminals covered seven widths from
+24 to 120 columns, a hidden peer and a confirmed timeout. A simulated
+five-minute wall-clock rollback left renewal intact. Eight updates over
+2,400 stored rows allocated zero additional bytes in applyPresence.
+That measurement excludes discovery, drawing and changes of owner.
+
+A two-terminal loopback used a 3.2 s idle limit. The provider sent one
+chunk after 1.45 s, then stalled. The peer's published deadline moved
+by 1,451 ms. Its dashboard showed the countdown during the request and
+a confirmed timeout after 4.67 s. The prior run showed both live phases
+without a countdown.
+
 ## Run and cancel Pi RPC shell commands independently of the model
 
 A request read during a shell can still be waiting in the input queue

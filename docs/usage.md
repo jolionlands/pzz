@@ -255,6 +255,14 @@ width. Use **Page Up** and **Page Down** to read a long preview, then **Left**
 to return to the same session in the list. Press **?** for dashboard shortcuts.
 **Esc** clears the search, then closes the center. Select a
 session under **Needs you** and press **Enter** to answer a pending question.
+
+A peer that is waiting for a provider or streaming a reply shows the time
+left until its next request or idle timeout. **Right** shows which limit
+applies and when the session was last active. Receiving more data can
+extend the idle limit. **Due now** is an estimate while the peer reports
+the outcome. A confirmed timeout appears as the last issue. On smaller
+screens the countdown takes priority over the age or status column.
+Older sessions without a published deadline keep their usual status.
 Tool approvals open in the terminal that requested them.
 
 **Esc** stops a running turn by default. Open **/keys**, or choose **Keys** in **Settings**, to

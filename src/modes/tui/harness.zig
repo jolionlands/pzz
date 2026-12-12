@@ -1310,16 +1310,10 @@ pub const Ui = struct {
         const elapsed: u64 = @intCast(@max(0, now - since));
         var buf: [48]u8 = undefined;
         const separator = " | ";
-        const left: []const u8 = if (tool) "" else blk: {
-            const until = self.request_clock.idle_until.load(.acquire);
-            const idle: u64 = @intCast(@max(0, until - now));
-            const total = if (self.provider_timeout_ms) |ms| ms -| elapsed else std.math.maxInt(u64);
-            const show_idle = until != 0 and idle < total;
-            if (!show_idle and self.provider_timeout_ms == null) break :blk "";
-            const ms = if (show_idle) idle else total;
-            const seconds = ms / 1000 + @as(u64, @intFromBool(ms % 1000 != 0));
-            break :blk std.fmt.bufPrint(&buf, separator ++ "{s}{d}s left", .{ if (show_idle) "idle " else "", seconds }) catch unreachable;
-        };
+        const left: []const u8 = if (self.request_clock.limit(stamp, self.provider_timeout_ms)) |limit|
+            std.fmt.bufPrint(&buf, separator ++ "{s}{d}s left", .{ if (limit.idle) "idle " else "", limit.secondsLeft(now) }) catch unreachable
+        else
+            "";
         const key = if (self.manual_compaction == .running) "Esc" else self.tr.retry_stop_key;
         const seconds = elapsed / 1000;
         if (key.len != 0) {

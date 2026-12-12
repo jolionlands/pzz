@@ -15,6 +15,7 @@ const pathsEqual = @import("../../core/worktree.zig").pathsEqual;
 pub const Row = struct {
     peer_label: ?[]const u8 = null,
     phase: ?presence.Phase = null,
+    limit: ?presence.RequestClock.Limit = null,
     activity_ms: ?i64 = null,
     last_outcome: ?presence.Outcome = null,
     sid: []const u8 = "",
@@ -237,13 +238,26 @@ pub const Center = struct {
 
     // Activity does not affect grouping, filtering, search or selection. Replay
     // the accepted overlays in scan order so a higher priority owner still wins.
+    pub fn hasCountdown(self: *const Center) bool {
+        const start = @min(self.first, self.count);
+        for (self.entries[start..@min(start +| self.page, self.count)]) |entry| {
+            switch (entry) {
+                .session => |idx| if (activeLimit(self.rows[idx]) != null) return true,
+                .project => {},
+            }
+        }
+        return false;
+    }
+
     fn updateProgress(self: *Center, records: []const presence.Record) void {
         for (self.records, records, self.record_rows) |*old, new, idx| {
             old.phase = new.phase;
+            old.limit = new.limit;
             old.activity_ms = new.activity_ms;
             old.last_outcome = new.last_outcome;
             const row = &self.rows[idx orelse continue];
             row.phase = new.phase;
+            row.limit = new.limit;
             row.activity_ms = new.activity_ms;
             row.last_outcome = new.last_outcome;
         }
@@ -260,7 +274,7 @@ pub const Center = struct {
                     !std.meta.eql(old.question_id, new.question_id) or old.state != new.state or !presence.samePathText(old.sid, new.sid) or !sameDir(old.session_dir, new.session_dir) or
                     !sameDir(old.project, new.project) or
                     !std.mem.eql(u8, old.title, new.title)) break;
-                if (old.phase != new.phase or old.activity_ms != new.activity_ms or old.last_outcome != new.last_outcome) changed = true;
+                if (old.phase != new.phase or !std.meta.eql(old.limit, new.limit) or old.activity_ms != new.activity_ms or old.last_outcome != new.last_outcome) changed = true;
             } else {
                 // Validate the whole scan before mutating the current snapshot.
                 if (changed) self.updateProgress(records);
@@ -296,6 +310,7 @@ pub const Center = struct {
                     row.owner_pid = rec.pid;
                     row.peer_label = label;
                     row.phase = rec.phase;
+                    row.limit = rec.limit;
                     row.activity_ms = rec.activity_ms;
                     row.last_outcome = rec.last_outcome;
                     row.question_id = rec.question_id;
@@ -309,6 +324,7 @@ pub const Center = struct {
                     .project = rec.project,
                     .title = label,
                     .phase = rec.phase,
+                    .limit = rec.limit,
                     .activity_ms = rec.activity_ms,
                     .last_outcome = rec.last_outcome,
                     .live_state = rec.state,
@@ -613,17 +629,21 @@ pub const Center = struct {
         self.page = @max(1, end - top - 1);
         const list_end = split - @intFromBool(!self.narrow);
         const wide_list = list_end - start >= 45;
-        const title_end = if (wide_list) list_end - 22 else list_end;
+        self.first = @min(self.first, self.sel);
+        self.first = @max(self.first, (self.sel + 1) -| self.page);
+        const timed = self.hasCountdown();
+        const separate_limit = timed and list_end - start >= 56;
+        const title_end = if (separate_limit) list_end - 33 else if (wide_list) list_end - 22 else list_end;
+        const now = if (timed) presence.RequestClock.now() else 0;
         _ = try ui.put(frm, start + 2, top, title_end, "Sessions", ui.style(.muted));
         if (wide_list) {
             _ = try ui.put(frm, title_end + 1, top, list_end, "Status", ui.style(.muted));
-            _ = try ui.put(frm, list_end - 10, top, list_end, "Updated", ui.style(.muted));
+            if (separate_limit) _ = try ui.put(frm, list_end - 21, top, list_end - 11, "Timeout", ui.style(.muted));
+            _ = try ui.put(frm, list_end - 10, top, list_end, if (timed and !separate_limit) "Time" else "Updated", ui.style(.muted));
         }
         if (self.count == 0) {
             _ = try ui.put(frm, start, top + 1, list_end, if (self.query.items.len > 0) "No matching sessions" else "No sessions in this view", ui.style(.dim));
         } else {
-            self.first = @min(self.first, self.sel);
-            self.first = @max(self.first, (self.sel + 1) -| self.page);
             for (self.entries[self.first..@min(self.first + self.page, self.count)], 0..) |entry, offset| {
                 const line = top + 1 + offset;
                 switch (entry) {
@@ -634,14 +654,28 @@ pub const Center = struct {
                         const style = if (focus) frame.Style{ .inverse = true, .bold = true } else ui.style(.text);
                         if (focus) for (x..list_end) |i| try frm.set(i, line, ' ', style);
                         _ = try ui.put(frm, start, line, title_end, if (focus) "›" else " ", style);
+                        const seconds = if (activeLimit(row)) |limit| limit.secondsLeft(now) else null;
+                        var timer_buf: [16]u8 = undefined;
+                        const timer = if (seconds) |left| countdown(&timer_buf, left) else null;
+                        const timer_style = if (focus) style else if ((seconds orelse 11) <= 10) ui.style(.warning) else ui.style(.accent);
+                        const status_style = if (focus) style else statusStyle(row);
                         if (!wide_list and !row.current and row.live_state != null and title_end -| start >= 24) {
-                            _ = try ui.put(frm, start + 2, line, title_end - 10, row.title, style);
-                            _ = try ui.put(frm, title_end - 9, line, title_end, status(row), if (focus) style else statusStyle(row));
+                            const both = timer != null and title_end - start >= 34;
+                            const end_title = if (both) title_end - 20 else title_end - 10;
+                            _ = try ui.put(frm, start + 2, line, end_title, row.title, style);
+                            if (both or timer == null) _ = try ui.put(frm, end_title + 1, line, end_title + 10, status(row), status_style);
+                            if (timer) |text| _ = try ui.put(frm, title_end - 9, line, title_end, text, timer_style);
                         } else _ = try ui.put(frm, start + 2, line, title_end, row.title, style);
                         if (wide_list) {
-                            _ = try ui.put(frm, title_end + 1, line, list_end - 11, status(row), if (focus) style else statusStyle(row));
-                            var age: [32]u8 = undefined;
-                            _ = try ui.put(frm, list_end - 10, line, list_end, activity(row, &age, iog.unixMilli()), if (focus) style else ui.style(.muted));
+                            _ = try ui.put(frm, title_end + 1, line, title_end + 11, status(row), status_style);
+                            if (timer) |text| {
+                                const timer_x = if (separate_limit) list_end - 21 else list_end - 10;
+                                _ = try ui.put(frm, timer_x, line, timer_x + 10, text, timer_style);
+                            }
+                            if (separate_limit or timer == null) {
+                                var age: [32]u8 = undefined;
+                                _ = try ui.put(frm, list_end - 10, line, list_end, activity(row, &age, iog.unixMilli()), if (focus) style else ui.style(.muted));
+                            }
                         }
                     },
                 }
@@ -667,6 +701,20 @@ fn matchesQuery(row: Row, query: []const u8) bool {
 
 fn projectName(row: Row) []const u8 {
     return if (row.project.len > 0) row.project else "Unknown project";
+}
+
+fn activeLimit(row: Row) ?presence.RequestClock.Limit {
+    if (row.current or row.live_state != .working) return null;
+    return if (row.phase == .waiting or row.phase == .streaming) row.limit else null;
+}
+
+fn countdown(buf: *[16]u8, seconds: u64) []const u8 {
+    if (seconds == 0) return "Due now";
+    for ([_]u64{ 1, 60, 3600, 86400 }, "smhd") |unit, suffix| {
+        const value = (seconds - 1) / unit + 1;
+        if (value <= 999) return std.fmt.bufPrint(buf, "{d}{c} left", .{ value, suffix }) catch unreachable;
+    }
+    return ">999 days";
 }
 
 fn activity(row: Row, buf: []u8, now: i64) []const u8 {
@@ -751,6 +799,12 @@ const Document = struct {
         } else try self.put(status(row), statusStyle(row));
         if (!row.current and row.live_state != null) {
             var buf: [32]u8 = undefined;
+            if (activeLimit(row)) |limit| {
+                var time: [16]u8 = undefined;
+                const seconds = limit.secondsLeft(presence.RequestClock.now());
+                try self.put(if (limit.idle) "Idle timeout" else "Request timeout", ui.style(.muted));
+                try self.put(countdown(&time, seconds), if (seconds <= 10) ui.style(.warning) else ui.style(.accent));
+            }
             try self.put("Last activity", ui.style(.muted));
             try self.put(activity(row, &buf, iog.unixMilli()), ui.style(.text));
             if (row.last_outcome) |last| try self.wrapped(if (last == .timeout) "Last issue: timed out" else "Last issue: aborted", ui.style(.warning));
@@ -1158,6 +1212,77 @@ test "command center restores the selected peer as saved unless the user navigat
     try std.testing.expect(saved.rows[(try saved.handleKey(.enter)).open].current);
 }
 
+test "PZZ peer timeout chooses the earlier limit and follows live progress at every width" {
+    const a = std.testing.allocator;
+    var clock: presence.RequestClock = .{};
+    try std.testing.expect(clock.limit(0, 2) == null);
+    try std.testing.expect(clock.limit(100, null) == null);
+    clock.idle_until.store(1600, .release);
+    const idle = clock.limit(100, 4000).?;
+    try std.testing.expect(idle.idle);
+    try std.testing.expectEqual(@as(u64, 2), idle.secondsLeft(599));
+    try std.testing.expectEqual(@as(u64, 0), idle.secondsLeft(1610));
+    clock.idle_until.store(7100, .release);
+    const total = clock.limit(-100, 4000).?;
+    try std.testing.expect(!total.idle);
+    try std.testing.expectEqual(@as(i64, 4100), total.until_ms);
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("Due now", countdown(&buf, 0));
+    try std.testing.expectEqualStrings("17m left", countdown(&buf, 1000));
+    try std.testing.expect(countdown(&buf, std.math.maxInt(u64)).len <= 9);
+
+    const rows = [_]Row{.{ .sid = "timed", .title = "Saved", .project = "Example", .from_store = true }};
+    var center = try Center.init(a, &rows);
+    defer center.deinit();
+    const now = presence.RequestClock.now();
+    var peers = [_]presence.Record{.{
+        .sid = "timed",
+        .pid = 0,
+        .session_dir = "",
+        .project = "Example",
+        .title = "Work",
+        .state = .working,
+        .phase = .waiting,
+        .limit = .{ .until_ms = now + 76_000, .idle = true },
+        .activity_ms = iog.unixMilli() - 5000,
+    }};
+    try std.testing.expect(try center.applyPresence(&peers, "Example", false));
+    var frm = try frame.Frame.init(a, 120, 26);
+    defer frm.deinit(a);
+    for ([_]usize{ 24, 34, 45, 51, 80, 89, 120 }) |width| {
+        frm.clear();
+        try center.render(&frm, 0, 0, width, frm.h);
+        try std.testing.expect(hasText(&frm, "Work"));
+        try std.testing.expect(hasText(&frm, "s left"));
+        if (width >= 34) try std.testing.expect(hasText(&frm, "Waiting"));
+        if (width >= 80) try std.testing.expect(hasText(&frm, "s ago"));
+        if (width >= 89) try std.testing.expect(hasText(&frm, "Idle timeout"));
+    }
+
+    try std.testing.expect(center.hasCountdown());
+    center.filter = .ready;
+    center.rebuild(null);
+    try center.render(&frm, 0, 0, frm.w, frm.h);
+    try std.testing.expect(!center.hasCountdown());
+    try std.testing.expect(!hasText(&frm, "Timeout"));
+    center.filter = .all;
+    center.rebuild(null);
+    peers[0].limit = .{ .until_ms = now, .idle = false };
+    try std.testing.expect(try center.applyPresence(&peers, "Example", false));
+    try std.testing.expect(!center.owner(0).?.limit.?.idle);
+    try center.render(&frm, 0, 0, frm.w, frm.h);
+    try std.testing.expect(hasText(&frm, "Request timeout"));
+    try std.testing.expect(hasText(&frm, "Due now"));
+    try std.testing.expect(!hasText(&frm, "timed out"));
+    peers[0].phase = .retry;
+    peers[0].last_outcome = .timeout;
+    try std.testing.expect(try center.applyPresence(&peers, "Example", false));
+    try std.testing.expect(!center.hasCountdown());
+    try center.render(&frm, 0, 0, frm.w, frm.h);
+    try std.testing.expect(!hasText(&frm, "Due now"));
+    try std.testing.expect(hasText(&frm, "Last issue: timed out"));
+}
+
 test "PZZ peer labels and progress are independent of saved messages and owner lifetime" {
     const rows = [_]Row{.{ .sid = "first-12345678", .title = "private question", .last_message = "private answer", .project = "project", .updated = "2h ago", .from_store = true }};
     var center = try Center.init(std.testing.allocator, &rows);
@@ -1206,6 +1331,7 @@ test "command center applies streaming progress without allocating for session h
     const before = meter.allocated_bytes;
     for (1..9) |tick| {
         peers[0].activity_ms = @intCast(tick * 1000);
+        peers[0].limit = .{ .until_ms = @intCast(9000 + tick * 1000), .idle = true };
         if (tick == 2) peers[1].phase = .streaming;
         if (tick == 8) {
             peers[1].phase = .retry;
@@ -1215,6 +1341,7 @@ test "command center applies streaming progress without allocating for session h
         try std.testing.expect(!try center.applyPresence(&peers, "Alpha", false));
         try std.testing.expectEqual(peers[0].activity_ms.?, center.rows[rows.len - 1].activity_ms.?);
         try std.testing.expectEqual(peers[0].activity_ms.?, center.owner(rows.len - 1).?.activity_ms.?);
+        try std.testing.expectEqual(peers[0].limit.?.until_ms, center.owner(rows.len - 1).?.limit.?.until_ms);
     }
     const selected = center.rows[center.selected().?];
     try std.testing.expectEqualStrings("live", selected.sid);
