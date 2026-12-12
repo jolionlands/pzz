@@ -141,12 +141,40 @@ bytes a line however long the line is), so what a resume holds does not grow
 with the size of its tool results. pz's own event records (`pz.events`), which
 repeat the tool outputs, are cut the same way.
 
-The first prompt after a resume still reads the whole file: the model's
-history is replayed from the session file (`loop.zig`, `store.replay`), so the
-cost of a very large session moves from the resume to the first turn. On a
-synthetic 166 MB session the resume takes 4 s and 106 MB, and the first
-prompt after it takes about two minutes before the request leaves and peaks
-near 4.7 GB. A window over the file for that read is batch 6 (B6-F4).
+On the first prompt after a resume, pz reads and validates the entire session
+graph, including inactive branches. It sends the selected branch with any
+applicable compaction. Replay readers discard the file buffer before building
+the model history. A display excerpt is read-only and cannot be saved over
+the session. Editable documents keep original bytes for noncanonical rows.
+The save checks the file revision under lock in 8 KiB chunks.
+
+### Large-session measurements
+
+On Linux with Zig 0.17.0 in ReleaseSafe mode, a synthetic 32 MiB session
+produced the following medians over three runs per configuration. The timer
+started when the process launched. The first request was measured when the
+local HTTP server received the request headers. Peak memory samples came
+from the process high-water mark every 10 ms.
+
+| History | Revision | First request | Total | Peak RSS |
+| --- | --- | ---: | ---: | ---: |
+| Compacted | 0d97769 | 9.019 s | 16.096 s | 208.2 MiB |
+| Compacted | c9a0350 | 1.318 s | 2.459 s | 110.5 MiB |
+| Full | 0d97769 | 10.424 s | 17.796 s | 355.0 MiB |
+| Full | c9a0350 | 1.715 s | 2.964 s | 257.9 MiB |
+
+Each Pi v3 file contained 128 user messages of about 256 KiB, a side branch
+and a retained prompt. The compacted variant added a summary. The print-mode
+run used a local streaming provider and a fresh profile with automatic
+compaction and retries disabled. The compacted request was 919 bytes and
+included the summary. The full request was 33,560,953 bytes and included
+the early prompts. Neither request included the side branch. Both included
+the retained and final prompts.
+
+Memory use still grows with the complete decoded graph and the size of the
+outgoing request. These numbers cover this fixture and machine. Large tool
+outputs, different platforms and remote provider latency can change the
+result. A file-backed replay window remains open work.
 
 ## The session id
 

@@ -30,8 +30,7 @@ pub fn scalar(w: *std.Io.Writer, value: anytype) ScalarError!void {
     };
     if (input_len > @import("json_depth.zig").max_bytes) return error.SessionTooLarge;
     if (@TypeOf(value) == []const u8) {
-        try checkStringSize(value);
-        try pj.validateString(value);
+        _ = try stringSize(value);
         try strings.writeJsonString(w, value);
     } else {
         const v: std.json.Value = value;
@@ -50,13 +49,15 @@ pub fn scalar(w: *std.Io.Writer, value: anytype) ScalarError!void {
 // Exact expansion of the shared Pi string emitter: quotes, two-byte escapes,
 // six-byte control escapes, and three-byte WTF-8 units emitted as \\uXXXX.
 // Charge before output, even when the caller's writer has no bound of its own.
-fn checkStringSize(text: []const u8) error{SessionTooLarge}!void {
+pub fn stringSize(text: []const u8) error{ SessionTooLarge, InvalidUtf8 }!usize {
     const limit = @import("json_depth.zig").max_bytes;
     if (text.len > limit - 2) return error.SessionTooLarge;
     var remaining = limit - 2 - text.len;
+    var non_ascii = false;
     var i: usize = 0;
     while (i < text.len) : (i += 1) {
         const byte = text[i];
+        if (byte >= 0x80) non_ascii = true;
         const extra: usize = if (byte == 0xed and text.len - i >= 3 and text[i + 1] >= 0xa0 and text[i + 1] <= 0xbf and text[i + 2] >= 0x80 and text[i + 2] <= 0xbf) blk: {
             i += 2;
             break :blk 3;
@@ -68,6 +69,8 @@ fn checkStringSize(text: []const u8) error{SessionTooLarge}!void {
         if (extra > remaining) return error.SessionTooLarge;
         remaining -= extra;
     }
+    if (non_ascii) try pj.validateString(text);
+    return limit - remaining;
 }
 
 /// Session-domain writer: before any output, enforce the shared 256 MiB / 64

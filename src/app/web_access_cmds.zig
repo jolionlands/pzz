@@ -3207,6 +3207,9 @@ fn retentionSession(fx: *Fixture, alloc: Allocator) !session.fs_store.Store {
     errdefer dir.close(iog.get());
     return session.fs_store.Store.init(.{
         .alloc = alloc,
+        // The replay reader owns its events through the work allocator.
+        // Keep those allocations visible to the fixture's failure sweep.
+        .work = alloc,
         .dir = dir,
         .flush = .{ .always = {} },
         .replay = .{ .pi_carriers = true },

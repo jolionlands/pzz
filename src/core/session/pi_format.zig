@@ -231,21 +231,37 @@ pub const Entry = struct {
     }
 };
 
-/// A pi session: the header plus the entries, in file order.
-/// Exact physical bytes are reusable only while the current lossless projection
-/// equals the pre-migration baseline. All three slices belong to Session.arena.
+/// Canonical lines need only their preceding whitespace and tail provenance.
+/// Noncanonical lines also own their exact bytes and an independent baseline.
 const OriginalLine = struct {
     before: []const u8,
     physical: []const u8,
-    baseline: []const u8,
+    baseline: ?[]const u8,
+    tail_anchor: ?[*]const u8 = null,
 
-    fn matches(self: OriginalLine, value: std.json.Value) !bool {
-        var compare: Compare = .{ .expected = self.baseline };
+    /// Only exact canonical JSON followed by LF can always be regenerated.
+    /// Compare the untrimmed line, including any CR. Other spellings need a
+    /// detached pre-migration snapshot to detect edits to the decoded tree.
+    fn capture(alloc: std.mem.Allocator, line: []const u8, value: std.json.Value, size: usize) !?[]const u8 {
+        if (line.len == size and try equals(line, value)) return null;
+        const bytes = try alloc.alloc(u8, size);
+        var writer = std.Io.Writer.fixed(bytes);
+        try pi_json.write(&writer, value, json_depth.max_depth);
+        return bytes;
+    }
+
+    fn reusePhysical(self: OriginalLine, value: std.json.Value) !bool {
+        const baseline = self.baseline orelse return false;
+        return equals(baseline, value);
+    }
+
+    fn equals(bytes: []const u8, value: std.json.Value) !bool {
+        var compare: Compare = .{ .expected = bytes };
         pi_json.write(&compare.writer, value, json_depth.max_depth) catch |err| switch (err) {
             error.WriteFailed => return false,
             else => return err,
         };
-        return compare.at == self.baseline.len;
+        return compare.at == bytes.len;
     }
 
     const Compare = struct {
@@ -330,13 +346,10 @@ const HeaderField = union(enum) {
                     .array, .object => return error.InvalidSessionJson,
                 };
             },
-            .tree => |bytes| blk: {
-                const original: OriginalLine = .{ .before = "", .physical = "", .baseline = bytes };
-                break :blk original.matches(value) catch |err| switch (err) {
-                    error.InvalidUtf8, error.InvalidNumber, error.InvalidSessionJson => return error.InvalidSessionJson,
-                    error.Depth => return error.SessionJsonDepthExceeded,
-                    else => |resource| return resource,
-                };
+            .tree => |bytes| OriginalLine.equals(bytes, value) catch |err| switch (err) {
+                error.InvalidUtf8, error.InvalidNumber, error.InvalidSessionJson => return error.InvalidSessionJson,
+                error.Depth => return error.SessionJsonDepthExceeded,
+                else => |resource| return resource,
             },
         };
     }
@@ -469,6 +482,7 @@ test "pi session stable arena keeps blocks and adjusts only the newest slice" {
     try std.testing.expectEqual(@as(usize, 0), (try a.alloc(u8, 0)).len);
 }
 
+/// A Pi session stores the header and the entries in file order.
 pub const Session = struct {
     /// The allocator the session's own memory came from.
     owner: std.mem.Allocator,
@@ -494,6 +508,9 @@ pub const Session = struct {
     source_version: u32,
     /// True when a migration was applied to reach `current_version`.
     migrated: bool,
+    /// A replay document owns the decoded values, but no source bytes for
+    /// a lossless rewrite. It must never replace the durable document.
+    replay_only: bool = false,
 
     /// The arena allocator the session's values live in.
     pub fn allocator(self: *Session) std.mem.Allocator {
@@ -601,6 +618,16 @@ fn ensureEntryCapacity(alloc: std.mem.Allocator, list: *std.ArrayListUnmanaged(E
 }
 
 pub fn parseSessionWithDiagnostic(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagnostic) ReadError!Session {
+    return parseDocument(alloc, bytes, diagnostic, .editable);
+}
+
+/// Read the full graph for model history without keeping rewrite snapshots.
+/// All decoded values are owned, so the input can be freed before projection.
+pub fn parseReplay(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagnostic) ReadError!Session {
+    return parseDocument(alloc, bytes, diagnostic, .replay);
+}
+
+fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagnostic, comptime mode: enum { editable, replay }) ReadError!Session {
     diagnostic.* = .{};
     if (bytes.len > max_session_bytes) return error.SessionTooLarge;
     if (bytes.len == 0) return error.EmptySessionFile;
@@ -619,6 +646,7 @@ pub fn parseSessionWithDiagnostic(alloc: std.mem.Allocator, bytes: []const u8, d
         .entries = .empty,
         .source_version = current_version,
         .migrated = false,
+        .replay_only = mode == .replay,
     };
     errdefer session.deinit();
 
@@ -628,9 +656,8 @@ pub fn parseSessionWithDiagnostic(alloc: std.mem.Allocator, bytes: []const u8, d
     var header: ?Header = null;
     var first = true;
 
-    const source = try arena.dupe(u8, bytes);
     var previous_end: usize = 0;
-    var lines = std.mem.splitScalar(u8, source, '\n');
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
     while (lines.next()) |line| {
         diagnostic.line += 1;
         const trimmed = std.mem.trim(u8, line, " \t\r");
@@ -651,22 +678,22 @@ pub fn parseSessionWithDiagnostic(alloc: std.mem.Allocator, bytes: []const u8, d
             else => return error.MalformedSessionLine,
         };
 
-        const start = @intFromPtr(line.ptr) - @intFromPtr(source.ptr);
-        const end = start + line.len + 1;
+        // The same pre-migration checks apply to every line in both modes,
+        // including opaque fields, abandoned branches and compacted history.
         const baseline_size = try json_depth.valueSize(value, 0, max_session_bytes);
-        const baseline = try arena.alloc(u8, baseline_size);
-        var baseline_writer = std.Io.Writer.fixed(baseline);
-        pi_json.write(&baseline_writer, value, json_depth.max_depth) catch |err| switch (err) {
-            error.InvalidUtf8, error.InvalidNumber, error.InvalidSessionJson => return error.MalformedSessionLine,
-            error.Depth => return error.SessionJsonDepthExceeded,
-            else => |other| return other,
-        };
-        const original: OriginalLine = .{
-            .before = source[previous_end..start],
-            .physical = source[start..end],
-            .baseline = baseline,
-        };
-        previous_end = end;
+        const original: ?OriginalLine = if (mode == .editable) blk: {
+            const start = @intFromPtr(line.ptr) - @intFromPtr(bytes.ptr);
+            const end = start + line.len + 1;
+            const baseline = OriginalLine.capture(arena, line, value, baseline_size) catch |err| switch (err) {
+                error.InvalidUtf8, error.InvalidNumber, error.InvalidSessionJson => return error.MalformedSessionLine,
+                error.Depth => return error.SessionJsonDepthExceeded,
+                else => |other| return other,
+            };
+            const before: []const u8 = if (start > previous_end) try arena.dupe(u8, bytes[previous_end..start]) else "";
+            const physical: []const u8 = if (baseline != null) try arena.dupe(u8, bytes[start..end]) else "";
+            previous_end = end;
+            break :blk .{ .before = before, .physical = physical, .baseline = baseline };
+        } else null;
         if (first) {
             session.original_header = original;
             first = false;
@@ -703,8 +730,17 @@ pub fn parseSessionWithDiagnostic(alloc: std.mem.Allocator, bytes: []const u8, d
         });
     }
 
-    session.original_tail = source[previous_end..];
     session.header = header orelse return error.NotPiSession;
+    if (mode == .editable and previous_end < bytes.len) {
+        session.original_tail = try arena.dupe(u8, bytes[previous_end..]);
+        // Only this source endpoint may claim the tail. The arena pointer
+        // remains stable when appending entries moves the backing array.
+        const endpoint = if (session.entries.items.len == 0)
+            &session.original_header.?
+        else
+            &session.entries.items[session.entries.items.len - 1].original.?;
+        endpoint.tail_anchor = session.original_tail.ptr;
+    }
     try session.rememberHeader();
     session.source_version = session.header.version;
     try migrateSession(&session);
@@ -923,6 +959,7 @@ pub fn writeSessionAlloc(alloc: std.mem.Allocator, session: *const Session) ![]u
 }
 
 fn writeSessionAllocLimit(alloc: std.mem.Allocator, session: *const Session, limit: usize) ![]u8 {
+    if (session.replay_only) return error.ReadOnlySession;
     var diagnostic: Diagnostic = .{};
     var header = try headerObject(alloc, session);
     defer header.deinit(alloc);
@@ -963,11 +1000,11 @@ fn retainedOriginalTail(session: *const Session) []const u8 {
     const tail = session.original_tail;
     if (tail.len == 0) return tail;
     if (session.original_header) |raw| {
-        if (raw.physical.ptr + raw.physical.len == tail.ptr) return tail;
+        if (raw.tail_anchor == tail.ptr) return tail;
     }
     for (session.entries.items) |entry| {
         if (entry.original) |raw| {
-            if (raw.physical.ptr + raw.physical.len == tail.ptr) return tail;
+            if (raw.tail_anchor == tail.ptr) return tail;
         }
     }
     return "";
@@ -1001,7 +1038,7 @@ fn headerObject(alloc: std.mem.Allocator, session: *const Session) ReadError!std
         while (it.next()) |kv| try obj.put(alloc, kv.key_ptr.*, kv.value_ptr.*);
     }
     const initial = session.header_initial orelse session.header;
-    const building = session.original_header == null or session.header_obj == null;
+    const building = session.header_obj == null or (session.original_header == null and !session.replay_only);
     if (building and !obj.contains("type")) try obj.put(alloc, "type", .{ .string = "session" });
     if (session.header.version != initial.version) {
         const identical = if (getInt(obj, "version")) |raw| raw == session.header.version else false;
@@ -1045,7 +1082,7 @@ fn chargeBytes(remaining: *usize, size: usize) error{SessionTooLarge}!void {
 fn chargeLine(remaining: *usize, value: std.json.Value, original: ?OriginalLine) !void {
     if (original) |raw| {
         try chargeBytes(remaining, raw.before.len);
-        if (try raw.matches(value)) return chargeBytes(remaining, raw.physical.len);
+        if (try raw.reusePhysical(value)) return chargeBytes(remaining, raw.physical.len);
     }
     const size = try json_depth.valueSize(value, 0, remaining.*);
     try chargeBytes(remaining, size);
@@ -1055,7 +1092,7 @@ fn chargeLine(remaining: *usize, value: std.json.Value, original: ?OriginalLine)
 fn writeLine(w: *std.Io.Writer, value: std.json.Value, original: ?OriginalLine) !void {
     if (original) |raw| {
         try w.writeAll(raw.before);
-        if (try raw.matches(value)) return w.writeAll(raw.physical);
+        if (try raw.reusePhysical(value)) return w.writeAll(raw.physical);
     }
     try pi_json.write(w, value, json_depth.max_depth);
     try w.writeByte('\n');

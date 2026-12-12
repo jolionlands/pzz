@@ -1994,7 +1994,17 @@ pub fn writeJsonString(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!
             12 => try w.writeAll("\\f"),
             13 => try w.writeAll("\\r"),
             0...7, 11, 14...31 => try w.writeAll(&[6]u8{ '\\', 'u', '0', '0', hex[byte >> 4], hex[byte & 15] }),
-            else => try w.writeByte(byte),
+            else => {
+                // Unbuffered comparison writers otherwise drain once per byte.
+                // Let the outer loop inspect every possible WTF-8 escape.
+                const start = i;
+                while (i + 1 < text.len) {
+                    const next = text[i + 1];
+                    if (next < 32 or next == '"' or next == '\\' or next == 0xed) break;
+                    i += 1;
+                }
+                try w.writeAll(text[start .. i + 1]);
+            },
         }
     }
     try w.writeByte('"');

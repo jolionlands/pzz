@@ -61,6 +61,62 @@ test "P17 the append chain's segment carries the package's marker" {
     );
 }
 
+test "PZZ retention frees an incomplete append chain before falling back" {
+    const a = std.testing.allocator;
+    const tail = try std.mem.replaceOwned(u8, a, append_session ++ "\n", "\"chainStart\":true", "\"chainStart\":false");
+    defer a.free(tail);
+    const bytes = try std.mem.replaceOwned(u8, a, tail, "\"sequence\":1", "\"sequence\":2");
+    defer a.free(bytes);
+    var session = try pi.parseSession(a, bytes);
+    defer session.deinit();
+    const chain = try projection.collectActiveSegments(a, session.entries.items);
+    try std.testing.expectEqual(projection.ChainReason.missing_chain_start, chain.failed);
+}
+
+test "PZZ retention rejects counts outside the native range without rolling over" {
+    const a = std.testing.allocator;
+    const non_start = try std.mem.replaceOwned(u8, a, append_session ++ "\n", "\"chainStart\":true", "\"chainStart\":false");
+    defer a.free(non_start);
+    inline for (.{
+        .{ "\"sequence\":1", "\"sequence\":4294967296" },
+        .{ "\"sourceMessageCount\":2", "\"sourceMessageCount\":4294967296" },
+        .{ "\"sequence\":1", "\"sequence\":1e100" },
+    }) |change| {
+        const base = if (std.mem.eql(u8, change[0], "\"sequence\":1")) non_start else append_session ++ "\n";
+        const bytes = try std.mem.replaceOwned(u8, a, base, change[0], change[1]);
+        defer a.free(bytes);
+        var session = try pi.parseSession(a, bytes);
+        defer session.deinit();
+        const entries = session.entries.items;
+        const details = entries[entries.len - 1].field("details").?;
+        const overflowing_integer = std.mem.endsWith(u8, change[1], "4294967296");
+        try std.testing.expectEqual(overflowing_integer, projection.isAppendDetails(details));
+        const chain = try projection.collectActiveSegments(a, entries);
+        try std.testing.expectEqual(projection.ChainReason.latest_not_append, chain.failed);
+        const result = try projection.branchProjection(a, entries);
+        defer if (result) |p| a.free(p.segments);
+        try std.testing.expect(result == null);
+    }
+}
+
+test "PZZ retention renders legacy coverage with and without a rebase" {
+    const a = std.testing.allocator;
+    var coverage: projection.Coverage = .{
+        .first_covered_entry_id = "a",
+        .last_covered_entry_id = "b",
+        .first_kept_entry_id = "c",
+        .source_message_count = 2,
+        .includes_legacy_summary = true,
+    };
+    const plain = try projection.renderSegmentCoverageMarker(a, 1, coverage);
+    defer a.free(plain);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "legacySummary=true\n") != null);
+    coverage.rebased_from_compaction_id = "p1";
+    const rebased = try projection.renderSegmentCoverageMarker(a, 1, coverage);
+    defer a.free(rebased);
+    try std.testing.expect(std.mem.indexOf(u8, rebased, "legacySummary=true; rebasedFrom=p1\n") != null);
+}
+
 test "P17 the context carries the segments and the trailing note" {
     const alloc = std.testing.allocator;
     var session = try pi.parseSession(alloc, append_session ++ "\n");
@@ -166,4 +222,54 @@ test "P17 the retained tool output projection replaces the output" {
     const indexed = try projection.omissionMarker(alloc, 7);
     defer alloc.free(indexed);
     try std.testing.expectEqualStrings("[Tool output text omitted from active context; recall #7.]", indexed);
+}
+
+const persisted_omissions =
+    \\{"retainedToolOutputProjection":{"version":1,"retainedTokens":0,"omittedTokens":22,"pendingCount":1,"omissions":[{"entryId":"e1","marker":"[first]"},{"entryId":"e1","marker":"[recall #2]"},{"entryId":"e2","marker":"[recall #3]"}]}}
+;
+
+test "PZZ retention applies persisted tool markers independently of append mode" {
+    const alloc = std.testing.allocator;
+    const fixture = tool_output_session ++ "\n" ++
+        \\{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-11-03T10:02:00.000Z","message":{"role":"bashExecution","command":"echo","output":"omitted bash output","exitCode":0,"cancelled":false}}
+        \\{"type":"compaction","id":"c1","parentId":"e2","timestamp":"2026-11-03T10:10:00.000Z","summary":"summary","firstKeptEntryId":"e1","details":
+    ++ persisted_omissions ++ "}\n";
+    var session = try pi.parseSession(alloc, fixture);
+    defer session.deinit();
+    const events = try pi_interop.importEvents(alloc, &session);
+    defer pi_interop.freeEvents(alloc, events);
+    const expected = [_][]const u8{ "[recall #2]", "[recall #3]" };
+    var found: usize = 0;
+    for (events) |event| switch (event.data) {
+        .tool_result => |result| {
+            try std.testing.expect(found < expected.len);
+            try std.testing.expectEqualStrings(expected[found], result.output);
+            found += 1;
+        },
+        else => {},
+    };
+    try std.testing.expectEqual(expected.len, found);
+}
+
+test "PZZ retention cannot silently restore omitted tool output on allocation failure" {
+    const alloc = std.testing.allocator;
+    const details = try std.json.parseFromSlice(std.json.Value, alloc, persisted_omissions, .{});
+    defer details.deinit();
+    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
+    const result: error{OutOfMemory}!?projection.RetainedProjection = projection.retainedProjectionOf(failing.allocator(), details.value);
+    try std.testing.expectError(error.OutOfMemory, result);
+}
+
+test "PZZ retention rejects malformed persisted budget metadata" {
+    const alloc = std.testing.allocator;
+    inline for (.{
+        "{}",
+        "{\"version\":1,\"omissions\":[]}",
+        "{\"version\":1,\"retainedTokens\":-1,\"omittedTokens\":0,\"pendingCount\":0,\"omissions\":[]}",
+        "{\"version\":1,\"retainedTokens\":0,\"omittedTokens\":0,\"pendingCount\":0.5,\"omissions\":[]}",
+    }) |bad| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, alloc, bad, .{});
+        defer parsed.deinit();
+        try std.testing.expect(!projection.isRetainedProjection(parsed.value));
+    }
 }

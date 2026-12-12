@@ -6299,13 +6299,18 @@ fn execWithIoTuiHooksOwned(
         var tui_launch = tui_hooks;
         tui_launch.startup_warnings = startup_warnings;
 
-        if (run_cmd.profile != null and has_native_rt and tools_rt.pi != null) {
-            const limits = native_rt.piLimits();
-            tools_rt.pi.?.context_window = limits.window;
-            tools_rt.pi.?.max_tokens = limits.max_tokens;
-            tools_rt.pi.?.reasoning = limits.reasoning;
-            tools_rt.pi.?.compaction = run_cmd.pi_compaction;
-            tools_rt.pi.?.retry = run_cmd.pi_retry;
+        if (run_cmd.profile != null and tools_rt.pi != null) {
+            const state = &tools_rt.pi.?;
+            // Profile settings also apply to command providers and routes
+            // which are initialized after startup.
+            state.compaction = run_cmd.pi_compaction;
+            state.retry = run_cmd.pi_retry;
+            if (has_native_rt) {
+                const limits = native_rt.piLimits();
+                state.context_window = limits.window;
+                state.max_tokens = limits.max_tokens;
+                state.reasoning = limits.reasoning;
+            }
         }
         // Pi 1.4.0's record vocabulary carries the provider `api` and the session header
         // (`modes/json_event.zig`).
@@ -6519,6 +6524,7 @@ fn runPrint(
         .retry = run_cmd.pi_retry,
         .sleeper = &print_sleeper.sleeper,
         .cancel = audit_hooks.run_hooks.cancel,
+        .abort_slot = audit_hooks.run_hooks.abort_slot,
         .blackhole = blackhole_cmd.enabled(),
     };
     var memory_hooks: blackhole_hooks_mod.Hooks = .{
@@ -11284,8 +11290,8 @@ fn runRpc(
                 var dir = try iog.cwd().openDir(iog.get(), session_dir, .{});
                 defer dir.close(iog.get());
                 if (tools_rt.pi) |pi_mode_state| {
-                    var manual_sleeper: core.loop.PollSleeper = .{};
-                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, model, pi_mode_state.max_tokens, pi_mode_state.compaction, if (req.arg) |a| (if (a.len > 0) a else null) else null, pi_auto_compact.summaryThinking(pi_mode_state.reasoning, popts), pi_mode_state.retry, &manual_sleeper.sleeper, null) catch |err| {
+                    var manual_sleeper: core.loop.PollSleeper = .{ .cancel = audit_hooks.run_hooks.cancel };
+                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, model, pi_mode_state.max_tokens, pi_mode_state.compaction, if (req.arg) |a| (if (a.len > 0) a else null) else null, pi_auto_compact.summaryThinking(pi_mode_state.reasoning, popts), pi_mode_state.retry, &manual_sleeper.sleeper, audit_hooks.run_hooks.cancel, audit_hooks.run_hooks.abort_slot) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const err_msg = try report.rpc(alloc, "compact session", err);
                         defer alloc.free(err_msg);
@@ -12486,6 +12492,10 @@ fn handleSlashCommandWithStore(
             try writeTextLine(alloc, out, "forked session {s}\n", .{sid.*});
         },
         .compact => {
+            if (resume_view) |view| if (view.new_session_busy) {
+                try out.writeAll("Wait for the current turn and queued prompts to finish before compacting.\n");
+                return .handled;
+            };
             try runtimeCtlAudit(ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .start, null, &.{});
             const session_dir = requireSessionDir(session_dir_path, no_session) catch {
                 try runtimeCtlAudit(
@@ -12525,8 +12535,8 @@ fn handleSlashCommandWithStore(
             };
             if (tools_rt.pi) |pi_mode_state| {
                 // Pi profile: Pi's compaction (`AgentSession.compact`), its texts and its settings.
-                var manual_sleeper: core.loop.PollSleeper = .{};
-                const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), prov, model.*, pi_mode_state.max_tokens, pi_mode_state.compaction, if (arg.len > 0) arg else null, pi_auto_compact.summaryThinking(pi_mode_state.reasoning, (if (thinking) |t| t.* else args_mod.ThinkingLevel.off).toProviderOpts()), pi_mode_state.retry, &manual_sleeper.sleeper, null) catch |err| {
+                var manual_sleeper: core.loop.PollSleeper = .{ .cancel = audit_hooks.run_hooks.cancel };
+                const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), prov, model.*, pi_mode_state.max_tokens, pi_mode_state.compaction, if (arg.len > 0) arg else null, pi_auto_compact.summaryThinking(pi_mode_state.reasoning, (if (thinking) |t| t.* else args_mod.ThinkingLevel.off).toProviderOpts()), pi_mode_state.retry, &manual_sleeper.sleeper, audit_hooks.run_hooks.cancel, audit_hooks.run_hooks.abort_slot) catch |err| {
                     try runtimeCtlAudit(ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                     const em = try report.cli(alloc, "compact session", err);
                     defer alloc.free(em);
@@ -29143,6 +29153,7 @@ const TurnCtx = struct {
             .retry = self.pi_retry,
             .sleeper = &poll_sleeper.sleeper,
             .cancel = cancel,
+            .abort_slot = abort_slot,
             .blackhole = blackhole_cmd.enabled(),
         };
         var memory_hooks: blackhole_hooks_mod.Hooks = .{
