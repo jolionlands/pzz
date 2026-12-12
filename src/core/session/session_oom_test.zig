@@ -180,6 +180,38 @@ test "B6-F4 display avoids rewrite snapshots for uncut entries and cannot publis
     }
 }
 
+test "B6-F4 display excerpts stay read-only through a rename and a fork" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const raw =
+        \\{"type":"session","version":3,"id":"s"}
+        \\{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"request"}}
+        \\{"type":"message","id":"t","parentId":"u","message":{"role":"toolResult","toolCallId":"c","content":[{"type":"text","text":"visible plus the hidden tail"}]}}
+        \\
+    ;
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = raw });
+    var shown = try session.display.load(alloc, tmp.dir, "s", .{ .cap = 32, .excerpt = 7 }, null);
+    defer shown.deinit();
+    try std.testing.expectError(error.ReadOnlySession, session.document.save(alloc, tmp.dir, "s", &shown));
+    try std.testing.expectError(error.ReadOnlySession, session.document.saveExclusive(alloc, tmp.dir, "copy", &shown));
+
+    var writer = try session.Writer.init(alloc, tmp.dir, .{});
+    defer writer.deinit();
+    try writer.appendName("s", "renamed", 1);
+    try session.fork.copySession(alloc, tmp.dir, "s", tmp.dir, "copy");
+    var copy = try session.document.load(alloc, tmp.dir, "copy");
+    defer copy.deinit();
+    const title = for (copy.entries.items) |*entry| {
+        if (entry.sessionName()) |name| break name;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("renamed", title);
+    const whole = copy.findEntry("t").?.messageContent().?.items[0].object.get("text").?.string;
+    try std.testing.expectEqualStrings("visible plus the hidden tail", whole);
+    const excerpt = shown.findEntry("t").?.messageContent().?.items[0].object.get("text").?.string;
+    try std.testing.expect(std.mem.startsWith(u8, excerpt, "visible\n[..."));
+}
+
 test "B6-F4 revision check catches same-length edits beyond the first buffer with bounded scratch" {
     const document = @import("document.zig");
     const alloc = std.testing.allocator;

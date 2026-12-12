@@ -15,7 +15,8 @@
 //! written back, and the model's context is never built from it: a turn
 //! reads the session file.
 //!
-//! A session with no such line is loaded as `document.load` loads it.
+//! Both paths decode the complete visible document without retaining the
+//! physical lines and rewrite snapshots needed by an editable document.
 const std = @import("std");
 const builtin = @import("builtin");
 const iog = @import("iog");
@@ -51,9 +52,17 @@ pub fn load(alloc: Allocator, dir: std.Io.Dir, sid: []const u8, opts: Options, s
     defer alloc.free(name);
     const file = try secure.openConfined(dir, name, .{ .mode = .read_only });
     defer file.close(iog.get());
+    return readView(alloc, file, opts, st);
+}
+
+fn readView(alloc: Allocator, file: std.Io.File, opts: Options, st: *Stats) !pi.Session {
     if (try loadFile(alloc, file, opts, st)) |session| return session;
-    // Nothing to cut: the document as it is.
-    return document.load(alloc, dir, sid);
+    // The index used positional reads. Read the same handle from byte zero
+    // so a rename cannot substitute a different session after indexing.
+    const bytes = try iog.readFileAllocHandle(alloc, file, pi.max_session_bytes);
+    defer alloc.free(bytes);
+    var diagnostic: pi.Diagnostic = .{};
+    return pi.parseReplay(alloc, bytes, &diagnostic);
 }
 
 /// The document of the open file `file`, or null when no line of it is big
@@ -97,7 +106,8 @@ pub fn loadFile(alloc: Allocator, file: std.Io.File, opts: Options, st: *Stats) 
         st.elided_bytes += line.len;
     }
     try copyRange(alloc, file, from, idx.size, &out);
-    return try pi.parseSession(alloc, out.items);
+    var diagnostic: pi.Diagnostic = .{};
+    return pi.parseReplay(alloc, out.items, &diagnostic);
 }
 
 fn isBig(line: index.Line, opts: Options) bool {
@@ -538,6 +548,12 @@ test "DISPLAY-HANDLE a file replaced by rename after it was opened is still read
     var doc = (try loadFile(alloc, file, .{}, &st)) orelse return error.TestUnexpectedResult;
     defer doc.deinit();
     try testing.expectEqual(@as(usize, 1), st.elided);
+    // Even when nothing needs cutting, do not reopen the replaced name.
+    var uncut_stats: Stats = .{};
+    var uncut = try readView(alloc, file, .{ .cap = 500_000 }, &uncut_stats);
+    defer uncut.deinit();
+    try testing.expectEqual(@as(usize, 0), uncut_stats.elided);
+    try testing.expect(uncut.findEntry("u0") != null and uncut.findEntry("u7") == null);
     const events = try interop.importEvents(alloc, &doc);
     defer interop.freeEvents(alloc, events);
     // The document is the first file whole: its own turns, none of the second's.

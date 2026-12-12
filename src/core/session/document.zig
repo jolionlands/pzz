@@ -87,6 +87,7 @@ pub fn saveExclusive(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8,
 }
 
 fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: *const pi.Session, mode: enum { update, exclusive, start }) !void {
+    if (session.replay_only) return error.ReadOnlySession;
     const exclusive = mode != .update;
     try pi.validate(session);
     const name = try path.sidJsonlAlloc(alloc, sid);
