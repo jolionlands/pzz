@@ -1,5 +1,21 @@
 # Lessons Learned
 
+## Keep RPC attachments with the messages that own them
+
+Validate the whole message before announcing acceptance. The parser, the
+pending queue and a retry each have different lifetimes. Pair text and image
+groups in one list and copy both at handoff. Keep the queue reply text-only.
+Validate the image bytes even when automatic resizing is off. Discard the
+entire oversized input line before reading another request.
+
+On Zig 0.17.0, two submitted images initially reached neither history nor
+the local test provider. Both now arrive in memory, new and resumed sessions.
+The malformed-image regression failed before the fix. The final decoder
+run passed 119 tests with one skip. Both settings rejected six invalid samples
+and retained four valid formats. The RpcAttachments model checked 49 states
+and rejected five deliberate faults. Decoding checks the formats supported
+by the existing image readers. The Pi input cap is 8 MiB including framing.
+
 ## Match the Blackhole provider budget to its effective settings source
 
 Validate the optional idle budget before applying a layer. A higher

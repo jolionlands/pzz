@@ -2929,6 +2929,8 @@ const LiveTurn = struct {
         watchdog_claim: ?u64 = null,
         prompt: []u8,
         additional_prompts: []const []const u8 = &.{},
+        /// Empty or one normalized attachment group per message, including the first.
+        image_groups: rpc_images.Groups = &.{},
         model: []u8,
         provider_label: []u8,
         provider_opts: core.providers.Opts,
@@ -2944,6 +2946,7 @@ const LiveTurn = struct {
                 .sid = self.sid,
                 .prompt = self.prompt,
                 .additional_prompts = self.additional_prompts,
+                .image_groups = self.image_groups,
                 .start = self.start,
                 .watchdog_claim = self.watchdog_claim,
                 .model = self.model,
@@ -2960,6 +2963,7 @@ const LiveTurn = struct {
             alloc.free(self.sid);
             alloc.free(self.prompt);
             freeAdditionalPrompts(alloc, self.additional_prompts);
+            rpc_images.freeGroups(alloc, self.image_groups);
             if (self.start == .custom) {
                 alloc.free(self.start.custom.text);
                 alloc.free(self.start.custom.custom_type);
@@ -3726,6 +3730,8 @@ fn dupeReq(alloc: std.mem.Allocator, src: anytype) !LiveTurn.Req {
     errdefer alloc.free(prompt);
     const additional_prompts = try dupeAdditionalPrompts(alloc, src.additional_prompts);
     errdefer freeAdditionalPrompts(alloc, additional_prompts);
+    const image_groups = try rpc_images.dupeGroups(alloc, src.image_groups);
+    errdefer rpc_images.freeGroups(alloc, image_groups);
     const start: core.loop.Start = switch (src.start) {
         .prompt => .prompt,
         .custom => |message| blk: {
@@ -3766,6 +3772,7 @@ fn dupeReq(alloc: std.mem.Allocator, src: anytype) !LiveTurn.Req {
         .watchdog_claim = src.watchdog_claim,
         .prompt = prompt,
         .additional_prompts = additional_prompts,
+        .image_groups = image_groups,
         .model = model,
         .provider_label = provider_label,
         .provider_opts = src.provider_opts,
@@ -4146,6 +4153,7 @@ const RpcReq = struct {
     outputPath: RpcField = .{},
     command: RpcField = .{},
     excludeFromContext: RpcField = .{},
+    images: RpcField = .{},
     sid: ?[]const u8 = null,
     targetId: ?[]const u8 = null,
     modelId: RpcField = .{},
@@ -10451,6 +10459,7 @@ fn runTui(
                                     .sid = retry_req.sid,
                                     .prompt = retry_req.prompt,
                                     .additional_prompts = retry_req.additional_prompts,
+                                    .image_groups = retry_req.image_groups,
                                     .model = retry_req.model,
                                     .provider_label = retry_req.provider_label,
                                     .provider_opts = retry_req.provider_opts,
@@ -10496,6 +10505,7 @@ fn runTui(
                                 .sid = sid.*,
                                 .prompt = batch.messages[0],
                                 .additional_prompts = batch.messages[1..],
+                                .image_groups = batch.image_groups,
                                 .model = model,
                                 .provider_label = provider_label,
                                 .provider_opts = popts,
@@ -11145,6 +11155,7 @@ fn selectRpcStream(writer: *json_event.Writer, catalog: ?*const models_json.Regi
     writer.info.api = selected.api;
 }
 
+const rpc_images = @import("rpc_images.zig");
 const RpcBash = @import("rpc_bash.zig").Task;
 
 fn rpcBashAllowed(pol: *const RuntimePolicy, tools: *const core.tools.builtin.Runtime, command: []const u8) !bool {
@@ -11869,7 +11880,7 @@ fn runRpc(
     });
     defer bg_mgr.deinit();
     // The commands that arrive while a turn runs, and the messages they queue.
-    var input: RpcInput = .{ .alloc = alloc, .in = in };
+    var input: RpcInput = .{ .alloc = alloc, .in = in, .pi = run_cmd.profile != null };
     sink_impl.rpc_input = &input;
     try input.start();
     defer input.deinit();
@@ -11922,6 +11933,7 @@ fn runRpc(
                             .sid = sid.*,
                             .prompt = batch.messages[0],
                             .additional_prompts = batch.messages[1..],
+                            .image_groups = batch.image_groups,
                             .model = model,
                             .provider_label = provider_label,
                             .provider_opts = popts,
@@ -11951,6 +11963,10 @@ fn runRpc(
             break :idle try turn.next();
         };
         if (next_line.notified) continue;
+        if (next_line.oversized) {
+            try responder.failNoCommand("Pi RPC request exceeds the 8 MiB line limit.");
+            continue;
+        }
         const raw_line = next_line.text orelse break;
         var transferred = false;
         defer if (!transferred) alloc.free(raw_line);
@@ -12115,7 +12131,27 @@ fn runRpc(
             continue;
         } else null;
         defer if (expanded) |text| alloc.free(text);
-        const prompt_text = expanded orelse submitted;
+        var prepared: ?file_args.Content = null;
+        defer if (prepared) |*parts| parts.deinit(alloc);
+        if (resolved == .prompt or resolved == .steer or resolved == .follow_up) {
+            if (req.images.value) |body| {
+                if (run_cmd.profile == null) {
+                    try responder.fail(req.id, raw_cmd, "Images require a Pi profile.");
+                    continue;
+                }
+                prepared = rpc_images.prepare(alloc, body, expanded orelse submitted, run_cmd.pi_image_auto_resize) catch |err| {
+                    if (err == error.OutOfMemory) return err;
+                    try responder.fail(req.id, raw_cmd, if (err == error.ImagePayloadTooLarge)
+                        "Image exceeds the provider size limit."
+                    else
+                        "Expected an array of image parts with matching mimeType and base64 data.");
+                    continue;
+                };
+            }
+        }
+        const prompt_text = if (prepared) |parts| parts.text else expanded orelse submitted;
+        const images: rpc_images.Images = if (prepared) |parts| parts.images else &.{};
+        const groups = [_]rpc_images.Images{images};
 
         switch (resolved) {
             .bash, .abort_bash => {
@@ -12167,7 +12203,7 @@ fn runRpc(
                 } else {
                     var withdrawn = try pending.detachWaiting(alloc);
                     defer withdrawn.deinit(alloc);
-                    try responder.ok(req.id, raw_cmd, .{ .steering = withdrawn.steering.items, .followUp = withdrawn.follow_up.items });
+                    try responder.ok(req.id, raw_cmd, .{ .steering = withdrawn.steering.items(.text), .followUp = withdrawn.follow_up.items(.text) });
                 }
             },
             .plan, .plan_status => {
@@ -12189,7 +12225,7 @@ fn runRpc(
                 // pi's `prompt` command carries the text in `message`; pz's
                 // own protocol calls it `text`. Both are read.
                 const prompt = prompt_text;
-                if (prompt.len == 0) {
+                if (prompt.len == 0 and images.len == 0) {
                     try responder.fail(req.id, raw_cmd, "missing prompt text");
                     continue;
                 }
@@ -12202,14 +12238,15 @@ fn runRpc(
                         continue;
                     };
                     if (std.mem.eql(u8, behavior, "followUp")) {
-                        try pending.pushFollowUp(alloc, prompt);
-                    } else try pending.pushSteering(alloc, prompt);
+                        try pending.push(alloc, .follow_up, prompt, images);
+                    } else try pending.push(alloc, .steering, prompt, images);
                     try responder.ok(req.id, raw_cmd, .{ .disposition = rpc_record.Disposition.queued.text() });
                     continue;
                 }
                 const opts = TurnCtx.TurnOpts{
                     .sid = sid.*,
                     .prompt = prompt,
+                    .image_groups = if (images.len > 0) &groups else &.{},
                     .model = model,
                     .provider_label = provider_label,
                     .provider_opts = popts,
@@ -12251,13 +12288,13 @@ fn runRpc(
                 // report `queued`. Like Pi, they do not need a running agent: what an idle run
                 // queues is delivered at the next turn boundary too.
                 const message = prompt_text;
-                if (message.len == 0) {
+                if (message.len == 0 and images.len == 0) {
                     try responder.fail(req.id, raw_cmd, "missing message text");
                     continue;
                 }
                 if (resolved == .steer) {
-                    try pending.pushSteering(alloc, message);
-                } else try pending.pushFollowUp(alloc, message);
+                    try pending.push(alloc, .steering, message, images);
+                } else try pending.push(alloc, .follow_up, message, images);
                 try responder.ok(req.id, raw_cmd, .{ .disposition = rpc_record.Disposition.queued.text() });
             },
             .model => {
@@ -28539,7 +28576,7 @@ fn syncInputFooter(ui: *tui_harness.Ui, mode: tui_panels.InputMode, queued_len: 
 fn syncPending(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *PendingQueue) !void {
     pending.mu.lockUncancelable(iog.get());
     defer pending.mu.unlock(iog.get());
-    try ui.setQueue(pending.waiting(), pending.follow_up.items);
+    try ui.setQueue(pending.waiting(), pending.follow_up.items(.text));
     syncInputFooter(ui, mode, pending.waitingCount());
 }
 
@@ -28563,7 +28600,7 @@ test "PZZ tool steering refreshes the queue and count after early and late deliv
         queue: *PendingQueue,
         ui: *tui_harness.Ui,
         saved: bool,
-        fn put(raw: *anyopaque, _: []const u8, receipt: *bool) anyerror!void {
+        fn put(raw: *anyopaque, _: []const u8, _: []const core.providers.ImagePart, receipt: *bool) anyerror!void {
             const probe: *@This() = @ptrCast(@alignCast(raw));
             if (!probe.saved) try syncPending(probe.ui, .steering, probe.queue);
             receipt.* = probe.saved;
@@ -28592,7 +28629,7 @@ test "PZZ tool steering releases each saved prompt once and keeps follow-ups sep
     const Probe = struct {
         seen: usize = 0,
 
-        fn put(raw: *anyopaque, text: []const u8, receipt: *bool) anyerror!void {
+        fn put(raw: *anyopaque, text: []const u8, _: []const core.providers.ImagePart, receipt: *bool) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(raw));
             const expected = [_][]const u8{ "alpha", "beta", "gamma" };
             try std.testing.expectEqualStrings(expected[self.seen], text);
@@ -28639,7 +28676,7 @@ test "PZZ tool steering clear or restore excludes a claimed head and cuts off ne
         queue: *PendingQueue,
         ui: ?*tui_harness.Ui,
 
-        fn put(raw: *anyopaque, text: []const u8, receipt: *bool) anyerror!void {
+        fn put(raw: *anyopaque, text: []const u8, _: []const core.providers.ImagePart, receipt: *bool) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(raw));
             const a = std.testing.allocator;
             try std.testing.expectEqual(@as(usize, 2), self.queue.total());
@@ -28649,8 +28686,8 @@ test "PZZ tool steering clear or restore excludes a claimed head and cuts off ne
             } else {
                 var detached = try self.queue.detachWaiting(a);
                 defer detached.deinit(a);
-                try std.testing.expectEqualStrings("waiting", detached.steering.items[0]);
-                try std.testing.expectEqualStrings("later", detached.follow_up.items[0]);
+                try std.testing.expectEqualStrings("waiting", detached.steering.items(.text)[0]);
+                try std.testing.expectEqualStrings("later", detached.follow_up.items(.text)[0]);
             }
             try self.queue.pushSteering(a, "arrived later");
             try std.testing.expectEqualStrings("claimed", text);
@@ -28677,7 +28714,7 @@ test "PZZ tool steering aborts and failed deliveries cannot resend committed tex
     const Probe = struct {
         saved: bool,
 
-        fn put(raw: *anyopaque, _: []const u8, receipt: *bool) anyerror!void {
+        fn put(raw: *anyopaque, _: []const u8, _: []const core.providers.ImagePart, receipt: *bool) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(raw));
             receipt.* = self.saved;
             return error.DeliveryFailed;
@@ -28765,7 +28802,22 @@ const PendingKind = enum {
 const PendingBatch = struct {
     kind: PendingKind,
     messages: []const []const u8,
+    image_groups: rpc_images.Groups = &.{},
 };
+
+const QueuedPrompt = struct {
+    text: []u8,
+    images: rpc_images.Images,
+
+    fn deinit(self: QueuedPrompt, alloc: std.mem.Allocator) void {
+        alloc.free(self.text);
+        rpc_images.free(alloc, self.images);
+    }
+};
+
+// One append or removal always covers both columns. Text-only consumers (UI
+// and clear_queue) can use the text slice without copying attachment data.
+const PromptList = std.MultiArrayList(QueuedPrompt);
 
 const PendingQueue = struct {
     // All edits and claims are short memory operations. Never hold mu
@@ -28777,8 +28829,8 @@ const PendingQueue = struct {
     revision: u64 = 0,
     delivery_failed: bool = false,
     held_for_restore: bool = false,
-    steering: std.ArrayListUnmanaged([]u8) = .empty,
-    follow_up: std.ArrayListUnmanaged([]u8) = .empty,
+    steering: PromptList = .empty,
+    follow_up: PromptList = .empty,
 
     fn deinit(self: *PendingQueue, alloc: std.mem.Allocator) void {
         clearQueueSlice(alloc, &self.steering);
@@ -28805,11 +28857,11 @@ const PendingQueue = struct {
     }
 
     fn waiting(self: *const PendingQueue) [][]u8 {
-        return self.steering.items[@intFromBool(self.claimed)..];
+        return self.steering.items(.text)[@intFromBool(self.claimed)..];
     }
 
     fn waitingCount(self: *const PendingQueue) usize {
-        return self.waiting().len + self.follow_up.items.len;
+        return self.waiting().len + self.follow_up.len;
     }
 
     fn total(self: *PendingQueue) usize {
@@ -28825,8 +28877,9 @@ const PendingQueue = struct {
         if (self.claimed) {
             // Only the head belongs to the current request. The owner can
             // withdraw everything else without touching borrowed text.
-            try out.steering.appendSlice(alloc, self.waiting());
-            self.steering.items.len = 1;
+            try out.steering.ensureTotalCapacity(alloc, self.steering.len - 1);
+            for (1..self.steering.len) |i| out.steering.appendAssumeCapacity(self.steering.get(i));
+            self.steering.len = 1;
         } else {
             out.steering = self.steering;
             self.steering = .empty;
@@ -28842,26 +28895,26 @@ const PendingQueue = struct {
         const self: *PendingQueue = @ptrCast(@alignCast(raw));
         const delivery = self.delivery orelse return error.MissingSteeringOwner;
         self.mu.lockUncancelable(iog.get());
-        const limit = if (self.mode == .all) self.steering.items.len else @min(self.steering.items.len, 1);
+        const limit = if (self.mode == .all) self.steering.len else @min(self.steering.len, 1);
         const revision = self.revision;
         self.mu.unlock(iog.get());
 
         for (0..limit) |_| {
             if (consumer.cancel) |c| if (c.isCanceled()) return;
-            const text = blk: {
+            const message = blk: {
                 self.mu.lockUncancelable(iog.get());
                 defer self.mu.unlock(iog.get());
-                if (self.held_for_restore or self.revision != revision or self.steering.items.len == 0) return;
+                if (self.held_for_restore or self.revision != revision or self.steering.len == 0) return;
                 if (self.claimed) return error.MessageDrainAlreadyActive;
                 self.claimed = true;
-                break :blk self.steering.items[0];
+                break :blk self.steering.get(0);
             };
 
             var committed = false;
-            const result = consumer.put_fn(consumer.context, text, &committed);
+            const result = consumer.put_fn(consumer.context, message.text, message.images, &committed);
             self.mu.lockUncancelable(iog.get());
             self.claimed = false;
-            if (committed) _ = self.steering.orderedRemove(0);
+            if (committed) self.steering.orderedRemove(0);
             self.mu.unlock(iog.get());
 
             // The queue still owns an uncommitted head. A post-commit
@@ -28872,8 +28925,8 @@ const PendingQueue = struct {
                 self.mu.unlock(iog.get());
             }
             if (committed) {
-                defer delivery.alloc.free(text);
-                if (delivery.live) |live| try live.enqueueText(.steering, text);
+                defer message.deinit(delivery.alloc);
+                if (delivery.live) |live| try live.enqueueText(.steering, message.text);
             }
             try result;
             if (!committed) return error.SteeringNotCommitted;
@@ -28881,19 +28934,25 @@ const PendingQueue = struct {
     }
 
     fn pushSteering(self: *PendingQueue, alloc: std.mem.Allocator, text: []const u8) !void {
-        self.mu.lockUncancelable(iog.get());
-        defer self.mu.unlock(iog.get());
-        try queueMessage(alloc, &self.steering, text);
+        try self.push(alloc, .steering, text, &.{});
     }
 
     fn pushFollowUp(self: *PendingQueue, alloc: std.mem.Allocator, text: []const u8) !void {
-        self.mu.lockUncancelable(iog.get());
-        defer self.mu.unlock(iog.get());
-        try queueMessage(alloc, &self.follow_up, text);
+        try self.push(alloc, .follow_up, text, &.{});
     }
 
-    /// Borrow a single queue until start succeeds. A spawn or allocation
-    /// failure leaves its messages available to restore in the editor.
+    fn push(self: *PendingQueue, alloc: std.mem.Allocator, kind: PendingKind, text: []const u8, images: rpc_images.Images) !void {
+        if (text.len == 0 and images.len == 0) return;
+        const owned = try alloc.dupe(u8, text);
+        errdefer alloc.free(owned);
+        const parts = try rpc_images.dupe(alloc, images);
+        errdefer rpc_images.free(alloc, parts);
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        const queue = if (kind == .steering) &self.steering else &self.follow_up;
+        try queue.append(alloc, .{ .text = owned, .images = parts });
+    }
+
     fn afterCompletion(self: *PendingQueue, done: LiveTurn.Completion) bool {
         // Called only after joining the worker.
         const hold = self.delivery_failed or done.keepDrafts();
@@ -28905,23 +28964,25 @@ const PendingQueue = struct {
 
     fn peekBatch(self: *const PendingQueue, modes: queue_modes.Modes) ?PendingBatch {
         if (self.held_for_restore) return null;
-        const steering = self.steering.items.len != 0;
-        const items = if (steering) self.steering.items else self.follow_up.items;
-        if (items.len == 0) return null;
+        const steering = self.steering.len != 0;
+        const queue = if (steering) self.steering else self.follow_up;
+        if (queue.len == 0) return null;
         const mode = if (steering) modes.steering else modes.follow_up;
+        const count = if (mode == .all) queue.len else 1;
         return .{
             .kind = if (steering) .steering else .follow_up,
-            .messages = if (mode == .all) items else items[0..1],
+            .messages = queue.items(.text)[0..count],
+            .image_groups = queue.items(.images)[0..count],
         };
     }
 
     fn consume(self: *PendingQueue, alloc: std.mem.Allocator, batch: PendingBatch) void {
         const queue = if (batch.kind == .steering) &self.steering else &self.follow_up;
         const count = batch.messages.len;
-        const remaining = queue.items.len - count;
-        for (queue.items[0..count]) |text| alloc.free(text);
-        std.mem.copyForwards([]u8, queue.items[0..remaining], queue.items[count..]);
-        queue.items.len = remaining;
+        const remaining = queue.len - count;
+        for (0..count) |i| queue.get(i).deinit(alloc);
+        for (0..remaining) |i| queue.set(i, queue.get(i + count));
+        queue.len = remaining;
     }
 
     // On Escape the pending prompts must stop too. Never append a login
@@ -28964,7 +29025,7 @@ const PendingQueue = struct {
             first = false;
             try out.appendSlice(alloc, msg);
         }
-        for (self.follow_up.items) |msg| {
+        for (self.follow_up.items(.text)) |msg| {
             if (!first) try out.appendSlice(alloc, "\n\n");
             first = false;
             try out.appendSlice(alloc, msg);
@@ -28979,8 +29040,8 @@ const PendingQueue = struct {
         if (std.mem.startsWith(u8, out.items, "!")) try out.insert(alloc, 0, ' ');
         try ui.ed.setText(out.items);
         try ui.updatePreview();
-        for (self.waiting()) |msg| alloc.free(msg);
-        self.steering.items.len = @intFromBool(self.claimed);
+        for (@intFromBool(self.claimed)..self.steering.len) |i| self.steering.get(i).deinit(alloc);
+        self.steering.len = @intFromBool(self.claimed);
         clearQueueSlice(alloc, &self.follow_up);
         self.revision +%= 1;
         self.held_for_restore = false;
@@ -29007,9 +29068,9 @@ fn queueFollowup(
     try queueMessage(alloc, queue, text);
 }
 
-fn clearQueueSlice(alloc: std.mem.Allocator, queue: *std.ArrayListUnmanaged([]u8)) void {
-    for (queue.items) |item| alloc.free(item);
-    queue.items.len = 0;
+fn clearQueueSlice(alloc: std.mem.Allocator, queue: *PromptList) void {
+    for (0..queue.len) |i| queue.get(i).deinit(alloc);
+    queue.clearRetainingCapacity();
 }
 
 fn showLogoutOverlay(alloc: std.mem.Allocator, ui: *tui_harness.Ui, providers: []const core.providers.auth.Provider) !bool {
@@ -31196,6 +31257,8 @@ const TurnCtx = struct {
         watchdog_claim: ?u64 = null,
         prompt: []const u8 = "",
         additional_prompts: []const []const u8 = &.{},
+        /// Empty or one normalized attachment group per message, including the first.
+        image_groups: rpc_images.Groups = &.{},
         model: []const u8,
         provider_label: []const u8 = "",
         provider_opts: core.providers.Opts = .{},
@@ -31309,6 +31372,16 @@ const TurnCtx = struct {
         // the pictures are resized and Pi's hints go to the end of the text.
         if (self.pi_turns) try file_args.normalizePromptImages(self.alloc, &content, .{ .auto_resize_images = self.pi_image_auto_resize });
 
+        // RPC already normalized each message before enqueue. Preserve any CLI
+        // file parts ahead of its own attachments and borrow both until run returns.
+        if (opts.image_groups.len != 0 and opts.image_groups.len != opts.additional_prompts.len + 1) return error.InvalidPromptBatch;
+        const attached: rpc_images.Images = if (opts.image_groups.len > 0) opts.image_groups[0] else &.{};
+        const joined = if (content.images.len != 0 and attached.len != 0)
+            try std.mem.concat(self.alloc, core.providers.ImagePart, &.{ content.images, attached })
+        else
+            null;
+        defer if (joined) |parts| self.alloc.free(parts);
+
         const prompt_hint = if (opts.start == .prompt and needsAskHint(content.text))
             try std.fmt.allocPrint(
                 self.alloc,
@@ -31407,7 +31480,8 @@ const TurnCtx = struct {
             .cwd = turn.cwd,
             .prompt = prompt_hint orelse content.text,
             .additional_prompts = opts.additional_prompts,
-            .images = content.images,
+            .additional_images = if (opts.image_groups.len != 0) opts.image_groups[1..] else &.{},
+            .images = joined orelse if (attached.len != 0) attached else content.images,
             .model = opts.model,
             .provider_label = opts.provider_label,
             .provider = self.provider,
@@ -33810,6 +33884,78 @@ test "PZZ live queue modes cannot move pending messages to a different session" 
     try std.testing.expectEqualStrings("original message", pending.peekBatch(.{}).?.messages[0]);
 }
 
+test "PZZ RPC attachments stay with mixed queue entries on transfer, retry and allocation failure" {
+    const Probe = struct {
+        fn check(a: std.mem.Allocator) !void {
+            const first = core.providers.ImagePart{ .mime_type = "image/png", .data = "one" };
+            const last = core.providers.ImagePart{ .mime_type = "image/gif", .data = "two" };
+            var queue = PendingQueue{};
+            defer queue.deinit(a);
+            try queue.push(a, .steering, "", &.{first});
+            try queue.pushSteering(a, "plain");
+            try queue.push(a, .steering, "tail", &.{ last, first });
+            try queue.push(a, .follow_up, "later", &.{last});
+
+            const head = queue.peekBatch(.{}).?;
+            try std.testing.expectEqual(@as(usize, 0), head.messages[0].len);
+            try std.testing.expectEqualStrings("one", head.image_groups[0][0].data);
+            queue.consume(a, head);
+            const batch = queue.peekBatch(.{ .steering = .all }).?;
+            var req = try dupeReq(a, TurnCtx.TurnOpts{
+                .sid = "mixed",
+                .prompt = batch.messages[0],
+                .image_groups = batch.image_groups,
+                .additional_prompts = batch.messages[1..],
+                .model = "m",
+            });
+            defer req.deinit(a);
+            queue.consume(a, batch);
+            var retry = try dupeReq(a, req);
+            defer retry.deinit(a);
+            const opts = retry.turnOpts();
+            try std.testing.expectEqualStrings("plain", opts.prompt);
+            try std.testing.expectEqualStrings("tail", opts.additional_prompts[0]);
+            try std.testing.expectEqual(@as(usize, 0), opts.image_groups[0].len);
+            try std.testing.expectEqual(@as(usize, 2), opts.image_groups[1].len);
+            try std.testing.expectEqualStrings("two", opts.image_groups[1][0].data);
+            try std.testing.expectEqualStrings("image/png", opts.image_groups[1][1].mime_type);
+            try std.testing.expect(opts.image_groups[1][1].data.ptr != req.image_groups[1][1].data.ptr);
+            try std.testing.expectEqualStrings("later", queue.peekBatch(.{}).?.messages[0]);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Probe.check, .{});
+}
+
+test "PZZ RPC attachment clear detaches the tail during a claim and retains the head on failure" {
+    const Probe = struct {
+        fn put(raw: *anyopaque, text: []const u8, images: rpc_images.Images, receipt: *bool) anyerror!void {
+            const queue: *PendingQueue = @ptrCast(@alignCast(raw));
+            const a = std.testing.allocator;
+            var cleared = try queue.detachWaiting(a);
+            defer cleared.deinit(a);
+            try std.testing.expectEqualStrings("withdraw", cleared.steering.get(0).text);
+            try std.testing.expectEqualStrings("two", cleared.steering.get(0).images[0].data);
+            try std.testing.expectEqualStrings("one", cleared.follow_up.get(0).images[0].data);
+            for (0..32) |_| try queue.pushSteering(a, "new");
+            try std.testing.expectEqualStrings("deliver", text);
+            try std.testing.expectEqualStrings("one", images[0].data);
+            try std.testing.expect(!receipt.*);
+            return error.FailedDelivery;
+        }
+    };
+    const a = std.testing.allocator;
+    const first = core.providers.ImagePart{ .mime_type = "image/png", .data = "one" };
+    const last = core.providers.ImagePart{ .mime_type = "image/gif", .data = "two" };
+    var queue = PendingQueue{ .delivery = .{ .alloc = a, .live = null }, .mode = .all };
+    defer queue.deinit(a);
+    try queue.push(a, .steering, "deliver", &.{first});
+    try queue.push(a, .steering, "withdraw", &.{last});
+    try queue.push(a, .follow_up, "later", &.{first});
+    try std.testing.expectError(error.FailedDelivery, PendingQueue.drain(&queue, .{ .context = &queue, .put_fn = Probe.put }));
+    try std.testing.expectEqual(@as(usize, 33), queue.total());
+    try std.testing.expectEqualStrings("one", queue.peekBatch(.{}).?.image_groups[0][0].data);
+}
+
 test "PZZ live queue modes keep pending input on failed start and clone every overflow retry" {
     const a = std.testing.allocator;
     var pending: PendingQueue = .{};
@@ -33824,6 +33970,7 @@ test "PZZ live queue modes keep pending input on failed start and clone every ov
         .sid = "batch",
         .prompt = batch.messages[0],
         .additional_prompts = batch.messages[1..],
+        .image_groups = batch.image_groups,
         .model = "m",
     };
     const Failing = struct {
@@ -40653,6 +40800,67 @@ fn exerciseRpcQueueControls(bad_file: bool) !void {
     }
     try std.testing.expectEqualStrings("light", settings.value.object.get("theme").?.string);
     try std.testing.expectEqual(@as(i64, 17), settings.value.object.get("unrelated").?.integer);
+}
+
+test "PZZ RPC attachment preflight rejects malformed input and saves an image-only prompt" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    try iog.makePath(tmp.dir, "sess");
+    a.free(run.cfg.session_dir);
+    run.cfg.session_dir = try iog.realpathAlloc(a, tmp.dir, "sess");
+    defer run.cfg.deinit(a);
+    run.cfg.provider_cmd = try a.dupe(u8, "cat >/dev/null; printf 'text:pong\\nstop:done\\n'");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    var input = std.Io.Reader.fixed(
+        \\{"type":"prompt","id":"reject","message":"bad prompt","images":[{"type":"image","mimeType":"image/png","data":"invalid-payload"}]}
+        \\{"type":"steer","id":"reject2","message":"bad steer","images":{}}
+        \\{"type":"follow_up","id":"reject3","message":"bad follow","images":null}
+        \\{"type":"prompt","id":"accepted","message":"","images":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}
+        \\{"type":"get_messages","id":"history"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var rejected: usize = 0;
+    var history: usize = 0;
+    var starts: usize = 0;
+    while (lines.next()) |line| {
+        try std.testing.expect(std.mem.indexOf(u8, line, "invalid-payload") == null);
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        const kind = obj.get("type").?.string;
+        if (std.mem.eql(u8, kind, "message_start") and std.mem.indexOf(u8, line, png) != null) starts += 1;
+        if (!std.mem.eql(u8, kind, "response")) continue;
+        const id = obj.get("id").?.string;
+        if (std.mem.startsWith(u8, id, "reject")) {
+            try std.testing.expect(!obj.get("success").?.bool);
+            rejected += 1;
+            continue;
+        }
+        try std.testing.expect(obj.get("success").?.bool);
+        if (std.mem.eql(u8, id, "history")) history += std.mem.count(u8, line, png);
+    }
+    try std.testing.expectEqual(@as(usize, 3), rejected);
+    try std.testing.expectEqual(@as(usize, 1), starts);
+    try std.testing.expectEqual(@as(usize, 1), history);
+    var sessions = try tmp.dir.openDir(iog.get(), "sess", .{});
+    defer sessions.close(iog.get());
+    const saved = try readSessionFileBytes(a, sessions, sid);
+    defer a.free(saved);
+    try std.testing.expect(std.mem.indexOf(u8, saved, png) != null);
+    try std.testing.expect(std.mem.indexOf(u8, saved, "bad ") == null);
 }
 
 test "PZZ live queue modes RPC batches steering and follow-ups independently" {

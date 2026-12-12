@@ -21,9 +21,12 @@ talk to it. This page describes the protocol pz actually speaks.
 
 ## The request
 
-Each request may use up to 128 KiB including its LF or CRLF terminator.
-A final nonempty request also works at EOF. For interactive control, flush
-each line and keep stdin open. An oversized line ends the input stream.
+A Pi profile accepts request lines up to 8 MiB. Native mode accepts 128 KiB.
+These limits include the LF or CRLF terminator. A final nonempty request
+also works at EOF. For interactive control, flush each line and keep stdin
+open. Pi mode discards an oversized line, emits one failed response without
+a request ID and resumes at the next line. In native mode an oversized line
+ends the input stream.
 
 ```json
 {"cmd": "prompt", "id": "1", "text": "summarize this repo"}
@@ -34,6 +37,7 @@ each line and keep stdin open. An oversized line ends the input stream.
 | `cmd` | The command word. `type` is accepted as an alias. |
 | `id` | An optional identifier, echoed back in the response. |
 | `text`, `message` | Prompt content. `prompt` checks `text` first. Pi steering and follow-up commands check `message` first. |
+| `images` | Optional array of inline image parts for Pi `prompt`, `steer` and `follow_up`. |
 | `streamingBehavior` | Use `steer` or `followUp` on a Pi prompt sent during a turn. |
 | `mode` | Use `one-at-a-time` or `all` when changing a queue mode. |
 | `since` | Optional entry ID string for `get_entries`. Omit it for the complete session. |
@@ -126,6 +130,30 @@ On success `data.path` contains the path. The default is
 `pi-session-<session file stem>.html` in the working directory. The transcript
 uses escaped, standalone HTML. The session must already have a saved file.
 In-memory sessions and JSONL destinations are rejected. Both `export_html` and `export` must be permitted by policy.
+
+## Attaching images in a Pi session
+
+Send standard base64 in each part. Use a matching `image/png`, `image/jpeg`,
+`image/gif` or `image/webp` MIME type. An image can accompany an empty
+message. The RPC server never opens a path or fetches a URL from this field.
+
+```json
+{"type":"prompt","id":"p","message":"Inspect this image","images":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}
+```
+
+Invalid field shapes, base64, mismatched types or undecodable data fail
+before the turn starts or the message enters the queue. The normal Pi
+image preparation step runs once at submission. If preparation fails,
+the entire RPC message is rejected. Turning off `images.autoResize`
+preserves valid bytes and keeps validation enabled.
+Each retained base64 image must be smaller than 4,718,592 bytes.
+The whole encoded line still has to fit within 8 MiB.
+
+Each queued message keeps its own attachments, including in `all` mode.
+`clear_queue` returns the withdrawn text only and releases the attachments.
+Keep a copy if you want to resubmit them. The `images.blockImages` setting
+filters images out of model requests. Local events and session history
+still include the submitted image content after preparation.
 
 ## Controlling a Pi session
 
