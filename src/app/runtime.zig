@@ -9582,6 +9582,16 @@ fn runTui(
                     defer if (alternate) |text| alloc.free(text);
                     // A login belongs to the local command handler. It must
                     // never become a steering or follow-up message.
+                    // Decide before onKey records history and clears the editor.
+                    // Never pass a local command to steering or the follow-up queue.
+                    if (pre orelse alternate) |text| {
+                        if (shellDraftRefusal(text, alternate != null, settings_turn.current != null or live_turn.isBusy())) |reason| {
+                            if (pre) |owned| alloc.free(owned);
+                            try ui.tr.infoText(reason);
+                            try ui.draw(out);
+                            continue;
+                        }
+                    }
                     if (alternate) |text| if (tui_editor.isLoginCommand(text)) {
                         try ui.tr.infoText("Use Enter to run /login locally.");
                         try ui.draw(out);
@@ -10157,7 +10167,10 @@ fn runTui(
                             // Pi's `handleDequeue` status texts
                             // (interactive-mode.js:3643-3650).
                             if (restored == 0 and pending.total() != 0) {
-                                try ui.tr.piShowStatus("Finish or clear /login before restoring queued messages.");
+                                try ui.tr.piShowStatus(if (ui.ed.loginDraft())
+                                    "Finish or clear /login before restoring queued messages."
+                                else
+                                    "Finish or clear the shell command before restoring queued messages.");
                             } else if (restored == 0) {
                                 try ui.tr.piShowStatus("No queued messages to restore");
                             } else {
@@ -28801,15 +28814,31 @@ const PendingQueue = struct {
     fn restoreAfterStop(self: *PendingQueue, alloc: std.mem.Allocator, ui: *tui_harness.Ui) !void {
         const clear_login = self.total() != 0 and ui.ed.loginDraft();
         if (clear_login) ui.ed.clear();
-        _ = try self.restoreToEditor(alloc, ui);
+        if (try self.restoreDrafts(alloc, ui, true) == 0 and self.total() != 0) {
+            try ui.tr.infoText("Shell command kept separate. Finish or clear it before restoring queued messages.");
+        }
         if (clear_login) try ui.tr.infoText("Cleared the /login draft before restoring queued messages.");
     }
 
     fn restoreToEditor(self: *PendingQueue, alloc: std.mem.Allocator, ui: *tui_harness.Ui) !usize {
+        return self.restoreDrafts(alloc, ui, false);
+    }
+
+    fn restoreDrafts(self: *PendingQueue, alloc: std.mem.Allocator, ui: *tui_harness.Ui, stopping: bool) !usize {
         self.mu.lockUncancelable(iog.get());
         defer self.mu.unlock(iog.get());
         const queued_ct = self.waitingCount();
         if (queued_ct == 0 or ui.ed.loginDraft()) return 0;
+
+        const draft = try ui.submitText(alloc, ui.editorText());
+        defer alloc.free(draft);
+        if (shellDraftRefusal(draft, true, false) != null) {
+            if (stopping) {
+                self.held_for_restore = true;
+                self.revision +%= 1;
+            }
+            return 0;
+        }
 
         var out: std.ArrayListUnmanaged(u8) = .empty;
         defer out.deinit(alloc);
@@ -28825,14 +28854,14 @@ const PendingQueue = struct {
             first = false;
             try out.appendSlice(alloc, msg);
         }
-        if (ui.editorText().len > 0) {
-            // setText retires the draft's paste table. Expand it first.
-            const draft = try ui.submitText(alloc, ui.editorText());
-            defer alloc.free(draft);
+        if (draft.len > 0) {
             if (!first) try out.appendSlice(alloc, "\n\n");
             try out.appendSlice(alloc, draft);
         }
 
+        // Expanded template text is model input. Require an explicit edit
+        // before a restored leading bang can become an executable command.
+        if (std.mem.startsWith(u8, out.items, "!")) try out.insert(alloc, 0, ' ');
         try ui.ed.setText(out.items);
         try ui.updatePreview();
         for (self.waiting()) |msg| alloc.free(msg);
@@ -29665,7 +29694,7 @@ fn shouldQueueSubmit(text: []const u8) bool {
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     if (trimmed.len == 0) return false;
     if (trimmed[0] == '/') return false;
-    return parseBashCmd(trimmed) == null;
+    return shellDraftRefusal(trimmed, true, false) == null;
 }
 
 fn showQueueOverlay(
@@ -29769,6 +29798,16 @@ fn appendSessionOrNote(
         return false;
     };
     return true;
+}
+
+fn shellDraftRefusal(text: []const u8, queue: bool, busy: bool) ?[]const u8 {
+    const trimmed = std.mem.trimStart(u8, text, " \t\r\n");
+    if (trimmed.len == 0 or trimmed[0] != '!') return null;
+    if (queue) return "Shell commands cannot be queued. Press Enter when idle.";
+    if (busy) return "Wait for this response to finish, then press Enter to run the shell command.";
+    if (trimmed.len != text.len) return "Move ! to the start of the line to run a shell command.";
+    if (parseBashCmd(std.mem.trimEnd(u8, trimmed, " \t\r\n")) == null) return "Type a shell command after ! or !!.";
+    return null;
 }
 
 fn parseBashCmd(text: []const u8) ?BashCmd {
@@ -52263,7 +52302,7 @@ const Mw03t1B1 = struct {
     // native_unjoined: an ordinary (owner-free) turn finished but not yet
     // collected by notify/takeCompletion.
     const Phase = enum { active, unjoined, retired, ordinary, native_unjoined };
-    const Check = enum { control, open, commit, accepted, followup, interrupt, quiet, terminal, exit, reload };
+    const Check = enum { control, open, commit, accepted, followup, shell_draft, interrupt, quiet, terminal, exit, reload };
     const Failure = enum { none, input_oom, draw };
     const Row = struct {
         name: []const u8,
@@ -52461,6 +52500,8 @@ const Mw03t1B1 = struct {
             self.result.effect = switch (self.row.check) {
                 .accepted => view.ui.ed.hist.items.len == self.hist_before + 1 and users(view.ui) == self.users_before + 1 and view.ui.ed.text().len == 0,
                 .followup => view.pending.total() == self.pending_before + 1 and view.ui.ed.text().len == 0,
+                .shell_draft => view.ui.ed.hist.items.len == self.hist_before and view.pending.total() == self.pending_before and
+                    std.mem.eql(u8, view.ui.ed.text(), self.row.events[0].paste),
                 // Ctrl+C clears the editor; Esc keeps it (Pi).
                 .interrupt => if (self.row.events[self.row.events.len - 1] == .key and self.row.events[self.row.events.len - 1].key == .esc)
                     std.mem.eql(u8, view.ui.ed.text(), "new input")
@@ -52860,6 +52901,64 @@ test "MW03T1 B1 accepted Enter retires before native history transcript and edit
     const picker = [_]tui_input.Event{ .{ .paste = "/model gpt" }, .{ .key = .enter } };
     const got = try Mw03t1B1.run(.{ .name = "argument picker Enter", .events = &picker, .check = .accepted }, .active);
     try Mw03t1B1.expectInput(got);
+}
+
+test "PZZ shell draft never becomes a queued model request or a concurrent writer" {
+    for ([_]Mw03t1B1.Phase{ .active, .unjoined, .native_unjoined }) |phase| {
+        for ([_]tui_editor.Key{ .alt_enter, .ctrl_q, .enter }) |key| {
+            const events = [_]tui_input.Event{ .{ .paste = if (key == .enter) "!echo included" else "!!echo local-only" }, .{ .key = key } };
+            const got = try Mw03t1B1.run(.{ .name = "shell during response", .events = &events, .check = .shell_draft }, phase);
+            try std.testing.expect(got.effect);
+            try std.testing.expectEqual(@as(usize, 0), got.queued);
+            try std.testing.expectEqual(@as(usize, 1), got.starts);
+        }
+    }
+}
+
+test "PZZ shell draft guards incomplete prefixes and restored template text" {
+    for ([_][]const u8{ "!", "!!", "! ", "!! ", " !!", "\t!!\n" }) |prefix| {
+        try std.testing.expect(shellDraftRefusal(prefix, true, false) != null);
+        try std.testing.expect(shellDraftRefusal(prefix, false, false) != null);
+        try std.testing.expect(!shouldQueueSubmit(prefix));
+    }
+    try std.testing.expect(shellDraftRefusal("!echo command", false, false) == null);
+    try std.testing.expect(shellDraftRefusal("say !!", true, true) == null);
+    const a = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(a, 80, 12, "m", "p");
+    defer ui.deinit();
+    for ([_][]const u8{ "!!", "!echo expanded" }) |expanded| {
+        var pending: PendingQueue = .{};
+        defer pending.deinit(a);
+        try pending.pushSteering(a, expanded);
+        try ui.ed.setText("echo ordinary");
+        try std.testing.expectEqual(@as(usize, 1), try pending.restoreToEditor(a, &ui));
+        const restored = ui.editorText();
+        try std.testing.expect(parseBashCmd(restored) == null);
+        try std.testing.expect(shellDraftRefusal(restored, false, false) != null);
+        try std.testing.expect(std.mem.indexOf(u8, restored, expanded) != null);
+        try std.testing.expect(std.mem.endsWith(u8, restored, "echo ordinary"));
+    }
+}
+
+test "PZZ shell draft stays separate from queue restoration on cancel and explicit edit" {
+    const a = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(a, 80, 12, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    for ([_][]const u8{ "  !!echo local-only", "!echo included" }) |draft| {
+        var pending: PendingQueue = .{};
+        defer pending.deinit(a);
+        try pending.pushFollowUp(a, "ordinary draft");
+        try ui.ed.setText(draft);
+        try std.testing.expectEqual(@as(usize, 0), try pending.restoreToEditor(a, &ui));
+        try pending.restoreAfterStop(a, &ui);
+        try std.testing.expectEqualStrings(draft, ui.ed.text());
+        try std.testing.expectEqual(@as(usize, 1), pending.total());
+        try std.testing.expect(pending.peekBatch(.{}) == null);
+        ui.ed.clear();
+        try std.testing.expectEqual(@as(usize, 1), try pending.restoreToEditor(a, &ui));
+        try std.testing.expectEqualStrings("ordinary draft", ui.ed.text());
+    }
 }
 
 test "MW03T1 B1 followup steering and interrupt retire before actual queue and editor effects" {

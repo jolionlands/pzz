@@ -1,5 +1,20 @@
 # Lessons Learned
 
+## Keep shell drafts out of model queues
+
+Check the expanded draft before the editor records or clears it. An
+alternate submission cannot queue a shell command. A running or unjoined
+turn owns the writer. Cancellation holds ordinary queued messages for
+manual recovery when a shell draft occupies the editor. Incomplete
+prefixes and a leading bang from a restored template also require an edit.
+
+The first tests reproduced queueing and mixing on restore. The fixed
+keyboard test interrupted a stalled response, kept the command and then
+restored just the ordinary follow-up. The ShellDraft model visited eight
+states. Removing each of four guards produced a counterexample. The
+combined Linux run passed 520 tests with one skip. All 30 follow-up checks
+passed with the template, prefix and unjoined-worker cases.
+
 ## Reopen each shell execution as a separate row
 
 Pi commands have no tool call ID. Rendering two empty IDs as ordinary tool

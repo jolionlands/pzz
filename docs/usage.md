@@ -199,6 +199,13 @@ Three things in the editor are not plain text:
 | `!!command` | Run the shell command and keep the output out of the model context. |
 | `/name` | A slash command. |
 
+Start a shell command in the first column. Enter and Alt+Enter run it
+when the model is idle. During a response, both keys leave the command in
+the editor. Ctrl+Q always leaves shell commands in the editor. If you
+interrupt a response while editing a command, finish or clear it before
+restoring queued messages. A restored template that starts with ! gets
+a leading space so that Enter cannot accidentally run it.
+
 `@` starts a file search. On the command line, `@path` names a file whose
 contents go into the message.
 
