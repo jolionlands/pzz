@@ -9,6 +9,15 @@
 
 ## Pi profile and terminal checks
 
+### HTTP idle limits
+
+- Check the deadline when bytes arrive as well as in the watcher. Count raw fragments as progress. Keep response waits separate from the overall retry budget.
+- Do not leave the local abort slot pointing at a retired stream. Join the watcher before releasing the stream and clear the slot before reuse.
+- A synthetic provider delayed headers or a later body chunk by 950 ms. With a 250 ms idle limit the old build accepted both responses. The fixed runs ended after 318 and 330 ms including startup. All 15 loopback probes passed, including partial responses, backoff, disabled timing and both deadline orders.
+- Zig 0.17.0 on Linux passed 101 focused HTTP and terminal checks. A wider integration run with the replay changes passed 269 tests against a four-test control.
+- TLC 2.19 checked the two-request abstraction in `docs/tla/ProviderDeadline.tla`. `ClearLocal = FALSE` reproduces an interruption of an old socket. With the checked-in configuration all 70 distinct states passed. The model covers lifecycle ordering. Real sockets, keyboard cancellation and completion races are covered by the transport and terminal tests.
+
+
 - Verify retry counts against a loopback server, including zero, a server veto, a delay above the cap and cancellation during backoff. Keep token refresh separate from an explicit retry budget.
 - Use a unique edited string when waiting for a terminal redraw. The POSIX harness can match text from an earlier frame.
 - Preserve document-wide title changes across branch selection without replaying messages from other branches.

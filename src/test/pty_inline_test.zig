@@ -667,19 +667,74 @@ test "IR1 PTY: pz --tui-mode regular streams 80 lines into scrollback and uses n
 }
 
 test "PZZ deadline interrupts a header or body stall with one actionable outcome" {
-    try requestStall(false, false);
-    try requestStall(true, false);
+    try requestStall(false, false, false);
+    try requestStall(true, false, false);
 }
 
 test "PZZ deadline Escape wins while waiting for headers" {
-    try requestStall(false, true);
+    try requestStall(false, true, false);
 }
 
-fn requestStall(body: bool, interrupt: bool) !void {
+test "PZZ HTTP idle timeout stops waiting and streaming with one distinct outcome" {
+    try requestStall(false, false, true);
+    try requestStall(true, false, true);
+}
+
+test "PZZ HTTP idle timeout can be changed from the keyboard before sending" {
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, &.{"IDLE_SAVED"});
+    defer fx.deinit();
+    try fx.settings("{\"httpIdleTimeoutMs\":350,\"retry\":{\"enabled\":false}}");
+    fx.stub.header_delay_ms = 900;
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 90;
+        harness.conpty.screen_rows = 26;
+    } else {
+        harness.tui.initial_cols = 90;
+        harness.tui.initial_rows = 26;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/settings http" ++ enter },
+        .{ .wait_for = .{ .text = "350 ms", .timeout_ms = 8000 } },
+        .{ .inject = enter },
+        .{ .wait_for = .{ .text = "30 sec", .timeout_ms = 8000 } },
+        .{ .snapshot = "saved" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 300 },
+        .{ .inject = "go" ++ enter },
+        .{ .wait_for = .{ .text = "IDLE_SAVED", .timeout_ms = 8000 } },
+        .{ .snapshot = "reply" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "HTTP idle timeout") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "IDLE_SAVED") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "HTTP idle timeout") == null);
+}
+
+test "PZZ HTTP idle timeout yields to Escape during a paused stream" {
+    try requestStall(true, true, true);
+}
+
+fn requestStall(body: bool, interrupt: bool, idle: bool) !void {
     const alloc = std.testing.allocator;
     var fx = try Fixture.init(alloc, if (body) &.{ "partial", "LATE_ANSWER" } else &.{"LATE_ANSWER"});
     defer fx.deinit();
-    try fx.settings(if (interrupt)
+    const timeout = if (idle) "HTTP idle timeout" else "Request timed out";
+    try fx.settings(if (idle)
+        if (interrupt)
+            "{\"httpIdleTimeoutMs\":6000,\"retry\":{\"enabled\":false}}"
+        else
+            "{\"httpIdleTimeoutMs\":1200,\"retry\":{\"enabled\":false,\"provider\":{\"timeoutMs\":6000}}}"
+    else if (interrupt)
         "{\"retry\":{\"enabled\":false,\"provider\":{\"timeoutMs\":6000}}}"
     else
         "{\"retry\":{\"enabled\":false,\"provider\":{\"timeoutMs\":1200}}}");
@@ -705,7 +760,7 @@ fn requestStall(body: bool, interrupt: bool) !void {
         if (interrupt) .{ .inject = "\x1b" } else .{ .sleep = 50 },
         // ConPTY delivers screen updates asynchronously. Observe the outcome
         // before sampling, then allow even the delayed reply to arrive.
-        .{ .wait_for = .{ .text = if (interrupt) "Operation aborted" else "Request timed out", .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = if (interrupt) "Operation aborted" else timeout, .timeout_ms = 8000 } },
         .{ .sleep = if (interrupt) 2050 else 1000 },
         .{ .snapshot = "outcome" },
         .{ .inject = "\x03\x03" },
@@ -719,10 +774,12 @@ fn requestStall(body: bool, interrupt: bool) !void {
     try std.testing.expect(std.mem.indexOf(u8, done, "runtime.zig:") == null);
     try std.testing.expect(std.mem.indexOf(u8, done, "Thread.zig:") == null);
     try std.testing.expect(std.mem.indexOf(u8, active, "s left") != null);
+    try std.testing.expectEqual(idle, std.mem.indexOf(u8, active, "idle ") != null);
     try std.testing.expect(std.mem.indexOf(u8, active, "to stop") != null);
     try std.testing.expect(std.mem.indexOf(u8, done, "LATE_ANSWER") == null);
     try std.testing.expect(std.mem.indexOf(u8, done, "s left") == null);
-    try std.testing.expectEqual(@as(usize, if (interrupt) 0 else 1), std.mem.count(u8, done, "Request timed out"));
+    try std.testing.expectEqual(@as(usize, if (interrupt) 0 else 1), std.mem.count(u8, done, timeout));
+    try std.testing.expect(std.mem.indexOf(u8, done, if (idle) "Request timed out" else "HTTP idle timeout") == null);
     try std.testing.expectEqual(@as(usize, if (interrupt) 1 else 0), std.mem.count(u8, done, "Operation aborted"));
 }
 

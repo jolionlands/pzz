@@ -5,7 +5,12 @@ const iog = @import("iog");
 const policy = @import("policy.zig");
 const providers = @import("providers.zig");
 const Deadline = @import("providers/deadline.zig").Deadline;
-const deadline_message = "Request timed out. Retry or increase retry.provider.timeoutMs.";
+fn deadlineMessage(deadline: *const Deadline) []const u8 {
+    return if (deadline.idleExpired())
+        "HTTP idle timeout. Retry or increase httpIdleTimeoutMs."
+    else
+        "Request timed out. Retry or increase retry.provider.timeoutMs.";
+}
 pub const RequestClock = @import("providers/deadline.zig").RequestClock;
 const prov_api = @import("providers/api.zig");
 const session = @import("session.zig");
@@ -373,12 +378,21 @@ pub const PiCompaction = struct {
 pub const PiRetry = struct {
     provider_retry: @import("providers/pi_retry.zig").ProviderRetry = .{},
     timeout_ms: ?u64 = null,
+    /// Maximum time waiting for a response read, zero disables the idle limit.
+    http_idle_timeout_ms: u64 = 0,
+    /// The run owns this cell. Each provider and plugin request snapshots
+    /// the latest setting once, so an edit never moves an in-flight limit.
+    live_idle_ms: ?*std.atomic.Value(u64) = null,
     request_clock: ?*RequestClock = null,
     enabled: bool = true,
     max_retries: u32 = 3,
     base_delay_ms: f64 = 2000,
     /// `settings.retry.maxAgentDelayMs`; 60000 ms is Pi's default.
     max_agent_delay_ms: f64 = 60000,
+
+    pub fn httpIdleMs(self: PiRetry) u64 {
+        return if (self.live_idle_ms) |cell| cell.load(.acquire) else self.http_idle_timeout_ms;
+    }
 };
 
 /// The notices of `AgentSession._prepareRetry` and its post-run handling
@@ -2404,8 +2418,8 @@ pub const LoopCtx = struct {
                     return failWithReport(self.opts, .hook, hook_err);
                 };
                 const retry = self.opts.pi_retry;
-                try self.deadline.begin(retry.timeout_ms, retry.request_clock, self.opts.abort_slot, self.opts.cancel);
-                self.stream = self.opts.provider.startInterruptibly(.{
+                try self.deadline.begin(retry.timeout_ms, retry.httpIdleMs(), retry.request_clock, self.opts.abort_slot, self.opts.cancel);
+                self.stream = self.deadline.open(self.opts.provider, .{
                     .model = prepared.model,
                     .provider = self.opts.provider_label,
                     .msgs = prepared.msgs,
@@ -2421,6 +2435,7 @@ pub const LoopCtx = struct {
                     .provider_retry = retry.provider_retry,
                 }) catch |cause| {
                     const timed_out = self.deadline.expired();
+                    const deadline_message = deadlineMessage(&self.deadline);
                     const start_err = if (timed_out) error.Timeout else cause;
                     self.deadline.end();
                     if (self.canceled()) {
@@ -2471,10 +2486,11 @@ pub const LoopCtx = struct {
 
                 // The start interrupt can retire just before the stream's
                 // aborter is registered. Do not block if expiry won that gap.
-                const read = if (self.deadline.expired()) error.Timeout else self.stream.?.next();
+                const read = if (self.deadline.expired()) error.Timeout else self.deadline.next(self.stream.?);
                 // A socket shutdown can look like EOF, cancellation or an I/O error.
                 // Classify it before accepting any late event or running held tools.
                 if (self.deadline.expired() and !self.canceled()) {
+                    const deadline_message = deadlineMessage(&self.deadline);
                     self.deadline.end();
                     if (try self.transportFailure(deadline_message) == .retry) continue :state .idle;
                     self.turns +|= 1;

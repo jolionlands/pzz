@@ -461,11 +461,25 @@ const Stall = struct {
     cancel: std.atomic.Value(bool) = .init(false),
     ask_cancel: bool = false,
     sent: bool = false,
+    poll_start: bool = false,
+    closed: bool = false,
 
     fn start(self: *Stall, _: api.Request) !*api.Stream {
+        // Simulate a provider in backoff with no socket to abort. Even a
+        // provider returning a stream after interruption must be cleaned up.
+        if (self.poll_start) {
+            const poll = api.start_interrupt.cancel orelse return error.NoStartupPoll;
+            for (0..100) |_| {
+                if (poll.isCanceled()) return &self.stream;
+                try iog.sleepNs(10 * std.time.ns_per_ms);
+            }
+            return error.MissedStartupInterrupt;
+        }
         return &self.stream;
     }
-    fn finish(_: *Stall) void {}
+    fn finish(self: *Stall) void {
+        self.closed = true;
+    }
     fn abort(self: *Stall) void {
         self.aborted.store(true, .release);
     }
@@ -492,6 +506,10 @@ fn adapterTurn(a: std.mem.Allocator, stall: *Stall, idle_ms: u64, cancel: ?prov.
     defer ad.deinit();
     ad.idle_timeout_ms = idle_ms;
     ad.cancel = cancel;
+    return firstTurn(&ad);
+}
+
+fn firstTurn(ad: *prov.ProviderAdapter) !@import("blackhole_loop_model.zig").Turn {
     const cfg: bh.Config = .{};
     try ad.transport().begin(ad.transport().ctx, .{
         .stage = .observer,
@@ -504,14 +522,14 @@ fn adapterTurn(a: std.mem.Allocator, stall: *Stall, idle_ms: u64, cancel: ?prov.
         .max_tokens = 16,
         .config = &cfg,
     });
-    return ad.transport().next(ad.transport().ctx, a, null);
+    return ad.transport().next(ad.transport().ctx, ad.gpa, null);
 }
 
 test "PZZ idle budget resets on partial data and interrupted EOF is classified" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_]u64{ 150, 0, bh.resolvedIdleTimeoutMs(.{}) }) |limit| {
+    for ([_]u64{ 150, 0, bh.resolvedIdleTimeoutMs(.{}, 300_000) }) |limit| {
         var silent = Stall{};
         const result = try adapterTurn(a, &silent, limit, null);
         if (limit == 150) {
@@ -530,6 +548,148 @@ test "PZZ idle setting distinguishes inherited, zero and explicit timeouts" {
     for ([_][]const u8{ "{}", "{\"providerIdleTimeoutMs\":0}", "{\"providerIdleTimeoutMs\":150}", "{\"providerIdleTimeoutMs\":1.8446744073709552e19}" }, [_]u64{ 300000, 0, 150, 300000 }) |raw, expected| {
         var parsed = try bh.parseConfig(std.testing.allocator, raw);
         defer parsed.deinit();
-        try std.testing.expectEqual(expected, bh.resolvedIdleTimeoutMs(parsed.cfg));
+        try std.testing.expectEqual(expected, bh.resolvedIdleTimeoutMs(parsed.cfg, 300_000));
+        const inherits = expected == 300_000;
+        try std.testing.expectEqual(if (inherits) @as(u64, 333) else expected, bh.resolvedIdleTimeoutMs(parsed.cfg, 333));
+        try std.testing.expectEqual(if (inherits) @as(u64, 0) else expected, bh.resolvedIdleTimeoutMs(parsed.cfg, 0));
     }
+}
+
+test "PZZ idle interrupts startup without a socket and disposes a late stream" {
+    const previous = api.start_interrupt;
+    const previous_progress = net.read_progress;
+    const previous_idle = net.read_idle_ms;
+    defer {
+        api.start_interrupt = previous;
+        net.read_progress = previous_progress;
+        net.read_idle_ms = previous_idle;
+    }
+    var outer: api.AbortSlot = .{};
+    var progress = std.atomic.Value(i64).init(42);
+    api.start_interrupt.slot = &outer;
+    net.read_progress = &progress;
+    net.read_idle_ms = 9000;
+
+    var late = Stall{ .poll_start = true };
+    const turn = try adapterTurn(std.testing.allocator, &late, 60, null);
+    try std.testing.expect(turn == .fail and late.closed and !late.sent);
+    try std.testing.expect(api.start_interrupt.slot == &outer and api.start_interrupt.cancel == null);
+    try std.testing.expect(net.read_progress == &progress and net.read_idle_ms == 9000);
+}
+
+const IdlePeer = struct {
+    const Mode = enum { head, cancel, body, partial, disabled };
+    server: std.Io.net.Server,
+    mode: Mode,
+    canceled: std.atomic.Value(bool) = .init(false),
+    requested: bool = false,
+    released: bool = false,
+
+    fn isCanceled(ctx: ?*anyopaque) bool {
+        const self: *IdlePeer = @ptrCast(@alignCast(ctx.?));
+        return self.canceled.load(.acquire);
+    }
+
+    // Both the header and a single SSE line take longer than the idle
+    // budget to arrive. Each individual read still makes progress.
+    fn send(self: *IdlePeer, writer: *std.Io.Writer, bytes: []const u8) !void {
+        if (self.mode == .partial) {
+            for (bytes[0..6]) |byte| {
+                try writer.writeByte(byte);
+                try writer.flush();
+                try std.Io.sleep(iog.get(), .fromMilliseconds(80), .awake);
+            }
+            try writer.writeAll(bytes[6..]);
+        } else try writer.writeAll(bytes);
+        try writer.flush();
+    }
+
+    fn serve(self: *IdlePeer) anyerror!void {
+        const conn = try self.server.accept(iog.get());
+        defer conn.close(iog.get());
+        var rb: [8192]u8 = undefined;
+        var reader = conn.reader(iog.get(), &rb);
+        var len: usize = 0;
+        while (true) {
+            const line = try reader.interface.takeDelimiterInclusive('\n');
+            if (std.ascii.startsWithIgnoreCase(line, "Content-Length:"))
+                len = try std.fmt.parseInt(usize, std.mem.trim(u8, line[15..], " \r\n"), 10);
+            if (std.mem.eql(u8, line, "\r\n")) break;
+        }
+        if (len == 0 or (try reader.interface.discardShort(len)) != len) return error.MissingRequest;
+        self.requested = true;
+        var wb: [512]u8 = undefined;
+        var writer = conn.writer(iog.get(), &wb);
+        const header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        if (self.mode == .body) try self.send(&writer.interface, header);
+        if (self.mode == .cancel) {
+            try std.Io.sleep(iog.get(), .fromMilliseconds(50), .awake);
+            self.canceled.store(true, .release);
+        }
+        // A valid late reply bounds a broken reader, including on RED.
+        if (self.mode != .partial)
+            try std.Io.sleep(iog.get(), .fromMilliseconds(if (self.mode == .disabled) 350 else 1600), .awake);
+        self.released = true;
+        if (self.mode != .body) try self.send(&writer.interface, header);
+        try self.send(&writer.interface, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"}}]}\n\n" ++
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" ++
+            "data: [DONE]\n\n");
+    }
+
+    fn check(mode: Mode) !void {
+        const a = std.testing.allocator;
+        const addr = try iog.net.parseIp("127.0.0.1", 0);
+        var peer = IdlePeer{ .server = try addr.listen(iog.get(), .{ .reuse_address = true }), .mode = mode };
+        defer peer.server.deinit(iog.get());
+        var buf: [64]u8 = undefined;
+        const base = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/v1", .{peer.server.socket.address.getPort()});
+        const compat = @import("../core/providers/openai_compat.zig");
+        var client = try compat.Client.init(a, .{
+            .dialect = .chat_completions,
+            .base_url = base,
+            .api_key = "loopback-only",
+            .pi = .{ .id = "m", .provider = "sess", .base_url = base, .context_window = 32000, .max_tokens = 4096 },
+        });
+        defer client.deinit();
+        var ad = prov.ProviderAdapter.init(a, &client.provider, "sess", "m");
+        defer ad.deinit();
+        ad.idle_timeout_ms = if (mode == .disabled or mode == .cancel) 0 else 250;
+        if (mode == .cancel) ad.cancel = .{ .ctx = &peer, .is_canceled = isCanceled };
+
+        var task = try std.Io.concurrent(iog.get(), serve, .{&peer});
+        const result = firstTurn(&ad);
+        task.cancel(iog.get()) catch |err| if (err != error.Canceled) return err;
+        const turn = try result;
+        try std.testing.expect(peer.requested);
+        switch (mode) {
+            .head, .body => {
+                try std.testing.expect(turn == .fail and !peer.released);
+                try std.testing.expectEqualStrings("provider idle timeout", turn.fail);
+            },
+            .cancel => try std.testing.expect(turn == .cancel and !peer.released),
+            .partial, .disabled => {
+                try std.testing.expect(turn == .text);
+                try std.testing.expectEqualStrings("ok", turn.text);
+            },
+        }
+        try std.testing.expect(net.read_progress == null and net.read_idle_ms == 0);
+        try std.testing.expect(api.start_interrupt.slot == null and api.start_interrupt.cancel == null);
+    }
+};
+
+test "PZZ idle interrupts a silent Blackhole header wait on loopback" {
+    try IdlePeer.check(.head);
+}
+
+test "PZZ idle cancellation wakes a Blackhole header wait with the timer disabled" {
+    try IdlePeer.check(.cancel);
+}
+
+test "PZZ idle carries the Blackhole watch from headers to the response body" {
+    try IdlePeer.check(.body);
+}
+
+test "PZZ idle accepts partial Blackhole headers and SSE lines and honors zero" {
+    try IdlePeer.check(.partial);
+    try IdlePeer.check(.disabled);
 }

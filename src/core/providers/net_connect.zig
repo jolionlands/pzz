@@ -80,11 +80,14 @@ const SocketInterrupt = struct {
 };
 
 fn operateInterruptible(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+    const reader = if (op == .net_read) @import("deadline.zig").reader else null;
+    if (reader) |d| try d.enterRead();
+    defer if (reader) |d| d.leaveRead();
     if (read_progress) |stamp| {
         if (op == .net_read) {
             const result = try operateWithInterrupt(userdata, op);
             if (result.net_read) |read| {
-                if (read.data_len != 0) stamp.store(awakeMs(), .release);
+                if (read.data_len != 0) noteProgress(stamp, awakeMs(), read_idle_ms);
             } else |_| {} // The caller receives the original read error.
             return result;
         }
@@ -94,6 +97,26 @@ fn operateInterruptible(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Canc
 
 /// Scoped to a synchronous reader so partial SSE lines count as progress.
 pub threadlocal var read_progress: ?*std.atomic.Value(i64) = null;
+pub threadlocal var read_idle_ms: u64 = 0;
+
+fn noteProgress(stamp: *std.atomic.Value(i64), now: i64, idle_ms: u64) void {
+    // Only this reader updates the stamp. A late fragment must not revive
+    // a wait that expired before the watchdog got a chance to run.
+    const elapsed = now -| stamp.load(.acquire);
+    if (idle_ms != 0 and elapsed >= 0 and @as(u64, @intCast(elapsed)) >= idle_ms) return;
+    stamp.store(now, .release);
+}
+
+test "PZZ idle progress counts fragments but never revives an expired wait" {
+    var stamp: std.atomic.Value(i64) = .init(100);
+    noteProgress(&stamp, 249, 150);
+    try std.testing.expectEqual(@as(i64, 249), stamp.load(.acquire));
+    noteProgress(&stamp, 399, 150);
+    noteProgress(&stamp, 500, 150);
+    try std.testing.expectEqual(@as(i64, 249), stamp.load(.acquire));
+    noteProgress(&stamp, 700, 0);
+    try std.testing.expectEqual(@as(i64, 700), stamp.load(.acquire));
+}
 
 pub fn awakeMs() i64 {
     return @intCast(@divTrunc(std.Io.Clock.now(.awake, iog.get()).nanoseconds, std.time.ns_per_ms));
@@ -478,6 +501,33 @@ pub const HungListener = struct {
         self.server.deinit(io);
     }
 };
+
+test "PZZ deadline never reuses a retired socket on the next request" {
+    const Probe = struct {
+        aborter: providers.Aborter = .{ .vt = &providers.Aborter.Bind(@This(), abort).vt },
+        count: usize = 0,
+
+        fn abort(self: *@This()) void {
+            self.count += 1;
+        }
+    };
+    const timing = @import("deadline.zig");
+    var clock: timing.RequestClock = .{};
+    var d: timing.Deadline = .{};
+    var retired = Probe{};
+    try d.begin(null, 1000, &clock, null, null);
+    d.slot.?.set(&retired.aborter);
+    try d.enterRead();
+    d.leaveRead();
+    d.end();
+    try std.testing.expectEqual(@as(i64, 0), clock.read());
+    try std.testing.expectEqual(@as(i64, 0), clock.idle_until.load(.acquire));
+    try d.begin(5000, 0, null, null, null);
+    // Fire during startup, before a socket has been published.
+    d.slot.?.abort();
+    d.end();
+    try std.testing.expectEqual(@as(usize, 0), retired.count);
+}
 
 test "NET-1 a provider connect that is never answered ends at the deadline" {
     const io = iog.get();

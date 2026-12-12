@@ -65,7 +65,8 @@ pi's settings file has more keys than pz's own. pz acts on these of them:
 | `prompts` | The extra prompt-template paths. |
 | `themes` | The extra theme directories. |
 | `enableSkillCommands` | Register each skill as a `/skill:<name>` command. Defaults to `true`. |
-| `retry` | pi's agent-level retry policy: `enabled`, `maxRetries`, `baseDelayMs`, `maxAgentDelayMs` and `retry.provider.maxRetryDelayMs`, read in `--pi-profile` mode. |
+| `retry` | In Pi mode `enabled`, `maxRetries`, `baseDelayMs` and `maxAgentDelayMs` govern agent retries. `retry.provider.maxRetries` and `maxRetryDelayMs` govern HTTP status retries. `retry.provider.timeoutMs` bounds an entire conversational request, including backoff. |
+| `httpIdleTimeoutMs` | In Pi mode this limits how long a conversational request or plugin waits for response data. The default is 300000 ms. Set `0` or `"disabled"` to turn it off. Blackhole inherits this limit unless its own `providerIdleTimeoutMs` is set. |
 | `compaction` | pi's compaction thresholds: `enabled`, `reserveTokens`, `keepRecentTokens`, and the per-model `compaction.modelOverrides["<provider>/<model>"]`, read in `--pi-profile` mode. The model override wins over the ordinary setting, as in pi. |
 | `sessionShareDestination` | Where `/share` puts the transcript. `/share` makes a gist, so `"gist"` and `"auto"` are one run; a `"radius"` destination is named on stderr and still shares a gist. |
 | `codemode.mode`, `codemode.inlineBudget` | pi v1.4.0's codemode block. The values are read and validated; pz has no codemode tool yet, so they change nothing. |

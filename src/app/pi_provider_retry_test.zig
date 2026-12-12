@@ -19,6 +19,7 @@ const Case = struct {
     native: bool = false,
     expected: ?[]const u8 = null,
     budget: ?u32 = null,
+    idle: ?u64 = null,
 };
 
 fn case(c: Case) !void {
@@ -54,6 +55,7 @@ fn case(c: Case) !void {
     defer command.deinit(a);
     try std.testing.expect(command == .run);
     if (c.budget) |n| try std.testing.expectEqual(@as(?u32, n), command.run.pi_retry.provider_retry.max_retries);
+    if (c.idle) |ms| try std.testing.expectEqual(ms, command.run.pi_retry.http_idle_timeout_ms);
     if (c.expected != null) return error.ExpectedProviderRetryStartupRefusal;
 }
 
@@ -72,6 +74,27 @@ fn startup(settings: []const u8, expected: []const u8) !void {
     // A run command proves the existing parser accepted the configured value.
     try std.testing.expect(command == .run);
     return error.ExpectedProviderRetryStartupRefusal;
+}
+
+test "D8 startup httpIdleTimeoutMs respects layering, disabled, zero, native and no-config" {
+    const valid = "{\"httpIdleTimeoutMs\":\" 123.75 \"}";
+    const off = "{\"httpIdleTimeoutMs\":\" DISABLED \"}";
+    const bad = "{\"httpIdleTimeoutMs\":false}";
+    try case(.{ .idle = 300_000 });
+    try case(.{ .profile = valid, .idle = 123 });
+    try case(.{ .profile = bad, .global = valid, .idle = 123 });
+    try case(.{ .profile = valid, .global = bad, .project = off, .idle = 0 });
+    try case(.{ .profile = valid, .project = bad, .expected = "InvalidPiHttpIdleTimeout" });
+    try case(.{ .profile = valid, .project = bad, .extra = &.{"--no-config"}, .idle = 123 });
+    try case(.{ .profile = valid, .explicit = "{\"httpIdleTimeoutMs\":0}", .idle = 0 });
+    try case(.{ .global = bad, .native = true, .idle = 0 });
+}
+
+test "D8 startup invalid httpIdleTimeoutMs is a named refusal" {
+    for ([_][]const u8{ "null", "-1", "false", "[]", "{}", "\"\"", "\"NaN\"", "\"-1\"", "\"1_000\"", "\"soon\"" }) |v| {
+        var buf: [100]u8 = undefined;
+        try startup(try std.fmt.bufPrint(&buf, "{{\"httpIdleTimeoutMs\":{s}}}", .{v}), "InvalidPiHttpIdleTimeout");
+    }
 }
 
 test "D8 startup CLI accepts an explicit provider budget" {

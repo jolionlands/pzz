@@ -803,8 +803,8 @@ pub const pi_settings_keys = [_]SettingsKey{
     .{ .name = "httpProxy", .status = .honoured },
     .{
         .name = "httpIdleTimeoutMs",
-        .status = .out_of_scope,
-        .reason = "pz's idle timeout is fixed",
+        .status = .honoured,
+        .reason = "Pi-profile provider reads use this limit for idle headers and body data",
     },
     .{
         .name = "websocketConnectTimeoutMs",
@@ -3105,7 +3105,7 @@ test "w5s: every key of pi's schema pz does not act on is named" {
         // pi v1.4.0's keys that pz acts on, and pi's compaction and retry
         // settings, which the Pi-profile run reads (app/pi_retry_settings.zig).
         "compaction",      "retry",          "sessionShareDestination", "codemode",
-        "deviceId",
+        "deviceId",        "httpIdleTimeoutMs",
         // pi v1.4.0's `tuiMode`: a Pi-profile run draws in the layout it names
         // (app/config.zig `piTuiModeOf`, app/runtime.zig `effectiveTuiMode`).
         "tuiMode",
@@ -3134,7 +3134,7 @@ test "w5s: every key of pi's schema pz does not act on is named" {
         "trackingId",           "extensions",
         "doubleEscapeAction",   "treeFilterMode",  "thinkingBudgets",    "editorPaddingX",
         "markdown",
-        "warnings",             "httpIdleTimeoutMs", "websocketConnectTimeoutMs",
+        "warnings",             "websocketConnectTimeoutMs",
         "fullscreenExitOutput", "fullscreenCopyOnSelect",
         "lastChangelogVersion",
         // pi v1.4.0's keys pz has no use for.

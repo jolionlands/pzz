@@ -265,6 +265,8 @@ State lives under `.pz/`, globally in `~/.pz/` and per project in `./.pz/`:
 | `skills/` | Skill definitions |
 | `AGENTS.md` | Context files, subject to policy |
 
+In Pi mode, open `/settings http` to adjust the idle timeout for the next request. The editor shows the shorter of the idle and total request limits. A partial response resets the idle timer. The total request limit still includes retry delays.
+
 Subagent definitions live in a pi profile's `agents/` folder, or in a project's `.pi/agents/` or `.agents/`.
 
 Example: a hub whose services go by other names.

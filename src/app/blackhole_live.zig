@@ -24,6 +24,7 @@ pub const Args = struct {
     provider: *core.providers.Provider,
     model: []const u8,
     provider_label: []const u8,
+    http_idle_timeout_ms: u64 = @import("../core/providers/deadline.zig").default_idle_ms,
     cancel: ?prov.CancelHook,
     force: ?bh.Stage,
     /// Optional native generation fence (session/model changes while in flight).
@@ -113,7 +114,7 @@ pub fn afterTurn(gpa: Allocator, args: Args) !loop.Outcome {
     defer adapter.deinit();
     adapter.cancel = args.cancel;
     adapter.generation_hook = args.generation;
-    adapter.idle_timeout_ms = bh.resolvedIdleTimeoutMs(parsed.cfg);
+    adapter.idle_timeout_ms = bh.resolvedIdleTimeoutMs(parsed.cfg, args.http_idle_timeout_ms);
     const now_ms = args.now_ms orelse iog.unixMilli();
     var sink: SinkCtx = .{ .store = args.store, .sid = args.sid, .at_ms = now_ms };
     var tbuf: [16]u8 = undefined;
