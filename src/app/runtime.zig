@@ -11959,7 +11959,9 @@ fn handleSlashCommandWithStore(
         return .handled;
     }
 
-    const resolved = resources.slash_cmd_map.get(cmd) orelse {
+    // Preserve installed skills with these names. Resolve aliases only when
+    // the existing resource and extension dispatchers have no match.
+    const resolved = resources.slash_cmd_map.get(cmd) orelse lookup: {
         switch (try loadSlashSkill(alloc, cmd, home)) {
             .allowed => {
                 if (pol.allowsCmd(cmd)) return .unhandled;
@@ -11967,6 +11969,8 @@ fn handleSlashCommandWithStore(
             },
             .blocked => try writeTextLine(alloc, out, "skill blocked: /{s}\n", .{cmd}),
             .missing => {
+                if (std.mem.eql(u8, cmd, "rename")) break :lookup resources.SlashCmd.name;
+                if (std.mem.eql(u8, cmd, "status")) break :lookup resources.SlashCmd.session;
                 // Pi has no unknown-command branch: a line that names no
                 // command is a prompt for the model (pi-coding-agent
                 // interactive-mode.js:2648-2700). A Pi-profile run does the
@@ -11978,7 +11982,12 @@ fn handleSlashCommandWithStore(
         return .handled;
     };
 
-    if (!pol.allowsCmd(cmd)) {
+    const canonical = switch (resolved) {
+        .name => "name",
+        .session => "session",
+        else => cmd,
+    };
+    if (!pol.allowsCmd(cmd) or !pol.allowsCmd(canonical)) {
         try writeTextLine(alloc, out, "blocked by policy: /{s}\n", .{cmd});
         return .handled;
     }
@@ -12030,6 +12039,9 @@ fn handleSlashCommandWithStore(
         },
         .quit, .exit => return .quit,
         .session => {
+            if (std.mem.eql(u8, cmd, "status")) {
+                try writeTextLine(alloc, out, "Provider: {s}\nModel: {s}\n", .{ provider.*, model.* });
+            }
             var stats = try sessionStats(alloc, session_dir_path, sid.*, no_session);
             defer if (stats.path_owned) |path| alloc.free(path);
             defer if (stats.name) |n| alloc.free(n);
@@ -14262,6 +14274,8 @@ const HelpRow = struct {
 const help_rows = [_]HelpRow{
     .{ .name = "help", .desc = "Show this help" },
     .{ .name = "session", .desc = "Session info" },
+    .{ .name = "status", .desc = "Provider, model and session stats" },
+    .{ .name = "rename", .usage = "<name>", .desc = "Rename this session" },
     .{ .name = "settings", .usage = "[search]", .desc = "Find and change settings" },
     .{ .name = "model", .usage = "[id]", .desc = "Set/select model" },
     .{ .name = "provider", .usage = "<id>", .desc = "Set/show provider" },
@@ -44496,6 +44510,14 @@ test "UX6: /name persists a name event that /session and the resume list show" {
     defer freeSessionRows(alloc, rows);
     try std.testing.expectEqual(@as(usize, 1), rows.len);
     try std.testing.expectEqualStrings("my-project", rows[0].title);
+
+    var renamed = std.Io.Writer.fixed(&out_buf);
+    _ = try ctx.run(alloc, "/rename afternoon build", sess_abs, &renamed);
+    try std.testing.expect(std.mem.indexOf(u8, renamed.buffered(), "Session name set: afternoon build") != null);
+    var status = std.Io.Writer.fixed(&out_buf2);
+    _ = try ctx.run(alloc, "/status", sess_abs, &status);
+    for ([_][]const u8{ "Provider:", "Model:", "Session Info", "afternoon build" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, status.buffered(), needle) != null);
 }
 
 test "session picker lists a session whose file holds a ledger row the replay refuses" {

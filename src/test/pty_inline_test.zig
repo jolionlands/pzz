@@ -764,3 +764,34 @@ test "PZZ peer dashboard opens from the keyboard with a short live label" {
     try std.testing.expect(std.mem.indexOf(u8, grid, "Waiting") != null);
     try std.testing.expect(std.mem.indexOf(u8, grid, "s ago") != null);
 }
+
+test "PZZ session aliases rename and show status without a provider request" {
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/rename review notes" ++ enter },
+        .{ .wait_for = .{ .text = "Session name set: review notes", .timeout_ms = 8000 } },
+        .{ .inject = "/status" ++ enter },
+        .{ .wait_for = .{ .text = "Name: review notes", .timeout_ms = 8000 } },
+        .{ .snapshot = "status" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    const args = fx.argv();
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, args[0 .. args.len - 1], &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    for ([_][]const u8{ "Provider: acme", "Model: m", "Session Info", "Name: review notes" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
+}
