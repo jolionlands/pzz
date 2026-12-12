@@ -35,6 +35,9 @@ pub const Field = table.Field;
 pub const Kind = table.Kind;
 pub const fields = table.fields;
 pub const defaults_keys = table.defaults_keys;
+// This is an editable override even though the package has no default for it.
+pub const idle_key = "providerIdleTimeoutMs";
+const writable_keys = table.defaults_keys ++ [_][]const u8{idle_key};
 pub const env_vars = table.env_vars;
 pub const config_dir = "pi-blackhole";
 pub const config_file = "pi-blackhole-config.json";
@@ -362,6 +365,10 @@ pub fn defaults(arena: Allocator) Allocator.Error!ObjectMap {
 }
 
 pub fn isKnownKey(key: []const u8) bool {
+    return std.mem.eql(u8, key, idle_key) or hasDefault(key);
+}
+
+fn hasDefault(key: []const u8) bool {
     for (table.defaults_keys) |known| if (std.mem.eql(u8, known, key)) return true;
     return false;
 }
@@ -722,15 +729,27 @@ fn envKeyIsActive(arena: Allocator, key: []const u8, var_name: []const u8, env: 
 /// `layerValues(scope)` (`config-manager.ts:339-418`): the config up to and
 /// including a layer, with the live session taking precedence over env.
 pub fn layerValues(arena: Allocator, paths: Paths, env: Env, scope: Layer) anyerror!ObjectMap {
+    return readLayer(arena, paths, env, scope, false);
+}
+
+/// Use the current scope's optional value while editing. Materializing a
+/// lower layer here would pin it on the next unrelated Save.
+pub fn editValues(arena: Allocator, paths: Paths, env: Env, scope: Layer) anyerror!ObjectMap {
+    return readLayer(arena, paths, env, scope, true);
+}
+
+fn readLayer(arena: Allocator, paths: Paths, env: Env, scope: Layer, editing: bool) anyerror!ObjectMap {
     var result = try defaults(arena);
     if (scope == .defaults) return validate(arena, result, env);
     if (try readConfig(arena, paths.global_dir)) |global| result = try deepMerge(arena, result, global);
     if (scope == .global) return validate(arena, result, env);
+    if (editing and scope == .project) _ = result.orderedRemove(idle_key);
     if (paths.project_dir) |dir| {
         if (try readConfig(arena, dir)) |project| result = try deepMerge(arena, result, project);
     }
     if (scope == .project) return validate(arena, result, env);
     result = try applyEnvOverrides(arena, result, env);
+    if (editing and scope == .session) _ = result.orderedRemove(idle_key);
     if (scope == .session) if (paths.session) |session| {
         result = try deepMerge(arena, result, try session.read(arena));
     };
@@ -783,7 +802,7 @@ pub fn loadWithWarnings(arena: Allocator, paths: Paths, env: Env) anyerror!Loade
 pub fn fieldValue(cfg: ObjectMap, field: *const Field) ?Value {
     const raw = cfg.get(field.key);
     if (std.mem.eql(u8, field.key, "compactAfterTokens") or std.mem.eql(u8, field.key, "compactAfterRatio") or
-        std.mem.eql(u8, field.key, "compactReserveTokens") or std.mem.eql(u8, field.key, "providerIdleTimeoutMs"))
+        std.mem.eql(u8, field.key, "compactReserveTokens"))
     {
         if (raw == null or raw.? == .null) return .{ .integer = 0 };
         return raw;
@@ -840,9 +859,12 @@ pub fn validateFieldValue(arena: Allocator, field: *const Field, cfg: ObjectMap,
         .number => {
             const n = numberOf(v) orelse return std.fmt.allocPrint(arena, "Must be a finite number, got {s}", .{typeofName(v)}) catch null;
             if (!std.math.isFinite(n)) return "Must be a finite number";
-            if (field.integer and !isInteger(n)) return "Must be an integer";
+            const idle = std.mem.eql(u8, field.key, idle_key);
+            if ((idle or field.integer) and !isInteger(n)) return "Must be an integer";
             if (field.min) |min| if (n < min) return std.fmt.allocPrint(arena, "Must be at least {s}", .{jsNum(arena, min)}) catch null;
             if (field.max) |max| if (n > max) return std.fmt.allocPrint(arena, "Must be at most {s}", .{jsNum(arena, max)}) catch null;
+            // Arrow keys step by a second. A typed timeout can be any whole millisecond.
+            if (idle) return null;
             if (field.step) |step| if (step > 0) {
                 const min = field.min orelse 0;
                 const rem = @mod(n - min, step);
@@ -913,7 +935,7 @@ pub fn inspect(arena: Allocator, paths: Paths, env: Env) anyerror!Inspection {
                 },
                 .project => project != null and project.?.contains(key),
                 .global => global != null and global.?.contains(key),
-                .defaults => isKnownKey(key),
+                .defaults => hasDefault(key),
                 .session => session.contains(key),
             };
             if (present) {
@@ -951,7 +973,7 @@ pub fn save(arena: Allocator, paths: Paths, scope: Scope, config: ObjectMap) any
     var diff: ObjectMap = .empty;
     var removed: std.StringArrayHashMapUnmanaged(void) = .empty;
     var has_diff = false;
-    for (table.defaults_keys) |key| {
+    for (writable_keys) |key| {
         const modal = config.get(key);
         const file_value = existing.get(key);
         if (deepEqual(modal, file_value)) continue;

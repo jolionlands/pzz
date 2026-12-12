@@ -29,6 +29,8 @@ const Rig = struct {
     compaction: ?loop.PiCompaction = null,
     compact_outcome: enum { compacted, nothing, failed, canceled, io_error } = .compacted,
     compact_runs: usize = 0,
+    active_stream: bool = false,
+    stale_stream: bool = false,
     /// The context estimate `compactContext` reports once; later reads see 0.
     ctx_tokens_once: f64 = 0,
     /// Transport failure of the first request: its start() or its stream fails with a Zig error.
@@ -50,6 +52,7 @@ const Rig = struct {
         self.starts += 1;
         self.idx = 0;
         if (self.starts == 1 and self.fail_first == .start) return error.ConnectionRefused;
+        self.active_stream = true;
         return &self.stream;
     }
     fn next(self: *@This()) !?p.Event {
@@ -61,7 +64,9 @@ const Rig = struct {
         defer self.idx += 1;
         return script[self.idx];
     }
-    fn streamDeinit(_: *@This()) void {}
+    fn streamDeinit(self: *@This()) void {
+        self.active_stream = false;
+    }
     fn append(self: *@This(), _: []const u8, ev: session.Event) !void {
         try self.events.append(self.arena.allocator(), try ev.dupe(self.arena.allocator()));
     }
@@ -83,6 +88,7 @@ const Rig = struct {
     }
     fn compactRun(self: *@This(), _: []const u8, _: i64) !loop.CompactOutcome {
         self.compact_runs += 1;
+        self.stale_stream = self.stale_stream or self.active_stream;
         return switch (self.compact_outcome) {
             .compacted => .compacted,
             .nothing => .nothing,
@@ -531,6 +537,26 @@ test "C06 the run-end check skips an aborted response and a small usage-backed c
     defer ctx.deinit();
     _ = try ctx.spin();
     try std.testing.expectEqual(@as(usize, 0), rig.compact_runs);
+}
+
+test "PZZ compaction retires a failed chat stream before opening a summary" {
+    const scripts = [_][]const p.Event{&.{.{ .text = "partial" }}};
+    var rig: Rig = .{
+        .arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .scripts = &scripts,
+        .fail_first = .stream,
+    };
+    defer rig.arena.deinit();
+    overflowRig(&rig, .nothing);
+    var opts = rig.opts(std.testing.allocator, .{ .enabled = false }, false);
+    const prompt = try rig.arena.allocator().alloc(u8, 124_000);
+    @memset(prompt, 'x');
+    opts.prompt = prompt;
+    var ctx = try loop.LoopCtx.init(opts);
+    defer ctx.deinit();
+    _ = try ctx.spin();
+    try std.testing.expectEqual(@as(usize, 1), rig.compact_runs);
+    try std.testing.expect(!rig.stale_stream);
 }
 
 test "C06 a canceled summary ends the compaction as aborted and the run normally" {

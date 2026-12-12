@@ -10,6 +10,7 @@ const pi = @import("pi_format.zig");
 const interop = @import("pi_interop.zig");
 const providers = @import("../providers.zig");
 const prov_api = @import("../providers/api.zig");
+const timing = @import("../providers/deadline.zig");
 const summary_types = @import("summary.zig");
 const fs_secure = @import("../fs_secure.zig");
 const shared = @import("../tools/shared.zig");
@@ -1123,6 +1124,9 @@ pub fn compactWithSummary(
 /// `retryAssistantCall`'s policy and the run's cancel, for the summarization requests
 /// (`completeSummarization`, compaction.js:454-466; pi-ai `utils/retry.js:114-157`).
 pub const SummaryControl = struct {
+    interrupt: prov_api.StartInterrupt = .{ .slot = null, .cancel = null },
+    idle_ms: u64 = 0,
+    request_clock: ?*timing.RequestClock = null,
     /// `settings.retry.enabled` / `maxRetries` / `baseDelayMs` / `maxAgentDelayMs`.
     enabled: bool = false,
     max_retries: u32 = 3,
@@ -1135,6 +1139,11 @@ pub const SummaryControl = struct {
     sleep: ?*const fn (context: ?*anyopaque, ms: u64) bool = null,
     /// True once the user canceled the run: a request that then fails is a cancel, not a failure.
     is_canceled: ?*const fn (context: ?*anyopaque) bool = null,
+
+    fn checkCanceled(self: SummaryControl) error{SummaryCanceled}!void {
+        if (self.interrupt.cancel) |cancel| if (cancel.isCanceled()) return error.SummaryCanceled;
+        if (self.is_canceled) |canceled| if (canceled(self.context)) return error.SummaryCanceled;
+    }
 };
 
 /// The time at which the compaction entry is appended: Pi stamps it after the summaries exist.
@@ -1210,8 +1219,7 @@ fn piFailure(alloc: Allocator, label: []const u8, message: []const u8) !PiSummar
 
 /// A request or stream that fails at the transport is an error response whose message is Pi's
 /// transport text (`lazyStream`); a failure after the run was canceled is a cancel (F8).
-fn piTransportFailure(alloc: Allocator, opts: PiCompactOptions, label: []const u8, err: anyerror, phase: pi_http_error.Phase) !PiAttempt {
-    if (opts.control.is_canceled) |canceled| if (canceled(opts.control.context)) return error.SummaryCanceled;
+fn piTransportFailure(alloc: Allocator, label: []const u8, err: anyerror, phase: pi_http_error.Phase) !PiAttempt {
     const message = pi_http_error.transportText(err, phase) orelse @errorName(err);
     return .{ .result = try piFailure(alloc, label, message), .error_stop = true };
 }
@@ -1285,8 +1293,28 @@ fn piSummaryAttempt(
         // send pi-ai's shape for it too.
         .pi_profile = true,
     };
-    const stream = opts.provider.start(req) catch |err| return piTransportFailure(alloc, opts, label, err, .request);
-    defer stream.deinit();
+    const ctl = opts.control;
+    const interrupt = ctl.interrupt;
+    try ctl.checkCanceled();
+    var deadline: timing.Deadline = .{};
+    try deadline.begin(interrupt.provider_retry.timeout_ms, ctl.idle_ms, ctl.request_clock, interrupt.slot, interrupt.cancel);
+    var opened: ?*prov_api.Stream = null;
+    defer {
+        deadline.end();
+        if (interrupt.slot) |slot| slot.set(null);
+        if (opened) |stream| stream.deinit();
+    }
+    const stream = deadline.open(opts.provider, req, .{
+        .slot = deadline.slot,
+        .cancel = deadline.poll(),
+        .provider_retry = interrupt.provider_retry,
+    }) catch |err| {
+        try ctl.checkCanceled();
+        if (deadline.expired()) return .{ .result = try piFailure(alloc, label, deadline.message()), .error_stop = true };
+        return piTransportFailure(alloc, label, err, .request);
+    };
+    opened = stream;
+    if (deadline.slot) |slot| slot.set(stream.aborter());
 
     var deltas: std.ArrayListUnmanaged(u8) = .empty;
     defer deltas.deinit(alloc);
@@ -1296,10 +1324,19 @@ fn piSummaryAttempt(
     var saw_tool_call = false;
     var event_usage: ?prov_api.Usage = null;
     while (true) {
-        const ev = stream.next() catch |err| return piTransportFailure(alloc, opts, label, err, .stream);
+        // Both opening and reading can finish after a timeout or cancellation.
+        // Check before blocking and before accepting any bytes, including EOF.
+        try ctl.checkCanceled();
+        const read = if (deadline.expired()) error.Timeout else deadline.next(stream);
+        try ctl.checkCanceled();
+        if (deadline.expired()) return .{ .result = try piFailure(alloc, label, deadline.message()), .error_stop = true };
+        const ev = read catch |err| return piTransportFailure(alloc, label, err, .stream);
         switch (ev orelse break) {
-            .text => |text| try deltas.appendSlice(alloc, text),
-            .thinking => {},
+            .text => |text| {
+                deadline.streaming();
+                try deltas.appendSlice(alloc, text);
+            },
+            .thinking => deadline.streaming(),
             .usage => |u| event_usage = u,
             .tool_call, .tool_result => saw_tool_call = true,
             .err => |message| {
@@ -1433,6 +1470,9 @@ pub fn compactPi(
     const ctx = try pc.contextMessages(alloc, ctx_entries);
     defer alloc.free(ctx);
     const tokens_after = try pc.estimateMessagesTokens(alloc, ctx);
+    // Stream teardown and rebuilding context can both outlast the last
+    // provider read. Honor a cancellation up to the publication boundary.
+    try opts.control.checkCanceled();
     try document.save(alloc, dir, sid, &session);
     return .{ .compacted = .{
         .tokens_before = prep.tokens_before,

@@ -7,6 +7,13 @@
 - Check date hints against an injected clock and a loopback server. A past date permits an immediate retry. Keep a malformed date distinct so jitter can still apply.
 - Zig 0.17.0 on Linux passed 77 focused checks with two skips against a four-test no-match control, including peer keyboard navigation and provider policy.
 
+## Blackhole replay and compaction
+
+- Reconstruct the selected branch before projecting append segments. Require exactly one matching visible fallback, and preserve changed text, images and metadata. Never use a repeated tool ID alone as proof of identity.
+- Test both orphaned segments and oversized counts. Validate the wire format before checking casts. Exercise failures after temporary chain allocation.
+- Treat absent, zero and positive timeouts separately when changing scope. Check a saved setting by reopening it. Exercise cancellation through the final check before writing the summary.
+- Zig 0.17.0 on Linux passed 239 checks with six skips on the combined settings, replay, HTTP and summary paths, including keyboard coverage. Integration with the large-session reader and prompt history passed all 121 focused checks. Provider cancellation can stop a cooperative transport promptly. Late replies from a provider that ignores cancellation are discarded.
+
 ## Pi profile and terminal checks
 
 ### HTTP idle limits

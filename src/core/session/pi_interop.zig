@@ -73,7 +73,7 @@ pub fn importEventsDiagnosticOpts(alloc: std.mem.Allocator, session: *const pi.S
     var edit_arena = std.heap.ArenaAllocator.init(alloc);
     defer edit_arena.deinit();
     const projected = try pi.applyContextEdits(edit_arena.allocator(), context);
-    var events = try importContextDiagnostic(alloc, projected, diagnostic, opts);
+    var events = try importContextDiagnostic(alloc, projected, diagnostic, opts, session);
     errdefer freeEvents(alloc, events);
     // Pi's getSessionName reads the whole document. A branch change or
     // compaction can hide the last rename without undoing it. Restore only
@@ -126,14 +126,14 @@ fn titleEvent(alloc: std.mem.Allocator, entry: *const pi.Entry) !schema.Event {
 /// Project an already selected slice without retracing parent links. Compaction
 /// uses this to summarize a raw prefix and retain whole original messages.
 pub fn importContext(alloc: std.mem.Allocator, context: []const pi.Entry) ![]schema.Event {
-    return importContextDiagnostic(alloc, context, null, .{ .pi_carriers = false });
+    return importContextDiagnostic(alloc, context, null, .{ .pi_carriers = false }, null);
 }
 
 pub fn importContextOpts(alloc: std.mem.Allocator, context: []const pi.Entry, opts: ImportOptions) ![]schema.Event {
-    return importContextDiagnostic(alloc, context, null, opts);
+    return importContextDiagnostic(alloc, context, null, opts, null);
 }
 
-fn importContextDiagnostic(alloc: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?*pi.Diagnostic, opts: ImportOptions) ![]schema.Event {
+fn importContextDiagnostic(alloc: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?*pi.Diagnostic, opts: ImportOptions, source: ?*const pi.Session) ![]schema.Event {
     // Callers may supply mutable Values without ever reading a disk file.
     // Check even opaque fields before native records or retained tails walk it.
     var remaining = json_depth.max_bytes;
@@ -150,7 +150,7 @@ fn importContextDiagnostic(alloc: std.mem.Allocator, context: []const pi.Entry, 
     // partially built events. Only detached, fully owned events escape.
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
-    const view = try importView(arena.allocator(), context, diagnostic, opts.pi_carriers);
+    const view = try importView(arena.allocator(), alloc, context, diagnostic, opts.pi_carriers, source);
     const events = try alloc.alloc(schema.Event, view.len);
     var count: usize = 0;
     errdefer {
@@ -164,7 +164,7 @@ fn importContextDiagnostic(alloc: std.mem.Allocator, context: []const pi.Entry, 
     return events;
 }
 
-fn importView(alloc: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?*pi.Diagnostic, carriers: bool) ![]schema.Event {
+fn importView(alloc: std.mem.Allocator, work: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?*pi.Diagnostic, carriers: bool, source: ?*const pi.Session) ![]schema.Event {
     var out: std.ArrayListUnmanaged(schema.Event) = .empty;
     errdefer {
         for (out.items) |ev| ev.free(alloc);
@@ -180,8 +180,10 @@ fn importView(alloc: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?
     defer records.deinit(alloc);
     var positions: std.StringHashMapUnmanaged(usize) = .empty;
     defer positions.deinit(alloc);
+    var proj: ImportProjection = .{ .context = context, .positions = &positions };
     for (context, 0..) |*entry, i| {
         if (entry.id()) |id| try positions.put(alloc, id, i);
+        if (entry.kind == .context_edit) proj.edited_source = source;
     }
     for (context, 0..) |*entry, position| {
         if (!isNativeRecord(entry)) continue;
@@ -206,20 +208,7 @@ fn importView(alloc: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?
         for (ids.items) |value| try covered.put(alloc, value.string, {});
     }
 
-    // The package's `context` hook: an append chain and the tool outputs the
-    // compaction dropped (`src/hooks/compaction-context.ts`).
-    var proj: ImportProjection = .{};
-    var branch: ?projection.BranchProjection = null;
-    defer if (branch) |*b| b.deinit(alloc);
-    if (try projection.branchProjection(alloc, context)) |b| {
-        branch = b;
-        proj.branch = b;
-        if (projection.findLatestCompaction(context)) |latest| {
-            if (projection.retainedProjectionOf(alloc, latest.field("details"))) |retained| {
-                proj.retained = retained;
-            }
-        }
-    }
+    try proj.resolve(alloc, work, source);
 
     for (context) |*entry| {
         if (diagnostic) |value| value.line = entry.source_line;
@@ -240,7 +229,7 @@ fn importView(alloc: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?
                     if (!member) return error.MalformedSessionMetadata;
                     assistant = target.messageObject().?;
                 }
-                try importNativeRecord(alloc, &out, entry, assistant);
+                try importNativeRecord(alloc, &out, entry, assistant, &proj);
                 continue;
             }
         }
@@ -263,13 +252,15 @@ fn nativeRecordData(entry: *const pi.Entry) !std.json.ObjectMap {
     return data;
 }
 
-fn importNativeRecord(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Event), entry: *const pi.Entry, assistant: ?std.json.ObjectMap) !void {
+fn importNativeRecord(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Event), entry: *const pi.Entry, assistant: ?std.json.ObjectMap, proj: *const ImportProjection) !void {
     const data = try nativeRecordData(entry);
     const value = data.get("events") orelse return error.MalformedSessionMetadata;
     const events = switch (value) {
         .array => |a| a,
         else => return error.MalformedSessionMetadata,
     };
+    var tools = try proj.nativeTools(alloc, data.get("entryIds").?.array.items);
+    defer tools.deinit(alloc);
     const start = out.items.len;
     for (events.items) |event| {
         const raw = try std.json.Stringify.valueAlloc(alloc, event, .{});
@@ -277,7 +268,14 @@ fn importNativeRecord(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(sch
         var parsed = try schema.decodeSlice(alloc, raw);
         defer parsed.deinit();
         try validateEventJson(parsed.value);
-        const copy = try parsed.value.dupe(alloc);
+        var projected = parsed.value;
+        if (projected.data == .tool_result) {
+            const result = &projected.data.tool_result;
+            if (tools.getPtr(result.id)) |pending| {
+                if (pending.pop()) |target| try proj.applyNative(alloc, target, result);
+            }
+        }
+        const copy = try projected.dupe(alloc);
         errdefer copy.free(alloc);
         try out.append(alloc, copy);
     }
@@ -305,10 +303,163 @@ pub fn freeEvents(alloc: std.mem.Allocator, events: []schema.Event) void {
 /// summary, and the tool outputs the compaction dropped carry the package's
 /// omission marker.
 const ImportProjection = struct {
-    /// The append chain of the branch, when the latest compaction is one.
+    context: []const pi.Entry,
+    positions: *const std.StringHashMapUnmanaged(usize),
+    edited_source: ?*const pi.Session = null,
     branch: ?projection.BranchProjection = null,
-    /// The tool outputs the compaction dropped.
-    retained: ?projection.RetainedProjection = null,
+    markers: std.StringHashMapUnmanaged([]const u8) = .empty,
+
+    /// The hook consults the selected branch before Pi trims the retained
+    /// context and applies edits. Only the projected context emits events.
+    fn resolve(self: *ImportProjection, arena: std.mem.Allocator, work: std.mem.Allocator, source: ?*const pi.Session) !void {
+        const latest = projection.findLatestCompaction(self.context) orelse return;
+        const details = latest.field("details");
+        const append = projection.isAppendDetails(details);
+        var budget: ?projection.RetainedProjection = null;
+        if (append) {
+            if (!self.uniqueFallback(latest)) return;
+        } else {
+            budget = try projection.retainedProjectionOf(arena, details) orelse return;
+            if (budget.?.omissions.len == 0) return;
+        }
+        const path: ?[]const pi.Entry = if (source) |doc| try pc.branchEntries(work, doc) else null;
+        defer if (path) |entries| work.free(entries);
+        const selected = path orelse self.context;
+        if (append) {
+            // A broken chain keeps Pi's complete fallback and its outputs.
+            self.branch = try projection.branchProjection(arena, selected) orelse return;
+            budget = try projection.retainedProjectionOf(arena, details) orelse return;
+        }
+        try self.resolveMarkers(arena, work, selected, budget.?);
+    }
+
+    /// The latest compaction itself must supply the only visible matching
+    /// fallback. If replacement is ambiguous, the hook also skips its budget.
+    fn uniqueFallback(self: *const ImportProjection, latest: *const pi.Entry) bool {
+        const summary = latest.compactionSummary() orelse return false;
+        for (self.context) |*entry| {
+            if (entry == latest) continue;
+            const other = switch (entry.kind) {
+                .compaction => entry.compactionSummary() orelse continue,
+                .message => blk: {
+                    if (!std.mem.eql(u8, entry.messageRole() orelse "", "compactionSummary")) continue;
+                    break :blk getString(entry.messageObject().?, "summary") orelse continue;
+                },
+                else => continue,
+            };
+            if (std.mem.eql(u8, summary, other)) return false;
+        }
+        return true;
+    }
+
+    fn isTool(entry: *const pi.Entry) bool {
+        if (entry.kind != .message) return false;
+        const role = entry.messageRole() orelse return false;
+        return std.mem.eql(u8, role, "toolResult") or std.mem.eql(u8, role, "bashExecution");
+    }
+
+    fn callId(entry: *const pi.Entry) []const u8 {
+        return getString(entry.messageObject().?, "toolCallId") orelse "";
+    }
+
+    fn sameMessage(original: *const pi.Entry, current: *const pi.Entry) bool {
+        // Shallow branch copies share the message map. An edit clones it.
+        const a = original.messageObject() orelse return false;
+        const b = current.messageObject() orelse return false;
+        return a.values().ptr == b.values().ptr;
+    }
+
+    const Target = struct {
+        visible_id: ?[]const u8 = null,
+        detached: ?*const pi.Entry = null,
+    };
+
+    fn resolveMarkers(self: *ImportProjection, arena: std.mem.Allocator, work: std.mem.Allocator, selected: []const pi.Entry, budget: projection.RetainedProjection) !void {
+        var targets: std.StringHashMapUnmanaged(Target) = .empty;
+        var calls: std.StringHashMapUnmanaged(void) = .empty;
+        for (budget.omissions) |omission| try targets.put(arena, omission.entry_id, .{});
+        for (selected) |*original| {
+            const id = original.id() orelse continue;
+            const target = targets.getPtr(id) orelse continue;
+            if (!isTool(original)) continue;
+            if (self.positions.get(id)) |i| {
+                if (sameMessage(original, &self.context[i])) {
+                    target.visible_id = id;
+                    continue;
+                }
+            }
+            target.detached = original;
+            try calls.put(arena, callId(original), {});
+        }
+
+        // Only detached messages need the package's JSON.stringify fallback.
+        // Index candidates once and mark ambiguous copies as unmatchable.
+        if (calls.count() != 0) {
+            var exact: std.StringHashMapUnmanaged(?[]const u8) = .empty;
+            defer {
+                var keys = exact.keyIterator();
+                while (keys.next()) |key| work.free(key.*);
+                exact.deinit(work);
+            }
+            for (self.context) |*candidate| {
+                if (!isTool(candidate) or !calls.contains(callId(candidate))) continue;
+                const key = try pc.jsonStringify(work, candidate.field("message").?);
+                const slot = exact.getOrPut(work, key) catch |err| {
+                    work.free(key);
+                    return err;
+                };
+                if (slot.found_existing) work.free(key);
+                slot.value_ptr.* = if (slot.found_existing) null else candidate.id();
+            }
+            var it = targets.valueIterator();
+            while (it.next()) |target| {
+                const original = target.detached orelse continue;
+                const key = try pc.jsonStringify(work, original.field("message").?);
+                defer work.free(key);
+                target.visible_id = exact.get(key) orelse null;
+            }
+        }
+        // Apply repeated decisions in persisted order, even for copied rows.
+        for (budget.omissions) |omission| {
+            const id = targets.get(omission.entry_id).?.visible_id orelse continue;
+            try self.markers.put(arena, id, omission.marker);
+        }
+    }
+
+    const NativeTools = std.StringHashMapUnmanaged(std.ArrayListUnmanaged(*const pi.Entry));
+
+    /// One assistant row can cover many deltas. Pair only tool results,
+    /// in batch order within each call ID, including repeated IDs.
+    fn nativeTools(self: *const ImportProjection, arena: std.mem.Allocator, ids: []const std.json.Value) !NativeTools {
+        var tools: NativeTools = .empty;
+        if (self.markers.count() == 0 and self.edited_source == null) return tools;
+        var i = ids.len;
+        while (i > 0) {
+            i -= 1;
+            const entry = &self.context[self.positions.get(ids[i].string).?];
+            if (entry.kind != .message or !std.mem.eql(u8, entry.messageRole() orelse "", "toolResult")) continue;
+            const slot = try tools.getOrPut(arena, callId(entry));
+            if (!slot.found_existing) slot.value_ptr.* = .empty;
+            try slot.value_ptr.append(arena, entry);
+        }
+        return tools;
+    }
+
+    fn applyNative(self: *const ImportProjection, arena: std.mem.Allocator, entry: *const pi.Entry, result: *schema.Event.ToolResult) !void {
+        const id = entry.id().?;
+        const marker = self.markers.get(id);
+        if (self.edited_source) |doc| {
+            if (doc.findEntry(id)) |original| {
+                if (!sameMessage(original, entry)) {
+                    const content = entry.messageObject().?.get("content") orelse .null;
+                    result.images = try contentImages(arena, content);
+                    result.output = marker orelse try contentText(arena, content);
+                    return;
+                }
+            }
+        }
+        if (marker) |text| result.output = text;
+    }
 };
 
 fn importEntry(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Event), entry: *const pi.Entry, carriers: bool, proj: *const ImportProjection) !void {
@@ -453,10 +604,9 @@ fn importCustom(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Ev
 /// The marker that replaces the tool output of an entry, when the compaction
 /// dropped it (`applyRetainedToolOutputProjection`,
 /// `src/core/tool-output-budget.ts:159-183`).
-fn omittedMarker(proj: *const ImportProjection, entry: *const pi.Entry) !?[]const u8 {
-    const retained = proj.retained orelse return null;
+fn omittedMarker(proj: *const ImportProjection, entry: *const pi.Entry) ?[]const u8 {
     const id = entry.id() orelse return null;
-    return projection.omissionFor(retained, id);
+    return proj.markers.get(id);
 }
 
 fn importMessage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Event), entry: *const pi.Entry, carriers: bool, proj: *const ImportProjection) !void {
@@ -476,14 +626,12 @@ fn importMessage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.E
     if (std.mem.eql(u8, role, "toolResult")) {
         const id = getString(message, "toolCallId") orelse "";
         const content = message.get("content") orelse std.json.Value{ .null = {} };
-        var output = try contentText(alloc, content);
+        // Avoid materializing large text that the compaction already omitted.
+        const output = if (omittedMarker(proj, entry)) |marker|
+            try alloc.dupe(u8, marker)
+        else
+            try contentText(alloc, content);
         errdefer alloc.free(output);
-        // The tool outputs the compaction dropped carry the package's marker
-        // (`src/core/tool-output-budget.ts:159-183`).
-        if (try omittedMarker(proj, entry)) |marker| {
-            alloc.free(output);
-            output = try alloc.dupe(u8, marker);
-        }
         const images = try contentImages(alloc, content);
         errdefer freeImages(alloc, images);
         const owned_id = try alloc.dupe(u8, id);
@@ -497,7 +645,7 @@ fn importMessage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.E
     if (std.mem.eql(u8, role, "bashExecution")) {
         const output = getString(message, "output") orelse "";
         const is_err = try bashExitFailed(message);
-        const text = if (try omittedMarker(proj, entry)) |marker|
+        const text = if (omittedMarker(proj, entry)) |marker|
             try alloc.dupe(u8, marker)
         else
             try alloc.dupe(u8, output);
@@ -1498,6 +1646,217 @@ fn fixtureSession(alloc: std.mem.Allocator) !pi.Session {
     const bytes = try normalizedFixture(alloc);
     defer alloc.free(bytes);
     return pi.parseSession(alloc, bytes);
+}
+
+const replay_chain =
+    \\{"type":"session","version":3,"id":"s"}
+    \\{"type":"message","id":"old","parentId":null,"message":{"role":"user","content":"old request"}}
+    \\{"type":"compaction","id":"c1","parentId":"old","summary":"first fallback","details":{"compactor":"blackhole","version":2,"summaryMode":"append","chainStart":true,"segment":{"sequence":1,"summary":"first segment","coverage":{"firstCoveredEntryId":"old","lastCoveredEntryId":"old","firstKeptEntryId":"old","sourceMessageCount":1},"tokensBefore":40},"trailingSummary":"","sections":[],"sourceMessageCount":1,"previousSummaryUsed":false}}
+    \\{"type":"compaction","id":"sibling","parentId":"old","summary":"not selected"}
+    \\{"type":"message","id":"t","parentId":"c1","message":{"role":"toolResult","toolCallId":"call","content":"hidden"}}
+    \\{"type":"compaction","id":"c2","parentId":"t","summary":"full fallback","firstKeptEntryId":"t","details":{"compactor":"blackhole","version":2,"summaryMode":"append","chainStart":false,"segment":{"sequence":2,"summary":"second segment","coverage":{"firstCoveredEntryId":"t","lastCoveredEntryId":"t","firstKeptEntryId":"t","sourceMessageCount":1},"tokensBefore":20},"trailingSummary":"tail","sections":[],"sourceMessageCount":1,"previousSummaryUsed":true,"retainedToolOutputProjection":{"version":1,"retainedTokens":0,"omittedTokens":1,"pendingCount":0,"omissions":[{"entryId":"t","marker":"[recall]"}]}}}
+    \\
+;
+
+test "PZZ projection model and view replay resolve the full append chain of the selected branch" {
+    const Reader = @import("reader.zig").ReplayReader;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = replay_chain });
+    for ([_]bool{ false, true }) |view| {
+        for ([_]bool{ false, true }) |carriers| {
+            var reader = if (view)
+                try Reader.initView(a, tmp.dir, "s", .{ .pi_carriers = carriers })
+            else
+                try Reader.init(a, tmp.dir, "s", .{ .pi_carriers = carriers });
+            defer reader.deinit();
+            try std.testing.expectEqual(@as(usize, 4), reader.events.len);
+            for ([_][]const u8{ "first segment", "second segment", "tail" }) |part| {
+                const event = (try reader.next()).?;
+                try std.testing.expect(event.data == .prompt);
+                try std.testing.expect(std.mem.indexOf(u8, event.data.prompt.text, part) != null);
+            }
+            try std.testing.expectEqualStrings("[recall]", (try reader.next()).?.data.tool_result.output);
+            try std.testing.expect(try reader.next() == null);
+        }
+    }
+}
+
+test "PZZ projection a missing chain start on the selected branch retains the complete fallback" {
+    const a = std.testing.allocator;
+    var doc = try pi.parseSession(a, replay_chain);
+    defer doc.deinit();
+    // The first compaction remains elsewhere in the file.
+    try doc.findEntryMut("t").?.obj.put(doc.allocator(), "parentId", .{ .string = "old" });
+    const events = try importEvents(a, &doc);
+    defer freeEvents(a, events);
+    try std.testing.expectEqual(@as(usize, 2), events.len);
+    try std.testing.expectEqualStrings("full fallback", events[0].data.prompt.text);
+    try std.testing.expectEqualStrings("hidden", events[1].data.tool_result.output);
+}
+
+test "PZZ projection append leaves duplicate visible fallback summaries and outputs intact" {
+    const a = std.testing.allocator;
+    const raw = replay_chain ++
+        "{\"type\":\"message\",\"id\":\"dupe\",\"parentId\":\"c2\",\"message\":{\"role\":\"compactionSummary\",\"summary\":\"full fallback\"}}\n";
+    var doc = try pi.parseSession(a, raw);
+    defer doc.deinit();
+    const events = try importEvents(a, &doc);
+    defer freeEvents(a, events);
+    try std.testing.expectEqual(@as(usize, 3), events.len);
+    try std.testing.expectEqualStrings("full fallback", events[0].data.prompt.text);
+    try std.testing.expectEqualStrings("hidden", events[1].data.tool_result.output);
+    try std.testing.expectEqualStrings("full fallback", events[2].data.prompt.text);
+
+    // After an edit removes the duplicate, exactly one fallback is visible.
+    try pi.appendEntry(&doc, try pi.newContextEdit(doc.allocator(), "remove", "dupe", "", "dupe", null));
+    const restored = try importEvents(a, &doc);
+    defer freeEvents(a, restored);
+    try std.testing.expectEqual(@as(usize, 4), restored.len);
+    try std.testing.expectEqualStrings("first segment", restored[0].data.prompt.text);
+    try std.testing.expectEqualStrings("[recall]", restored[3].data.tool_result.output);
+}
+
+test "PZZ projection append without a string fallback leaves the persisted output intact" {
+    const a = std.testing.allocator;
+    var doc = try pi.parseSession(a, replay_chain);
+    defer doc.deinit();
+    const latest = doc.findEntryMut("c2").?;
+    try std.testing.expect(latest.obj.orderedRemove("summary"));
+    const events = try importEvents(a, &doc);
+    defer freeEvents(a, events);
+    try std.testing.expectEqual(@as(usize, 1), events.len);
+    try std.testing.expectEqualStrings("hidden", events[0].data.tool_result.output);
+}
+
+test "PZZ projection append and detached message matching propagate allocation failures" {
+    const Sweep = struct {
+        fn run(alloc: std.mem.Allocator, session: *const pi.Session, expected: []const u8) !void {
+            const events = try importEvents(alloc, session);
+            defer freeEvents(alloc, events);
+            try std.testing.expectEqual(@as(usize, 4), events.len);
+            try std.testing.expectEqualStrings(expected, events[3].data.tool_result.output);
+        }
+    };
+    var doc = try pi.parseSession(std.testing.allocator, replay_chain);
+    defer doc.deinit();
+    for ([_]bool{ false, true }) |edited| {
+        if (edited) {
+            const ar = doc.allocator();
+            var replacement = try pi.newObjectMap(ar);
+            try replacement.put(ar, "content", .{ .string = "changed" });
+            try pi.appendEntry(&doc, try pi.newContextEdit(ar, "edit", "c2", "", "t", .{ .object = replacement }));
+        }
+        var stable = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+        const expected: []const u8 = if (edited) "changed" else "[recall]";
+        try std.testing.checkAllAllocationFailures(stable.allocator(), Sweep.run, .{ &doc, expected });
+    }
+}
+
+test "PZZ projection native batches keep metadata and apply omission and later edit to the right tool" {
+    const document = @import("document.zig");
+    const a = std.testing.allocator;
+    const ts = "2026-01-01T00:00:00.000Z";
+    var doc = try pi.initSession(a, .{ .id = "s", .cwd = "/work", .timestamp = ts, .parent_session = null, .version = pi.current_version });
+    defer doc.deinit();
+    try document.appendEvents(&doc, &.{
+        .{ .at_ms = 10, .data = .{ .text = .{ .text = "a" } } },
+        .{ .at_ms = 11, .data = .{ .text = .{ .text = "b" } } },
+        .{ .at_ms = 12, .data = .{ .tool_call = .{ .id = "same", .name = "read", .args = "{}" } } },
+        .{ .at_ms = 13, .data = .{ .tool_result = .{ .id = "same", .output = "kept" } } },
+        .{ .at_ms = 14, .data = .{ .tool_result = .{
+            .id = "same",
+            .output = "hidden",
+            .is_err = true,
+            .images = &.{.{ .mime_type = "image/png", .data = "AA==" }},
+            .details_json = "{\"n\":1}",
+        } } },
+    });
+    try std.testing.expectEqual(@as(usize, 4), doc.entries.items.len);
+    const ar = doc.allocator();
+    const target = doc.entries.items[2].id().?;
+    var comp = try pi.newCompaction(ar, "cut", document.leaf(&doc), ts, "summary", doc.entries.items[0].id(), 10);
+    const details = try std.mem.concat(ar, u8, &.{
+        "{\"retainedToolOutputProjection\":{\"version\":1,\"retainedTokens\":1,\"omittedTokens\":1,\"pendingCount\":0,\"omissions\":[{\"entryId\":\"",
+        target,
+        "\",\"marker\":\"[recall]\"}]}}",
+    });
+    try comp.obj.put(ar, "details", try codec.parseLeaky(ar, details, json_depth.piLimits(details.len, 1)));
+    try pi.appendEntry(&doc, comp);
+    for ([_]bool{ false, true }) |edited| {
+        if (edited) {
+            const repl = "{\"content\":[{\"type\":\"text\",\"text\":\"edited\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"AQ==\"}]}";
+            try pi.appendEntry(&doc, try pi.newContextEdit(ar, "edit", "cut", ts, target, try codec.parseLeaky(ar, repl, json_depth.piLimits(repl.len, 1))));
+        }
+        const before = try pi.writeSessionAlloc(a, &doc);
+        defer a.free(before);
+        for ([_]bool{ false, true }) |carriers| {
+            const events = try importEventsOpts(a, &doc, .{ .pi_carriers = carriers });
+            defer freeEvents(a, events);
+            try std.testing.expectEqual(@as(usize, 6), events.len);
+            for (events[1..], 10..) |event, time| try std.testing.expectEqual(@as(i64, @intCast(time)), event.at_ms);
+            try std.testing.expectEqualStrings("kept", events[4].data.tool_result.output);
+            const result = events[5].data.tool_result;
+            try std.testing.expectEqualStrings(if (edited) "edited" else "[recall]", result.output);
+            try std.testing.expect(result.is_err);
+            try std.testing.expectEqualStrings("{\"n\":1}", result.details_json.?);
+            try std.testing.expectEqualStrings(if (edited) "AQ==" else "AA==", result.images.?[0].data);
+        }
+        const after = try pi.writeSessionAlloc(a, &doc);
+        defer a.free(after);
+        try std.testing.expectEqualStrings(before, after);
+    }
+    // The deletion makes the native batch incomplete. Its remaining Pi result
+    // still carries the later edit, and the native record must not duplicate it.
+    const kept = doc.entries.items[1].id().?;
+    try pi.appendEntry(&doc, try pi.newContextEdit(ar, "remove", "edit", ts, kept, null));
+    const partial = try importEvents(a, &doc);
+    defer freeEvents(a, partial);
+    var seen: usize = 0;
+    for (partial) |event| {
+        if (event.data != .tool_result) continue;
+        try std.testing.expectEqualStrings("edited", event.data.tool_result.output);
+        seen += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), seen);
+}
+
+test "PZZ projection later context edits keep new content and only unique persisted copies are omitted" {
+    const a = std.testing.allocator;
+    const start =
+        \\{"type":"session","version":3,"id":"s"}
+        \\{"type":"message","id":"off","parentId":null,"message":{"role":"toolResult","toolCallId":"x","content":[{"type":"text","text":"new"}],"n":1}}
+        \\{"type":"message","id":"t","parentId":null,"message":{"role":"toolResult","toolCallId":"x","content":[{"type":"text","text":"old"}],"n":1}}
+        \\
+    ;
+    const copy = "{\"type\":\"message\",\"id\":\"b\",\"parentId\":\"t\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"old\"}],\"n\":1.0}}\n";
+    const duplicate = "{\"type\":\"message\",\"id\":\"c\",\"parentId\":\"b\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"old\"}],\"n\":1}}\n";
+    const suffix =
+        \\","summary":"summary","firstKeptEntryId":"t","details":{"retainedToolOutputProjection":{"version":1,"retainedTokens":0,"omittedTokens":1,"pendingCount":0,"omissions":[{"entryId":"t","marker":"[recall]"},{"entryId":"off","marker":"[wrong branch]"}]}}}
+        \\{"type":"context_edit","id":"edit","parentId":"cut","targetId":"t","replacement":{"content":"new"}}
+        \\
+    ;
+    for ([_][]const u8{ "", copy, copy ++ duplicate }, [_][]const u8{ "t", "b", "c" }, 0..) |extra, parent, copies| {
+        const raw = try std.mem.concat(a, u8, &.{ start, extra, "{\"type\":\"compaction\",\"id\":\"cut\",\"parentId\":\"", parent, suffix });
+        defer a.free(raw);
+        var doc = try pi.parseSession(a, raw);
+        defer doc.deinit();
+        const events = try importEvents(a, &doc);
+        defer freeEvents(a, events);
+        try std.testing.expectEqual(copies + 2, events.len);
+        try std.testing.expectEqualStrings("new", events[1].data.tool_result.output);
+        for (events[2..]) |item| try std.testing.expectEqualStrings(if (copies == 1) "[recall]" else "old", item.data.tool_result.output);
+
+        // Before the edit, identity wins even if another output is identical.
+        var before = doc;
+        before.entries.items = doc.entries.items[0 .. doc.entries.items.len - 1];
+        const original = try importEvents(a, &before);
+        defer freeEvents(a, original);
+        try std.testing.expectEqual(copies + 2, original.len);
+        try std.testing.expectEqualStrings("[recall]", original[1].data.tool_result.output);
+        for (original[2..]) |item| try std.testing.expectEqualStrings("old", item.data.tool_result.output);
+    }
 }
 
 test "pi 1.4.0 system-role messages are replayed and context_edit applies on import" {

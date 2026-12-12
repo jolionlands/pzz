@@ -4562,6 +4562,61 @@ fn finishPluginProfile(tmp: *std.testing.TmpDir, name: []const u8, version: []co
     );
 }
 
+test "PZZ Blackhole idle picker saves and reopens disabled from the keyboard" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try finishPluginProfile(&tmp, "pi-blackhole", "0.5.3", "./index.ts");
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 10000 } },
+        .{ .inject = "/blackhole settings\r" },
+        .{ .wait_for = .{ .text = "Configure Global settings", .timeout_ms = 5000 } },
+        .{ .inject = "2" },
+        .{ .wait_for = .{ .text = "Compaction mode", .timeout_ms = 5000 } },
+        .{ .inject = "provideridletimeoutms" },
+        .{ .wait_for = .{ .text = "Inherit", .timeout_ms = 5000 } },
+        .{ .inject = "\r\x150\r" },
+        .{ .wait_for = .{ .text = "Disabled", .timeout_ms = 5000 } },
+        .{ .inject = "\t\r" },
+        .{ .wait_for = .{ .text = "Really save to Global?", .timeout_ms = 5000 } },
+        .{ .inject = "\r" },
+        .{ .sleep = 300 },
+        .{ .inject = "/blackhole settings\r" },
+        .{ .sleep = 300 },
+        .{ .inject = "2" },
+        .{ .sleep = 300 },
+        .{ .inject = "provideridletimeoutms" },
+        .{ .sleep = 300 },
+        .{ .snapshot = "reopened" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 150 },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 200 },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 250 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{"--pi-profile", profile, "--offline"}, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    const grid = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Provider idle timeout") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Disabled") != null);
+    const raw = try tmp.dir.readFileAlloc(iog.get(), "profile/pi-blackhole/pi-blackhole-config.json", alloc, .limited(65536));
+    defer alloc.free(raw);
+    var saved = try std.json.parseFromSlice(std.json.Value, alloc, raw, .{});
+    defer saved.deinit();
+    try std.testing.expectEqual(@as(i64, 0), saved.value.object.get("providerIdleTimeoutMs").?.integer);
+}
+
 test "P17 finish PTY: settings save and changelog keys reach the native overlays" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -4757,7 +4812,8 @@ test "P17 session settings PTY: session scope survives closing and reopening" {
         .{ .wait_for = .{ .text = "stub-1", .timeout_ms = 10000 } },
         .{ .inject = "/blackhole settings\r" },
         .{ .wait_for = .{ .text = "Configure settings for pi-blackhole", .timeout_ms = 5000 } },
-        .{ .inject = "4" },
+        // Display all -> Session tab -> Edit must never open Global.
+        .{ .inject = "1\t\t\t\x1b[C\r" },
         .{ .wait_for = .{ .text = "Compaction mode", .timeout_ms = 5000 } },
         .{ .inject = "\r" },
         .{ .wait_for = .{ .text = "manual", .timeout_ms = 5000 } },
