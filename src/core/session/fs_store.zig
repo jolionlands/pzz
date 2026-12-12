@@ -64,14 +64,37 @@ pub const Store = struct {
         const work = self.wr.work;
         const owned = try work.create(OwnedReplay);
         errdefer work.destroy(owned);
+        const result = switch (mode) {
+            .model => reader.ReplayReader.init(work, self.dir, sid, self.replay_opts),
+            .view => reader.ReplayReader.initView(work, self.dir, sid, self.replay_opts),
+        };
         owned.* = .{
             .alloc = work,
-            .rdr = switch (mode) {
-                .model => try reader.ReplayReader.init(work, self.dir, sid, self.replay_opts),
-                .view => try reader.ReplayReader.initView(work, self.dir, sid, self.replay_opts),
+            .rdr = result catch |err| switch (err) {
+                error.FileNotFound => try self.pendingShell(sid, work),
+                else => return err,
             },
         };
         return &owned.reader;
+    }
+
+    // Pi defers creation until a user or assistant message. A shell
+    // command can precede the very first prompt. Take an owned snapshot
+    // because appending that prompt can release the pending events.
+    fn pendingShell(self: *Store, sid: []const u8, alloc: std.mem.Allocator) !reader.ReplayReader {
+        const pending = self.wr.sessions.get(sid) orelse return error.FileNotFound;
+        var events: std.ArrayList(session.Event) = .empty;
+        errdefer {
+            for (events.items) |event| event.free(alloc);
+            events.deinit(alloc);
+        }
+        for (pending.events.items) |event| {
+            if (!event.isBashExecution()) continue;
+            try events.ensureUnusedCapacity(alloc, 1);
+            events.appendAssumeCapacity(try event.dupe(alloc));
+        }
+        if (events.items.len == 0) return error.FileNotFound;
+        return .{ .alloc = alloc, .events = try events.toOwnedSlice(alloc) };
     }
 
     fn replayViewFn(ss: *session.SessionStore, sid: []const u8) anyerror!*session.Reader {
@@ -284,4 +307,35 @@ test "FSSTORE-VIEW a view replay shortens a big tool result; the model's replay 
         }
     }
     try std.testing.expectEqual(@as(usize, 1), seen);
+}
+
+test "PZZ Pi shell replay a command before the first prompt survives the deferred file" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var fs = try Store.init(.{ .alloc = a, .work = a, .dir = try tmp.dir.openDir(iog.get(), ".", .{}) });
+    defer fs.deinit();
+    const store = fs.sessionStore();
+    try store.append("new", .{ .data = .{ .tool_result = .{
+        .id = "",
+        .output = "first-output",
+        .bash = .{ .command = "first-command", .exit_code = 0 },
+    } } });
+    try std.testing.expectError(error.FileNotFound, @import("document.zig").load(a, tmp.dir, "new"));
+    const before = try store.replay("new");
+    defer before.deinit();
+    try store.append("new", .{ .data = .{ .prompt = .{ .text = "next" } } });
+    try store.append("new", .{ .data = .{ .text = .{ .text = "reply" } } });
+    const after = try store.replay("new");
+    defer after.deinit();
+    for ([_]*session.Reader{ before, after }) |snapshot| {
+        const event = (try snapshot.next()).?;
+        try std.testing.expect(event.isBashExecution());
+        try std.testing.expectEqualStrings("first-command", event.data.tool_result.bash.?.command);
+        try std.testing.expectEqualStrings("first-output", event.data.tool_result.output);
+    }
+    try std.testing.expect(try before.next() == null);
+    try std.testing.expectEqualStrings("next", (try after.next()).?.data.prompt.text);
+    try std.testing.expectEqualStrings("reply", (try after.next()).?.data.text.text);
+    try std.testing.expect(try after.next() == null);
 }

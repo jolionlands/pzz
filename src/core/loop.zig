@@ -1741,6 +1741,12 @@ const Hist = struct {
                 self.responding = true;
             },
             .tool_result => |tr| {
+                if (tr.bash) |b| {
+                    if (b.exclude_from_context) return;
+                    const text = try pc.shellText(self.alloc, b.command, tr.output, b.cancelled, if (b.exit_code) |code| @floatFromInt(code) else null, b.truncated, b.full_output_path);
+                    defer self.alloc.free(text);
+                    return self.pushPromptDup(text, &.{});
+                }
                 // pz records a response's tool results before its stop event, so a result
                 // never ends the response; the stop does (the loop records one when the
                 // provider sent none).
@@ -13287,4 +13293,38 @@ test "P3-lock LockedMode: a canceled task waits for the sink's lock, it does not
     try std.testing.expect(!try lock_cancel.returnsWhileHeld(&locked.mu, Push.call, .{&locked}));
     // The event is delivered once the lock is free: a canceled task still reports what it did.
     try std.testing.expectEqual(@as(usize, 1), inner.pushed.load(.monotonic));
+}
+
+test "PZZ Pi shell history keeps excluded commands local and sends included output as user context" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw =
+        \\{"type":"session","version":3,"id":"shell","timestamp":"2026-03-01T00:00:00.000Z","cwd":"synthetic"}
+        \\{"type":"message","id":"b0","parentId":null,"timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"bashExecution","command":"printf visible","output":"AllowedValue71","exitCode":7,"cancelled":false,"truncated":false,"timestamp":1}}
+        \\{"type":"message","id":"b1","parentId":"b0","timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"bashExecution","command":"printf excluded","output":"DoNotReplay89","exitCode":0,"excludeFromContext":true,"timestamp":2}}
+        \\
+    ;
+    var doc = try session.pi_format.parseSession(a, raw);
+    defer doc.deinit();
+    const events = try session.pi_interop.importEventsOpts(a, &doc, .{ .pi_carriers = true });
+    defer session.pi_interop.freeEvents(a, events);
+    try std.testing.expectEqual(@as(usize, 2), events.len);
+    try std.testing.expectEqualStrings("DoNotReplay89", events[1].data.tool_result.output);
+    var hist = Hist{ .alloc = a, .pi = true };
+    defer hist.deinit();
+    for (events) |ev| try hist.appendFromSession(ev);
+    const msgs = try buildReqMsgs(a, hist.items.items, null, true, true, true, false);
+    var wire = try @import("providers/pi_wire.zig").resolve(a, .{ .provider = "fixture", .id = "fixture" });
+    const body = try @import("providers/pi_wire.zig").writeBody(a, .{ .model = "fixture", .provider = "fixture", .msgs = msgs }, &wire);
+    try std.testing.expect(std.mem.indexOf(u8, body, "DoNotReplay89") == null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "printf excluded") == null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "Ran `printf visible`") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "AllowedValue71") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "Command exited with code 7") != null);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, body, .{});
+    defer parsed.deinit();
+    const messages = parsed.value.object.get("messages").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), messages.len);
+    try std.testing.expectEqualStrings("user", messages[0].object.get("role").?.string);
 }

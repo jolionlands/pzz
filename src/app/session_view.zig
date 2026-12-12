@@ -259,7 +259,16 @@ fn replayEvent(ui: *tui.Ui, ev: schema.Event) !void {
         .text => |t| try ui.onProvider(.{ .text = t.text }),
         .thinking => |t| try ui.onProvider(.{ .thinking = t.text }),
         .tool_call => |tc| try ui.onProvider(.{ .tool_call = .{ .id = tc.id, .name = tc.name, .args = tc.args } }),
-        .tool_result => |tr| try ui.onProvider(.{ .tool_result = .{ .id = tr.id, .output = tr.output, .is_err = tr.is_err } }),
+        .tool_result => |tr| {
+            // A user shell command has no tool call ID. Give each execution
+            // its own row so that two adjacent results never share an ID.
+            if (tr.bash) |bash| {
+                try ui.tr.piBashStart(bash.command, bash.exclude_from_context, ev.at_ms);
+                try ui.tr.piBashFinish(tr.output, bash.exit_code, bash.cancelled, bash.full_output_path);
+                return;
+            }
+            try ui.onProvider(.{ .tool_result = .{ .id = tr.id, .output = tr.output, .is_err = tr.is_err } });
+        },
         .usage => |u| try ui.onProvider(.{ .usage = .{ .in_tok = u.in_tok, .out_tok = u.out_tok, .tot_tok = u.tot_tok, .cache_read = u.cache_read, .cache_write = u.cache_write } }),
         .stop => |s| try ui.onProvider(.{ .stop = .{ .reason = switch (s.reason) {
             .done => .done,
@@ -501,4 +510,42 @@ test "session-undo: branch rows release every allocation on failure" {
             try std.testing.expectEqualStrings("active", branch_rows[branch_rows.len - 1].tokens);
         }
     }.check, .{&doc});
+}
+
+test "PZZ Pi shell replay preserves separate included and excluded results with their status" {
+    const a = std.testing.allocator;
+    const document = @import("../core/session/document.zig");
+    var doc = try document.init(a, "shell");
+    defer doc.deinit();
+    for ([_]bool{ false, true }) |hidden| {
+        try document.appendEvents(&doc, &.{.{ .at_ms = 17, .data = .{ .tool_result = .{
+            .id = "",
+            .output = if (hidden) "SECOND-OUT" else "FIRST-OUT",
+            .bash = .{
+                .command = if (hidden) "second-shell" else "first-shell",
+                .exit_code = if (hidden) null else 7,
+                .exclude_from_context = hidden,
+                .cancelled = hidden,
+                .truncated = !hidden,
+                .full_output_path = if (hidden) null else "first-file.log",
+            },
+        } } }});
+    }
+    var ui = try tui.Ui.init(a, 90, 25, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    var prepared = try prepare(a, &ui, &doc, null, null);
+    defer prepared.deinit();
+    const blocks = prepared.next.tr.blocks.items;
+    try std.testing.expectEqual(@as(usize, 2), blocks.len);
+    for (blocks, 0..) |block, i| {
+        const tool = block.pi_tool orelse return error.MissingShellRow;
+        try std.testing.expect(tool.user_bash and tool.has_result);
+        try std.testing.expectEqual(i == 1, tool.exclude_from_context);
+        const body = block.buf.items;
+        for (if (i == 0) @as([]const []const u8, &.{ "$ first-shell", "FIRST-OUT", "(exit 7)", "first-file.log" }) else @as([]const []const u8, &.{ "$ second-shell", "SECOND-OUT", "(cancelled)" })) |part| {
+            try std.testing.expect(std.mem.indexOf(u8, body, part) != null);
+        }
+        try std.testing.expect(std.mem.indexOf(u8, body, if (i == 1) "FIRST-OUT" else "SECOND-OUT") == null);
+    }
 }

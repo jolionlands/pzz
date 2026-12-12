@@ -174,6 +174,14 @@ pub fn appendEvents(session: *pi.Session, events: []const schema.Event) !void {
     try pi.validateJson(session);
     var start: usize = 0;
     for (events, 0..) |event, i| {
+        // A user shell execution is one complete Pi message. Publish it
+        // separately so there is only one copy of its exclusion flag.
+        if (event.isBashExecution()) {
+            if (i > start) try appendBatch(session, events[start..i]);
+            try appendBatch(session, events[i .. i + 1]);
+            start = i + 1;
+            continue;
+        }
         if (event.state != null and i > start) {
             try appendBatch(session, events[start..i]);
             start = i;
@@ -266,6 +274,7 @@ fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
             }
         }
     }
+    if (events.len == 1 and events[0].isBashExecution()) return;
     var values: std.json.Array = .init(arena);
     for (events) |event| {
         const raw = try schema.encodeAlloc(session.owner, event);
@@ -583,4 +592,35 @@ test "same-folder explicit sessions retain an empty header and preserve existing
     defer next.deinit();
     try std.testing.expectEqualStrings("sibling", next.header.id);
     try std.testing.expectEqualStrings(prior.header.cwd, next.header.cwd);
+}
+
+test "PZZ Pi shell history stores a single canonical command with owned metadata" {
+    const a = std.testing.allocator;
+    var doc = try init(a, "command");
+    defer doc.deinit();
+    const ev: schema.Event = .{ .at_ms = 243, .data = .{ .tool_result = .{
+        .id = "",
+        .output = "printed",
+        .bash = .{ .command = "printf printed", .exit_code = 7, .truncated = true, .full_output_path = "output.log", .exclude_from_context = true },
+    } } };
+    try appendEvents(&doc, &.{ev});
+    try std.testing.expectEqual(@as(usize, 1), doc.entries.items.len);
+    const message = doc.entries.items[0].messageObject().?;
+    try std.testing.expectEqualStrings("bashExecution", message.get("role").?.string);
+    try std.testing.expectEqualStrings("printed", message.get("output").?.string);
+    try std.testing.expect(message.get("excludeFromContext").?.bool);
+    try std.testing.expect(message.get("toolCallId") == null);
+    const owned = blk: {
+        const replay = try interop.importEvents(a, &doc);
+        defer interop.freeEvents(a, replay);
+        try std.testing.expectEqual(@as(usize, 1), replay.len);
+        break :blk try replay[0].dupe(a);
+    };
+    defer owned.free(a);
+    const meta = owned.data.tool_result.bash.?;
+    try std.testing.expect(meta.exclude_from_context and meta.truncated);
+    try std.testing.expectEqualStrings("printf printed", meta.command);
+    try std.testing.expectEqualStrings("output.log", meta.full_output_path.?);
+    try std.testing.expectEqual(@as(i64, 7), meta.exit_code.?);
+    try std.testing.expectEqual(@as(i64, 243), owned.at_ms);
 }

@@ -217,3 +217,21 @@ test "P17 serialize invalid numeric timestamps use the unknown marker" {
         \\  "[User @ ????-??-?? ??:??]: hi"
     ).expectEqual(e.content);
 }
+
+test "PZZ Pi shell history excludes private messages from the live observer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const entries = [_]pi.Entry{
+        try entry(a, .message,
+            \\{"id":"private","message":{"role":"bashExecution","command":"printf private","output":"private","content":[{"type":"text","text":"private"}],"toolName":"private","excludeFromContext":true}}
+        ),
+        try entry(a, .message,
+            \\{"id":"ordinary","message":{"role":"user","content":[{"type":"text","text":"visible"}]}}
+        ),
+    };
+    const visible = try ser.render(a, &entries);
+    try std.testing.expectEqual(@as(usize, 1), visible.len);
+    try std.testing.expectEqualStrings("ordinary", visible[0].id);
+    try std.testing.expectEqual(@as(usize, 0), (try ser.render(a, entries[0..1])).len);
+}

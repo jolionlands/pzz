@@ -3,6 +3,7 @@ comptime {
     // The self-hosted subprocess fixture must be the first selected test.
     _ = @import("core/ext/io_test.zig");
     _ = @import("core/session/memory_store.zig");
+    _ = @import("core/tools/plugins/blackhole.zig");
     _ = @import("core/tools/plugins/web_access_video_frames_test.zig");
     _ = @import("core/tools/plugins/web_access_github_issue_test.zig");
     _ = @import("core/tools/pi_proc_tree_test.zig");
@@ -66,6 +67,7 @@ comptime {
     _ = @import("core/ext/tools_test.zig");
     _ = @import("core/session.zig");
     _ = @import("core/session/writer.zig");
+    _ = @import("core/session/fs_store.zig");
     _ = @import("core/tools/todo.zig");
     _ = @import("core/tools/win_env.zig");
     _ = @import("core/tools/pi_args.zig");

@@ -169,6 +169,37 @@ pub const Event = struct {
         args: []const u8,
     };
 
+    /// Pi records a shell command typed by the user independently of
+    /// model tool calls. Its output still follows tool omission limits.
+    pub const BashExecution = struct {
+        command: []const u8,
+        exit_code: ?i64 = null,
+        cancelled: bool = false,
+        truncated: bool = false,
+        full_output_path: ?[]const u8 = null,
+        exclude_from_context: bool = false,
+
+        fn dupe(self: BashExecution, alloc: std.mem.Allocator) !BashExecution {
+            var copy = self;
+            copy.command = try alloc.dupe(u8, self.command);
+            errdefer alloc.free(copy.command);
+            if (self.full_output_path) |path| copy.full_output_path = try alloc.dupe(u8, path);
+            return copy;
+        }
+
+        fn free(self: BashExecution, alloc: std.mem.Allocator) void {
+            alloc.free(self.command);
+            if (self.full_output_path) |path| alloc.free(path);
+        }
+
+        fn clean(self: BashExecution, alloc: std.mem.Allocator) !BashExecution {
+            var copy = self;
+            copy.command = try utf8.sanitizeMaybeAlloc(alloc, self.command);
+            if (self.full_output_path) |path| copy.full_output_path = try utf8.sanitizeMaybeAlloc(alloc, path);
+            return copy;
+        }
+    };
+
     pub const ToolResult = struct {
         id: []const u8,
         output: []const u8,
@@ -176,6 +207,7 @@ pub const Event = struct {
         images: ?[]const ImagePart = null,
         /// Extension result metadata, serialized independently of model text.
         details_json: ?[]const u8 = null,
+        bash: ?BashExecution = null,
     };
 
     pub const Usage = struct {
@@ -221,6 +253,10 @@ pub const Event = struct {
         canceled,
         err,
     };
+
+    pub fn isBashExecution(self: Event) bool {
+        return self.data == .tool_result and self.data.tool_result.bash != null;
+    }
 
     /// Deep-copy all string slices into `alloc`. The result is fully
     /// independent of the source (e.g. a ReplayReader's per-call arena).
@@ -326,8 +362,10 @@ pub const Event = struct {
                 errdefer alloc.free(id);
                 const details = if (tr.details_json) |json| try alloc.dupe(u8, json) else null;
                 errdefer if (details) |json| alloc.free(json);
+                const bash = if (tr.bash) |b| try b.dupe(alloc) else null;
+                errdefer if (bash) |b| b.free(alloc);
                 const out = try dupeText(alloc, .{ .text = tr.output, .images = tr.images });
-                break :blk .{ .tool_result = .{ .id = id, .output = out.text, .is_err = tr.is_err, .images = out.images, .details_json = details } };
+                break :blk .{ .tool_result = .{ .id = id, .output = out.text, .is_err = tr.is_err, .images = out.images, .details_json = details, .bash = bash } };
             },
             .usage => |u| .{ .usage = u },
             .usage_entry => |u| .{ .usage_entry = try dupeUsageEntry(alloc, u) },
@@ -357,6 +395,7 @@ pub const Event = struct {
                 alloc.free(tr.id);
                 freeText(alloc, .{ .text = tr.output, .images = tr.images });
                 if (tr.details_json) |json| alloc.free(json);
+                if (tr.bash) |b| b.free(alloc);
             },
             .system => |s| freeSystem(alloc, s),
         }
@@ -558,6 +597,7 @@ fn sanitizeData(alloc: std.mem.Allocator, data: Event.Data) error{OutOfMemory}!E
                 .is_err = tr.is_err,
                 .images = tr.images,
                 .details_json = tr.details_json,
+                .bash = if (tr.bash) |b| try b.clean(alloc) else null,
             },
         },
         .usage => |u| .{ .usage = u },
@@ -730,6 +770,8 @@ test "session event json roundtrip" {
         \\        null
         \\      .details_json: ?[]const u8
         \\        null
+        \\      .bash: ?core.session.schema.Event.BashExecution
+        \\        null
         \\  .pi_assistant: ?*const core.providers.api.PiAssistant
         \\    null
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
@@ -898,6 +940,8 @@ test "Event.dupe deep-copies tool_result strings" {
         \\      .images: ?[]const core.providers.api.ImagePart
         \\        null
         \\      .details_json: ?[]const u8
+        \\        null
+        \\      .bash: ?core.session.schema.Event.BashExecution
         \\        null
         \\  .pi_assistant: ?*const core.providers.api.PiAssistant
         \\    null

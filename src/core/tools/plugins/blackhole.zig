@@ -834,6 +834,7 @@ fn filesOf(alloc: Allocator, content: ?std.json.Array) anyerror![]const FileRef 
 
 /// `renderMessage` (`src/core/render-entries.ts:38-96`).
 fn renderOne(alloc: Allocator, entry: *const pi.Entry, index: usize) anyerror!?Rendered {
+    if (entry.excludedBash()) return null;
     const message = entry.messageObject() orelse return null;
     const role = jsonString(message.get("role")) orelse return null;
     const content = entry.messageContent();
@@ -2213,7 +2214,7 @@ fn entryByMessageIndex(entries: []const *const pi.Entry, index: usize) ?*const p
     var message_index: usize = 0;
     for (entries) |entry| {
         if (entry.kind != .message or entry.messageObject() == null) continue;
-        if (message_index == index) return entry;
+        if (message_index == index) return if (entry.excludedBash()) null else entry;
         message_index += 1;
     }
     return null;
@@ -2593,6 +2594,7 @@ fn insertionSortUsize(items: []usize) void {
 
 /// `renderRecallSourceEntry` (`src/om/serialize.ts:238-247`).
 fn recallSourceEntry(alloc: Allocator, entry: *const pi.Entry) anyerror![]u8 {
+    if (entry.excludedBash()) return alloc.dupe(u8, "");
     const stamp = try formatStamp(alloc, entry.timestamp() orelse "");
     defer alloc.free(stamp);
     const time: []const u8 = if (stamp.len > 0) stamp else "Unknown time";
@@ -2654,4 +2656,30 @@ fn touchedFiles(alloc: Allocator, rendered: []const Rendered) anyerror![]Touched
         }
     }
     return out.toOwnedSlice(alloc);
+}
+
+test "PZZ Pi shell history excludes private commands from Blackhole search and direct lookup" {
+    const a = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"shell","timestamp":"2026-03-01T00:00:00.000Z","cwd":"synthetic"}
+        \\{"type":"message","id":"b0","parentId":null,"timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"bashExecution","command":"printf private","output":"DoNotReplay89","excludeFromContext":true,"content":[{"type":"text","text":"PrivateText65"}]}}
+        \\{"type":"message","id":"b1","parentId":"b0","timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"bashExecution","command":"printf visible","output":"AllowedValue71","excludeFromContext":false}}
+        \\
+    ;
+    var doc = try pi.parseSession(a, raw);
+    defer doc.deinit();
+    const entries = [_]*const pi.Entry{ &doc.entries.items[0], &doc.entries.items[1] };
+    var rendered = try renderSession(a, &entries, null);
+    defer rendered.deinit();
+    try std.testing.expectEqual(@as(usize, 1), rendered.items.len);
+    try std.testing.expectEqual(@as(usize, 1), rendered.items[0].index);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.items[0].full, "AllowedValue71") != null);
+    try std.testing.expect(entryByMessageIndex(&entries, 0) == null);
+    try std.testing.expect(entryByMessageIndex(&entries, 1) == entries[1]);
+    const source = try recallSourceEntry(a, entries[0]);
+    defer a.free(source);
+    try std.testing.expectEqualStrings("", source);
+    var targeted = try renderSession(a, &entries, &.{"b0"});
+    defer targeted.deinit();
+    try std.testing.expectEqual(@as(usize, 0), targeted.items.len);
 }

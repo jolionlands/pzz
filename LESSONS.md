@@ -1,5 +1,80 @@
 # Lessons Learned
 
+## Synthetic border fixture
+
+Use a fictional provider and model for the narrow Spark test. A label
+in the earlier fixture matched the repository privacy list. The updated
+names keep the same display width. All 33 targeted checks passed on Linux.
+
+## Show when a response is still finishing
+
+The first reply and even the session file can appear before the live
+worker releases the writer. Show Finishing while a normal stop awaits
+collection. Delay the completed-turn count until join. Keep the spinner
+moving, leave room before the Spark model name, and restore the live
+request timer if a continuation starts in the same worker.
+
+The prior terminal check could submit /compact during a write and get a
+busy response. It now waits for the file and the completed turn. A mock
+terminal reproduced the missing status and the 24-column overlap. It
+also exercises a second request with a controlled clock. The final set
+of 114 Linux checks passed with Zig 0.17.0.
+
+## Keep shell drafts out of model queues
+
+Check the expanded draft before the editor records or clears it. An
+alternate submission cannot queue a shell command. A running or unjoined
+turn owns the writer. Cancellation holds ordinary queued messages for
+manual recovery when a shell draft occupies the editor. Incomplete
+prefixes and a leading bang from a restored template also require an edit.
+
+The first tests reproduced queueing and mixing on restore. The fixed
+keyboard test interrupted a stalled response, kept the command and then
+restored just the ordinary follow-up. The ShellDraft model visited eight
+states. Removing each of four guards produced a counterexample. The
+combined Linux run passed 520 tests with one skip. All 30 follow-up checks
+passed with the template, prefix and unjoined-worker cases.
+
+## Reopen each shell execution as a separate row
+
+Pi commands have no tool call ID. Rendering two empty IDs as ordinary tool
+results merged their output. Restore each user command as its own block
+with an exit or cancellation status, optional log path and exclusion style.
+A local ! submission now appends one typed result. A !! submission creates
+no entry. Before the first conversation message, replay takes an owned
+snapshot of pending commands without creating a session file.
+
+The terminal tests open a two-command file in regular and fullscreen mode.
+The first command exits with code 7. The second is excluded and cancelled.
+A saved and a local-only submission left one result in memory. Allocation
+failure injection checked partial rows, and a separate test checked the
+lowest signed 64-bit exit code. The combined replay and UI suite passed
+126 tests on Linux, followed by a passing exit-code boundary test.
+
+## Backspace in a ConPTY redraw
+
+A Windows x64 history test captured a trailing space, backspace, cursor
+control and an exclamation mark. The virtual screen kept the space.
+Move the cursor left by one cell, stop at the margin and clear deferred
+wrap. The regression failed with the original parser. The split redraw,
+both margins and the unchanged history keyboard test pass on Linux.
+
+## Shell history and model context
+
+Keep Pi bashExecution metadata on the event through import, memory replay
+and publication. Prefer the canonical privacy flag to stale native metadata.
+An included command opens a user turn with its command, output and exit
+status. A command marked excludeFromContext remains in the local transcript.
+It stays out of requests, both summary paths, Blackhole observation and
+recall. Prior summaries and observations are unchanged.
+
+A loopback provider originally received an excluded result as an orphan
+tool message. With the fix, two local results produced only the permitted
+command in user context, including its nonzero exit code. Tests for a stale
+native copy, a native summary and live observation failed independently
+before the final changes. All 50 focused checks then passed on Linux
+with Zig 0.17.0.
+
 ## Per-model thinking levels in the settings panel
 
 Honouring modelThinkingLevels during RPC selection exposed a map as an

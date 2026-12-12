@@ -20,9 +20,16 @@ metadata. Replayed events are derived views of the selected branch. Invalid
 graphs, duplicate IDs, future versions and incomplete final lines fail before
 publication.
 
-New sessions stay in memory until their first assistant message, including an
-empty stopped message. Pending prompts, names and selection metadata publish
-with it. Streaming deltas group into ordinary Pi assistant messages; namespaced
+Automatic saves wait for a user or assistant message, including an empty
+stopped reply. A Pi-mode ! command creates one bashExecution message.
+Before the first prompt the shell result remains available in memory for
+the next turn. The !! shortcut stays local and adds no session entry.
+Reopening a saved bashExecution shows its own output and exit or cancellation
+status. Excluded entries appear dimmed locally. Model requests, summaries,
+Blackhole observation and recall omit them. This does not redact older
+summaries or observations that already contain the text.
+
+Streaming deltas group into ordinary Pi assistant messages. Namespaced
 `pz.events` custom entries retain the exact internal event batches. New text is
 sanitized for UTF-8 before persistence. Existing parsed raw values are retained.
 

@@ -92,6 +92,8 @@ test "session persistence regression covers compacted replay and retry restore" 
         \\        null
         \\      .details_json: ?[]const u8
         \\        null
+        \\      .bash: ?core.session.schema.Event.BashExecution
+        \\        null
         \\  .pi_assistant: ?*const core.providers.api.PiAssistant
         \\    null
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant

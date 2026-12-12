@@ -413,6 +413,7 @@ pub fn generateSummary(alloc: Allocator, events: []const schema.Event) !?Generat
 
     for (events) |ev| {
         if (ev.data == .noop) continue;
+        if (ev.isBashExecution() and ev.data.tool_result.bash.?.exclude_from_context) continue;
         const raw = try schema.encodeAlloc(alloc, ev);
         defer alloc.free(raw);
         const wrapped = try prov_api.wrapUntrustedNamed(alloc, "session-event", @tagName(ev.data), raw);
@@ -3415,4 +3416,25 @@ test "PZZ RPC compact prepares its reply before publication and returns exactly 
         return;
     }
     return error.MissingToolFixture;
+}
+
+test "PZZ Pi shell history is private in native summary requests including a private-only prefix" {
+    const a = std.testing.allocator;
+    const events = [_]schema.Event{
+        .{ .data = .{ .tool_result = .{ .id = "", .output = "DoNotReplay89", .bash = .{
+            .command = "printf private",
+            .full_output_path = "excluded.log",
+            .exclude_from_context = true,
+        } } } },
+        .{ .data = .{ .prompt = .{ .text = "KeepThis28" } } },
+    };
+    const mixed = (try generateSummary(a, &events)) orelse return error.MissingSummary;
+    defer freeGeneratedSummary(a, mixed);
+    try std.testing.expectEqual(@as(usize, 1), mixed.req.events_json.len);
+    try std.testing.expect(std.mem.indexOf(u8, mixed.req.events_json[0], "KeepThis28") != null);
+    try std.testing.expect(mixed.req.file_ops == null);
+    if (try generateSummary(a, events[0..1])) |unexpected| {
+        defer freeGeneratedSummary(a, unexpected);
+        return error.PrivateSummary;
+    }
 }

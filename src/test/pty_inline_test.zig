@@ -1310,6 +1310,95 @@ test "PZZ prompt history privacy PTY skips an offline login in search and Up" {
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "/rename safe prompt_recalled") != null);
 }
 
+test "PZZ shell draft PTY keeps a local command and recovers the other queued message" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{"SHOULD_NOT_ARRIVE"});
+    defer fx.deinit();
+    try fx.settings("{\"httpIdleTimeoutMs\":20000,\"retry\":{\"enabled\":false}}");
+    fx.stub.header_delay_ms = 4500;
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const restore = if (@import("../modes/tui/hotkeys.zig").host().windowsKeybindings()) "\x1bq" else "\x1b[1;3A";
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "go" ++ enter },
+        .{ .wait_for = .{ .text = "Waiting ", .timeout_ms = 8000 } },
+        .{ .inject = "OrdinaryDraft62\x11!!echo LocalDraft13\x11" },
+        .{ .wait_for = .{ .text = "Shell commands cannot be queued", .timeout_ms = 4000 } },
+        .{ .inject = enter },
+        .{ .wait_for = .{ .text = "Wait for this response", .timeout_ms = 4000 } },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "Operation aborted", .timeout_ms = 8000 } },
+        .{ .inject = "_kept" },
+        .{ .wait_for = .{ .text = "!!echo LocalDraft13_kept", .timeout_ms = 4000 } },
+        .{ .snapshot = "separate" },
+        .{ .inject = "\x03" },
+        .{ .inject = restore },
+        .{ .wait_for = .{ .text = "Restored 1 queued message", .timeout_ms = 4000 } },
+        .{ .inject = "_restored" },
+        .{ .wait_for = .{ .text = "OrdinaryDraft62_restored", .timeout_ms = 4000 } },
+        .{ .snapshot = "restored" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "LocalDraft13") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "SHOULD_NOT_ARRIVE") == null);
+}
+
+test "PZZ Pi shell replay PTY opens two distinct shell entries and shows exit status" {
+    const a = std.testing.allocator;
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const shell_lines =
+        \\{"type":"session","version":3,"id":"shell-probe","timestamp":"2026-01-02T03:04:05.000Z","cwd":"."}
+        \\{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"bashExecution","command":"first-shell","output":"FIRST-OUT","exitCode":7,"cancelled":false,"truncated":false,"timestamp":1}}
+        \\{"type":"message","id":"a2","parentId":"a1","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"bashExecution","command":"second-shell","output":"SECOND-OUT","cancelled":true,"excludeFromContext":true,"truncated":false,"timestamp":2}}
+        \\
+    ;
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "(cancelled)", .timeout_ms = 20000 } },
+        .{ .snapshot = "restored" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    for ([_][]const u8{ "regular", "fullscreen" }) |mode| {
+        var fx = try Fixture.init(a, &.{});
+        defer fx.deinit();
+        var env = try H.baseEnv(a, fx.home);
+        defer env.deinit();
+        try fx.tmp.dir.writeFile(iog.get(), .{ .sub_path = "shell-probe.jsonl", .data = shell_lines });
+        const path = try iog.realpathAlloc(a, fx.tmp.dir, "shell-probe.jsonl");
+        defer a.free(path);
+        const args = [_][]const u8{ "--pi-profile", fx.profile, "--tui-mode", mode, "--provider", "acme", "--model", "m", "--session", path };
+        var out = try H.runPtyInteractive(a, fx.cwd, &env, &args, &steps);
+        defer out.deinit(a);
+        try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+        const grid = out.snapshots[0].grid;
+        var after: usize = 0;
+        for ([_][]const u8{ "$ first-shell", "FIRST-OUT", "(exit 7)", "$ second-shell", "SECOND-OUT", "(cancelled)" }) |part| {
+            const index = std.mem.indexOfPos(u8, grid, after, part) orelse return error.MissingShellEntry;
+            after = index + part.len;
+        }
+    }
+}
+
 test "PZZ prompt history PTY cancels and recalls an older prompt for editing in both layouts" {
     const alloc = std.testing.allocator;
     if (comptime is_win) {

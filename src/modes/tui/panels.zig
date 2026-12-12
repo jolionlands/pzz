@@ -102,6 +102,7 @@ pub const Panels = struct {
     ctx_limit: u64 = 0,
     run_state: RunState = .idle,
     turns: u32 = 0,
+    finishing_turn: bool = false,
     compaction_until_ms: i64 = 0,
     bg_launched: u32 = 0,
     bg_running: u32 = 0,
@@ -367,6 +368,7 @@ pub const Panels = struct {
         self.tot_cw = 0;
         self.run_state = .idle;
         self.turns = 0;
+        self.finishing_turn = false;
         self.compaction_until_ms = 0;
         self.endTurnProgress();
     }
@@ -913,7 +915,7 @@ pub const Panels = struct {
 
     /// pz's turn counter; pi has no such footer field.
     fn turnParts(self: *const Panels, parts: *FooterParts, buf: []u8, used: *usize, dim_st: frame.Style) void {
-        if (self.turns == 0) return;
+        if (self.turns == 0 or self.finishing_turn) return;
         const word: []const u8 = if (self.turns == 1) "turn" else "turns";
         parts.pushStat(bufFmt(buf, used, "{d} {s}", .{ self.turns, word }), dim_st);
     }

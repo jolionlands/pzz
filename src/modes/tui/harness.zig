@@ -387,6 +387,12 @@ pub const Ui = struct {
 
     pub fn onProviderSeq(self: *Ui, seq: u64, ev: core.providers.Event) !void {
         try self.onProviderInner(seq, ev);
+        // The final provider event can be visible before the writer is done.
+        self.panels.finishing_turn = self.panels.run_state == .done;
+    }
+
+    pub fn joinedTurn(self: *Ui) void {
+        self.panels.finishing_turn = false;
     }
 
     pub fn onKey(self: *Ui, key: editor.Key) !editor.Action {
@@ -1173,17 +1179,24 @@ pub const Ui = struct {
         try self.drawBorderPlain(y, null);
     }
 
+    pub fn needsStatusTick(self: *const Ui) bool {
+        return self.panels.bg_running > 0 or self.panels.finishing_turn or
+            self.panels.run_state == .streaming or self.panels.run_state == .tool;
+    }
+
     fn drawBorderWithStatus(self: *Ui, y: usize) !void {
         const t = theme.get();
         const now_ms = iog.unixMilli();
         const compact_on = self.panels.compactionActive(now_ms);
-        const active = self.panels.run_state == .streaming or self.panels.run_state == .tool or compact_on;
+        const active = self.panels.run_state == .streaming or self.panels.run_state == .tool or self.panels.finishing_turn or compact_on;
         if (active) self.spin +%= 1;
 
         if (self.pi) return self.drawPiBorderStatus(y, compact_on);
 
         var lbl_buf: [128]u8 = undefined;
-        const status: ?BorderStatus = switch (self.panels.run_state) {
+        const status: ?BorderStatus = if (self.panels.finishing_turn)
+            .{ .label = " Finishing ", .fg = t.accent }
+        else switch (self.panels.run_state) {
             .streaming, .tool => blk: {
                 const sc = spinner.cp(self.spin);
                 const label = if (self.panels.run_state == .tool)
@@ -1231,6 +1244,7 @@ pub const Ui = struct {
         var x: usize = 0;
         while (x < self.frm.w) : (x += 1) try self.frm.set(x, y, 0x2500, bst); // ─
 
+        var reserved: usize = 0;
         if (self.piStatusLine(compact_on)) |line| {
             const msg = line.message;
             if (msg.len != 0) {
@@ -1247,6 +1261,7 @@ pub const Ui = struct {
                     try self.frm.set(4, y, ' ', .{ .fg = msg_fg });
                     _ = try self.frm.write(5, y, msg, .{ .fg = msg_fg });
                     const after = 5 + msg_w;
+                    reserved = after + 1;
                     // UXJ-1: the turn's progress after Pi's message, in dim,
                     // painted on the frame the spinner advances on.
                     var prog_buf: [64]u8 = undefined;
@@ -1255,6 +1270,7 @@ pub const Ui = struct {
                     if (prog.len != 0 and after + 2 + prog_w + 4 < self.frm.w) {
                         _ = try self.frm.write(after + 1, y, prog, theme.get().style(.dim, .{}));
                         try self.frm.set(after + 1 + prog_w, y, ' ', bst);
+                        reserved = after + 2 + prog_w;
                     } else if (after < self.frm.w) {
                         try self.frm.set(after, y, ' ', bst);
                     }
@@ -1262,18 +1278,19 @@ pub const Ui = struct {
                     // Narrow terminal: Pi drops the message and keeps the spinner.
                     const prefix_w: usize = @min(3, if (self.frm.w > spinner_w) self.frm.w - spinner_w else 0);
                     try self.frm.set(prefix_w, y, spinner.cp(self.spin), .{ .fg = spinner_fg });
+                    reserved = prefix_w + 2;
                 }
             }
         }
         // P18: the owner's `pi-spark` package draws the active preset and the
         // model on the right of the editor's top border
         // (`src/features/editor/index.ts:83-92`).
-        if (self.spark_editor and self.request_clock.read() == 0 and self.tool_since_ms == 0) try self.drawSparkBorderRight(y);
+        if (self.spark_editor and self.request_clock.read() == 0 and self.tool_since_ms == 0) try self.drawSparkBorderRight(y, reserved);
     }
 
     /// The right side of the editor's top border: the active preset and the
     /// model, right-aligned (`getRight`, `src/features/editor/index.ts:83-92`).
-    fn drawSparkBorderRight(self: *Ui, y: usize) !void {
+    fn drawSparkBorderRight(self: *Ui, y: usize, reserved: usize) !void {
         if (self.frm.w < 8) return;
         var buf: [256]u8 = undefined;
         const provider = self.panels.providerName();
@@ -1282,6 +1299,7 @@ pub const Ui = struct {
         const width = visibleCells(text);
         if (width + 2 > self.frm.w) return;
         const x = self.frm.w - width - 1;
+        if (x < reserved) return;
         _ = try self.frm.write(x, y, text, theme.get().style(.dim, .{}));
     }
 
@@ -1342,6 +1360,15 @@ pub const Ui = struct {
         }
         if (self.pi_retry != null) {
             return .{ .message = self.pi_retry_buf[0..self.pi_retry_len], .spinner_fg = t.warn };
+        }
+        if (self.panels.finishing_turn) {
+            // A watchdog or continuation hook can start another request in
+            // the same worker after the first provider has stopped.
+            const stamp = self.request_clock.read();
+            return .{
+                .message = if (stamp == 0) "Finishing" else self.requestStatus(stamp, core.loop.RequestClock.now()),
+                .spinner_fg = t.accent,
+            };
         }
         switch (self.panels.run_state) {
             .streaming, .tool => {
@@ -5160,6 +5187,56 @@ test "regular command center keeps streaming out of the dashboard and preserves 
     defer a.free(doc);
     try std.testing.expect(std.mem.indexOf(u8, doc, "shell marker") != null);
     try std.testing.expect(std.mem.indexOf(u8, doc, "Agent command center") == null);
+}
+
+test "PZZ finishing and Spark model names share the border without overlap" {
+    for ([_]usize{ 24, 100 }) |columns| {
+        var ui = try Ui.init(std.testing.allocator, columns, 16, "demo-model-42", "acme1");
+        defer ui.deinit();
+        ui.setPiMode(true);
+        ui.spark_editor = true;
+        ui.panels.finishing_turn = true;
+        try ui.drawPiBorderStatus(0, false);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Finishing") != null);
+        try std.testing.expectEqual(columns > 24, findAsciiSeqInFrame(&ui.frm, "demo-model-42") != null);
+    }
+}
+
+test "PZZ finishing keeps the observed stop separate from a joined turn" {
+    for ([_]bool{ false, true }) |pi| {
+        var ui = try Ui.init(std.testing.allocator, 104, 18, "m", "p");
+        defer ui.deinit();
+        ui.setPiMode(pi);
+        var raw: [65536]u8 = undefined;
+        var out = TestBuf.init(raw[0..]);
+        try ui.onProviderSeq(1, .{ .text = "ack" });
+        try ui.onProviderSeq(2, .{ .stop = .{ .reason = .done } });
+        try ui.draw(&out);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Finishing") != null);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "1 turn") == null);
+        try std.testing.expect(ui.needsStatusTick());
+        const before = ui.spin;
+        try ui.draw(&out);
+        try std.testing.expect(ui.spin != before);
+        if (pi) {
+            const now = core.loop.RequestClock.now();
+            ui.request_clock.stamp.store(now, .release);
+            try ui.draw(&out);
+            try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Waiting ") != null);
+            ui.request_clock.stamp.store(-now, .release);
+            try ui.onProviderSeq(3, .{ .text = "next" });
+            try ui.draw(&out);
+            try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Streaming ") != null);
+            ui.request_clock.stamp.store(0, .release);
+            try ui.onProviderSeq(4, .{ .stop = .{ .reason = .done } });
+        }
+        ui.joinedTurn();
+        try std.testing.expect(!ui.needsStatusTick());
+        ui.panels.run_state = .idle;
+        try ui.draw(&out);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Finishing") == null);
+        if (!pi) try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "1 turn") != null);
+    }
 }
 
 test "PZZ manual compaction announces the pending request, countdown and cancellation" {

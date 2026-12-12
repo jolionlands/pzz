@@ -100,7 +100,7 @@ pub const Writer = struct {
     }
 
     pub fn append(self: *Writer, sid: []const u8, ev: Event) !void {
-        if (ev.custom != null or ev.publish_existing or ev.steering_prompt) return self.appendImmediately(sid, ev);
+        if (ev.custom != null or ev.publish_existing or ev.steering_prompt or ev.isBashExecution()) return self.appendImmediately(sid, ev);
         try self.queue(sid, ev);
         try self.flushSid(sid);
     }
@@ -108,7 +108,7 @@ pub const Writer = struct {
     /// Streaming stores batch deltas until a tool/message boundary. One flush
     /// reads and publishes the document once, instead of once per character.
     pub fn appendBuffered(self: *Writer, sid: []const u8, ev: Event) !void {
-        if (ev.custom != null or ev.publish_existing or ev.steering_prompt) return self.appendImmediately(sid, ev);
+        if (ev.custom != null or ev.publish_existing or ev.steering_prompt or ev.isBashExecution()) return self.appendImmediately(sid, ev);
         if (ev.data == .prompt) try self.flushSid(sid);
         try self.queue(sid, ev);
         const item = self.sessions.get(sid).?;

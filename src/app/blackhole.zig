@@ -1051,7 +1051,7 @@ pub fn planCut(alloc: Allocator, entries: []const pi.Entry) !struct { summarized
         }
     }
     for (entries[start..], start..) |*entry, i| {
-        if (entry.kind != .message or entry.messageObject() == null) continue;
+        if (entry.kind != .message or entry.messageObject() == null or entry.excludedBash()) continue;
         try live.append(alloc, i);
     }
     if (live.items.len == 0) return .{ .summarized = &.{}, .first_kept = null };
@@ -1085,6 +1085,7 @@ pub fn compile(alloc: Allocator, entries: []const pi.Entry, summarized: []const 
     for (summarized) |index| {
         if (index >= entries.len) continue;
         const entry = &entries[index];
+        if (entry.excludedBash()) continue;
         const message = entry.messageObject() orelse continue;
         const role = entry.messageRole() orelse "";
         if (std.mem.eql(u8, role, "user")) {
@@ -1404,6 +1405,7 @@ pub fn planCompaction(alloc: Allocator, cfg: *const Config, entries: []const pi.
     var kept_chars: usize = 0;
     if (cut.first_kept) |at| {
         for (entries[at..]) |*entry| {
+            if (entry.excludedBash()) continue;
             const text = try textOfEntry(alloc, entry);
             defer alloc.free(text);
             kept_chars += text.len;

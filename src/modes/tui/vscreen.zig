@@ -245,6 +245,13 @@ pub const VScreen = struct {
             i.* += 1;
             return;
         }
+        if (data[i.*] == '\x08') {
+            // BS moves one cell to the left without erasing the old cell.
+            self.col -|= 1;
+            self.wrap = false;
+            i.* += 1;
+            return;
+        }
         if (data[i.*] == '\r') {
             self.col = 0;
             self.wrap = false;
@@ -897,4 +904,17 @@ test "IR1 vscreen: LF at the bottom row feeds scrollback, ED 3 clears only scrol
     const after_3j = try vs.docText(alloc);
     defer alloc.free(after_3j);
     try std.testing.expectEqualStrings("", after_3j);
+}
+
+test "vscreen PZZ ConPTY backspace redraw overwrites a placeholder without moving across rows" {
+    var vs = try VScreen.init(std.testing.allocator, 40, 3);
+    defer vs.deinit();
+    // ConPTY repaints the recalled command with a space and a cursor retreat.
+    vs.feed("/rename alpha latest\x1b[1;15Holder \x08\x1b[?25h");
+    vs.feed("\x1b[?2026h\x1b[?2026l!");
+    try vs.expectText(0, 0, "/rename alpha older!");
+    vs.feed("\x1b[2;1H\x08X");
+    try vs.expectText(1, 0, "X");
+    vs.feed("\x1b[2;40Hz\x08!");
+    try vs.expectText(1, 38, "!z");
 }

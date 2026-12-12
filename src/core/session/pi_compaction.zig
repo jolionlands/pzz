@@ -1032,33 +1032,38 @@ fn contentTextAlloc(alloc: Allocator, content: Content, separator: []const u8) !
 
 /// `bashExecutionToText`.
 fn bashText(alloc: Allocator, b: Object) ![]u8 {
+    return shellText(
+        alloc,
+        try requireString(b, "command"),
+        objectString(b, "output") orelse "",
+        if (b.get("cancelled")) |v| v == .bool and v.bool else false,
+        if (b.get("exitCode")) |code| numberOf(code) else null,
+        if (b.get("truncated")) |v| v == .bool and v.bool else false,
+        objectString(b, "fullOutputPath"),
+    );
+}
+
+pub fn shellText(alloc: Allocator, command: []const u8, output: []const u8, cancelled: bool, exit_code: ?f64, truncated: bool, path: ?[]const u8) ![]u8 {
     var out: Bytes = .empty;
     errdefer out.deinit(alloc);
-    const command = try requireString(b, "command");
     try out.appendSlice(alloc, "Ran `");
     try out.appendSlice(alloc, command);
     try out.appendSlice(alloc, "`\n");
-    const output = objectString(b, "output") orelse "";
     if (output.len > 0) {
         try out.appendSlice(alloc, "```\n");
         try out.appendSlice(alloc, output);
         try out.appendSlice(alloc, "\n```");
     } else try out.appendSlice(alloc, "(no output)");
-    const cancelled = if (b.get("cancelled")) |v| (v == .bool and v.bool) else false;
     if (cancelled) {
         try out.appendSlice(alloc, "\n\n(command cancelled)");
-    } else if (b.get("exitCode")) |code| {
-        const n = numberOf(code);
-        if (n) |value| {
-            if (value != 0) {
-                try out.appendSlice(alloc, "\n\nCommand exited with code ");
-                var buf: [64]u8 = undefined;
-                try out.appendSlice(alloc, jstext.numberText(&buf, value) catch return error.MalformedMessage);
-            }
+    } else if (exit_code) |value| {
+        if (value != 0) {
+            try out.appendSlice(alloc, "\n\nCommand exited with code ");
+            var buf: [64]u8 = undefined;
+            try out.appendSlice(alloc, jstext.numberText(&buf, value) catch return error.MalformedMessage);
         }
     }
-    const truncated = if (b.get("truncated")) |v| (v == .bool and v.bool) else false;
-    if (truncated) if (objectString(b, "fullOutputPath")) |p| if (p.len > 0) {
+    if (truncated) if (path) |p| if (p.len > 0) {
         try out.appendSlice(alloc, "\n\n[Output truncated. Full output: ");
         try out.appendSlice(alloc, p);
         try out.appendSlice(alloc, "]");
@@ -1086,7 +1091,7 @@ pub fn serializeConversation(alloc: Allocator, messages: []const Message) ![]u8 
             try out.appendSlice(alloc, text);
         },
         .bash => |b| {
-            if (b.get("excludeFromContext")) |v| if (v == .bool and v.bool) continue;
+            if (pi.excludesBashContext(b)) continue;
             const text = try bashText(alloc, b);
             defer alloc.free(text);
             try appendPart(alloc, &out, &wrote, "[User]: ");

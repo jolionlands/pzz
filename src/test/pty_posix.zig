@@ -2146,6 +2146,8 @@ test "UX11 PTY compact with active session shows compaction result" {
         // with FileNotFound (seen on CI). Wait for the write, as the
         // `/sessions` row does.
         .{ .wait_for_session_file = .{ .dir = sess_abs, .timeout_ms = 8000 } },
+        // The session file may appear while the worker is still finishing.
+        .{ .wait_for = .{ .text = "1 turn", .timeout_ms = 8000 } },
         .{ .inject = "/compact\n\n" },
         .{ .wait_for = .{ .text = "compacted in=", .timeout_ms = 5000 } },
         .{ .inject = "\x03\x03" },
