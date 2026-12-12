@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## Synthetic border fixture
+
+Use a fictional provider and model for the narrow Spark test. A label
+in the earlier fixture matched the repository privacy list. The updated
+names keep the same display width. All 33 targeted checks passed on Linux.
+
 ## Show when a response is still finishing
 
 The first reply and even the session file can appear before the live

@@ -5191,14 +5191,14 @@ test "regular command center keeps streaming out of the dashboard and preserves 
 
 test "PZZ finishing and Spark model names share the border without overlap" {
     for ([_]usize{ 24, 100 }) |columns| {
-        var ui = try Ui.init(std.testing.allocator, columns, 16, "qwen4-35b-a3b", "host2");
+        var ui = try Ui.init(std.testing.allocator, columns, 16, "demo-model-42", "acme1");
         defer ui.deinit();
         ui.setPiMode(true);
         ui.spark_editor = true;
         ui.panels.finishing_turn = true;
         try ui.drawPiBorderStatus(0, false);
         try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Finishing") != null);
-        try std.testing.expectEqual(columns > 24, findAsciiSeqInFrame(&ui.frm, "qwen4-35b-a3b") != null);
+        try std.testing.expectEqual(columns > 24, findAsciiSeqInFrame(&ui.frm, "demo-model-42") != null);
     }
 }
 
