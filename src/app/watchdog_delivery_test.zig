@@ -38,6 +38,7 @@ const Fixture = struct {
     enqueue_on_custom: ?[]const u8 = null,
     custom_queued: bool = false,
     fail_store: bool = false,
+    write_error: ?[]const u8 = null,
     fail_render: bool = false,
     hook_start: usize = 0,
     hook_prepare: usize = 0,
@@ -105,6 +106,7 @@ const Fixture = struct {
         return self.events.items[self.replay_index];
     }
     fn push(self: *@This(), ev: loop.ModeEv) !void {
+        if (ev == .session_write_err) self.write_error = ev.session_write_err;
         if (ev == .session and ev.session.custom != null) {
             self.render_count += 1;
             if (self.fail_render) return error.FixtureRenderFailed;
@@ -199,6 +201,7 @@ test "P20-delivery-store failure is loud and retains queued message" {
     var f = Fixture{ .fail_store = true };
     defer f.deinit();
     try std.testing.expectError(error.FixtureStoreFailed, f.run(&bridge));
+    try std.testing.expectEqualStrings("FixtureStoreFailed", f.write_error orelse return error.MissingSaveWarning);
     try std.testing.expectEqual(@as(usize, 1), bridge.pendingCount());
     f.fail_store = false;
     const before_count = f.custom_count;
@@ -482,6 +485,7 @@ test "P20-IDLE custom start store failure retains uncommitted receipt and never 
     var hooks: CustomStart = .{ .fixture = &f };
     var committed = false;
     try std.testing.expectError(error.FixtureStoreFailed, hooks.run(&committed));
+    try std.testing.expectEqualStrings("FixtureStoreFailed", f.write_error orelse return error.MissingSaveWarning);
     try std.testing.expect(!committed);
     try std.testing.expectEqual(@as(usize, 0), f.starts);
 }

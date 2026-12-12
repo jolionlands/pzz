@@ -49,6 +49,23 @@ the full preview after resizing. Wait for the shell to report the child's
 PID before testing cancellation. Both failures reproduced with a nonzero
 duration and delayed shell startup, then passed under the same conditions.
 
+## Terminal events and durable tool calls
+
+A provider can fail before sending text. Open the assistant on the error
+or stop so the final records carry the reason, including partial output.
+Keep storage warnings separate. When the terminal append fails, close an
+open run once and propagate the save failure. A committed assistant may
+still be canceled between two tools. Announce dispatch only on tool events
+or executable results and release the call metadata at the turn boundary.
+
+In a Linux Zig 0.17.0 loopback check, the provider waited 950 ms before
+sending headers or continuing the body. Both 250 ms deadlines settled in
+249?253 ms, preserved earlier content and excluded late output. In a
+separate fixture, making the session path unwritable after launch gave a
+write warning and one final settlement in JSON and RPC. Both processes
+exited with status 1. The writer tests also exercise allocation failures
+and cancellation during a retry delay.
+
 ## Large-session replay
 
 - Measure startup through the first real HTTP request. Check the selected branch, summary and outgoing byte count as well as timing and peak memory. The benchmark and limitations are in docs/sessions.md.

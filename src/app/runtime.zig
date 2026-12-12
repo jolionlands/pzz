@@ -3781,8 +3781,93 @@ fn freeProviderEv(alloc: std.mem.Allocator, ev: core.providers.Event) void {
     }
 }
 
+test "PZZ JSON terminal plan and memory saves and cancellation settle with the original failure" {
+    const alloc = std.testing.allocator;
+    const Fixture = struct {
+        session_store: core.session.SessionStore = .{ .vt = &core.session.SessionStore.Bind(@This(), append, replay, deinit).vt },
+        reader: core.session.Reader = .{ .vt = &core.session.Reader.Bind(@This(), next, close).vt },
+        fail: bool = false,
+        stopped: bool = false,
+        early_abort: bool,
+        saves: usize = 0,
+
+        fn append(self: *@This(), _: []const u8, event: core.session.Event) !void {
+            if (event.data == .stop) self.stopped = true;
+            if (self.fail and event.custom != null) {
+                try std.testing.expect(self.stopped != self.early_abort);
+                self.saves += 1;
+                return error.FixtureCustomSaveFailed;
+            }
+        }
+        fn replay(self: *@This(), _: []const u8) !*core.session.Reader {
+            return &self.reader;
+        }
+        fn deinit(_: *@This()) void {}
+        fn next(_: *@This()) !?core.session.Event {
+            return null;
+        }
+        fn close(_: *@This()) void {}
+
+        fn finish(ctx: ?*anyopaque, _: *const core.loop.CompletedTurn) !?core.loop.TurnDecision {
+            const store: *core.session.SessionStore = @ptrCast(@alignCast(ctx.?));
+            const records = [_]core.session.Event.Custom{.{ .custom_type = "memory", .data_json = "{}" }};
+            try store.append("work", .{ .at_ms = 1, .custom = &records });
+            return null;
+        }
+    };
+    const Phase = enum { plan, memory, canceled };
+    for ([_]Phase{ .plan, .memory, .canceled }) |phase| {
+        const plan = phase == .plan;
+        var flag: TurnCancelFlag = .{};
+        if (phase == .canceled) flag.request();
+        var fixture: Fixture = .{ .early_abort = phase == .canceled };
+        var buf: std.Io.Writer.Allocating = .init(alloc);
+        defer buf.deinit();
+        var writer = json_event.Writer.init(alloc, &buf.writer, .{});
+        defer writer.deinit();
+        var sink = JsonSink{ .alloc = alloc, .out = &buf.writer, .pi = &writer };
+        var extra: core.loop.AuxiliaryStore = .{ .inner = &fixture.session_store };
+        var control = core.plan_control.Control.init(alloc);
+        defer control.deinit();
+        if (plan) try control.change(.enter, core.loop.PlanPublisher{ .store = &fixture.session_store, .sid = "work", .at_ms = 1 });
+        fixture.fail = true;
+        const mock_provider = @import("../test/provider_mock.zig");
+        var provider = try mock_provider.ScriptedProvider.init(&.{
+            .{ .ev = .{ .text = "Plan:\n1. Inspect the runtime\n2. Verify the result" } },
+            .{ .ev = .{ .stop = .{ .reason = .done } } },
+        });
+        defer provider.deinit();
+        const result = core.loop.run(.{
+            .alloc = alloc,
+            .sid = "work",
+            .prompt = "Design the change",
+            .model = "mock",
+            .pi_turns = true,
+            .cancel = &flag.cancel_src,
+            .provider = &provider.provider,
+            .store = &fixture.session_store,
+            .reg = core.tools.Registry.init(&.{}),
+            .mode = &sink.mode_sink,
+            .plan = if (plan) &control else null,
+            .hooks = if (plan) .{} else .{ .context = &extra.session_store, .finish_turn = Fixture.finish },
+        });
+        extra.reportFailure(&sink.mode_sink);
+        try std.testing.expectError(error.FixtureCustomSaveFailed, result);
+        try writer.finishFailedSave();
+        try std.testing.expectEqual(@as(usize, 1), fixture.saves);
+        const output = buf.written();
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output, "{\"type\":\"session_write_err\",\"event\":\"FixtureCustomSaveFailed\"}"));
+        try std.testing.expectEqual(@as(usize, @intFromBool(!fixture.early_abort)), std.mem.count(u8, output, "{\"type\":\"turn_end\""));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output, "{\"type\":\"agent_settled\""));
+        try std.testing.expect(std.mem.endsWith(u8, output, if (fixture.early_abort) "\"aborted\":true}\n" else "\"aborted\":false}\n"));
+        var state = try control.snapshot();
+        defer state.deinit();
+        try std.testing.expectEqual(@as(usize, 0), state.steps.items.len);
+    }
+}
+
 const JsonSink = struct {
-    mode_sink: core.loop.ModeSink = .{ .vt = &core.loop.ModeSink.Bind(@This(), @This().push).vt },
+    mode_sink: core.loop.ModeSink = .{ .vt = &core.loop.ModeSink.Bind(@This(), @This().push).vt, .failed_abort = observeFailedAbort },
     alloc: std.mem.Allocator,
     out: *std.Io.Writer,
     /// A Pi-profile run speaks Pi 1.4.0's record vocabulary (`modes/json_event.zig`, CLI-11).
@@ -3824,7 +3909,7 @@ const JsonSink = struct {
             .agent_status => |as| try self.emit("agent_status", as),
             .retry => |r| switch (r) {
                 .start => |st| try self.emit("auto_retry_start", st),
-                .end => |en| try self.emit("auto_retry_end", en),
+                .end => |en| try self.emit("auto_retry_end", .{ .success = en.success, .attempt = en.attempt, .final_error = en.final_error }),
             },
             .compaction => |c| switch (c) {
                 .start => |reason| try self.emit("compaction_start", .{ .reason = @tagName(reason) }),
@@ -3833,6 +3918,11 @@ const JsonSink = struct {
             },
             .agent_settled => |settled| try self.emit("agent_settled", settled),
         }
+    }
+
+    fn observeFailedAbort(mode: *core.loop.ModeSink) void {
+        const self: *JsonSink = @fieldParentPtr("mode_sink", mode);
+        if (self.pi) |writer| writer.observed_abort = true;
     }
 
     fn emit(self: *JsonSink, typ: []const u8, payload: anytype) !void {
@@ -6857,6 +6947,11 @@ fn runJson(
     const home = run_cmd.home;
     var pi_events: ?json_event.Writer = if (run_cmd.profile != null) json_event.Writer.init(alloc, out, pi_info) else null;
     defer if (pi_events) |*writer| writer.deinit();
+    errdefer if (pi_events) |*writer| {
+        writer.finishFailedSave() catch |err| {
+            std.log.err("could not finish the session error stream: {s}", .{@errorName(err)});
+        };
+    };
     var sink_impl = JsonSink{
         .alloc = alloc,
         .out = out,
@@ -10757,6 +10852,11 @@ fn runRpc(
 
     var thinking = run_cmd.thinking;
     var popts = thinking.toProviderOpts();
+    errdefer if (pi_events) |*writer| {
+        writer.finishFailedSave() catch |err| {
+            std.log.err("could not finish the session error stream: {s}", .{@errorName(err)});
+        };
+    };
     const selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
@@ -29475,13 +29575,14 @@ const TurnCtx = struct {
             .abort_slot = abort_slot,
             .blackhole = blackhole_cmd.enabled(),
         };
+        var memory_store = core.loop.AuxiliaryStore{ .inner = self.store };
         var memory_hooks: blackhole_hooks_mod.Hooks = .{
             .alloc = self.alloc,
             .notices = self.notices,
             .base = self.audit_hooks.run_hooks.agent,
             .active = self.pi_turns and blackhole_cmd.enabled(),
             .http_idle_timeout_ms = self.pi_retry.httpIdleMs(),
-            .store = self.store,
+            .store = &memory_store.session_store,
             .session_dir = if (self.audit_hooks.blackhole_settings_source) |source| source.dir_path else if (self.tools_rt.pi) |pi| pi.session_dir orelse "" else "",
             .sid = opts.sid,
             .agent_dir = blackhole_cmd.agentDir(),
@@ -29532,6 +29633,7 @@ const TurnCtx = struct {
             .approver = self.approver,
             .skip_prompt_guard = skip_prompt_guard,
         });
+        memory_store.reportFailure(self.mode);
         if (self.audit_hooks.watchdog_messages) |bridge| try bridge.checkError();
         _ = try loop_result;
     }

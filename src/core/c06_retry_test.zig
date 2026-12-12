@@ -38,6 +38,7 @@ const Rig = struct {
     arena: std.heap.ArenaAllocator,
     scripts: []const []const p.Event,
     cancel_first_sleep: bool = false,
+    settled_aborted: ?bool = null,
     events: std.ArrayListUnmanaged(session.Event) = .empty,
     read_idx: usize = 0,
     starts: usize = 0,
@@ -111,6 +112,7 @@ const Rig = struct {
     fn push(self: *@This(), ev: loop.ModeEv) !void {
         const w = self.arena.allocator();
         switch (ev) {
+            .agent_settled => |settled| self.settled_aborted = settled.aborted,
             .retry => |r| switch (r) {
                 .start => |s| try self.note(w, "start {d}/{d} {d} {s}\n", .{ s.attempt, s.max_attempts, s.delay_ms, s.error_message }),
                 .end => |e| if (e.success)
@@ -259,6 +261,7 @@ fn scenario(a: std.mem.Allocator, c: *const Case) !void {
     defer ctx.deinit();
     const out = try ctx.spin();
     try std.testing.expectEqual(c.expect_fetch, rig.starts);
+    try std.testing.expectEqual(c.cancel_sleep, rig.settled_aborted orelse return error.MissingSettlement);
     try std.testing.expectEqualSlices(u64, c.expect_delays, rig.delays.items);
     if (c.compaction != null) {
         // Pi drops the overflowed response from agent state before compacting (the
