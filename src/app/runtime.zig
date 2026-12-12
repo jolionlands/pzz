@@ -8214,6 +8214,7 @@ fn runTui(
     var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .catalog = model_catalog, .models = &registry };
     selection_refs.presence = &presence;
     reload_target.selection = selection_refs;
+    reload_target.ui = &ui;
     // Pi mode: the loop runs Pi's own automatic compaction; pz's percentage trigger stays off.
     var auto_compact_on: bool = run_cmd.profile == null;
     // pi's footer says " (auto)" while automatic compaction is on: pi's own
@@ -12629,7 +12630,7 @@ fn runRpc(
                 }
                 const tool_csv = try toolMaskCsvAlloc(alloc, tools_rt.tool_mask);
                 defer alloc.free(tool_csv);
-                const stats = try sessionStats(alloc, session_dir_path, sid.*, no_session);
+                const stats = try sessionStats(alloc, session_dir_path, sid.*, no_session, .{});
                 defer if (stats.path_owned) |path| alloc.free(path);
                 defer if (stats.name) |name| alloc.free(name);
                 try writeJsonLine(alloc, out, .{
@@ -13468,6 +13469,7 @@ fn handleSlashCommandWithStore(
             const split = advisor_mod.core.splitRef(executor);
             try replaceOwnedText(alloc, provider, provider_owned, split.provider);
             try replaceOwnedText(alloc, model, model_owned, split.id);
+            if (resume_view) |view| syncModelFacts(view.ui, view.refs.catalog, provider.*, model.*);
             if (advisor_session) |session| {
                 if (session.current_model) |previous| alloc.free(previous);
                 session.current_model = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ split.provider, split.id });
@@ -13554,7 +13556,7 @@ fn handleSlashCommandWithStore(
             .blocked => try writeTextLine(alloc, out, "skill blocked: /{s}\n", .{cmd}),
             .missing => {
                 if (std.mem.eql(u8, cmd, "rename")) break :lookup resources.SlashCmd.name;
-                if (std.mem.eql(u8, cmd, "status")) break :lookup resources.SlashCmd.session;
+                if (std.mem.eql(u8, cmd, "status") or std.mem.eql(u8, cmd, "context")) break :lookup resources.SlashCmd.session;
                 // Pi has no unknown-command branch: a line that names no
                 // command is a prompt for the model (pi-coding-agent
                 // interactive-mode.js:2648-2700). A Pi-profile run does the
@@ -13623,18 +13625,33 @@ fn handleSlashCommandWithStore(
         },
         .quit, .exit => return .quit,
         .session => {
-            if (std.mem.eql(u8, cmd, "status")) {
-                try writeTextLine(alloc, out, "Provider: {s}\nModel: {s}\n", .{ provider.*, model.* });
-            }
-            var stats = try sessionStats(alloc, session_dir_path, sid.*, no_session);
+            const context_only = std.mem.eql(u8, cmd, "context");
+            const with_model = context_only or std.mem.eql(u8, cmd, "status");
+            const catalog = if (resume_view) |view| view.refs.catalog orelse view.refs.models else null;
+            const window = if (with_model) reportContextWindow(catalog, pi_layout, provider.*, model.*) else null;
+            var stats = sessionStats(alloc, session_dir_path, sid.*, no_session, .{ .store = session_store, .window = window }) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                try writeTextLine(alloc, out, "Could not read session stats ({s}).\n", .{@errorName(err)});
+                return .handled;
+            };
             defer if (stats.path_owned) |path| alloc.free(path);
             defer if (stats.name) |n| alloc.free(n);
-            // The Activity block measures time in session against now.
             stats.now_ms = iog.unixMilli();
+            if (with_model) {
+                const safe_provider = try files_widget.sanitizeTerminalLabel(alloc, provider.*);
+                defer alloc.free(safe_provider);
+                const safe_model = try files_widget.sanitizeTerminalLabel(alloc, model.*);
+                defer alloc.free(safe_model);
+                try writeTextLine(alloc, out, "Provider: {s}\nModel: {s}\n", .{ safe_provider, safe_model });
+            }
+            if (stats.unreadable) {
+                try out.writeAll("Session statistics unavailable. The session log could not be parsed.\n");
+                return .handled;
+            }
+            if (with_model) try writeContextEstimate(alloc, out, window, stats.context_usage);
+            if (context_only) return .handled;
             if (std.ascii.eqlIgnoreCase(arg, "chart")) {
-                if (no_session or session_dir_path == null) {
-                    try out.writeAll("Session history is disabled. The token chart needs a saved session.\n");
-                } else try @import("session_chart.zig").write(out, .{
+                try @import("session_chart.zig").write(out, .{
                     .input = stats.tok_in,
                     .cache_read = stats.tok_cache_read,
                     .cache_write = stats.tok_cache_write,
@@ -13667,6 +13684,7 @@ fn handleSlashCommandWithStore(
             if (resume_view) |slash_view| if (slash_view.refs.models) |slash_models| {
                 _ = try followModelRef(alloc, slash_models, model.*, provider, provider_owned);
             };
+            if (resume_view) |view| syncModelFacts(view.ui, view.refs.catalog, provider.*, model.*);
             const attrs = [_]core.audit.Attribute{
                 .{
                     .key = "provider",
@@ -13685,6 +13703,7 @@ fn handleSlashCommandWithStore(
             const argv: core.audit.Str = .{ .text = arg, .vis = .@"pub" };
             try runtimeCtlAudit(ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .start, null, &.{});
             try replaceOwnedText(alloc, provider, provider_owned, arg);
+            if (resume_view) |view| syncModelFacts(view.ui, view.refs.catalog, provider.*, model.*);
             try runtimeCtlAudit(ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .ok, null, &.{});
             try writeTextLine(alloc, out, "provider set to {s}\n", .{provider.*});
         },
@@ -15528,6 +15547,8 @@ fn isSetModelAlias(raw: []const u8) bool {
 /// many deltas it arrived in (UX-26).
 const SessStats = struct {
     path: []const u8,
+    unreadable: bool = false,
+    context_usage: ?pi_rpc_history.Usage = null,
     path_owned: ?[]u8 = null,
     bytes: u64 = 0,
     lines: usize = 0,
@@ -15563,8 +15584,8 @@ const SessStats = struct {
     }
 
     /// pi's `Tokens.Input`: the full prompt volume, cached and uncached.
-    fn promptTokens(self: SessStats) u64 {
-        return self.tok_in +| self.tok_cache_read +| self.tok_cache_write;
+    fn promptTokens(self: SessStats) u128 {
+        return @as(u128, self.tok_in) + self.tok_cache_read + self.tok_cache_write;
     }
 };
 
@@ -15738,9 +15759,22 @@ fn sessionStats(
     session_dir_path: ?[]const u8,
     sid: []const u8,
     no_session: bool,
+    source: struct {
+        store: ?*core.session.SessionStore = null,
+        window: ?u32 = null,
+    },
 ) !SessStats {
     if (no_session or session_dir_path == null) {
-        return .{ .path = "" };
+        var stats = SessStats{ .path = "" };
+        const store = source.store orelse return stats;
+        var doc = try pi_rpc_history.load(alloc, store, null, sid, true);
+        defer doc.deinit();
+        // An empty in-memory document has a synthetic creation time.
+        if (doc.entries.items.len == 0) return stats;
+        errdefer if (stats.name) |name| alloc.free(name);
+        try aggregateSessionStats(alloc, &doc, &stats);
+        stats.context_usage = try pi_rpc_history.contextUsage(doc.allocator(), &doc, source.window);
+        return stats;
     }
 
     const rel = try core.session.path.sidJsonlAlloc(alloc, sid);
@@ -15765,19 +15799,52 @@ fn sessionStats(
     stats.bytes = bytes.len;
     stats.lines = std.mem.count(u8, bytes, "\n");
 
+    if (bytes.len == 0) return stats;
     var doc = core.session.pi_format.parseSession(alloc, bytes) catch |err| switch (err) {
-        // A session pz cannot read still has a path and a size to report.
         error.OutOfMemory => return err,
-        else => return stats,
+        else => {
+            stats.unreadable = true;
+            return stats;
+        },
     };
     defer doc.deinit();
     try aggregateSessionStats(alloc, &doc, &stats);
+    stats.context_usage = try pi_rpc_history.contextUsage(doc.allocator(), &doc, source.window);
     return stats;
 }
 
-/// Format a count the way pi does: `toLocaleString()` groups thousands.
-fn fmtCountAlloc(alloc: std.mem.Allocator, n: u64) ![]u8 {
-    var digits: [24]u8 = undefined;
+// A session's lifetime token total includes earlier branches and requests.
+// The context window instead follows the selected branch and its last usage.
+// The TUI may have reloaded models.json since the initial list was built.
+// Resolve against the live registry before consulting Pi's built-in defaults.
+fn reportContextWindow(registry: ?*const models_json.Registry, pi: bool, provider: []const u8, model: []const u8) ?u32 {
+    const base = PiRpcModel.init(registry, provider, model);
+    if (!pi or base.contextWindow != null) return base.contextWindow;
+    for (pi_builtin_catalog.models) |row| {
+        if (row.context_window != 0 and std.mem.eql(u8, row.provider, base.provider) and std.mem.eql(u8, row.id, base.id))
+            return row.context_window;
+    }
+    return null;
+}
+
+fn writeContextEstimate(a: std.mem.Allocator, out: *std.Io.Writer, window: ?u32, usage: ?pi_rpc_history.Usage) !void {
+    const size = window orelse 0;
+    if (size == 0) return out.writeAll("Context: window unavailable for this model.\n");
+    const limit = try fmtCountAlloc(a, size);
+    defer a.free(limit);
+    const sample = usage orelse return out.print("Context: {s} token window. No messages yet.\n", .{limit});
+    if (sample.tokens == .null) return out.print("Context: {s} token window. Waiting for usage after compaction.\n", .{limit});
+    const used = jsonUint(sample.tokens);
+    const count = try fmtCountAlloc(a, used);
+    defer a.free(count);
+    const left = try fmtCountAlloc(a, size -| used);
+    defer a.free(left);
+    const tenths = (@as(u128, used) * 1000 + size / 2) / size;
+    try out.print("Context: ~{s} / {s} tokens ({d}.{d}% used, {s} left)\n", .{ count, limit, tenths / 10, tenths % 10, left });
+}
+
+fn fmtCountAlloc(alloc: std.mem.Allocator, n: u128) ![]u8 {
+    var digits: [40]u8 = undefined;
     const raw = try std.fmt.bufPrint(&digits, "{d}", .{n});
     if (raw.len <= 3) return alloc.dupe(u8, raw);
     var out: std.ArrayList(u8) = .empty;
@@ -15827,14 +15894,20 @@ fn sessionInfoTextAlloc(
     try out.appendSlice(alloc, bold ++ "Session Info" ++ r ++ "\n\n");
     if (stats.name) |name| {
         try out.appendSlice(alloc, dim ++ "Name:" ++ r ++ " ");
-        try out.appendSlice(alloc, name);
+        const label = try files_widget.sanitizeTerminalLabel(alloc, name);
+        defer alloc.free(label);
+        try out.appendSlice(alloc, label);
         try out.append(alloc, '\n');
     }
     try out.appendSlice(alloc, dim ++ "File:" ++ r ++ " ");
-    try out.appendSlice(alloc, if (stats.path.len > 0) stats.path else "In-memory");
+    const path_label = try files_widget.sanitizeTerminalLabel(alloc, if (stats.path.len > 0) stats.path else "In-memory");
+    defer alloc.free(path_label);
+    try out.appendSlice(alloc, path_label);
     try out.append(alloc, '\n');
     try out.appendSlice(alloc, dim ++ "ID:" ++ r ++ " ");
-    try out.appendSlice(alloc, shown_sid);
+    const id_label = try files_widget.sanitizeTerminalLabel(alloc, shown_sid);
+    defer alloc.free(id_label);
+    try out.appendSlice(alloc, id_label);
     try out.appendSlice(alloc, "\n\n");
 
     try out.appendSlice(alloc, bold ++ "Messages" ++ r ++ "\n");
@@ -15854,9 +15927,9 @@ fn sessionInfoTextAlloc(
         const cached = try fmtCountAlloc(alloc, stats.tok_cache_read);
         defer alloc.free(cached);
         // pi reports the cache hit rate to one decimal.
-        const hit_x10 = (stats.tok_cache_read * 1000) / prompt_tokens;
+        const hit_x10 = (@as(u128, stats.tok_cache_read) * 1000) / prompt_tokens;
         try out.print(alloc, "  " ++ dim ++ "Cached:" ++ r ++ " {s} " ++ dim ++ "({d}.{d}%)" ++ r ++ "\n", .{ cached, hit_x10 / 10, hit_x10 % 10 });
-        const uncached = try fmtCountAlloc(alloc, stats.tok_in + stats.tok_cache_write);
+        const uncached = try fmtCountAlloc(alloc, @as(u128, stats.tok_in) + stats.tok_cache_write);
         defer alloc.free(uncached);
         try out.print(alloc, "  " ++ dim ++ "Uncached:" ++ r ++ " {s}", .{uncached});
         if (stats.tok_cache_write > 0) {
@@ -15872,7 +15945,7 @@ fn sessionInfoTextAlloc(
         try out.print(alloc, dim ++ "Output:" ++ r ++ " {s}\n", .{n});
     }
     {
-        const n = try fmtCountAlloc(alloc, stats.totalTokens());
+        const n = try fmtCountAlloc(alloc, prompt_tokens + stats.tok_out);
         defer alloc.free(n);
         try out.print(alloc, dim ++ "Total:" ++ r ++ " {s}\n", .{n});
     }
@@ -15882,7 +15955,9 @@ fn sessionInfoTextAlloc(
         // (config.zig, the `cacheWarming` key), so the status is pi's own text
         // for a session without a warmer and the mode is pi's setting.
         try out.appendSlice(alloc, "\n" ++ bold ++ "Cache Warming" ++ r ++ "\n");
-        try out.print(alloc, dim ++ "Mode:" ++ r ++ " {s}\n", .{if (cache_mode.len > 0) cache_mode else pi_cache_warming_default});
+        const safe_mode = try files_widget.sanitizeTerminalLabel(alloc, if (cache_mode.len > 0) cache_mode else pi_cache_warming_default);
+        defer alloc.free(safe_mode);
+        try out.print(alloc, dim ++ "Mode:" ++ r ++ " {s}\n", .{safe_mode});
         try out.appendSlice(alloc, dim ++ "Status:" ++ r ++ " Inactive (cache warming unavailable)\n");
     }
     if (stats.now_ms) |now| {
@@ -16037,6 +16112,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "help", .desc = "Show this help" },
     .{ .name = "session", .desc = "Session info" },
     .{ .name = "status", .desc = "Provider, model and session stats" },
+    .{ .name = "context", .desc = "Estimate active context and remaining tokens" },
     .{ .name = "rename", .usage = "<name>", .desc = "Rename this session" },
     .{ .name = "settings", .usage = "[search]", .desc = "Find and change settings" },
     .{ .name = "model", .usage = "[id]", .desc = "Set/select model" },
@@ -16493,7 +16569,7 @@ fn completeSlashCmd(ed: *tui_harness.editor.Editor) void {
     const prefix = text[1..];
     var match: ?[]const u8 = null;
     var count: usize = 0;
-    for (tui_cmdpicker.cmds) |cmd| {
+    for (tui_cmdpicker.completions(prefix)) |cmd| {
         if (prefix.len <= cmd.name.len and std.mem.startsWith(u8, cmd.name, prefix)) {
             if (match == null) match = cmd.name;
             count += 1;
@@ -18626,7 +18702,7 @@ fn piCommandLeavesNoEcho(prompt: []const u8) bool {
     const answered_by_pi = [_][]const u8{
         "model",       "settings",    "help",     "hotkeys", "mcp",
         "session",     "name",        "copy",     "export",
-        "status",      "rename",
+        "status",      "rename",      "context",
         "compact",     "new",         "thinking", "resume",
         "login",       "logout",      "changelog", "reload",
         "share",       "bug",         "scoped-models",
@@ -18650,6 +18726,7 @@ test "UXR2-40 pi leaves no echo of the commands it answers itself" {
     for ([_][]const u8{
         "/name demo-name",
         "/rename demo-name",
+        "/context",
         "/status",
         "/mcp demo",
         "/copy",
@@ -25640,7 +25717,7 @@ test "UXR2-43 the footer counts the providers that offer models, as pi does" {
 /// the run can choose between.
 fn syncModelFacts(ui: *tui_harness.Ui, catalog: ?*const models_json.Registry, provider: []const u8, model: []const u8) void {
     const facts = modelFacts(catalog, provider, model);
-    ui.panels.ctx_limit = facts.ctx_window;
+    ui.panels.ctx_limit = if (ui.pi) reportContextWindow(catalog, true, provider, model) orelse 0 else facts.ctx_window;
     ui.panels.setModelReasoning(facts.reasoning);
     ui.panels.cost = facts.cost;
     // pi's count is the available models' providers; a native run keeps pz's
@@ -26775,6 +26852,7 @@ const EditableScope = struct {
 
 /// The parts of a running session `/reload` refreshes.
 const ReloadTarget = struct {
+    ui: ?*tui_harness.Ui = null,
     /// The system prompt the context files produced.
     sys_prompt: *?[]const u8,
     /// The owned copy of the system prompt, when there is one.
@@ -27949,6 +28027,11 @@ fn reloadModelConfig(
         try writeTextLine(alloc, out, "{s}\n", .{msg});
         return false;
     };
+    // Panel pricing tiers borrow from the registry the reload just replaced.
+    // Refresh them before any subsequent draw, including piped TUI input.
+    if (target.ui) |ui| {
+        if (target.selection) |refs| syncModelFacts(ui, refs.catalog, refs.provider.*, refs.model.*);
+    }
     return true;
 }
 
@@ -47799,6 +47882,203 @@ test "UX26 /session counts one assistant message per reply and reports tokens" {
     // The pre-UX26 field names are gone.
     try std.testing.expect(std.mem.indexOf(u8, text, "Tool Calls:") == null);
     try std.testing.expect(std.mem.indexOf(u8, text, "Tool Results:") == null);
+}
+
+test "PZZ session report memory snapshot feeds the chart, context and terminal view" {
+    const a = std.testing.allocator;
+    var memory = core.session.MemoryStore{ .alloc = a };
+    const store = &memory.session_store;
+    defer store.deinit();
+    const empty = try sessionStats(a, null, "memory", true, .{ .store = store, .window = 32000 });
+    try std.testing.expect(empty.started_ms == null);
+    try std.testing.expect(empty.context_usage == null);
+    const events = [_]core.session.Event{
+        .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "question" } } },
+        .{ .at_ms = 2, .data = .{ .text = .{ .text = "answer" } } },
+        .{ .at_ms = 3, .data = .{ .usage = .{ .in_tok = 120, .out_tok = 8, .tot_tok = 128 } } },
+        .{ .at_ms = 4, .data = .{ .stop = .{ .reason = .done } } },
+    };
+    for (events) |event| try store.append("memory", event);
+    const stats = try sessionStats(a, null, "memory", true, .{ .store = store, .window = 32000 });
+    defer if (stats.name) |name| a.free(name);
+    try std.testing.expect(stats.path_owned == null);
+    try std.testing.expectEqual(@as(u32, 1), stats.user_msgs);
+    try std.testing.expectEqual(@as(u32, 1), stats.asst_msgs);
+    try std.testing.expectEqual(@as(u64, 128), stats.totalTokens());
+
+    var buf: [256]u8 = undefined;
+    var output = std.Io.Writer.fixed(&buf);
+    try writeContextEstimate(a, &output, 32000, stats.context_usage);
+    try std.testing.expectEqualStrings("Context: ~128 / 32,000 tokens (0.4% used, 31,872 left)\n", output.buffered());
+    var ui = try tui_harness.Ui.init(a, 80, 30, "model", "provider");
+    defer ui.deinit();
+    try ui.tr.infoText(output.buffered());
+    const info = try sessionInfoTextAlloc(a, "memory", stats, false, "");
+    defer a.free(info);
+    try ui.tr.infoAnsi(info);
+    const TestBuf = @import("../modes/tui/test_buf.zig").TestBuf;
+    var vs = try @import("../modes/tui/vscreen.zig").VScreen.init(a, 80, 30);
+    defer vs.deinit();
+    var bytes: [16384]u8 = undefined;
+    var out = TestBuf.init(&bytes);
+    try ui.draw(&out);
+    vs.feed(out.view());
+    var context = false;
+    var assistant = false;
+    for (0..30) |i| {
+        const row = try vs.rowText(a, i);
+        defer a.free(row);
+        if (std.mem.indexOf(u8, row, "31,872 left") != null) context = true;
+        if (std.mem.indexOf(u8, row, "Assistant: 1") != null) assistant = true;
+    }
+    try std.testing.expect(context);
+    try std.testing.expect(assistant);
+}
+
+test "PZZ session report distinguishes lifetime totals from the last response on allocation failure" {
+    const a = std.testing.allocator;
+    var memory = core.session.MemoryStore{ .alloc = a };
+    const store = &memory.session_store;
+    defer store.deinit();
+    for (0..2) |index| {
+        const start: i64 = @intCast(100 * index + 1);
+        try store.append("memory", .{ .at_ms = start, .data = .{ .prompt = .{ .text = "question" } } });
+        try store.append("memory", .{ .at_ms = start + 1, .data = .{ .text = .{ .text = "answer" } } });
+        try store.append("memory", .{ .at_ms = start + 2, .data = .{ .usage = .{ .in_tok = 120, .out_tok = 8, .tot_tok = 128 } } });
+        try store.append("memory", .{ .at_ms = start + 3, .data = .{ .stop = .{ .reason = .done } } });
+    }
+    try store.append("memory", .{ .at_ms = 250, .name = "private title", .data = .{ .noop = {} } });
+    const Check = struct {
+        fn run(alloc: std.mem.Allocator, source: *core.session.SessionStore) !void {
+            const stats = try sessionStats(alloc, null, "memory", true, .{ .store = source, .window = 32000 });
+            defer if (stats.name) |name| alloc.free(name);
+            try std.testing.expectEqual(@as(u64, 256), stats.totalTokens());
+            try std.testing.expectEqual(@as(u64, 128), jsonUint(stats.context_usage.?.tokens));
+            try std.testing.expectEqualStrings("private title", stats.name.?);
+            var bytes: [192]u8 = undefined;
+            var out = std.Io.Writer.fixed(&bytes);
+            try writeContextEstimate(alloc, &out, 32000, stats.context_usage);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(a, Check.run, .{store});
+}
+
+test "PZZ session report uses the same built-in windows and profile precedence as RPC" {
+    const a = std.testing.allocator;
+    var reg = try testRegistry(a,
+        \\{"providers":{"openai":{"api":"openai-completions","apiKey":"k","models":[{"id":"gpt-5","contextWindow":50000}]}}}
+    );
+    defer reg.deinit();
+    try std.testing.expectEqual(@as(?u32, 50000), reportContextWindow(&reg, true, "openai", "gpt-5"));
+    try std.testing.expectEqual(@as(?u32, 50000), reportContextWindow(&reg, true, "openai", "openai/gpt-5"));
+    try std.testing.expectEqual(@as(?u32, null), reportContextWindow(&reg, true, "other", "gpt-5"));
+    var refreshed = try testRegistry(a,
+        \\{"providers":{"openai":{"api":"openai-completions","apiKey":"k","models":[{"id":"gpt-5","contextWindow":64000}]}}}
+    );
+    defer refreshed.deinit();
+    try std.testing.expectEqual(@as(?u32, 64000), reportContextWindow(&refreshed, true, "openai", "gpt-5"));
+    var empty = try testRegistry(a, "{}");
+    defer empty.deinit();
+    try std.testing.expectEqual(@as(?u32, 400000), reportContextWindow(&empty, true, "openai", "gpt-5"));
+    var ui = try tui_harness.Ui.init(a, 100, 32, "gpt-5", "openai");
+    defer ui.deinit();
+    ui.pi = true;
+    syncModelFacts(&ui, &reg, "openai", "gpt-5");
+    try std.testing.expectEqual(@as(u64, 50000), ui.panels.ctx_limit);
+    syncModelFacts(&ui, &refreshed, "openai", "gpt-5");
+    try std.testing.expectEqual(@as(u64, 64000), ui.panels.ctx_limit);
+    syncModelFacts(&ui, &empty, "openai", "gpt-5");
+    try std.testing.expectEqual(@as(u64, 400000), ui.panels.ctx_limit);
+    syncModelFacts(&ui, &reg, "other", "gpt-5");
+    try std.testing.expectEqual(@as(u64, 0), ui.panels.ctx_limit);
+    for (pi_builtin_catalog.models) |row| {
+        if (!std.mem.eql(u8, row.provider, "google")) continue;
+        try std.testing.expectEqual(@as(?u32, row.context_window), reportContextWindow(&empty, true, "google", row.id));
+    }
+}
+
+test "PZZ session report context is local and follows the session command policy" {
+    const a = std.testing.allocator;
+    var ctx = try SlashTestCtx.init(a, "status-test");
+    defer ctx.deinit(a);
+    var buf: [1024]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buf);
+    try std.testing.expectEqual(CmdRes.handled, try ctx.run(a, "/context", null, &out));
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "Context: window unavailable") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "Session Info") == null);
+    const saved = ctx.pol;
+    defer ctx.pol = saved;
+    for ([_][]const u8{ "runtime/cmd/session", "runtime/cmd/context" }) |deny| {
+        const rules = [_]core.policy.Rule{
+            .{ .pattern = deny, .effect = .deny },
+            .{ .pattern = "runtime/cmd/*", .effect = .allow },
+        };
+        ctx.pol = noopPolicy();
+        ctx.pol.resolved.has_files = true;
+        ctx.pol.resolved.doc.rules = &rules;
+        out.end = 0;
+        try std.testing.expectEqual(CmdRes.handled, try ctx.run(a, "/context", null, &out));
+        try std.testing.expectEqualStrings("blocked by policy: /context\n", out.buffered());
+    }
+}
+
+test "PZZ session report handles compaction, missing limits and a full window" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    try iog.writeFile(tmp.dir, "sample.jsonl",
+        \\{"type":"session","version":3,"id":"sample"}
+        \\{"type":"message","id":"old","parentId":null,"message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop","usage":{"input":500,"totalTokens":500}}}
+        \\{"type":"compaction","id":"checkpoint","parentId":"old","firstKeptEntryId":"old","summary":"checkpoint"}
+        \\
+    );
+    const stats = try sessionStats(a, dir, "sample", false, .{ .window = 5000 });
+    defer if (stats.path_owned) |path| a.free(path);
+    defer if (stats.name) |name| a.free(name);
+    try std.testing.expectEqual(@as(u64, 500), stats.totalTokens());
+    var buf: [256]u8 = undefined;
+    var output = std.Io.Writer.fixed(&buf);
+    try writeContextEstimate(a, &output, 5000, stats.context_usage);
+    try std.testing.expectEqualStrings("Context: 5,000 token window. Waiting for usage after compaction.\n", output.buffered());
+    output.end = 0;
+    try writeContextEstimate(a, &output, null, null);
+    try std.testing.expectEqualStrings("Context: window unavailable for this model.\n", output.buffered());
+    output.end = 0;
+    try writeContextEstimate(a, &output, 100, .{ .contextWindow = 100, .tokens = .{ .float = 117 } });
+    try std.testing.expectEqualStrings("Context: ~117 / 100 tokens (117.0% used, 0 left)\n", output.buffered());
+}
+
+test "PZZ session report cleans up a terminal label when growth fails" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1, .resize_fail_index = 0 });
+    const alloc = failing.allocator();
+    const label = @as([704]u8, @splat('x'));
+    try std.testing.expectError(error.OutOfMemory, files_widget.sanitizeTerminalLabel(alloc, &label));
+    try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+}
+
+test "PZZ session report handles extreme counters and untrusted terminal labels" {
+    const Check = struct {
+        fn run(a: std.mem.Allocator) !void {
+            var name = ("test\x1b[2J\nhidden" ++ @as([704]u8, @splat('x'))).*;
+            const stats = SessStats{
+                .path = "a\tb",
+                .name = &name,
+                .tok_in = std.math.maxInt(u64),
+                .tok_cache_read = std.math.maxInt(u64),
+                .tok_cache_write = std.math.maxInt(u64),
+                .tok_out = std.math.maxInt(u64),
+            };
+            const text = try sessionInfoTextAlloc(a, "id\x1b[3J", stats, true, "mode\rvalue");
+            defer a.free(text);
+            for ([_][]const u8{ "\x1b[2J", "\x1b[3J", "a\tb", "\nhidden", "mode\rvalue" }) |bad|
+                try std.testing.expect(std.mem.indexOf(u8, text, bad) == null);
+            for ([_][]const u8{ "33.3%", "36,893,488,147,419,103,230", "73,786,976,294,838,206,460" }) |good|
+                try std.testing.expect(std.mem.indexOf(u8, text, good) != null);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
 }
 
 test "UX26 /session renders pi's Session Info block at 120x40" {

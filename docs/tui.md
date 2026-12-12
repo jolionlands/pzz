@@ -139,7 +139,7 @@ Several commands open an overlay panel over the transcript:
 | Overlay | Opened by |
 |---|---|
 | The model picker | Ctrl+L, `/model` |
-| The session picker | `/session`, `/resume` |
+| The session picker | `/sessions`, `/resume` |
 | The fork picker | `/fork` |
 | The settings screen | `/settings` |
 | The login screen | `/login` |
@@ -158,7 +158,11 @@ The model picker lists the models of the cycle list plus the models of the
 
 | Command | What it does |
 |---|---|
-| `/session` | The current session: its file, its id, the message counts. |
+| `/session` | Show session totals, activity, ID and storage location. |
+| `/session chart` | Show the token breakdown, including cached input. |
+| `/status` | Show the provider, model, context estimate and session totals. |
+| `/context` | Show just the provider, model and estimated context remaining. |
+| `/rename <name>` | Rename the current saved session. |
 | `/sessions` | The list of the stored sessions. |
 | `/tree` | The session tree: the forks and the resumes, as a tree. |
 | `/fork` | Branch the current session, or a chosen one, into a new session. |
@@ -169,6 +173,19 @@ The model picker lists the models of the cycle list plus the models of the
 | `/export [path]` | Write the session out. HTML by default; a path ending in `.jsonl` writes the log. |
 | `/share` | Share the session. |
 | `/clear` | Clear the transcript. The session file is not touched. |
+
+Session totals cover all recorded messages and requests. In a
+`--no-session` run the report and chart read the conversation in memory.
+These commands do not create a session file.
+
+The context estimate follows the current branch. It uses the most recent
+applicable assistant usage and estimates messages added since then. After
+compaction it waits for fresh usage. An unknown model limit is shown as
+unavailable. The number of tokens left is an estimate before allowing for
+the next response.
+
+Type `/sta`, `/ren` or `/con` to find the local shortcuts. Profiles with
+prompts or skills of the same name keep their own commands.
 
 ## Interrupting a command
 

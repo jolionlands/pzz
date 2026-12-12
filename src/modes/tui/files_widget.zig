@@ -1648,6 +1648,7 @@ fn resolveInitialPath(alloc: Allocator, arg: []const u8, cwd: []const u8, home: 
 /// `sanitizeTerminalLabel` (`src/utils.ts:6-8`): control bytes become U+FFFD.
 pub fn sanitizeTerminalLabel(a: Allocator, label: []const u8) Allocator.Error![]u8 {
     var out = std.ArrayListUnmanaged(u8).empty;
+    errdefer out.deinit(a);
     var i: usize = 0;
     while (i < label.len) {
         const n = std.unicode.utf8ByteSequenceLength(label[i]) catch {
