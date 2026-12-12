@@ -21289,7 +21289,7 @@ test "CD OD2 route still serves openai-completions and preserves it on a refused
     var ready = false;
     defer if (ready) runtime.deinit();
     var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
-    var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "sk-od2", null, "seed", "seed", &missing.provider);
+    var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "sk-od2", null, "openai", "seed", &missing.provider);
     defer route.deinit();
     route.pi = true;
     for ([_][]const u8{ "acme", "openai" }) |name| {
@@ -21335,7 +21335,7 @@ test "CD OD2 native routes still serve all four dialects" {
         var ready = false;
         defer if (ready) runtime.deinit();
         var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
-        var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "sk-od2", null, "seed", "seed", &missing.provider);
+        var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "sk-od2", null, @tagName(case.native orelse .openai), "seed", &missing.provider);
         defer route.deinit();
         try route.select("acme", "m");
         try std.testing.expectEqual(case.tag, std.meta.activeTag(runtime.custom));
@@ -45939,6 +45939,23 @@ test "native Plan completion renders once and clears progress" {
     defer output.deinit();
     try ui.draw(&output.writer);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output.written(), "Plan Complete!"));
+}
+
+test "PZZ model switches reclaim the pinned provider name on allocation failure" {
+    const Fixture = struct {
+        fn exercise(a: std.mem.Allocator, reg: *const models_json.Registry) !void {
+            var runtime: NativeProviderRuntime = undefined;
+            var ready = false;
+            var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
+            var route = try NativeRoute.init(a, &runtime, &ready, reg, .{}, "first-cli", null, "a", "m", &missing.provider);
+            defer route.deinit();
+            try std.testing.expectEqualStrings("first-cli", route.keyFor("a").?);
+            try std.testing.expect(route.keyFor("b") == null);
+        }
+    };
+    var reg = try testRegistry(std.testing.allocator, "{}");
+    defer reg.deinit();
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Fixture.exercise, .{&reg});
 }
 
 test "PZZ model switches bind the command line key to its original provider" {

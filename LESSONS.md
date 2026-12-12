@@ -28,8 +28,9 @@ Two synthetic three-request loopback runs switched providers and then
 switched back. Before the change the middle request used the first key.
 After it, each request used the expected key. The second run included
 a model ID that was also a reference to the first provider. Linux with
-Zig 0.17 passed 128 focused tests with one skip, including allocation
-failure and transport replacement checks.
+Zig 0.17 passed 140 focused tests with eight skips, including allocation
+failure and transport replacement checks. A separate Linux replay of both
+Windows transport fixtures passed all six checks.
 
 ## Prompt search and queued drafts
 
