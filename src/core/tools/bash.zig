@@ -1157,9 +1157,29 @@ fn runChild(
     return runChildPi(self, argv, cwd, env, cancel, timeout_ms, call_id, at_ms, sink, null);
 }
 
+/// A user-initiated shell shares the Pi process group, cancellation and
+/// pipe budget. Its sink cleans output before streaming or saving it.
+pub fn runUserBash(alloc: std.mem.Allocator, command: []const u8, cancel: *tools.CancelSrc, sink: *tools.Sink) Err!tools.Result.Final {
+    if (std.mem.trim(u8, command, " \t\n\r").len == 0 or std.mem.indexOfScalar(u8, command, 0) != null) return error.InvalidArgs;
+    if (try deniesProtectedCmd(alloc, command)) return error.Denied;
+    var env = iog.environMap(alloc) catch |err| return shared.mapFsErr(err);
+    defer env.deinit();
+    sandbox.scrubEnv(&env);
+    pi_shell.prepareEnv(alloc, &env, null) catch return error.OutOfMemory;
+    const handler = Handler.init(.{ .alloc = alloc, .max_bytes = 0 });
+    var plan = try preparePiLaunch(alloc, "", command, handler.command_probe);
+    defer plan.deinit(alloc);
+    if (plan.failure != null) return error.InvalidArgs;
+    var run: PiRun = .{ .acc = null, .merged = builtin.os.tag == .windows, .stdin = plan.stdin };
+    const result = try runChildPi(handler, plan.argv, plan.cwd, &env, cancel, 0, "bash", iog.unixMilli(), sink, &run);
+    defer alloc.free(result.stdout.chunk);
+    defer alloc.free(result.stderr.chunk);
+    return result.final;
+}
+
 /// Where a Pi profile run's output goes: one accumulator for both streams (`output-accumulator.js`).
 const PiRun = struct {
-    acc: *pi_exec.Accumulator,
+    acc: ?*pi_exec.Accumulator,
     /// stdout and stderr are one pipe, so the bytes keep the order they were written in (Windows).
     merged: bool,
     stdin: ?[]const u8 = null,
@@ -1346,7 +1366,7 @@ fn runChildPi(
                     &stdout_full,
                     sink,
                     &seq,
-                    if (pi) |run| run.acc else null,
+                    pi,
                 ) catch |read_err| return mapRunErr(read_err);
                 grace.activity(monotonicNs(), stdout_full -| before);
                 if (!stdout_open) el.unregister(stdout_file.handle) catch |err| return mapRunErr(err);
@@ -1365,7 +1385,7 @@ fn runChildPi(
                     &stderr_full,
                     sink,
                     &seq,
-                    if (pi) |run| run.acc else null,
+                    pi,
                 ) catch |read_err| return mapRunErr(read_err);
                 grace.activity(monotonicNs(), stderr_full -| before);
                 if (!stderr_open) el.unregister(err_file.handle) catch |err| return mapRunErr(err);
@@ -1430,17 +1450,17 @@ fn readFd(
     full_bytes: *usize,
     sink: *tools.Sink,
     seq: *u32,
-    acc: ?*pi_exec.Accumulator,
+    pi: ?*const PiRun,
 ) !bool {
     var scratch: [4096]u8 = undefined;
     var budget: usize = 64 * 1024;
-    while (acc == null or budget != 0) {
+    while (pi == null or budget != 0) {
         // Pi yields after at most 64KiB so a continuously ready writer cannot
         // starve cancellation/deadline checks. Native keeps its drain behavior.
         // bridgeRead is a posix.read passthrough on POSIX and drains the
         // windows reader-thread bridge on Windows (0 = EOF, WouldBlock =
         // drained); both match the loop contract below.
-        const n = el.bridgeRead(fd, scratch[0..if (acc != null) @min(scratch.len, budget) else scratch.len]) catch |read_err| switch (read_err) {
+        const n = el.bridgeRead(fd, scratch[0..if (pi != null) @min(scratch.len, budget) else scratch.len]) catch |read_err| switch (read_err) {
             error.WouldBlock => return true,
             // A bridge that could not prove its last read finished names why (Windows); otherwise a plain failure.
             error.BridgeFailed => return el.bridgeFailure(fd) orelse error.BridgeFailed,
@@ -1449,7 +1469,7 @@ fn readFd(
         if (n == 0) return false;
 
         full_bytes.* = shared.satAdd(usize, full_bytes.*, n);
-        if (acc) |own| try own.append(scratch[0..n]);
+        if (pi) |run| if (run.acc) |own| try own.append(scratch[0..n]);
         if (buf.items.len < max_bytes) {
             const keep_len = @min(n, max_bytes - buf.items.len);
             if (keep_len != 0) try buf.appendSlice(alloc, scratch[0..keep_len]);
@@ -1465,7 +1485,7 @@ fn readFd(
             },
         });
         seq.* = std.math.add(u32, seq.*, 1) catch return error.OutputTooLarge;
-        if (acc != null) budget -= n; // read was bounded by budget above
+        if (pi != null) budget -= n; // read was bounded by budget above
     }
     return true;
 }
@@ -3941,7 +3961,7 @@ test "c05b-r2 process Pi read budget yields while native fully drains" {
     var pi_bytes: usize = 0;
     var native_bytes: usize = 0;
     var seq: u32 = 0;
-    const pi_open = try readFd(a, &pi_ready, win.INVALID_HANDLE_VALUE, "budget", 0, .stdout, 0, &buffer, &pi_bytes, noop.sink(), &seq, &acc);
+    const pi_open = try readFd(a, &pi_ready, win.INVALID_HANDLE_VALUE, "budget", 0, .stdout, 0, &buffer, &pi_bytes, noop.sink(), &seq, &.{ .acc = &acc, .merged = true });
     const native_open = try readFd(a, &native_ready, win.INVALID_HANDLE_VALUE, "budget", 0, .stdout, 0, &buffer, &native_bytes, noop.sink(), &seq, null);
     const report = try std.fmt.allocPrint(a, "pi={}:{};native={}:{}", .{ pi_open, pi_bytes, native_open, native_bytes });
     defer a.free(report);

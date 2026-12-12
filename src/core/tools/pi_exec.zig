@@ -698,7 +698,18 @@ pub const Accumulator = struct {
 
     /// The text Pi shows and its truncation. `persist_if_truncated` creates the spill file.
     pub fn snapshot(self: *Accumulator, persist_if_truncated: bool) !Snapshot {
-        const tail_truncation = truncateTail(self.snapshotText(), self.max_lines, self.max_bytes);
+        return self.snapshotOf(self.snapshotText(), persist_if_truncated);
+    }
+
+    /// Pi's user shell applies truncateTail directly to the rolling text.
+    /// Keep a partial leading line here: it can be the only line, followed
+    /// by a final LF. The tool accumulator uses its own line-boundary rules.
+    pub fn shellSnapshot(self: *Accumulator) !Snapshot {
+        return self.snapshotOf(self.tail.items, true);
+    }
+
+    fn snapshotOf(self: *Accumulator, text: []const u8, persist_if_truncated: bool) !Snapshot {
+        const tail_truncation = truncateTail(text, self.max_lines, self.max_bytes);
         const truncated = self.total_lines > self.max_lines or self.total_decoded_bytes > self.max_bytes;
         var truncation = tail_truncation;
         truncation.truncated = truncated;
@@ -849,7 +860,10 @@ pub const Accumulator = struct {
         const sep: []const u8 = if (is_windows) "\\" else "/";
         const path = try std.fmt.allocPrint(self.alloc, "{s}{s}{s}-{s}.log", .{ self.temp_dir, sep, self.prefix, hex });
         errdefer self.alloc.free(path);
-        const file = try iog.createFileAbsolute(path, .{});
+        const file = try iog.createFileAbsolute(path, .{
+            .exclusive = true,
+            .permissions = if (is_windows) .default_file else .fromMode(0o600),
+        });
         self.temp_path = path;
         self.temp_file = file;
         for (self.raw_chunks.items) |chunk| {

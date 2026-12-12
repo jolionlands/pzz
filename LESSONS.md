@@ -1,5 +1,32 @@
 # Lessons Learned
 
+## Run and cancel Pi RPC shell commands independently of the model
+
+A request read during a shell can still be waiting in the input queue
+when the process exits. Freeze the pending count with the reader lock and
+dispatch those lines before joining and starting a held prompt. That keeps
+a second command from running and a delayed abort from hitting a new turn.
+Keep the shell's UTF-8 and escape state across reads, truncate its rolling
+text as a user command and remove unpublished logs after a failed save.
+
+Zig 0.17.0 on Linux passed 125 focused tests with 98 skips. The RpcShell
+model checked 160 states. Seven deliberate changes produced the expected
+counterexamples. A live client paused reads while submitting 160 state
+queries. Before the fix both commands ran. After it, only the first one
+reached history and a model abort left the held prompt intact.
+
+The 14 live checks covered disk, fresh and in-memory sessions, restricted
+tools, cancellation, simultaneous work, output limits and save failures.
+Four cancellations of a 1.2 s command took 10.6 to 12.2 ms. A 21,000-line
+command streamed 114,894 bytes, saved a matching private log and returned
+2,000 lines. A 250,000-byte line ending in LF returned 51,200 bytes instead
+of zero. The Unicode fixture stopped at a complete character at 51,198
+bytes. A moved session produced an error without recreating its file or
+leaving an inaccessible log.
+
+Custom shell settings and extension overrides are outside this path.
+The RPC dispatcher serializes shell execution and model work.
+
 ## Synthetic border fixture
 
 Use a fictional provider and model for the narrow Spark test. A label

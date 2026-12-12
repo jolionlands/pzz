@@ -50,6 +50,14 @@ pub const Responder = struct {
     pi: bool,
     mutex: ?*std.Io.Mutex = null,
 
+    pub fn bashUpdate(self: Responder, id: ?[]const u8, delta: []const u8) !void {
+        if (self.mutex) |mu| mu.lockUncancelable(iog.get());
+        defer if (self.mutex) |mu| mu.unlock(iog.get());
+        var js: std.json.Stringify = .{ .writer = self.out, .options = .{ .emit_null_optional_fields = false } };
+        try @import("../core/tools/pi_args.zig").writeProjected(&js, .{ .type = "bash_execution_update", .id = id, .delta = delta });
+        try self.finish();
+    }
+
     /// `success(id, command, data)`. `data` is a struct literal (flattened for pz's record,
     /// nested under `data` for Pi's); `{}` means the command has no payload.
     pub fn ok(self: Responder, id: ?[]const u8, command: []const u8, data: anytype) !void {
