@@ -104,6 +104,24 @@ included real terminal sessions for manual cancellation, timeout, preserved
 drafts, ignored TERM and early pipe closure. The 8 MiB queue ceiling applies
 to retained input. A native console may also allocate temporary event records.
 
+## Canceling process providers
+
+Publish the callback before writing the request. Keep the process identity
+valid until the worker reaps the child. Retire the slot before classifying
+a broken pipe. Otherwise an abort that reached the callback can still
+start a retry. Windows assigns the suspended shell to a job before resume.
+On POSIX a descendant that deliberately leaves the group is outside it.
+
+Linux, Zig 0.17.0 debug, four build jobs. The regression uses a 2 MiB
+request, a child readiness marker, a three-second natural exit and a
+1.5-second bound that includes joining the worker. The retry race reproduced
+on a deliberately broken pipe. The combined run passed 412 tests with
+27 skipped. On the standalone provider branch, 39 tests passed and four
+skipped. TLC 2.19 checked 47 distinct states of
+[ProviderProcess](docs/tla/ProviderProcess.tla). Disabling the reap guard,
+callback join, post-publication check or retirement before classification
+broke the corresponding invariant.
+
 ## S1: the Linux suite hang (2026-10-31)
 
 ### Do More

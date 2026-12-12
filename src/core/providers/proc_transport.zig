@@ -8,6 +8,7 @@ const providers = @import("api.zig");
 const types = @import("types.zig");
 
 const Err = types.Err;
+const windows = builtin.os.tag == .windows;
 
 pub const Transport = struct {
     alloc: std.mem.Allocator,
@@ -48,12 +49,10 @@ pub const Transport = struct {
 
 pub const ProcChunk = struct {
     alloc: std.mem.Allocator,
-    child: std.process.Child,
-    stdout: std.Io.File,
+    // The iterator moves by value through the client. Its published aborter
+    // must stay at the same address from the first write to the final wait.
+    proc: *Process,
     buf: []u8,
-    done: bool = false,
-    /// Windows only: resolved shell executable path backing child.argv[0].
-    shell_path: ?[]u8 = null,
 
     fn init(
         alloc: std.mem.Allocator,
@@ -70,7 +69,7 @@ pub const ProcChunk = struct {
         // shell via resolveShellWindows (bash.exe on PATH, Git-for-Windows
         // defaults, then PowerShell fallback) and build the argv for it.
         const sh_res: ?ResolvedShell = if (builtin.os.tag == .windows) try resolveShellWindows(alloc) else null;
-        errdefer if (sh_res) |r| alloc.free(r.path);
+        defer if (sh_res) |r| alloc.free(r.path);
         const argv: []const []const u8 = if (builtin.os.tag == .windows) blk: {
             const sh = sh_res orelse return error.Closed;
             if (sh.kind == .powershell) {
@@ -85,58 +84,63 @@ pub const ProcChunk = struct {
             .stdout = .pipe,
             .stderr = .ignore,
             .environ_map = &env,
+            .start_suspended = windows,
+            .create_no_window = true,
         };
         if (cwd) |c| spawn_opts.cwd = .{ .path = c };
         if (builtin.os.tag != .windows and builtin.os.tag != .wasi) spawn_opts.pgid = 0;
 
-        var child = std.process.spawn(iog.get(), spawn_opts) catch |spawn_err| return mapProcErr(spawn_err);
-        errdefer {
-            killAndWait(&child) catch {}; // cleanup: propagation impossible
-        }
-
-        var stdin = child.stdin orelse return error.Closed;
-        child.stdin = null;
-        defer stdin.close(iog.get());
-        iog.fileWriteAll(stdin, req_wire) catch |write_err| {
-            return mapIoErr(write_err);
+        const buf = try alloc.alloc(u8, chunk_bytes);
+        errdefer alloc.free(buf);
+        const proc = try alloc.create(Process);
+        errdefer alloc.destroy(proc);
+        if (providers.start_interrupt.cancel) |src| if (src.isCanceled()) return error.Canceled;
+        proc.* = .{
+            .child = std.process.spawn(iog.get(), spawn_opts) catch |err| return mapProcErr(err),
         };
-
-        const stdout = child.stdout orelse return error.Closed;
-        child.stdout = null;
-
-        const buf = alloc.alloc(u8, chunk_bytes) catch |alloc_err| {
-            stdout.close(iog.get());
-            return alloc_err;
+        errdefer proc.close();
+        try proc.attach();
+        const stdin = proc.child.stdin orelse {
+            try proc.finish();
+            return error.Closed;
         };
-
-        return .{
-            .alloc = alloc,
-            .child = child,
-            .stdout = stdout,
-            .buf = buf,
-            // Own the resolved shell path so deinit frees it exactly once;
-            // without this the spawn-success path leaked the resolveShellWindows
-            // allocation on every Windows provider spawn.
-            .shell_path = if (sh_res) |r| r.path else null,
+        iog.fileWriteAll(stdin, req_wire) catch |err| {
+            try proc.finish();
+            return mapIoErr(err);
         };
+        stdin.close(iog.get());
+        proc.child.stdin = null;
+        try proc.checkCanceled();
+        return .{ .alloc = alloc, .proc = proc, .buf = buf };
     }
 
     pub fn next(self: *ProcChunk) anyerror!?[]const u8 {
-        if (self.done) return null;
+        const proc = self.proc;
+        if (proc.child.id == null) return null;
+        try proc.checkCanceled();
+        const stdout = proc.child.stdout orelse {
+            try proc.finish();
+            return error.Closed;
+        };
 
         // 0.17: readStreaming signals EOF via error.EndOfStream (never n == 0).
-        const n = self.stdout.readStreaming(iog.get(), &.{self.buf}) catch |read_err| switch (read_err) {
+        const n = stdout.readStreaming(iog.get(), &.{self.buf}) catch |read_err| switch (read_err) {
             error.EndOfStream => 0,
-            else => return mapIoErr(read_err),
+            else => {
+                try proc.finish();
+                return mapIoErr(read_err);
+            },
         };
-        if (n != 0) {
-            return self.buf[0..n];
-        }
+        try proc.checkCanceled();
+        if (n != 0) return self.buf[0..n];
 
-        self.stdout.close(iog.get());
-
-        const term = self.child.wait(iog.get()) catch |wait_err| return mapProcErr(wait_err);
-        self.done = true;
+        stdout.close(iog.get());
+        proc.child.stdout = null;
+        const term = proc.wait() catch |err| {
+            try proc.finish();
+            return mapProcErr(err);
+        };
+        try proc.finish();
 
         switch (term) {
             .exited => |code| {
@@ -148,14 +152,9 @@ pub const ProcChunk = struct {
     }
 
     pub fn deinit(self: *ProcChunk) void {
-        if (!self.done) {
-            self.stdout.close(iog.get());
-            killAndWait(&self.child) catch {}; // cleanup: propagation impossible from deinit
-            self.done = true;
-        }
-
+        self.proc.close();
+        self.alloc.destroy(self.proc);
         self.alloc.free(self.buf);
-        if (self.shell_path) |p| self.alloc.free(p);
     }
 };
 
@@ -433,67 +432,142 @@ fn fileExists(path: []const u8) bool {
     return true;
 }
 
-fn killAndWait(child: *std.process.Child) !void {
-    if (builtin.os.tag == .windows) {
-        // No process groups on Windows (kill(-pgid) has no equivalent):
-        // TerminateProcess the direct shell and reap. Grandchildren exit when
-        // the pipes close; bg.zig uses Job Objects for tree-wide teardown.
-        // 0.17: Child.kill terminates, reaps, and nulls child.id; a following
-        // Child.wait would hit assert(child.id != null), so kill alone suffices.
-        child.kill(iog.get());
-        return;
-    }
-    // POSIX/WASI path, comptime-pruned on Windows (Child.id is a HANDLE there
-    // and posix kill/waitpid do not exist).
-    if (builtin.os.tag != .windows) {
-        if (builtin.os.tag != .wasi) {
-            const pid = child.id orelse return;
-            // TERM the process group first.
-            std.posix.kill(-pid, std.posix.SIG.TERM) catch |err| switch (err) {
-                error.ProcessNotFound => {
-                    _ = child.wait(iog.get()) catch |wait_err| return mapProcErr(wait_err);
-                    return;
-                },
-                else => return mapProcErr(err),
-            };
+const Job = struct {
+    const W = std.os.windows;
+    extern "kernel32" fn CreateJobObjectW(attributes: ?*const W.SECURITY_ATTRIBUTES, name: ?[*:0]const u16) callconv(.winapi) ?W.HANDLE;
+    extern "kernel32" fn AssignProcessToJobObject(job: W.HANDLE, process: W.HANDLE) callconv(.winapi) W.BOOL;
+    extern "kernel32" fn TerminateJobObject(job: W.HANDLE, exit_code: u32) callconv(.winapi) W.BOOL;
+};
 
-            // Poll with WNOHANG for ~150ms using posix poll.
-            var polls: u32 = 0;
-            while (polls < 15) : (polls += 1) {
-                // 0.17: posix.waitpid removed; linux.waitpid(pid, *status, flags) returns the pid (0 = still running under WNOHANG).
-                var wstatus: i32 = 0;
-                const res = std.os.linux.waitpid(pid, &wstatus, std.c.W.NOHANG);
-                if (res != 0) {
-                    child.id = undefined;
-                    return;
-                }
-                // Use poll with empty fd set as a 10ms sleep replacement.
-                iog.sleepNs(10 * std.time.ns_per_ms) catch |err| {
-                    // The loop is bounded and escalates to SIGKILL below, so log and keep polling.
-                    std.log.warn("proc kill: sleep failed: {s}", .{@errorName(err)});
-                };
+const Process = struct {
+    child: std.process.Child,
+    job: ?std.os.windows.HANDLE = null,
+    slot: ?*providers.AbortSlot = null,
+    aborter: providers.Aborter = .{ .vt = &providers.Aborter.Bind(Process, abort).vt },
+    aborted: std.atomic.Value(bool) = .init(false),
+    reap: std.Io.Mutex = .init,
+
+    fn attach(self: *Process) !void {
+        if (windows) {
+            // The shell cannot launch a grandchild before joining our job.
+            const job = Job.CreateJobObjectW(null, null) orelse return error.JobCreationFailed;
+            self.job = job;
+            if (!Job.AssignProcessToJobObject(job, self.child.id.?).toBool()) return error.JobAssignmentFailed;
+        } else if (self.child.id.? <= 1) return error.InvalidProcessGroup;
+
+        self.slot = providers.start_interrupt.slot;
+        if (self.slot) |slot| slot.set(&self.aborter);
+        // A cancellation between the pre-spawn check and publication must
+        // win even when the request is already too big for the stdin pipe.
+        try self.checkCanceled();
+        if (windows) {
+            const status = std.os.windows.ntdll.NtResumeThread(self.child.thread_handle, null);
+            if (status != .SUCCESS) {
+                // The job may have been terminated just before resume.
+                try self.finish();
+                return std.os.windows.unexpectedStatus(status);
             }
-
-            // Escalate to KILL on the process group.
-            std.posix.kill(-pid, std.posix.SIG.KILL) catch |err| switch (err) {
-                error.ProcessNotFound => {},
-                else => return mapProcErr(err),
-            };
         }
-        _ = child.wait(iog.get()) catch |wait_err| return mapProcErr(wait_err);
     }
-}
+
+    fn checkCanceled(self: *Process) error{Canceled}!void {
+        if (self.aborted.load(.acquire)) return error.Canceled;
+        if (providers.start_interrupt.cancel) |src| if (src.isCanceled()) return error.Canceled;
+    }
+
+    fn retire(self: *Process) void {
+        // AbortSlot holds its mutex throughout the callback. Clearing it
+        // joins any in-flight abort before the job or this storage is freed.
+        if (self.slot) |slot| slot.set(null);
+        self.slot = null;
+    }
+
+    fn finish(self: *Process) error{Canceled}!void {
+        // A slot-only abort may still be in flight when I/O fails on its
+        // own. Join it before deciding whether a pipe failure can be retried.
+        self.retire();
+        try self.checkCanceled();
+    }
+
+    fn abort(self: *Process) void {
+        if (self.aborted.swap(true, .acq_rel)) return;
+        // Only signal here. The worker owns every pipe and reaps the child.
+        self.terminate() catch |err| {
+            std.log.err("provider process interruption failed: {s}", .{@errorName(err)});
+        };
+    }
+
+    fn terminate(self: *Process) !void {
+        if (windows) {
+            // This handle outlives child.wait(), which closes the process handle.
+            if (self.job) |job| if (!Job.TerminateJobObject(job, 1).toBool()) return error.JobTerminationFailed;
+            return;
+        }
+        self.reap.lockUncancelable(iog.get());
+        defer self.reap.unlock(iog.get());
+        const pid = self.child.id orelse return;
+        if (pid <= 1) return error.InvalidProcessGroup;
+        std.posix.kill(-pid, .KILL) catch |err| switch (err) {
+            error.ProcessNotFound => return,
+            else => return err,
+        };
+    }
+
+    fn wait(self: *Process) !std.process.Child.Term {
+        if (windows) return self.child.wait(iog.get());
+        // POSIX Child.wait drops child.id even when the I/O task is canceled.
+        // Keep ownership until a successful reap, including without a slot.
+        while (true) {
+            try self.checkCanceled();
+            if (try self.pollExit()) |term| return term;
+            try iog.sleepNs(5 * std.time.ns_per_ms);
+        }
+    }
+
+    fn pollExit(self: *Process) !?std.process.Child.Term {
+        // Reaping frees the numeric PGID for reuse. Exclude signals across
+        // waitpid AND invalidation, without a blocking wait under the lock.
+        self.reap.lockUncancelable(iog.get());
+        defer self.reap.unlock(iog.get());
+        var status: c_int = undefined;
+        const rc = std.posix.system.waitpid(self.child.id.?, &status, std.posix.W.NOHANG);
+        switch (std.posix.errno(rc)) {
+            .SUCCESS => {
+                if (rc == 0) return null;
+                self.child.id = null;
+                return std.Io.Threaded.statusToTerm(@bitCast(status));
+            },
+            .INTR => return null,
+            .CHILD => {
+                self.child.id = null;
+                return error.ProcessNotFound;
+            },
+            else => |err| return std.posix.unexpectedErrno(err),
+        }
+    }
+
+    fn close(self: *Process) void {
+        self.retire();
+        if (self.child.id != null) {
+            self.abort();
+            // Also covers setup errors before Windows job assignment. kill
+            // waits and closes any stdin/stdout handles still owned by Child.
+            self.child.kill(iog.get());
+        }
+        if (windows) if (self.job) |job| std.os.windows.CloseHandle(job);
+    }
+};
 
 fn mapProcErr(err: anyerror) anyerror {
     return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
+        error.OutOfMemory, error.Canceled => err,
         else => error.Closed,
     };
 }
 
 fn mapIoErr(err: anyerror) anyerror {
     return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
+        error.OutOfMemory, error.Canceled => err,
         else => error.WireBreak,
     };
 }
@@ -646,7 +720,16 @@ fn expectSnap(comptime src: std.builtin.SourceLocation, got: []u8, comptime want
 
 // --- Tests ---
 
+test "proc cancellation from the I/O backend stays distinct from retryable pipe errors" {
+    try std.testing.expectEqual(error.Canceled, mapIoErr(error.Canceled));
+    try std.testing.expectEqual(error.Canceled, mapProcErr(error.Canceled));
+}
+
 test "proc transport streams stdout frames and exits cleanly" {
+    var slot = providers.AbortSlot{};
+    const previous = providers.start_interrupt;
+    providers.start_interrupt = .{ .slot = &slot, .cancel = null };
+    defer providers.start_interrupt = previous;
     var tr = try Transport.init(.{
         .alloc = std.testing.allocator,
         .cmd = "cat >/dev/null; printf 'text:ok\\nstop:done\\n'",
@@ -666,6 +749,35 @@ test "proc transport streams stdout frames and exits cleanly" {
     }
 
     try std.testing.expectEqualStrings("text:ok\nstop:done\n", out[0..at]);
+    // A late abort after EOF must already be harmless before iterator deinit.
+    try std.testing.expect(slot.cur == null);
+    slot.abort();
+}
+
+test "proc cancellation by slot alone suppresses buffered output and retires on deinit" {
+    var slot = providers.AbortSlot{};
+    const previous = providers.start_interrupt;
+    providers.start_interrupt = .{ .slot = &slot, .cancel = null };
+    defer providers.start_interrupt = previous;
+    var tr = try Transport.init(.{
+        .alloc = std.testing.allocator,
+        .cmd = "cat >/dev/null; printf 'text:early\\nstop:done\\n'",
+        .chunk_bytes = 1,
+    });
+    defer tr.deinit();
+
+    {
+        var raw = try tr.start("{}");
+        defer raw.deinit();
+        try std.testing.expect((try raw.next()) != null);
+        // The command can have exited already. Cancellation still owns the
+        // outcome and unread bytes must not reach the parser.
+        slot.abort();
+        slot.abort();
+        try std.testing.expectError(error.Canceled, raw.next());
+    }
+    try std.testing.expect(slot.cur == null);
+    slot.abort();
 }
 
 test "proc transport rejects protected commands" {
