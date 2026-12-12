@@ -49,6 +49,16 @@ the full preview after resizing. Wait for the shell to report the child's
 PID before testing cancellation. Both failures reproduced with a nonzero
 duration and delayed shell startup, then passed under the same conditions.
 
+## MCP connection status
+
+Count elapsed time for the connection summary. Four redraws can occur
+before the terminal reader sees a single frame. A Windows x64 run showed
+the six-tool summary in the output pipe and an empty status row on screen.
+The same issue reproduced on Linux with 128 polls at the same timestamp
+and a real terminal snapshot after 400 ms. A one-second monotonic interval
+passed both checks. Dismissing the summary must leave newer status text
+alone. The focused Linux run passed 65 tests with eight platform skips.
+
 ## Terminal events and durable tool calls
 
 A provider can fail before sending text. Open the assistant on the error

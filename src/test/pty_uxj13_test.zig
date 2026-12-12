@@ -159,14 +159,18 @@ test "UXJ-13 PTY fullscreen: the first frame is drawn while a slow server is sti
 }
 
 test "UXJ-13 PTY inline: the first frame is drawn while a slow server is still connecting" {
-    if (comptime !is_win) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var fx = try Fixture.init(alloc, &.{});
     defer fx.deinit();
     var env = try H.baseEnv(alloc, fx.home);
     defer env.deinit();
-    harness.conpty.screen_cols = cols;
-    harness.conpty.screen_rows = rows;
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
 
     const steps = [_]InteractiveStep{
         .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
@@ -174,6 +178,8 @@ test "UXJ-13 PTY inline: the first frame is drawn while a slow server is still c
         .{ .snapshot = "first" },
         .{ .wait_for = .{ .text = "1 MCP server \u{00b7}", .timeout_ms = 25000 } },
         .{ .snapshot = "connected" },
+        .{ .sleep = 400 },
+        .{ .snapshot = "readable" },
         .{ .inject = ctrl_c ++ ctrl_c },
         .{ .sleep = 900 },
     };
@@ -185,9 +191,10 @@ test "UXJ-13 PTY inline: the first frame is drawn while a slow server is still c
     defer out.deinit(alloc);
     fx.stub.pokeJoin(thread);
 
-    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expectEqual(@as(usize, 3), out.snapshots.len);
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "connecting 1 MCP server") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "\u{2713} 1 MCP server \u{00b7} 6 tools") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[2].grid, "\u{2713} 1 MCP server \u{00b7} 6 tools") != null);
 }
 
 test "UXJ-13 print mode: a slow MCP server does not change -p output" {

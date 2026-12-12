@@ -7263,8 +7263,8 @@ const McpStatusRow = struct {
     /// The text the transcript's status line currently carries.
     text: [192]u8 = @splat(0),
     len: usize = 0,
-    /// Frames the settled check line has been on screen for.
-    done_ticks: u8 = 0,
+    /// Time of the first successfully rendered connection summary.
+    done_since_ns: ?i96 = null,
     /// Whether the line on screen is this row's.
     shown: bool = false,
     seq: u64 = 0,
@@ -7273,12 +7273,16 @@ const McpStatusRow = struct {
     /// The settled line was already retired: it does not come back.
     retired: bool = false,
 
-    /// Frames the settled line stays on screen: `a few ticks`.
-    const done_frames: u8 = 4;
+    // A burst of redraws can consume several ticks in a single frame.
+    const visible_ns = std.time.ns_per_s;
 
     /// One frame. Returns whether the screen has to be redrawn.
     fn tick(self: *McpStatusRow, ui: *tui_harness.Ui, mgr: ?*core.mcp.manager.Manager) !bool {
         const manager = mgr orelse return self.clear(ui);
+        return self.tickAt(ui, manager, std.Io.Clock.now(.awake, iog.get()).nanoseconds);
+    }
+
+    fn tickAt(self: *McpStatusRow, ui: *tui_harness.Ui, manager: *core.mcp.manager.Manager, now_ns: i96) !bool {
         var changed = false;
         // Pi's `before_agent_start` notice (`extensions/mcp/index.js:1009`),
         // once, when the first prompt's wait ran out.
@@ -7296,7 +7300,7 @@ const McpStatusRow = struct {
         if (!self.failed) self.dismissed_failure = null;
         if (connecting != 0 or failed != 0) {
             self.retired = false;
-            self.done_ticks = 0;
+            self.done_since_ns = null;
         }
         const next: ?[]const u8 = blk: {
             if (connecting != 0) {
@@ -7319,15 +7323,15 @@ const McpStatusRow = struct {
                     @errorName(first.failure()),
                 }) catch null;
             }
-            // Every server is connected: the check line stays for a few
-            // frames of the clock the run already has, then goes away. It
-            // stays away, even though a later frame would draw it again.
+            // Retire the success row once its display interval elapses.
+            // Only a new connection or failure can bring the row back.
             if (self.retired) return self.clear(ui) or changed;
-            if (self.done_ticks >= done_frames) {
-                self.retired = true;
-                return self.clear(ui) or changed;
+            if (self.done_since_ns) |since| {
+                if (now_ns - since >= visible_ns) {
+                    self.retired = true;
+                    return self.clear(ui) or changed;
+                }
             }
-            self.done_ticks += 1;
             const servers = manager.connectedCount() + idle;
             const tools = manager.toolCount();
             if (idle != 0) break :blk std.fmt.bufPrint(&buf, "\u{2713} {d} MCP server{s} \u{00b7} {d} tool{s} \u{00b7} {d} not started", .{
@@ -7340,7 +7344,8 @@ const McpStatusRow = struct {
         const text = next orelse return self.clear(ui) or changed;
         if (self.failed and self.dismissed_failure == std.hash.Wyhash.hash(0, text)) return self.clear(ui) or changed;
         if (self.shown and std.mem.eql(u8, self.text[0..self.len], text)) return changed;
-        self.show(ui, text) catch return changed;
+        try self.show(ui, text);
+        if (connecting == 0 and failed == 0 and self.done_since_ns == null) self.done_since_ns = now_ns;
         return true;
     }
 
@@ -7364,12 +7369,13 @@ const McpStatusRow = struct {
         const len = self.len;
         self.shown = false;
         self.len = 0;
-        self.done_ticks = 0;
+        self.done_since_ns = null;
         if (!ours) return false;
         return ui.tr.piClearOwnedStatus(self.seq, self.text[0..len]);
     }
 
     fn dismiss(self: *McpStatusRow, ui: *tui_harness.Ui) bool {
+        if (self.done_since_ns != null) self.retired = true;
         if (self.shown and self.failed) self.dismissed_failure = std.hash.Wyhash.hash(0, self.text[0..self.len]);
         return self.clear(ui);
     }
@@ -7407,12 +7413,28 @@ test "MCP-LAZY-UI the status row counts the servers that start on first use" {
     var ui = try tui_harness.Ui.init(a, 80, 24, "local", "test");
     defer ui.deinit();
     var row: McpStatusRow = .{};
-    try std.testing.expect(try row.tick(&ui, mgr));
+    try std.testing.expect(try row.tickAt(&ui, mgr, 0));
     // Two servers whose four tools the model is told about, neither of them running: not
     // "connecting", not "0 MCP servers", and not a failure.
     try std.testing.expectEqualStrings("\u{2713} 2 MCP servers \u{00b7} 4 tools \u{00b7} 2 not started", ui.tr.piStatusText().?);
     try std.testing.expectEqual(@as(usize, 0), mgr.connectingCount());
     try std.testing.expectEqual(@as(usize, 0), mgr.failedCount());
+
+    // Replay a burst of polling and resize events without advancing time.
+    for (0..128) |_| try std.testing.expect(!try row.tickAt(&ui, mgr, 0));
+    try std.testing.expect(!try row.tickAt(&ui, mgr, std.time.ns_per_s - 1));
+    try std.testing.expect(ui.tr.piStatusText() != null);
+    try std.testing.expect(try row.tickAt(&ui, mgr, std.time.ns_per_s));
+    try std.testing.expect(ui.tr.piStatusText() == null);
+    try std.testing.expect(!try row.tickAt(&ui, mgr, 2 * std.time.ns_per_s));
+    try std.testing.expect(ui.tr.piStatusText() == null);
+
+    var dismissed: McpStatusRow = .{};
+    try std.testing.expect(try dismissed.tickAt(&ui, mgr, 0));
+    try std.testing.expect(dismissed.dismiss(&ui));
+    try ui.tr.piShowStatus("model switched");
+    try std.testing.expect(!try dismissed.tickAt(&ui, mgr, 2 * std.time.ns_per_s));
+    try std.testing.expectEqualStrings("model switched", ui.tr.piStatusText().?);
 }
 
 test "MCP failure is retired even after prompt echo and never removes another status" {
