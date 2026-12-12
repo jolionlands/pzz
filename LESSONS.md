@@ -123,6 +123,31 @@ call ID before reload. Keep the existing zero-dispatch assertion after
 reload. Zig 0.17.0 on Linux passed 38 focused checks and four runs of the
 36-test binary, including the failing Windows seed.
 
+## Live save warnings and pending input
+
+Check unread events under the completion lock. A worker can post its last
+answer, status or save warning after the corresponding UI drain. Replacing
+the turn at that point discards data. Drain it first and preserve queued
+input when a session write failure ends the run.
+
+With a synthetic session made unwritable after the first HTTP request,
+the Linux PTY kept the answer visible, warned once and let the user restore
+and edit the queued draft. The previous version sent it immediately.
+The worker retains the first save warning and its final outcome without
+allocating. Denying every worker allocation used to lose the warning. A
+matching terminal error appears once. A separate provider error still
+appears alongside it. Keep the restore shortcut visible even when the
+number of queued messages exceeds the available rows.
+
+Retain the hold until restoration succeeds. A subsequent background
+turn used to send the drafts. If a watchdog or diagnostic supersedes
+the original error, matching error names alone cannot decide which
+one to show. Test out-of-memory failures before and after the notice.
+
+On Linux, Zig 0.17.0 passed 527 of 553 focused tests with 26 skipped.
+Both terminal layouts restored and edited seven queued drafts. TLC 2.19
+checked 303 states in LiveCompletion and rejected all four negative controls.
+
 ## Interactive shutdown and redraws (2026-11-22)
 
 - Send the quit command through a real terminal after the mock MCP server receives
