@@ -1,5 +1,12 @@
 # Lessons Learned
 
+## Pi profile and terminal checks
+
+- Verify retry counts against a loopback server, including zero, a server veto, a delay above the cap and cancellation during backoff. Keep token refresh separate from an explicit retry budget.
+- Use a unique edited string when waiting for a terminal redraw. The POSIX harness can match text from an earlier frame.
+- Preserve document-wide title changes across branch selection without replaying messages from other branches.
+
+
 ## The subagent tool resolves names in the parent (2026-12-08)
 
 ### Do More

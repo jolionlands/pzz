@@ -75,6 +75,17 @@ pub fn importEventsDiagnosticOpts(alloc: std.mem.Allocator, session: *const pi.S
     const projected = try pi.applyContextEdits(edit_arena.allocator(), context);
     var events = try importContextDiagnostic(alloc, projected, diagnostic, opts);
     errdefer freeEvents(alloc, events);
+    // Pi's getSessionName reads the whole document. A branch change or
+    // compaction can hide the last rename without undoing it. Restore only
+    // that metadata, never the omitted branch's conversation.
+    if (context.len < session.entries.items.len) {
+        if (missingTitle(session.entries.items, context)) |entry| {
+            const event = try titleEvent(alloc, entry);
+            errdefer event.free(alloc);
+            events = try alloc.realloc(events, events.len + 1);
+            events[events.len - 1] = event;
+        }
+    }
     // The header is authoritative for a fork's immediate source, even when
     // older native metadata in the copied tree mentions an earlier parent.
     if (session.header.parent_session) |parent| {
@@ -86,6 +97,30 @@ pub fn importEventsDiagnosticOpts(alloc: std.mem.Allocator, session: *const pi.S
         events[events.len - 1] = .{ .parent = owned, .data = .{ .noop = {} } };
     }
     return events;
+}
+
+fn missingTitle(entries: []const pi.Entry, context: []const pi.Entry) ?*const pi.Entry {
+    var i = entries.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = &entries[i];
+        if (entry.kind != .session_info) continue;
+        const id = entry.id() orelse return null;
+        for (context) |*item| {
+            if (item.kind == .session_info and std.mem.eql(u8, item.id() orelse continue, id)) return null;
+        }
+        return entry;
+    }
+    return null;
+}
+
+fn titleEvent(alloc: std.mem.Allocator, entry: *const pi.Entry) !schema.Event {
+    // A missing or blank name clears the title. A null event.name would
+    // instead be a plain noop and resurrect the previous name on export.
+    const name = std.mem.trim(u8, entry.sessionName() orelse "", " \t\r\n");
+    var event = schema.nameEvent(try alloc.dupe(u8, name));
+    if (entry.timestamp()) |ts| event.at_ms = pi.isoToUnixMs(ts) orelse 0;
+    return event;
 }
 
 /// Project an already selected slice without retracing parent links. Compaction
@@ -343,10 +378,7 @@ fn importEntryOne(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.
             }
             try out.append(alloc, .{ .data = .{ .prompt = .{ .text = text } } });
         },
-        .session_info => {
-            const name = entry.sessionName() orelse return;
-            try out.append(alloc, .{ .name = try alloc.dupe(u8, name), .data = .{ .noop = {} } });
-        },
+        .session_info => try out.append(alloc, try titleEvent(alloc, entry)),
         // pi keeps these for its own bookkeeping; they are not part of the
         // context pi sends to the model either.
         .custom => {
@@ -795,7 +827,7 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                         arena,
                         id,
                         parent,
-                        try arena.dupe(u8, options.timestamp),
+                        try timestampOf(arena, ev, options),
                         try arena.dupe(u8, name),
                     ));
                     parent = id;
@@ -1504,6 +1536,59 @@ test "pi 1.4.0 system-role messages are replayed and context_edit applies on imp
     }
     try std.testing.expectEqual(@as(usize, 1), prompts);
     try std.testing.expectEqual(@as(usize, 1), systems);
+}
+
+test "session title clears and rename times survive Pi event round trips" {
+    const alloc = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w"}
+        \\{"type":"session_info","id":"a","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","name":"  earlier  "}
+        \\{"type":"session_info","id":"b","parentId":"a","timestamp":"2026-01-01T00:00:02.000Z"}
+        \\
+    ;
+    var session = try pi.parseSession(alloc, raw);
+    defer session.deinit();
+    const events = try importEvents(alloc, &session);
+    defer freeEvents(alloc, events);
+    try std.testing.expectEqual(@as(usize, 2), events.len);
+    var saved = try exportSession(alloc, events, .{ .session_id = "copy", .cwd = "/w", .timestamp = "2026-01-01T00:00:00.000Z" });
+    defer saved.deinit();
+    const entries = saved.entries.items;
+    try std.testing.expectEqual(@as(usize, 2), entries.len);
+    try std.testing.expectEqualStrings("earlier", entries[0].sessionName().?);
+    try std.testing.expectEqualStrings("", entries[1].sessionName().?);
+    try std.testing.expectEqualStrings("2026-01-01T00:00:01.000Z", entries[0].timestamp().?);
+    try std.testing.expectEqualStrings("2026-01-01T00:00:02.000Z", entries[1].timestamp().?);
+}
+
+test "session title follows the document across branch changes and compaction" {
+    const alloc = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w"}
+        \\{"type":"session_info","id":"a","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","name":"earlier"}
+        \\{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"user","content":"other branch"}}
+        \\{"type":"session_info","id":"c","parentId":"b","timestamp":"2026-01-01T00:00:03.000Z","name":"current"}
+        \\{"type":"message","id":"d","parentId":"a","timestamp":"2026-01-01T00:00:04.000Z","message":{"role":"user","content":"active"}}
+        \\
+    ;
+    var session = try pi.parseSession(alloc, raw);
+    defer session.deinit();
+    const events = try importEvents(alloc, &session);
+    defer freeEvents(alloc, events);
+    try std.testing.expectEqual(@as(usize, 3), events.len);
+    try std.testing.expectEqualStrings("active", events[1].data.prompt.text);
+    try std.testing.expectEqualStrings("current", events[2].name.?);
+
+    var compacted = try pi.parseSession(alloc, raw ++
+        \\{"type":"compaction","id":"e","parentId":"d","timestamp":"2026-01-01T00:00:05.000Z","summary":"summary","firstKeptEntryId":"e","tokensBefore":100}
+        \\
+    );
+    defer compacted.deinit();
+    const replay = try importEvents(alloc, &compacted);
+    defer freeEvents(alloc, replay);
+    try std.testing.expectEqual(@as(usize, 2), replay.len);
+    try std.testing.expectEqualStrings("summary", replay[0].data.prompt.text);
+    try std.testing.expectEqualStrings("current", replay[1].name.?);
 }
 
 test "a pi session imports into pz events" {

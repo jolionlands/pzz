@@ -371,6 +371,7 @@ pub const PiCompaction = struct {
 /// (`settings-manager.js:694-701`): enabled, maxRetries, baseDelayMs, maxAgentDelayMs.
 /// The delay stays a binary64 like the JS number, so `retryDelayMs` is exact.
 pub const PiRetry = struct {
+    provider_retry: @import("providers/pi_retry.zig").ProviderRetry = .{},
     timeout_ms: ?u64 = null,
     request_clock: ?*RequestClock = null,
     enabled: bool = true,
@@ -2414,7 +2415,11 @@ pub const LoopCtx = struct {
                     // A Pi profile run sends pi-ai's request shape: the Pi
                     // dialect writers read this off the request.
                     .pi_profile = self.opts.pi_turns,
-                }, .{ .slot = self.deadline.slot, .cancel = self.deadline.poll() }) catch |cause| {
+                }, .{
+                    .slot = self.deadline.slot,
+                    .cancel = self.deadline.poll(),
+                    .provider_retry = retry.provider_retry,
+                }) catch |cause| {
                     const timed_out = self.deadline.expired();
                     const start_err = if (timed_out) error.Timeout else cause;
                     self.deadline.end();
@@ -2428,7 +2433,12 @@ pub const LoopCtx = struct {
                     // Pi: a request that cannot be made is an assistant error message with the
                     // transport text, and the retry machine reads it like any other (lazy.js:36-45).
                     if (self.opts.pi_turns and !isCanceled(self.opts)) if (pi_http_error.transportText(start_err, .request)) |text| {
-                        const named = if (timed_out) deadline_message else try namedTransportText(self.opts.provider, text, turn_alloc);
+                        const named = if (timed_out)
+                            deadline_message
+                        else if (start_err == error.ProviderRetryDelayExceeded)
+                            text
+                        else
+                            try namedTransportText(self.opts.provider, text, turn_alloc);
                         if (try self.transportFailure(named) == .retry) continue :state .idle;
                         self.turns +|= 1;
                         continue :state .done;

@@ -6,6 +6,7 @@ const retry_settings = @import("pi_retry_settings.zig");
 
 const positive = "{\"retry\":{\"provider\":{\"maxRetries\":2}}}";
 const zero = "{\"retry\":{\"provider\":{\"maxRetries\":0}}}";
+const over = "{\"retry\":{\"provider\":{\"maxRetries\":4294967296}}}";
 const unsupported = "UnsupportedPiProviderRetries";
 const invalid = "InvalidPiProviderRetrySettings";
 
@@ -17,6 +18,7 @@ const Case = struct {
     extra: []const []const u8 = &.{},
     native: bool = false,
     expected: ?[]const u8 = null,
+    budget: ?u32 = null,
 };
 
 fn case(c: Case) !void {
@@ -51,6 +53,7 @@ fn case(c: Case) !void {
     };
     defer command.deinit(a);
     try std.testing.expect(command == .run);
+    if (c.budget) |n| try std.testing.expectEqual(@as(?u32, n), command.run.pi_retry.provider_retry.max_retries);
     if (c.expected != null) return error.ExpectedProviderRetryStartupRefusal;
 }
 
@@ -71,8 +74,8 @@ fn startup(settings: []const u8, expected: []const u8) !void {
     return error.ExpectedProviderRetryStartupRefusal;
 }
 
-test "D8 startup CLI refuses positive effective provider budget" {
-    try startup("{\"retry\":{\"provider\":{\"maxRetries\":1}}}", "UnsupportedPiProviderRetries");
+test "D8 startup CLI accepts an explicit provider budget" {
+    try case(.{ .profile = positive, .budget = 2 });
 }
 
 test "D8 startup CLI refuses fractional effective provider budget by D13 name" {
@@ -88,7 +91,7 @@ test "D8 startup numeric domain uses effective binary64 and explicit D13 fractio
         .{ .token = "-1.0", .expected = null },
         .{ .token = "-0.5", .expected = invalid },
         .{ .token = "1.5", .expected = invalid },
-        .{ .token = "1.0", .expected = unsupported },
+        .{ .token = "1.0", .expected = null },
         .{ .token = "4294967296", .expected = unsupported },
         .{ .token = "184467440737095516160", .expected = unsupported },
         .{ .token = "9007199254740992.5", .expected = unsupported },
@@ -135,8 +138,8 @@ test "D8 startup recursively merges present fields and resets replaced subtrees"
     }
     const preserve = [_][]const u8{ "{}", "{\"retry\":{}}", "{\"retry\":{\"provider\":{}}}", "{\"retry\":{\"provider\":{\"timeoutMs\":7}}}" };
     for (preserve) |higher| {
-        try case(.{ .profile = positive, .global = higher, .expected = unsupported });
-        try case(.{ .global = positive, .project = higher, .expected = unsupported });
+        try case(.{ .profile = positive, .global = higher, .budget = 2 });
+        try case(.{ .global = positive, .project = higher, .budget = 2 });
     }
     // Replacement, then a new object, must not resurrect the lower leaf.
     for ([_][]const u8{ "{\"retry\":null}", "{\"retry\":[]}", "{\"retry\":5}" }) |middle|
@@ -147,21 +150,21 @@ test "D8 startup recursively merges present fields and resets replaced subtrees"
     try case(.{ .profile = "{\"retry\":false}", .global = "{\"retry\":{}}" });
     try case(.{ .profile = "{\"retry\":{\"provider\":[]}}", .project = "{\"retry\":{\"provider\":{}}}" });
     try case(.{ .profile = "{\"retry\":{\"provider\":{\"maxRetries\":0.5}}}", .project = zero });
-    try case(.{ .profile = zero, .global = positive, .expected = unsupported });
-    try case(.{ .global = zero, .project = positive, .expected = unsupported });
+    try case(.{ .profile = zero, .global = positive, .budget = 2 });
+    try case(.{ .global = zero, .project = positive, .budget = 2 });
 }
 
 test "D8 startup retains selected config and config-off scope semantics" {
-    try case(.{ .profile = positive, .global = zero, .project = zero, .extra = &.{"--no-config"}, .expected = unsupported });
+    try case(.{ .profile = positive, .global = zero, .project = zero, .extra = &.{"--no-config"}, .budget = 2 });
     try case(.{ .global = positive, .project = positive, .extra = &.{"--no-config"} });
     try case(.{ .profile = positive, .global = positive, .project = positive, .explicit = zero });
-    try case(.{ .profile = zero, .project = zero, .explicit = positive, .expected = unsupported });
+    try case(.{ .profile = zero, .project = zero, .explicit = positive, .budget = 2 });
 }
 
-test "D8 startup unrelated outer retry and CLI overrides do not waive provider refusal" {
+test "D8 startup unrelated outer retry and CLI overrides preserve provider budgets" {
     for ([_][]const u8{ "{\"retry\":{\"enabled\":false,\"provider\":{\"maxRetries\":1}}}", "{\"retry\":{\"maxRetries\":0,\"provider\":{\"maxRetries\":1}}}" }) |data|
-        try case(.{ .profile = data, .expected = unsupported });
-    try case(.{ .profile = positive, .extra = &.{ "--offline", "--provider", "openai", "--model", "other" }, .expected = unsupported });
+        try case(.{ .profile = data, .budget = 1 });
+    try case(.{ .profile = positive, .extra = &.{ "--offline", "--provider", "openai", "--model", "other" }, .budget = 2 });
     try case(.{ .profile = "{\"retry\":{\"enabled\":true,\"maxRetries\":3,\"provider\":{\"timeoutMs\":100}}}" });
 }
 
@@ -171,9 +174,9 @@ test "D8 startup native mode bypasses the Pi retry boundary" {
 }
 
 test "D8 startup refusal precedes model-context and resource preparation" {
-    try case(.{ .profile = positive, .extra = &.{ "--hub-context", "missing-context.json", "--append-system-prompt", "@missing-prompt.txt" }, .expected = unsupported });
+    try case(.{ .profile = over, .extra = &.{ "--hub-context", "missing-context.json", "--append-system-prompt", "@missing-prompt.txt" }, .expected = unsupported });
     // Profile model listing crosses the shared gate; inspection remains separate.
-    try case(.{ .profile = positive, .extra = &.{"--list-models"}, .expected = unsupported });
+    try case(.{ .profile = over, .extra = &.{"--list-models"}, .expected = unsupported });
 }
 
 test "D8 startup preserves profile JSON and duplicate-key error identities" {
@@ -185,7 +188,7 @@ test "D8 startup preserves profile JSON and duplicate-key error identities" {
 
 test "D8 resolver preserves number-token variants without integer truncation" {
     const a = std.testing.allocator;
-    for ([_][]const u8{ "1", "1e309", "0.5", "-0.5", "-1e309", "1e-999" }, [_]?[]const u8{ unsupported, unsupported, invalid, invalid, null, null }) |token, expected| {
+    for ([_][]const u8{ "1", "1e309", "0.5", "-0.5", "-1e309", "1e-999" }, [_]?[]const u8{ null, unsupported, invalid, invalid, null, null }) |token, expected| {
         const data = try std.fmt.allocPrint(a, "{{\"provider\":{{\"maxRetries\":{s}}}}}", .{token});
         defer a.free(data);
         var parsed = try std.json.parseFromSlice(std.json.Value, a, data, .{ .parse_numbers = false });
@@ -213,7 +216,7 @@ fn allocationFixture(fail: bool) !void {
     defer tmp.cleanup();
     const home = try iog.realpathAlloc(a, tmp.dir, ".");
     defer a.free(home);
-    try iog.writeFile(tmp.dir, "settings.json", if (fail) "{\"retry\":{\"provider\":{\"maxRetries\":1},\"ignored\":[{\"text\":\"retained\"}]}}" else zero);
+    try iog.writeFile(tmp.dir, "settings.json", if (fail) "{\"retry\":{\"provider\":{\"maxRetries\":4294967296},\"ignored\":[{\"text\":\"retained\"}]}}" else zero);
     // Arena growth can resize in place depending on the backing heap and earlier
     // failpoints. Force resize failure so every growth uses an allocation and
     // the exhaustive sweep covers a stable, larger set of allocation failures.
@@ -391,14 +394,13 @@ test "PI140-P05-provider-retry-cap" {
     try std.testing.expectEqualSlices(u16, &.{}, resolver.noRetryStatuses("openai-completions"));
     try std.testing.expectEqual(@as(f64, 500), try retryDelay(resolver.step(defaults, 3, .{ .status = 504 }, resolver.noRetryStatuses("openai-completions"), 0)));
 
-    // The startup gate reads the same block: a cap alone is accepted (the positive
-    // budget refusal of D8 is unchanged and still fires).
+    // A cap and a retry budget are independently configurable.
     var cap_only = try json(a, "{\"retry\":{\"provider\":{\"maxRetryDelayMs\":5000}}}");
     defer cap_only.deinit();
     try resolver.preflight(cap_only.value.object.get("retry"), null, null);
     var budget = try json(a, positive);
     defer budget.deinit();
-    try std.testing.expectError(error.UnsupportedPiProviderRetries, resolver.preflight(budget.value.object.get("retry"), null, null));
+    try resolver.preflight(budget.value.object.get("retry"), null, null);
 }
 
 test "PI140-P05-provider-retry-policy" {

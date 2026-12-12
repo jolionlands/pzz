@@ -19,10 +19,8 @@ pub fn resolve(profile_retry: ?Value, global: ?Value, project: ?Value) (Error ||
     var out: loop.PiRetry = .{};
     const retries: prr.Layers = .{ profile_retry, prr.member(global, "retry"), prr.member(project, "retry") };
     if (!try prr.container(retries)) return out;
-    // Startup has its own compatibility rules for provider retry counts.
-    // Resolve just the transport deadline here.
-    const providers = prr.children(retries, "provider");
-    if (try prr.container(providers)) out.timeout_ms = try providerTimeout(providers);
+    out.provider_retry = try resolveProviderRetry(profile_retry, global, project);
+    out.timeout_ms = out.provider_retry.timeout_ms;
     if (prr.effective(prr.children(retries, "enabled"))) |v| switch (v) {
         .null => {},
         .bool => |b| out.enabled = b,
@@ -60,10 +58,15 @@ pub fn resolveProviderRetry(profile_retry: ?Value, global: ?Value, project: ?Val
     // `settings.retry?.provider?.maxRetries`: no value keeps the API's own budget.
     if (prr.effective(prr.children(providers, "maxRetries"))) |v| {
         if (v != .null) {
-            const n = try natural(v);
-            if (n > std.math.maxInt(u32)) return error.InvalidPiRetrySettings;
-            const budget: u32 = @intFromFloat(n);
-            out.max_retries = budget;
+            // Pi treats a negative integral count as an exhausted budget.
+            const n = switch (v) {
+                .integer => |i| @as(f64, @floatFromInt(i)),
+                .float => |x| x,
+                .number_string => |text| std.fmt.parseFloat(f64, text) catch return error.InvalidPiRetrySettings,
+                else => return error.InvalidPiRetrySettings,
+            };
+            if (std.math.isNan(n) or n > std.math.maxInt(u32) or @trunc(n) != n) return error.InvalidPiRetrySettings;
+            out.max_retries = @intFromFloat(@max(n, 0));
         }
     }
     // `?? DEFAULT_MAX_RETRY_DELAY_MS`: only a present non-null value replaces the

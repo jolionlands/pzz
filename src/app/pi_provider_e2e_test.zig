@@ -854,3 +854,44 @@ test "BASE04 a Pi profile's per-level samplingParams reach an openai-responses r
     // The model-level entries the level does not override stay.
     try std.testing.expect(std.mem.indexOf(u8, request, "\"stop\":[\"END\"]") != null);
 }
+
+test "PZZ profile retries reach the wire and a server delay refusal is not a connection failure" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |over_cap| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var profile = try Profile.init(alloc, &tmp);
+        defer profile.deinit();
+        try profile.writeSettings(
+            \\{"defaultProvider":"anthropic","defaultModel":"claude-sonnet-4-5","retry":{"enabled":false,"provider":{"maxRetries":1,"maxRetryDelayMs":100}}}
+        );
+        try profile.writeAuth("{\"anthropic\":{\"type\":\"api_key\",\"key\":\"test-provider\"}}");
+        const delay = if (over_cap) "Retry-After-Ms: 200" else "Retry-After-Ms: 1";
+        const replies = [_]http_mock.Response{
+            .{ .status = "429 Busy", .headers = &.{ delay, "Connection: close" }, .body = "busy" },
+            sseResponse(anthropic_sse),
+        };
+        var server = try http_mock.Server.initSeq(alloc, &replies);
+        defer server.deinit();
+        const url = try server.urlAlloc(alloc, "");
+        defer alloc.free(url);
+        const models = try patchEndpoint(alloc, "anthropic", url);
+        defer alloc.free(models);
+        try profile.writeModels(models);
+        const thread = try server.spawn();
+        var run = profile.run(&.{ "-p", "hello" }) catch |err| {
+            try server.join(thread);
+            return err;
+        };
+        defer run.deinit(alloc);
+        try server.join(thread);
+        try std.testing.expectEqual(@as(usize, if (over_cap) 1 else 2), server.requestCount());
+        try std.testing.expectEqual(@as(u8, if (over_cap) 1 else 0), run.code);
+        if (over_cap) {
+            const output = try run.output(alloc);
+            defer alloc.free(output);
+            try std.testing.expect(std.mem.indexOf(u8, output, "maxRetryDelayMs") != null);
+            try std.testing.expect(std.mem.indexOf(u8, output, "Could not reach") == null);
+        }
+    }
+}

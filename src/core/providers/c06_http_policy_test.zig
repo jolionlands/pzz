@@ -44,7 +44,7 @@ fn rebuildUnsupported(_: *auth_mod.Result, _: std.mem.Allocator) anyerror!std.Ar
     return error.UnexpectedAuthRefresh;
 }
 
-const Cancellation = enum { none, before_request, during_sleep };
+const Cancellation = enum { none, before_request, during_sleep, delay_exceeded };
 
 fn exercise(
     status: []const u8,
@@ -53,11 +53,22 @@ fn exercise(
     want_delays: []const u64,
     cancellation: Cancellation,
 ) !void {
+    return exerciseHeaders(status, count, want_requests, want_delays, cancellation, &.{});
+}
+
+fn exerciseHeaders(
+    status: []const u8,
+    count: ?u32,
+    want_requests: usize,
+    want_delays: []const u64,
+    cancellation: Cancellation,
+    response_headers: []const []const u8,
+) !void {
     // Spare responses allow a wrong implementation to finish instead of
     // hanging waiting for a reply. join() wakes an unused accept with a poke,
     // which the existing mock explicitly excludes from its recorded count.
     var replies: [16]mock_http.Response = undefined;
-    for (&replies) |*reply| reply.* = .{ .status = status, .body = "policy-response" };
+    for (&replies) |*reply| reply.* = .{ .status = status, .headers = response_headers, .body = "policy-response" };
     var mock = try mock_http.Server.initSeq(testing.allocator, &replies);
     defer mock.deinit();
     const thread = try mock.spawn();
@@ -105,7 +116,7 @@ fn exercise(
     } else |err| {
         // The loop owns cleanup on errors: deliberately do NOT deinit req.
         try testing.expect(cancellation != .none);
-        try testing.expectEqual(error.Canceled, err);
+        try testing.expectEqual(if (cancellation == .delay_exceeded) @as(anyerror, error.ProviderRetryDelayExceeded) else error.Canceled, err);
     }
 
     // Set this first: join always joins even when reporting mock failure.
@@ -165,4 +176,18 @@ test "c06 http policy: cancellation before request owns no request" {
 
 test "c06 http policy: cancellation during recorded sleep releases retry request" {
     try exercise("503 Service Unavailable", null, 1, &.{2000}, .during_sleep);
+}
+
+test "PZZ retries respect the explicit Pi budget and server directions" {
+    const previous = providers.start_interrupt;
+    defer providers.start_interrupt = previous;
+    providers.start_interrupt.provider_retry = .{ .max_retries = 2 };
+    try exerciseHeaders("429 Busy", 0, 3, &.{ 23, 23 }, .none, &.{ "Retry-After: 2", "Retry-After-Ms: 23" });
+    try exerciseHeaders("409 Conflict", 0, 3, &.{ 250, 250 }, .none, &.{"Retry-After: 0.25"});
+    try exerciseHeaders("500 Busy", 3, 1, &.{}, .none, &.{"X-Should-Retry: false"});
+    try exerciseHeaders("200 OK", 0, 1, &.{}, .none, &.{"X-Should-Retry: true"});
+    try exerciseHeaders("503 Busy", 0, 1, &.{23}, .during_sleep, &.{"Retry-After-Ms: 23"});
+    try exerciseHeaders("429 Busy", 0, 1, &.{}, .delay_exceeded, &.{"Retry-After: 61"});
+    providers.start_interrupt.provider_retry.max_retries = 0;
+    try exercise("429 Busy", 3, 1, &.{}, .none);
 }

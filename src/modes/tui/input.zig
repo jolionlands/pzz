@@ -1052,6 +1052,12 @@ pub const Reader = struct {
                         self.pos += 2;
                         break :sw .{ .key = .alt_enter };
                     },
+                    // Legacy Alt+Backspace arrives as ESC DEL or ESC BS.
+                    // Consume both bytes so the cancel scan never sees Escape.
+                    0x7f, 0x08 => {
+                        self.pos += 2;
+                        break :sw .{ .key = .ctrl_w };
+                    },
                     'b' => {
                         self.pos += 2;
                         break :sw .{ .key = .alt_b };
@@ -1232,7 +1238,11 @@ pub const Reader = struct {
                 self.pos += 1;
                 break :sw .{ .key = .ctrl_x };
             },
-            0x00, 0x02, 0x1c, 0x1e, 0x1f => {
+            0x1f => { // Ctrl+Minus (Pi undo)
+                self.pos += 1;
+                break :sw .{ .key = .ctrl_z };
+            },
+            0x00, 0x02, 0x1c, 0x1e => {
                 // Other control chars — ignore
                 self.pos += 1;
                 break :sw @as(?Event, .none);
@@ -2045,14 +2055,20 @@ fn mapCsiParam(seq: []const u8) Event {
             else => .none,
         };
     }
-    // "1;3A" = Alt+Up
-    if (seq.len == 4 and std.mem.eql(u8, seq, "1;3A")) {
-        return .{ .key = .alt_up };
+    // Pi's word shortcuts use the existing movement and kill-ring actions.
+    if (seq.len == 4 and std.mem.eql(u8, seq[0..3], "1;3")) {
+        switch (seq[3]) {
+            'A' => return .{ .key = .alt_up },
+            'B' => return .{ .key = .alt_down },
+            'C' => return .{ .key = .alt_f },
+            'D' => return .{ .key = .alt_b },
+            else => {},
+        }
     }
-    // "1;3B" = Alt+Down
-    if (seq.len == 4 and std.mem.eql(u8, seq, "1;3B")) {
-        return .{ .key = .alt_down };
-    }
+    if (std.mem.eql(u8, seq, "3;3~")) return .{ .key = .alt_d };
+    // xterm modifyOtherKeys.
+    if (std.mem.eql(u8, seq, "27;3;127~")) return .{ .key = .ctrl_w };
+    if (std.mem.eql(u8, seq, "27;5;45~")) return .{ .key = .ctrl_z };
     // "1;3P" = Alt+P. The classic xterm form of the reverse model
     // cycle; Windows Terminal sends it neither, so ESC "p" above is the
     // binding that fires there.
@@ -2177,7 +2193,7 @@ fn parseKittyKey(params: []const u8) ?editor.Key {
             'v', 'V' => .ctrl_v,
             'w', 'W' => .ctrl_w,
             'y', 'Y' => .ctrl_y,
-            'z', 'Z' => .ctrl_z,
+            'z', 'Z', '-' => .ctrl_z,
             ']' => .ctrl_close_bracket,
             else => null,
         };
@@ -2196,6 +2212,10 @@ fn parseKittyKey(params: []const u8) ?editor.Key {
             'b', 'B' => .alt_b,
             'd', 'D' => .alt_d,
             'f', 'F' => .alt_f,
+            127 => if (actual == 2) .ctrl_w else null,
+            57350, 57417 => if (actual == 2) .alt_b else null,
+            57351, 57418 => if (actual == 2) .alt_f else null,
+            57349, 57426 => if (actual == 2) .alt_d else null,
             // §6 R-12: `alt+r` is the settings flow's reset beside `ctrl+r`
             // (`body.ts:378`); Kitty reports it as `114;3u`.
             'r', 'R' => .alt_r,
@@ -2538,6 +2558,75 @@ test "parse ctrl-a ctrl-e ctrl-u ctrl-w" {
     r.buf[0] = 0x17;
     r.len = 1;
     try expectKey(r.parseOne().?, .ctrl_w);
+}
+
+test "PZZ word shortcut aliases leave real cancellation and key releases distinct" {
+    for ([_]struct { []const u8, editor.Key }{
+        .{ "\x1b\x7f", .ctrl_w },
+        .{ "\x1b\x08", .ctrl_w },
+        .{ "\x1b[27;3;127~", .ctrl_w },
+        .{ "\x1b[127;3u", .ctrl_w },
+        .{ "\x1b[57350;3u", .alt_b },
+        .{ "\x1b[57351;3u", .alt_f },
+        .{ "\x1b[57349;3u", .alt_d },
+        .{ "\x1b[57417;3u", .alt_b },
+        .{ "\x1b[57418;3u", .alt_f },
+        .{ "\x1b[57426;3u", .alt_d },
+        .{ "\x1b[27;5;45~", .ctrl_z },
+        .{ "\x1b[45;5u", .ctrl_z },
+    }) |case| {
+        var reader = Reader.init(invalid_test_fd);
+        const bytes = case[0];
+        @memcpy(reader.buf[0..bytes.len], bytes);
+        reader.len = bytes.len;
+        try std.testing.expect(!reader.cancelBuffered(true));
+        reader.buf[reader.len] = 0x1b;
+        reader.len += 1;
+        try std.testing.expect(reader.cancelBuffered(true));
+        try expectKey(reader.parseOne().?, case[1]);
+        try std.testing.expect(reader.parseOne() == null);
+    }
+    try std.testing.expect(mapCsiParam("127;3:3u") == .none);
+    try std.testing.expect(mapCsiParam("57426;3:2u") == .none);
+    try std.testing.expect(mapCsiParam("127;11u") == .none);
+}
+
+test "PZZ word shortcuts edit the visible prompt and share undo and yank history" {
+    const Ui = @import("harness.zig").Ui;
+    const VScreen = @import("vscreen.zig").VScreen;
+    const TestBuf = @import("test_buf.zig").TestBuf;
+    const a = std.testing.allocator;
+    var ui = try Ui.init(a, 60, 16, "m", "p");
+    defer ui.deinit();
+    var screen = try VScreen.init(a, 60, 16);
+    defer screen.deinit();
+    const bytes = "apple berry cedar\x1b[1;3D\x1b[1;3D\x1b[3;3~pear\x1b[1;3C\x1b\x7f";
+    var reader = Reader.init(invalid_test_fd);
+    @memcpy(reader.buf[0..bytes.len], bytes);
+    reader.len = bytes.len;
+    while (reader.parseOne()) |ev| {
+        try std.testing.expect(ev == .key);
+        _ = try ui.onKey(ev.key);
+    }
+    try std.testing.expectEqualStrings("apple cedar", ui.ed.text());
+    _ = try ui.onKey(.ctrl_y);
+    try std.testing.expectEqualStrings("apple pear cedar", ui.ed.text());
+    _ = try ui.onKey(.alt_y);
+    try std.testing.expectEqualStrings("apple berrycedar", ui.ed.text());
+    _ = try ui.onKey(.ctrl_z);
+    try std.testing.expectEqualStrings("apple pear cedar", ui.ed.text());
+    reader.buf[0] = 0x1f;
+    reader.len = 1;
+    reader.pos = 0;
+    _ = try ui.onKey(reader.parseOne().?.key);
+    try std.testing.expectEqualStrings("apple cedar", ui.ed.text());
+    var buf: [32768]u8 = undefined;
+    var out = TestBuf.init(&buf);
+    try ui.draw(&out);
+    screen.feed(out.view());
+    const visible = try screen.docText(a);
+    defer a.free(visible);
+    try std.testing.expect(std.mem.indexOf(u8, visible, "apple cedar") != null);
 }
 
 test "parse alt-b alt-f" {
