@@ -194,6 +194,7 @@ const run_usage_mod = @import("run_usage.zig");
 /// Pi 1.4.0's rpc `{"type":"response",…}` records (CLI-12).
 const rpc_record = @import("../modes/rpc_record.zig");
 const pi_rpc_summary = @import("pi_rpc_summary.zig");
+const pi_rpc_history = @import("pi_rpc_history.zig");
 const pi_auto_compact = @import("pi_auto_compact.zig");
 
 const PiLimits = struct { window: u64, max_tokens: u64, reasoning: bool = false };
@@ -4092,6 +4093,18 @@ const JsonSink = struct {
     }
 };
 
+const RpcField = struct {
+    value: ?std.json.Value = null,
+
+    pub fn jsonParse(alloc: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !RpcField {
+        return .{ .value = try std.json.innerParse(std.json.Value, alloc, source, options) };
+    }
+
+    pub fn jsonParseFromValue(_: std.mem.Allocator, value: std.json.Value, _: std.json.ParseOptions) !RpcField {
+        return .{ .value = value };
+    }
+};
+
 const RpcReq = struct {
     id: ?[]const u8 = null,
     cmd: ?[]const u8 = null,
@@ -4113,6 +4126,8 @@ const RpcReq = struct {
     session_path: ?[]const u8 = null,
     sid: ?[]const u8 = null,
     targetId: ?[]const u8 = null,
+    since: RpcField = .{},
+    name: ?std.json.Value = null,
     count: ?usize = null,
 };
 
@@ -6033,6 +6048,7 @@ fn execWithIoTuiHooksOwned(
 
     var sid: []u8 = &.{};
     var session_dir_path: ?[]u8 = null;
+    var fresh_session = false;
     defer if (session_dir_path) |path| alloc.free(path);
     errdefer if (sid.len > 0) alloc.free(sid);
 
@@ -6101,6 +6117,7 @@ fn execWithIoTuiHooksOwned(
         const plan = try resolveSessionPlan(alloc, run_cmd);
         sid = plan.sid;
         session_dir_path = plan.dir_path;
+        fresh_session = plan.fresh and !run_cmd.new_from_center;
 
         try core.fs_secure.ensureDirPath(plan.dir_path);
         var session_dir = try iog.cwd().openDir(iog.get(), plan.dir_path, .{ .iterate = true });
@@ -6226,6 +6243,7 @@ fn execWithIoTuiHooksOwned(
             // Exact IDs can open an existing conversation or create an empty file.
             if (run_cmd.session == .auto and (run_cmd.session_id != null or run_cmd.fork != null) and saved.entries.items.len != 0)
                 run_cmd.session = .cont;
+            fresh_session = false;
             persisted_selection = try session_view.selection(alloc, saved, null);
             restored_plan = try tools_rt.plan.restoreSelected(saved, core.session.document.leaf(saved));
             if (!run_cmd.model_set) if (persisted_selection.model) |model| {
@@ -6678,6 +6696,7 @@ fn execWithIoTuiHooksOwned(
                 has_native_rt and native_rt.isSub(),
                 if (native_route) |*route| route else null,
                 pi_info,
+                .{ .fresh_session = fresh_session },
             ),
         }
     }
@@ -10844,6 +10863,159 @@ fn rpcSessionId(key: []const u8, private: bool, explicit_id: ?[]const u8) []cons
     return core.session.path.sessionIdOf(key);
 }
 
+const HistoryCmd = enum { get_entries, get_tree, get_messages, get_fork_messages, get_last_assistant_text, get_session_stats, set_session_name };
+
+fn allowsRpc(pol: *const RuntimePolicy, cmd: []const u8, pi: bool) bool {
+    if (!pol.allowsCmd(normalizeRpcCmd(cmd, pi))) return false;
+    if (!pi) return true;
+    const kind = std.meta.stringToEnum(HistoryCmd, cmd) orelse return true;
+    return pol.allowsCmd(switch (kind) {
+        .get_tree => "tree",
+        .set_session_name => "name",
+        else => "session",
+    });
+}
+
+fn parseRpcRequest(a: std.mem.Allocator, line: []const u8, pi: bool) !std.json.Parsed(RpcReq) {
+    const opts: std.json.ParseOptions = .{ .allocate = .alloc_always, .ignore_unknown_fields = true };
+    // Session strings follow JavaScript's UTF-16 rules. Keep those strings
+    // confined to history commands, never transport settings or paths.
+    return std.json.parseFromSlice(RpcReq, a, line, opts) catch |parse_error| {
+        if (parse_error != error.SyntaxError or !pi or std.mem.indexOf(u8, line, "\\u") == null) return parse_error;
+        const arena = try a.create(std.heap.ArenaAllocator);
+        arena.* = std.heap.ArenaAllocator.init(a);
+        var transferred = false;
+        defer if (!transferred) {
+            arena.deinit();
+            a.destroy(arena);
+        };
+        const raw = try @import("../core/pi_stream_json.zig").parseDocumentLeaky(arena.allocator(), line, .{});
+        if (raw == .object) {
+            const command = raw.object.get("cmd") orelse raw.object.get("type") orelse .null;
+            if (command == .string and std.meta.stringToEnum(HistoryCmd, command.string) != null) {
+                const value = try std.json.parseFromValueLeaky(RpcReq, arena.allocator(), raw, opts);
+                transferred = true;
+                return .{ .arena = arena, .value = value };
+            }
+        }
+        return parse_error;
+    };
+}
+
+fn rpcSessionFile(alloc: std.mem.Allocator, directory: ?[]const u8, sid: []const u8, private: bool) !?[]u8 {
+    if (private or directory == null) return null;
+    const rel = try core.session.path.sidJsonlAlloc(alloc, sid);
+    defer alloc.free(rel);
+    return try std.fs.path.join(alloc, &.{ directory.?, rel });
+}
+
+fn rpcHistory(
+    responder: rpc_record.Responder,
+    req: RpcReq,
+    kind: HistoryCmd,
+    store: *core.session.SessionStore,
+    directory: ?[]const u8,
+    sid: []const u8,
+    private: bool,
+    session_id: []const u8,
+    window: ?u32,
+    may_create: *bool,
+) !void {
+    const command = @tagName(kind);
+    const alloc = responder.alloc;
+    var scratch = std.heap.ArenaAllocator.init(alloc);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    if (kind == .set_session_name) {
+        const field = req.name orelse .null;
+        if (field != .string) return responder.fail(req.id, command, "Expected name to be a string");
+        const title = core.jstext.trim(field.string);
+        const name = if (std.mem.indexOfAny(u8, title, "\r\n") != null) blk: {
+            const result = try arena.alloc(u8, title.len);
+            var parts = std.mem.tokenizeAny(u8, title, "\r\n");
+            var used: usize = 0;
+            while (parts.next()) |part| {
+                if (used != 0) {
+                    result[used] = ' ';
+                    used += 1;
+                }
+                @memcpy(result[used..][0..part.len], part);
+                used += part.len;
+            }
+            break :blk result[0..used];
+        } else title;
+        if (name.len == 0) return responder.fail(req.id, command, "Session name cannot be empty");
+        if (private) {
+            var event = core_session_schema.nameEvent(name);
+            event.at_ms = iog.unixMilli();
+            try store.append(sid, event);
+        } else {
+            if (may_create.*) {
+                const path = directory orelse return error.SessionDisabled;
+                var dir = try iog.cwd().openDir(iog.get(), path, .{});
+                defer dir.close(iog.get());
+                try core.session.document.ensureStarted(alloc, dir, sid);
+                may_create.* = false;
+            }
+            try store.append(sid, core_session_schema.renameEvent(name, iog.unixMilli()));
+        }
+        // The rename is delivered before acknowledging the command, after
+        // the prior RPC worker has joined and the store accepted the entry.
+        var event_writer = std.json.Stringify{ .writer = responder.out };
+        try @import("../core/tools/pi_args.zig").writeProjected(&event_writer, .{ .type = "session_info_changed", .name = name });
+        try responder.out.writeByte('\n');
+        return responder.ok(req.id, command, .{});
+    }
+    var session = try pi_rpc_history.load(alloc, store, directory, sid, private);
+    defer session.deinit();
+    if (!private and session.revision.hash != null) may_create.* = false;
+    const leaf = pi_rpc_history.leafId(&session);
+    switch (kind) {
+        .get_entries => {
+            const since: ?[]const u8 = if (req.since.value) |value| switch (value) {
+                .string => value.string,
+                .null => return responder.fail(req.id, command, "Entry not found: null"),
+                else => return responder.fail(req.id, command, "Expected since to be a string"),
+            } else null;
+            const entries = pi_rpc_history.entriesSince(&session, since) catch |err| switch (err) {
+                error.UnknownEntry => return responder.fail(req.id, command, try std.fmt.allocPrint(arena, "Entry not found: {s}", .{since.?})),
+            };
+            try responder.ok(req.id, command, .{ .entries = pi_rpc_history.Entries{ .entries = entries }, .leafId = leaf });
+        },
+        .get_tree => try responder.ok(req.id, command, .{ .tree = try pi_rpc_history.Tree.init(arena, &session), .leafId = leaf }),
+        .get_fork_messages => try responder.ok(req.id, command, .{ .messages = try pi_rpc_history.forkMessages(arena, &session) }),
+        .get_messages, .get_last_assistant_text => {
+            const entries = try pi_rpc_history.context(arena, &session);
+            if (kind == .get_messages) {
+                try responder.ok(req.id, command, .{ .messages = try pi_rpc_history.messages(arena, entries) });
+            } else try responder.ok(req.id, command, .{ .text = try pi_rpc_history.lastAssistant(arena, entries) });
+        },
+        .get_session_stats => {
+            var stats: SessStats = .{ .path = "" };
+            try aggregateSessionStats(arena, &session, &stats);
+            try responder.ok(req.id, command, .{
+                .sessionId = if (private or session.header.id.len == 0) session_id else session.header.id,
+                .sessionFile = try rpcSessionFile(arena, directory, sid, private),
+                .userMessages = stats.user_msgs,
+                .assistantMessages = stats.asst_msgs,
+                .toolResults = stats.tool_results,
+                .toolCalls = stats.tool_calls,
+                .totalMessages = stats.total_msgs,
+                .tokens = .{
+                    .input = stats.tok_in,
+                    .output = stats.tok_out,
+                    .cacheRead = stats.tok_cache_read,
+                    .cacheWrite = stats.tok_cache_write,
+                    .total = stats.totalTokens(),
+                },
+                .cost = stats.cost,
+                .contextUsage = try pi_rpc_history.contextUsage(arena, &session, window),
+            });
+        },
+        .set_session_name => return error.UnexpectedHistoryCommand,
+    }
+}
+
 const RpcTurn = struct {
     input: *RpcInput,
     tctx: *TurnCtx,
@@ -10957,6 +11129,10 @@ const RpcTurn = struct {
     }
 };
 
+const RpcLaunch = struct {
+    fresh_session: bool = false,
+};
+
 fn runRpc(
     alloc: std.mem.Allocator,
     run_cmd: cli.Run,
@@ -10974,6 +11150,7 @@ fn runRpc(
     is_oauth: bool,
     native_route: ?*NativeRoute,
     pi_info: json_event.Info,
+    launch: RpcLaunch,
 ) !void {
     const home = run_cmd.home;
     var ctl_audit = RuntimeCtlAudit{ .hooks = audit_hooks };
@@ -11069,12 +11246,16 @@ fn runRpc(
     pending.bind(alloc, &tctx, null);
     var turn = RpcTurn{ .input = &input, .tctx = &tctx };
     defer turn.deinit();
+    // A late file probe cannot distinguish a fresh selection from a
+    // previously opened document that disappeared during startup.
+    var may_create_title = !no_session and launch.fresh_session;
 
     while (true) {
         const busy = turn.active();
         const next_line = if (busy)
             (try input.nextDuringTurn(&turn.done)) orelse {
                 try turn.join();
+                may_create_title = false;
                 continue;
             }
         else idle: {
@@ -11141,10 +11322,7 @@ fn runRpc(
         if (line.len == 0) continue;
 
         if (!busy) try web_access_cmds.syncSession(sid.*, iog.unixMilli());
-        const parsed = std.json.parseFromSlice(RpcReq, alloc, line, .{
-            .allocate = .alloc_always,
-            .ignore_unknown_fields = true,
-        }) catch {
+        const parsed = parseRpcRequest(alloc, line, run_cmd.profile != null) catch {
             try responder.failNoCommand("invalid JSON request payload");
             continue;
         };
@@ -11157,7 +11335,7 @@ fn runRpc(
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
 
-        const RpcCmd = enum { prompt, steer, follow_up, abort, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
+        const RpcCmd = enum { history, prompt, steer, follow_up, abort, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
             .{ "prompt", .prompt },
             // Pi's own commands (`rpc-mode.js:317-325`). A native run normalizes both to `prompt`
@@ -11192,7 +11370,8 @@ fn runRpc(
             .{ "exit", .exit },
         });
 
-        const resolved = rpc_map.get(cmd) orelse {
+        const history_cmd = if (run_cmd.profile != null) std.meta.stringToEnum(HistoryCmd, raw_cmd) else null;
+        const resolved: RpcCmd = if (history_cmd != null) .history else rpc_map.get(cmd) orelse {
             // `rpc-mode.js:556`: `error(id, type, \`Unknown command: ${type}\`)`.
             if (run_cmd.profile != null) {
                 const message = try std.fmt.allocPrint(alloc, "Unknown command: {s}", .{raw_cmd});
@@ -11202,7 +11381,7 @@ fn runRpc(
             continue;
         };
 
-        if (!pol.allowsCmd(cmd)) {
+        if (!allowsRpc(pol, raw_cmd, run_cmd.profile != null)) {
             try responder.fail(req.id, raw_cmd, policy_denied_msg);
             continue;
         }
@@ -11253,6 +11432,7 @@ fn runRpc(
                 }
                 if (resolved == .abort) {
                     turn.requestStop();
+                    if (turn.active()) may_create_title = false;
                     try turn.join();
                     try responder.ok(req.id, raw_cmd, .{});
                 } else {
@@ -11564,6 +11744,7 @@ fn runRpc(
                 };
                 alloc.free(sid.*);
                 sid.* = next_sid;
+                may_create_title = !no_session;
                 try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .ok, null, &.{});
                 try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
             },
@@ -11601,7 +11782,18 @@ fn runRpc(
                     null,
                     &.{},
                 );
+                may_create_title = false;
                 try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
+            },
+            .history => {
+                const selected = PiRpcModel.init(selection_refs.models, provider_label, model);
+                rpcHistory(responder, req, history_cmd.?, store, session_dir_path, sid.*, no_session, rpcSessionId(sid.*, no_session, run_cmd.session_id), selected.contextWindow, &may_create_title) catch |err| {
+                    if (err == error.WriteFailed) return err;
+                    const what: []const u8 = if (history_cmd.? == .set_session_name) "name session" else "read session history";
+                    const message = try report.rpc(alloc, what, err);
+                    defer alloc.free(message);
+                    try responder.fail(req.id, raw_cmd, message);
+                };
             },
             .session => {
                 if (run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "get_state")) {
@@ -11612,15 +11804,12 @@ fn runRpc(
                         continue;
                     };
                     defer summary.deinit(alloc);
+                    if (summary.id != null) may_create_title = false;
                     if (summary.id == null and summary.name == null and named_key != null and std.mem.eql(u8, sid.*, named_key.?)) {
                         const title = core.jstext.trim(run_cmd.session_name.?);
                         if (title.len != 0) summary.name = try alloc.dupe(u8, title);
                     }
-                    const file = if (!no_session and session_dir_path != null) blk: {
-                        const rel = try core.session.path.sidJsonlAlloc(alloc, sid.*);
-                        defer alloc.free(rel);
-                        break :blk try std.fs.path.join(alloc, &.{ session_dir_path.?, rel });
-                    } else null;
+                    const file = try rpcSessionFile(alloc, session_dir_path, sid.*, no_session);
                     defer if (file) |path| alloc.free(path);
                     try responder.ok(req.id, raw_cmd, .{
                         .model = PiRpcModel.init(selection_refs.models, provider_label, model),
@@ -11725,6 +11914,7 @@ fn runRpc(
                     null,
                     &.{},
                 );
+                may_create_title = false;
                 try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
             },
             .compact => {
@@ -11844,12 +12034,17 @@ fn runRpc(
             .help, .commands => {
                 const shared = [_][]const u8{ "prompt", "model", "provider", "tools", "bg", "login", "logout", "upgrade", "new", "resume", "session", "tree", "fork", "compact", "undo", "navigate_tree", "plan", "plan_status", "help", "commands", "quit" };
                 const pi_controls = [_][]const u8{ "get_state", "abort", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
-                const names = shared ++ pi_controls;
+                const names = comptime blk: {
+                    const history = std.meta.fieldNames(HistoryCmd);
+                    var extra: [history.len][]const u8 = undefined;
+                    for (history, 0..) |name, i| extra[i] = name;
+                    break :blk shared ++ pi_controls ++ extra;
+                };
                 const supported = if (run_cmd.profile != null) names.len else shared.len;
                 var allowed: [names.len][]const u8 = undefined;
                 var count: usize = 0;
                 for (names[0..supported]) |name| {
-                    if (!pol.allowsCmd(normalizeRpcCmd(name, run_cmd.profile != null))) continue;
+                    if (!allowsRpc(pol, name, run_cmd.profile != null)) continue;
                     allowed[count] = name;
                     count += 1;
                 }
@@ -14428,6 +14623,7 @@ const SessStats = struct {
     tok_out: u64 = 0,
     tok_cache_read: u64 = 0,
     tok_cache_write: u64 = 0,
+    cost: f64 = 0,
     /// Session name set by `/name <name>`. Owned by the caller.
     name: ?[]u8 = null,
     /// When the session began: the header's time, Unix ms.
@@ -14442,20 +14638,20 @@ const SessStats = struct {
 
     /// pi's `Tokens.Total`: every token the session was billed for.
     fn totalTokens(self: SessStats) u64 {
-        return self.tok_in + self.tok_out + self.tok_cache_read + self.tok_cache_write;
+        return self.tok_in +| self.tok_out +| self.tok_cache_read +| self.tok_cache_write;
     }
 
     /// pi's `Tokens.Input`: the full prompt volume, cached and uncached.
     fn promptTokens(self: SessStats) u64 {
-        return self.tok_in + self.tok_cache_read + self.tok_cache_write;
+        return self.tok_in +| self.tok_cache_read +| self.tok_cache_write;
     }
 };
 
 fn jsonUint(v: std.json.Value) u64 {
     return switch (v) {
         .integer => |i| if (i > 0) @intCast(i) else 0,
-        .float => |f| if (f > 0) @intFromFloat(f) else 0,
-        .number_string => |s| std.fmt.parseInt(u64, s, 10) catch 0,
+        .float => |f| if (f >= 0x1p64) std.math.maxInt(u64) else if (f > 0) @intFromFloat(f) else 0,
+        .number_string => |s| std.fmt.parseInt(u64, s, 10) catch jsonUint(.{ .float = std.fmt.parseFloat(f64, s) catch return 0 }),
         else => 0,
     };
 }
@@ -14463,13 +14659,24 @@ fn jsonUint(v: std.json.Value) u64 {
 /// Add one pi `Usage` object to the totals. Field names are pi-ai's:
 /// `input`/`output`/`cacheRead`/`cacheWrite` (the wire dialect's
 /// `prompt_tokens` names never reach the session file).
-fn addUsage(stats: *SessStats, usage: std.json.Value) void {
+fn addUsage(stats: *SessStats, usage: std.json.Value) !void {
     if (usage != .object) return;
     const obj = usage.object;
     if (obj.get("input")) |v| stats.tok_in +|= jsonUint(v);
     if (obj.get("output")) |v| stats.tok_out +|= jsonUint(v);
     if (obj.get("cacheRead")) |v| stats.tok_cache_read +|= jsonUint(v);
     if (obj.get("cacheWrite")) |v| stats.tok_cache_write +|= jsonUint(v);
+    if (obj.get("cost")) |cost| if (cost == .object) {
+        const total = cost.object.get("total") orelse return;
+        const amount: f64 = switch (total) {
+            .integer => |n| @floatFromInt(n),
+            .float => |n| n,
+            .number_string => |n| try std.fmt.parseFloat(f64, n),
+            else => return,
+        };
+        if (!std.math.isFinite(stats.cost + amount)) return error.Overflow;
+        stats.cost += amount;
+    };
 }
 
 /// Count the tool calls of one assistant message: pi counts `toolCall`
@@ -14560,7 +14767,6 @@ fn setTerminalTitle(
 /// `/session` and the RPC `session` reply report pi's numbers.
 fn aggregateSessionStats(alloc: std.mem.Allocator, doc: *const core.session.pi_format.Session, stats: *SessStats) !void {
     const parseIsoMs = @import("subagents_refine.zig").parseIsoMs;
-    stats.name = try sessionNameFromDoc(alloc, doc);
     stats.started_ms = parseIsoMs(doc.header.timestamp);
     for (doc.entries.items) |*entry| {
         if (entry.timestamp()) |text| if (parseIsoMs(text)) |ms| {
@@ -14568,11 +14774,11 @@ fn aggregateSessionStats(alloc: std.mem.Allocator, doc: *const core.session.pi_f
         };
         switch (entry.kind) {
             .usage => {
-                if (entry.field("usage")) |usage| addUsage(stats, usage);
+                if (entry.field("usage")) |usage| try addUsage(stats, usage);
             },
             .compaction, .branch_summary => {
                 if (entry.kind == .compaction) stats.compactions += 1;
-                if (entry.field("usage")) |usage| addUsage(stats, usage);
+                if (entry.field("usage")) |usage| try addUsage(stats, usage);
             },
             .message => {
                 stats.total_msgs += 1;
@@ -14588,14 +14794,14 @@ fn aggregateSessionStats(alloc: std.mem.Allocator, doc: *const core.session.pi_f
                     }
                     if (entry.field("message")) |message| {
                         if (message == .object) {
-                            if (message.object.get("usage")) |usage| addUsage(stats, usage);
+                            if (message.object.get("usage")) |usage| try addUsage(stats, usage);
                         }
                     }
                 } else if (std.mem.eql(u8, role, "toolResult")) {
                     stats.tool_results += 1;
                     if (entry.field("message")) |message| {
                         if (message == .object) {
-                            if (message.object.get("usage")) |usage| addUsage(stats, usage);
+                            if (message.object.get("usage")) |usage| try addUsage(stats, usage);
                         }
                     }
                 }
@@ -14603,6 +14809,7 @@ fn aggregateSessionStats(alloc: std.mem.Allocator, doc: *const core.session.pi_f
             else => {},
         }
     }
+    stats.name = try sessionNameFromDoc(alloc, doc);
 }
 
 fn sessionStats(
@@ -14800,14 +15007,14 @@ fn saveSessionName(alloc: std.mem.Allocator, dir_path: []const u8, sid: []const 
     var dir = try iog.cwd().openDir(iog.get(), dir_path, .{});
     defer dir.close(iog.get());
     try core.session.document.ensureStarted(alloc, dir, sid);
-    if (store) |s| return s.append(sid, core_session_schema.nameEvent(name));
+    if (store) |s| {
+        return s.append(sid, core_session_schema.renameEvent(name, iog.unixMilli()));
+    }
     try appendSessionName(alloc, dir_path, sid, name);
 }
 
 fn appendSessionName(alloc: std.mem.Allocator, session_dir: []const u8, sid: []const u8, name: []const u8) !void {
-    var ev = core_session_schema.nameEvent(name);
-    ev.at_ms = iog.unixMilli();
-    try appendSessionEvent(alloc, session_dir, sid, ev);
+    try appendSessionEvent(alloc, session_dir, sid, core_session_schema.renameEvent(name, iog.unixMilli()));
 }
 
 /// Append one event to a session log.
@@ -18439,6 +18646,7 @@ fn resolveSessionPlan(alloc: std.mem.Allocator, run_cmd: cli.Run) !core.session.
             break :blk .{
                 .sid = try newSid(alloc, run_cmd.profile != null),
                 .dir_path = dir_path,
+                .fresh = true,
             };
         },
         // The selector copies the directory into its own plan, so the one
@@ -18488,7 +18696,7 @@ fn resolveSessionIdPlan(
     const existing = try core.session.selector.findById(alloc, dir_path, sid);
     const key = if (existing) |found| found else try sessionKeyForId(alloc, sid, pi_layout);
 
-    const plan = core.session.selector.Plan{ .sid = key, .dir_path = dir_path };
+    const plan = core.session.selector.Plan{ .sid = key, .dir_path = dir_path, .fresh = existing == null };
     errdefer alloc.free(key);
 
     // pi warns only when the id names no session it can find, and it names the
@@ -28082,9 +28290,7 @@ fn treeLabelSave(
     if (ui.ov.?.sel >= rows.len) return;
     const text = std.mem.trim(u8, label.items, " \t\r\n");
     if (text.len == 0) return;
-    var ev = core_session_schema.nameEvent(text);
-    ev.at_ms = iog.unixMilli();
-    try appendSessionEvent(alloc, sdp, rows[ui.ov.?.sel].sid, ev);
+    try appendSessionEvent(alloc, sdp, rows[ui.ov.?.sel].sid, core_session_schema.renameEvent(text, iog.unixMilli()));
     ui.ov.?.input_label = null;
     ui.ov.?.input_text = null;
     ui.ov.?.input_cursor = false;
@@ -28477,9 +28683,8 @@ fn piResumeKey(alloc: std.mem.Allocator, ui: *tui_harness.Ui, key: tui_editor.Ke
                 };
                 const dir: ?[]const u8 = if (target.path.len > 0) std.fs.path.dirname(target.path) else ov.session_dir;
                 if (dir) |d| {
-                    var ev = core_session_schema.nameEvent(name);
-                    ev.at_ms = iog.unixMilli();
-                    appendSessionEvent(alloc, d, target.sid, ev) catch |err| switch (err) {
+                    const event = core_session_schema.renameEvent(name, iog.unixMilli());
+                    appendSessionEvent(alloc, d, target.sid, event) catch |err| switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
                         // The name was not written. The panel closes and the list stays as it
                         // is; the status line says why, where a failed delete says it.
@@ -38448,6 +38653,212 @@ test "PZZ RPC controls keep the Pi session ID distinct from its timestamped path
         }
     }
     try std.testing.expectEqual(@as(usize, 2), count);
+}
+
+test "PZZ RPC history renames only a fresh or present session and never fabricates a replacement" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(path);
+    var store = try core.session.fs_store.Store.init(.{ .alloc = a, .dir = try tmp.dir.openDir(iog.get(), ".", .{}) });
+    defer store.deinit();
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const responder = rpc_record.Responder{ .alloc = a, .out = &output.writer, .pi = true };
+    var run = try piTestRun(try piTestProfile(path));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    a.free(run.cfg.session_dir);
+    run.cfg.session_dir = try a.dupe(u8, path);
+    var fresh = try resolveSessionPlan(a, run);
+    defer fresh.deinit(a);
+    var may_create = fresh.fresh;
+    try std.testing.expect(may_create);
+    const parsed = try parseRpcRequest(a,
+        \\{"id":"rename","type":"set_session_name","name":"before\ud800after"}
+    , true);
+    defer parsed.deinit();
+    try rpcHistory(responder, parsed.value, .set_session_name, store.sessionStore(), path, "sample", false, "sample", null, &may_create);
+    try std.testing.expect(!may_create);
+    var resume_plan = try core.session.selector.fromIdOrPrefix(a, path, "sample");
+    defer resume_plan.deinit(a);
+    try std.testing.expect(!resume_plan.fresh);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"name\":\"before\\ud800after\"") != null);
+    const bytes = output.written().len;
+    try tmp.dir.rename("sample.jsonl", tmp.dir, "kept.jsonl", iog.get());
+    // A second RPC run selected this session before it was moved.
+    may_create = resume_plan.fresh;
+    const rejected = RpcReq{ .id = "missing", .name = .{ .string = "wrong" } };
+    try std.testing.expectError(error.SessionChanged, rpcHistory(responder, rejected, .set_session_name, store.sessionStore(), path, "sample", false, "sample", null, &may_create));
+    try std.testing.expectEqual(bytes, output.written().len);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(iog.get(), "sample.jsonl", .{}));
+    try tmp.dir.rename("kept.jsonl", tmp.dir, "sample.jsonl", iog.get());
+    try store.flushAll();
+    var session = try core.session.document.load(a, tmp.dir, "sample");
+    defer session.deinit();
+    try std.testing.expectEqualStrings("before\xed\xa0\x80after", session_view.sessionName(&session));
+}
+
+test "PZZ RPC history aggregates all branches and metered entries including exponent costs" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(path);
+    try iog.writeFile(tmp.dir, "sample.jsonl",
+        \\{"type":"session","id":"original","version":3}
+        \\{"type":"message","id":"q","parentId":null,"message":{"role":"user","content":"first"}}
+        \\{"type":"message","id":"other","parentId":"q","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","arguments":{}}],"usage":{"input":1e2,"output":5.0,"cost":{"total":1.25}}}}
+        \\{"type":"message","id":"r","parentId":"q","message":{"role":"assistant","content":[],"usage":{"cacheRead":6,"cost":{"total":2.5e-1}}}}
+        \\{"type":"message","id":"t","parentId":"r","message":{"role":"toolResult","content":[],"usage":{"cacheWrite":7,"cost":{"total":0.125}}}}
+        \\{"type":"compaction","id":"c","parentId":"t","firstKeptEntryId":"t","summary":"earlier","usage":{"input":8,"cost":{"total":0.125}}}
+        \\{"type":"usage","id":"u","parentId":"c","usage":{"output":9,"cost":{"total":0.25}}}
+        \\
+    );
+    var store = core.session.MemoryStore{ .alloc = a };
+    defer store.session_store.deinit();
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const responder = rpc_record.Responder{ .alloc = a, .out = &output.writer, .pi = true };
+    var may_create = false;
+    try rpcHistory(responder, .{ .id = "total" }, .get_session_stats, &store.session_store, path, "sample", false, "sample", 1000, &may_create);
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, output.written(), .{});
+    defer parsed.deinit();
+    const data = parsed.value.object.get("data").?.object;
+    try std.testing.expectEqualStrings("original", data.get("sessionId").?.string);
+    try std.testing.expectEqual(@as(i64, 4), data.get("totalMessages").?.integer);
+    try std.testing.expectEqual(@as(i64, 2), data.get("assistantMessages").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), data.get("toolCalls").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), data.get("toolResults").?.integer);
+    try std.testing.expectEqual(@as(i64, 135), data.get("tokens").?.object.get("total").?.integer);
+    try std.testing.expectEqual(@as(i64, 2), data.get("cost").?.integer);
+    try std.testing.expect(data.get("contextUsage").?.object.get("tokens").? == .null);
+}
+
+test "PZZ RPC history honors command and parent policy and counts numeric JSON usage" {
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/session", .effect = .deny },
+        .{ .pattern = "runtime/cmd/get_tree", .effect = .deny },
+        .{ .pattern = "runtime/cmd/name", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    try std.testing.expect(!allowsRpc(&pol, "get_entries", true));
+    try std.testing.expect(!allowsRpc(&pol, "get_tree", true));
+    try std.testing.expect(!allowsRpc(&pol, "get_state", true));
+    try std.testing.expect(!allowsRpc(&pol, "set_session_name", true));
+    try std.testing.expect(allowsRpc(&pol, "tree", true));
+    try std.testing.expectEqual(@as(u64, 100), jsonUint(.{ .number_string = "1e2" }));
+    try std.testing.expectEqual(@as(u64, 5), jsonUint(.{ .number_string = "5.0" }));
+    try std.testing.expectEqual(@as(u64, 0), jsonUint(.{ .number_string = "-5" }));
+}
+
+test "PZZ RPC history inspects empty and renamed saved and memory-only sessions" {
+    const a = std.testing.allocator;
+    for ([_]bool{ true, false }) |private| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+        defer a.free(dir);
+        var run = try piTestRun(try piTestProfile(dir));
+        defer run.profile.?.deinit();
+        defer run.cfg.deinit(a);
+        run.mode = .rpc;
+        run.cfg.mode = .rpc;
+        run.prompt = null;
+        run.no_session = private;
+        run.session_id = "history";
+        a.free(run.cfg.session_dir);
+        run.cfg.session_dir = try a.dupe(u8, dir);
+        run.cfg.provider_cmd = try a.dupe(u8, "unused");
+        var input = std.Io.Reader.fixed(
+            \\{"type":"get_entries","id":"start"}
+            \\{"type":"get_messages","id":"context"}
+            \\{"type":"get_last_assistant_text","id":"last"}
+            \\{"type":"get_fork_messages","id":"forks"}
+            \\{"type":"get_session_stats","id":"stats"}
+            \\{"type":"get_entries","since":"nope","id":"missing"}
+            \\{"type":"set_session_name","name":" \t ","id":"bad"}
+            \\{"type":"get_entries","since":null,"id":"nullcursor"}
+            \\{"type":"get_entries","since":[65],"id":"arraycursor"}
+            \\{"type":"set_session_name","name":[65],"id":"arrayname"}
+            \\{"type":"set_session_name","name":"  New\r\n\ntitle  ","id":"name"}
+            \\{"type":"get_entries","id":"entries"}
+            \\{"type":"get_tree","id":"tree"}
+            \\{"type":"get_state","id":"state"}
+            \\{"type":"quit"}
+            \\
+        );
+        var output = std.Io.Writer.Allocating.init(a);
+        defer output.deinit();
+        const key = try execWithIo(a, run, &input, &output.writer);
+        defer a.free(key);
+        var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+        var count: usize = 0;
+        while (lines.next()) |line| {
+            var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+            defer parsed.deinit();
+            const obj = parsed.value.object;
+            const id = (obj.get("id") orelse continue).string;
+            const eq = std.mem.eql;
+            count += 1;
+            if (eq(u8, id, "nullcursor") or eq(u8, id, "arraycursor") or eq(u8, id, "arrayname")) {
+                try std.testing.expect(!obj.get("success").?.bool);
+                try std.testing.expect(obj.get("data") == null);
+                if (eq(u8, id, "nullcursor")) try std.testing.expectEqualStrings("Entry not found: null", obj.get("error").?.string);
+                continue;
+            }
+            if (eq(u8, id, "bad") or eq(u8, id, "missing")) {
+                try std.testing.expect(!obj.get("success").?.bool);
+                const expected = if (eq(u8, id, "bad")) "Session name cannot be empty" else "Entry not found: nope";
+                try std.testing.expectEqualStrings(expected, obj.get("error").?.string);
+                continue;
+            }
+            try std.testing.expect(obj.get("success").?.bool);
+            if (eq(u8, id, "name")) {
+                try std.testing.expect(obj.get("data") == null);
+                continue;
+            }
+            const data = (obj.get("data") orelse return error.MissingHistoryData).object;
+            if (eq(u8, id, "start")) {
+                try std.testing.expect(data.get("leafId").? == .null);
+                try std.testing.expectEqual(@as(usize, 0), data.get("entries").?.array.items.len);
+            } else if (eq(u8, id, "context") or eq(u8, id, "forks")) {
+                try std.testing.expectEqual(@as(usize, 0), data.get("messages").?.array.items.len);
+            } else if (eq(u8, id, "last")) {
+                try std.testing.expect(data.get("text") == null);
+            } else if (eq(u8, id, "stats")) {
+                try std.testing.expectEqualStrings("history", data.get("sessionId").?.string);
+                try std.testing.expect((data.get("sessionFile") == null) == private);
+                try std.testing.expectEqual(@as(i64, 0), data.get("totalMessages").?.integer);
+            } else if (eq(u8, id, "entries") or eq(u8, id, "tree")) {
+                const tree = eq(u8, id, "tree");
+                const items = data.get(if (tree) "tree" else "entries").?.array.items;
+                try std.testing.expectEqual(@as(usize, if (tree or private) 1 else 2), items.len);
+                const entry = if (tree) items[0].object.get("entry").? else items[0];
+                try std.testing.expectEqualStrings("New title", entry.object.get("name").?.string);
+                const last = if (private) entry else if (tree) items[0].object.get("children").?.array.items[0].object.get("entry").? else items[1];
+                if (!private) try std.testing.expectEqualStrings("pz.events", last.object.get("customType").?.string);
+                try std.testing.expectEqualStrings(last.object.get("id").?.string, data.get("leafId").?.string);
+            } else if (eq(u8, id, "state")) {
+                try std.testing.expectEqualStrings("New title", data.get("sessionName").?.string);
+            } else return error.UnexpectedResponse;
+        }
+        try std.testing.expectEqual(@as(usize, 14), count);
+        const changed = std.mem.indexOf(u8, output.written(), "{\"type\":\"session_info_changed\",\"name\":\"New title\"}") orelse return error.MissingRenameEvent;
+        try std.testing.expect(changed < (std.mem.indexOf(u8, output.written(), "\"id\":\"name\"") orelse return error.MissingRenameReply));
+        const name = try core.session.path.sidJsonlAlloc(a, key);
+        defer a.free(name);
+        if (private) {
+            try std.testing.expectError(error.FileNotFound, tmp.dir.access(iog.get(), name, .{}));
+        } else {
+            var saved = try core.session.document.load(a, tmp.dir, key);
+            defer saved.deinit();
+            try std.testing.expectEqualStrings("New title", session_view.sessionName(&saved));
+        }
+    }
 }
 
 test "PZZ RPC controls report queue policy and save independent modes without discarding other settings" {
@@ -54202,7 +54613,7 @@ const FinishModeHooks = struct {
         var driver: Driver = .{};
         const tui_test: TuiTestHooks = .{ .context = &driver, .next_event = Driver.next, .scope_exit = Driver.scopeExit };
         if (entry == .rpc) {
-            try runRpc(a, run, &sid, &provider.provider, &provider.session_store, &pol, &rt, &input, &output.writer, null, true, null, hooks, false, null, .{});
+            try runRpc(a, run, &sid, &provider.provider, &provider.session_store, &pol, &rt, &input, &output.writer, null, true, null, hooks, false, null, .{}, .{});
         } else {
             try runTui(a, run, &sid, &provider.provider, &provider.session_store, &pol, &rt, &commands, &input, &output.writer, null, true, null, false, hooks, .{ .live = entry == .live, .raw_mode = false, .test_hooks = if (entry == .live) &tui_test else null, .stop_after_completions = if (entry == .live) 1 else null }, null, null, null);
         }
@@ -54311,7 +54722,7 @@ const FinishIdleModes = struct {
         if (rpc) {
             const sink = bridge.sink();
             try sink.send_fn(sink.context, FinishDelivery.warning, .{ .trigger_turn = trigger });
-            try runRpc(a, run, &sid, &provider.provider, &provider.session_store, &pol, &rt, &input, &output.writer, null, true, null, hooks, false, null, .{});
+            try runRpc(a, run, &sid, &provider.provider, &provider.session_store, &pol, &rt, &input, &output.writer, null, true, null, hooks, false, null, .{}, .{});
         } else {
             var commands: resources.ResourceCommands = .{};
             try runTui(a, run, &sid, &provider.provider, &provider.session_store, &pol, &rt, &commands, &input, &output.writer, null, true, null, false, hooks, .{ .live = true, .raw_mode = false, .test_hooks = &test_hooks, .stop_after_completions = if (trigger == true) 1 else null }, null, null, null);

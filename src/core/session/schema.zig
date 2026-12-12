@@ -64,6 +64,9 @@ pub const Event = struct {
     /// A live steering prompt belongs to an already active conversation.
     /// Publish it before the next request. This hint stays off the wire.
     steering_prompt: bool = false,
+    /// An explicit rename commits against an existing file. An initial
+    /// session title can still wait for the first conversation entry.
+    explicit_rename: bool = false,
 
     const Public = struct {
         version: u16 = version_current,
@@ -250,6 +253,7 @@ pub const Event = struct {
             .pi_assistant = if (owner) |p| &p.value else null,
             .pi_response_pending = self.pi_response_pending,
             .steering_prompt = self.steering_prompt,
+            .explicit_rename = self.explicit_rename,
         };
     }
 
@@ -616,6 +620,14 @@ pub fn decodeSlice(alloc: std.mem.Allocator, raw: []const u8) DecodeError!std.js
     return parsed;
 }
 
+/// Require an existing session when changing its display name.
+pub fn renameEvent(name: []const u8, at_ms: i64) Event {
+    var event = nameEvent(name);
+    event.at_ms = at_ms;
+    event.explicit_rename = true;
+    return event;
+}
+
 /// The event that carries the session display name.
 ///
 /// `--name` sets the name of the session it opens. The event is appended to
@@ -724,6 +736,7 @@ test "session event json roundtrip" {
         \\    null
         \\  .pi_response_pending: bool = false
         \\  .steering_prompt: bool = false
+        \\  .explicit_rename: bool = false
     ).expectEqual(parsed.value);
 }
 
@@ -836,6 +849,7 @@ test "Event.dupe deep-copies tool_call strings" {
         \\    null
         \\  .pi_response_pending: bool = false
         \\  .steering_prompt: bool = false
+        \\  .explicit_rename: bool = false
     ).expectEqual(d);
 
     // Verify independent allocation (pointers differ)
@@ -891,6 +905,7 @@ test "Event.dupe deep-copies tool_result strings" {
         \\    null
         \\  .pi_response_pending: bool = false
         \\  .steering_prompt: bool = false
+        \\  .explicit_rename: bool = false
     ).expectEqual(d);
     const tr = d.data.tool_result;
     try std.testing.expect(tr.id.ptr != orig.data.tool_result.id.ptr);

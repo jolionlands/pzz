@@ -391,6 +391,22 @@ fn requireString(obj: Object, key: []const u8) Error![]const u8 {
     return objectString(obj, key) orelse error.MalformedMessage;
 }
 
+/// Count the current system prompt, sections and serialized tool definitions.
+pub fn estimateSystemTokens(alloc: Allocator, system: Object) !u64 {
+    var chars = try contentChars(try contentOrEmpty(system));
+    if (system.get("sections")) |value| if (value == .object) {
+        for (value.object.values()) |section| {
+            if (section == .string) chars += utf16Len(section.string);
+        }
+    };
+    if (system.get("toolsAdded")) |tools| if (tools == .array) {
+        const raw = try jsonStringify(alloc, tools);
+        defer alloc.free(raw);
+        chars += utf16Len(raw);
+    };
+    return (chars + 3) / 4;
+}
+
 /// `estimateTokens(message)`: ceil(chars / 4), chars counted in UTF-16 units. Needs no allocation
 /// except the stringified tool-call arguments, so it takes an allocator.
 pub fn estimateTokens(alloc: Allocator, message: Message) Error!u64 {
@@ -1663,7 +1679,7 @@ pub fn appendCompaction(
 /// Pi 1.4.0 `getCurrentSystemMessage` (pi-ai `utils/transcript.js`) over the session's
 /// model context, `buildSessionProjection().messages`: every system message replayed into
 /// one. Later `content` is appended to the base prompt, `sections` are patched by name (a
-/// null value removes one) and `toolsAdded` are resolved by name, keeping a tool's first
+/// null value removes one) and tool removals precede additions by name. Tools keep their
 /// position. A retained compaction contributes the prompt it checkpointed. Null when the
 /// context holds no system message, which is when Pi writes no `systemMessage` at all.
 pub fn currentSystemMessage(arena: Allocator, session: *const pi.Session) !?Object {
@@ -1728,6 +1744,13 @@ fn absorbSystemMessage(
             if (section == .null) {
                 _ = sections.orderedRemove(name);
             } else try sections.put(arena, name, section);
+        };
+    }
+    if (message.get("toolsRemoved")) |value| {
+        if (value == .array) for (value.array.items) |tool| {
+            if (tool != .object) continue;
+            const name = objectString(tool.object, "name") orelse continue;
+            _ = tools.orderedRemove(name);
         };
     }
     if (message.get("toolsAdded")) |value| {
