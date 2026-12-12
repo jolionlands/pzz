@@ -1,5 +1,25 @@
 # Lessons Learned
 
+## Reserve local actions before prompt expansion and queuing
+
+Check the command name, its expanded value and alternate submit paths.
+A synthetic provider received four local commands in the original PTY
+run. It received none after reserving clone, import, trust and llama.
+Clone preserves the active branch and its latest name and labels. Stage
+and validate a local import before switching history. Preserve the active
+provider, model and thinking level. Require confirmation because the next
+prompt can send that history. Only a successful history change should
+discard a staged attachment. Switching a preset must keep it.
+
+On Linux with Zig 0.17.0, 304 focused tests passed and one was skipped.
+The RPC test rejected seven submissions with an empty queue. Saved and
+in-memory PTYs exercised cancellation, missing and invalid files, a
+confirmed import, subsequent provider requests and unchanged originals.
+Only three intentional prompts reached the provider per conversation.
+TLC explored 24 distinct states and rejected six control defects.
+Interactive imports are limited to local JSONL files up to 8 MiB.
+Trust and llama.cpp commands explain configuration only.
+
 ## Keep session reports and the model footer current
 
 Read a snapshot of the active session even if it lives only in memory.

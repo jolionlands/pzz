@@ -396,6 +396,12 @@ pub const Ui = struct {
     }
 
     pub fn onKey(self: *Ui, key: editor.Key) !editor.Action {
+        return self.onKeyWithEcho(key, true);
+    }
+
+    /// A private local action submits the draft without recording its
+    /// arguments in recall history or adding a transient transcript block.
+    pub fn onKeyWithEcho(self: *Ui, key: editor.Key, echo: bool) !editor.Action {
         // Search takes the arrows even when the saved draft wraps or is empty.
         if (self.ed.searchingHistory()) return self.ed.apply(key);
         // Intercept up/down for wrapped-line navigation
@@ -420,7 +426,9 @@ pub const Ui = struct {
         if (self.ed.searchingHistory()) self.picker = null;
         if (act == .submit) {
             const raw = self.ed.text();
-            if (self.ed.loginDraft()) {
+            if (!echo) {
+                self.ed.clear();
+            } else if (self.ed.loginDraft()) {
                 // The local dispatcher already owns the expanded command.
                 // Pi drops exactly one user block after handling it.
                 self.ed.clear();

@@ -347,8 +347,9 @@ pub const AskUiCtx = struct {
     }
 
     fn setStoredAnswer(self: *AskUiCtx, dst: *StoredAnswer, text: []const u8, index: usize) !void {
+        const next = try self.alloc.dupe(u8, text);
         if (dst.answer) |old| self.alloc.free(old);
-        dst.answer = try self.alloc.dupe(u8, text);
+        dst.answer = next;
         dst.index = index;
     }
 };
@@ -407,6 +408,9 @@ pub fn buildAskRows(
         rows.deinit(alloc);
     }
 
+    // Reserve space for all options, a free-text row and both navigation
+    // rows before creating any labels that need to transfer ownership.
+    try rows.ensureTotalCapacity(alloc, try std.math.add(usize, q.options.len, 3));
     for (q.options, 0..) |opt, idx| {
         const is_sel = selected.index != null and selected.index.? == idx;
         const prefix = if (is_sel) "[x]" else "[ ]";
@@ -418,7 +422,7 @@ pub fn buildAskRows(
             try std.fmt.allocPrint(alloc, "{s} {s}", .{ prefix, option_label })
         else
             try std.fmt.allocPrint(alloc, "{s} {s} - {s}", .{ prefix, option_label, description });
-        try rows.append(alloc, .{
+        rows.appendAssumeCapacity(.{
             .label = label,
             .kind = .{ .option = idx },
         });
@@ -433,19 +437,19 @@ pub fn buildAskRows(
             try std.fmt.allocPrint(alloc, "{s} Type something else: {s}", .{ prefix, selected.answer.? })
         else
             try std.fmt.allocPrint(alloc, "{s} Type something else", .{prefix});
-        try rows.append(alloc, .{
+        rows.appendAssumeCapacity(.{
             .label = label,
             .kind = .other,
         });
     }
 
     if (!is_first) {
-        try rows.append(alloc, .{
+        rows.appendAssumeCapacity(.{
             .label = try alloc.dupe(u8, "Previous question"),
             .kind = .prev,
         });
     }
-    try rows.append(alloc, .{
+    rows.appendAssumeCapacity(.{
         .label = try alloc.dupe(u8, if (is_last) "Submit answers" else "Next question"),
         .kind = if (is_last) .submit else .next,
     });
@@ -530,6 +534,29 @@ test "dashboard answer editor submits the selected original label and preserves 
     try std.testing.expectEqualStrings("{\"cancelled\":false,\"answers\":[{\"id\":\"body\",\"answer\":\"Second\",\"index\":1}]}", accepted);
     try std.testing.expectEqualStrings("draft", ui.ed.text());
     try std.testing.expect(!ctl.paused and ui.ov == null);
+}
+
+test "PZZ local slash confirmation releases partial rows and can change a selection on allocation failure" {
+    const Check = struct {
+        fn run(a: std.mem.Allocator) !void {
+            const q = core.tools.Call.AskArgs.Question{
+                .id = "import",
+                .question = "Open a new session?",
+                .options = &.{ .{ .label = "Cancel" }, .{ .label = "Import" } },
+                .allow_other = true,
+            };
+            var ctx = AskUiCtx{ .alloc = a, .ui = undefined, .pause = undefined, .out = undefined };
+            var stored: AskUiCtx.StoredAnswer = .{};
+            defer if (stored.answer) |answer| a.free(answer);
+            try ctx.setStoredAnswer(&stored, "Cancel", 0);
+            try ctx.setStoredAnswer(&stored, "Import", 1);
+            var rows = try buildAskRows(a, q, stored, false, true);
+            defer rows.deinit(a);
+            try std.testing.expectEqual(@as(usize, 5), rows.items.len);
+            try std.testing.expectEqualStrings("[x] Import", rows.items[1]);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
 }
 
 test "resizing an open question retains its selected option and the underlying draft" {

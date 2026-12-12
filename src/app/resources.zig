@@ -23,7 +23,7 @@ const advisor_cmd = @import("advisor.zig");
 ///
 /// The map lives here so that the resource commands know which names are
 /// already taken: a prompt template must not shadow a built-in command.
-pub const SlashCmd = enum { help, quit, exit, session, model, provider, tools, mcp, bg, upgrade, new, @"resume", tree, sessions, fork, compact, undo, @"export", settings, hotkeys, login, logout, clear, cost, copy, name, reload, share, bug, changelog, scoped_models, thinking, plan, plan_status, worktree, worktree_create, worktree_destroy, worktree_list, subagents, run, subagent_cost, subagents_doctor, subagents_inspect_rpc, subagents_guide, subagents_refine, subagents_fleet, subagents_detach, subagents_stop, subagents_steer, prompt_workflow, subagents_models, subagents_profiles, subagents_load_profile, subagents_refresh_provider_models, subagents_generate_profiles, subagents_check_profile, subagents_watchdog, hub_activity_status, hub_refresh, preset, websearch, curator, google_account, search };
+pub const SlashCmd = enum { help, quit, exit, session, model, provider, tools, mcp, bg, upgrade, new, @"resume", tree, sessions, fork, clone, import, trust, llama, compact, undo, @"export", settings, hotkeys, login, logout, clear, cost, copy, name, reload, share, bug, changelog, scoped_models, thinking, plan, plan_status, worktree, worktree_create, worktree_destroy, worktree_list, subagents, run, subagent_cost, subagents_doctor, subagents_inspect_rpc, subagents_guide, subagents_refine, subagents_fleet, subagents_detach, subagents_stop, subagents_steer, prompt_workflow, subagents_models, subagents_profiles, subagents_load_profile, subagents_refresh_provider_models, subagents_generate_profiles, subagents_check_profile, subagents_watchdog, hub_activity_status, hub_refresh, preset, websearch, curator, google_account, search };
 
 pub const slash_cmd_map = std.StaticStringMap(SlashCmd).initComptime(.{
     .{ "help", .help },
@@ -41,6 +41,10 @@ pub const slash_cmd_map = std.StaticStringMap(SlashCmd).initComptime(.{
     .{ "tree", .tree },
     .{ "sessions", .sessions },
     .{ "fork", .fork },
+    .{ "clone", .clone },
+    .{ "import", .import },
+    .{ "trust", .trust },
+    .{ "llama", .llama },
     .{ "compact", .compact },
     .{ "undo", .undo },
     .{ "export", .@"export" },

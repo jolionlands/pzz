@@ -107,6 +107,12 @@ are included. Extension commands are unavailable in this RPC mode.
 Prompts without explicit descriptions have an empty description in RPC.
 The native protocol retains `get_commands` as an alias for `commands`.
 
+Pi RPC rejects `/clone`, `/import`, `/trust` and `/llama` in `prompt`,
+`steer` and `follow_up`, including prompt templates that expand to these
+actions. Keep these commands out of the message queue. Use the `clone`
+RPC request to copy the active branch. Import requires confirmation in
+the interactive composer.
+
 ```json
 {"type":"get_commands","id":"list"}
 {"type":"prompt","id":"ask","message":"/review src/app"}
