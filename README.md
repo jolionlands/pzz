@@ -76,7 +76,8 @@ You need [Zig 0.17.0](https://ziglang.org/download/). Sign in from the TUI, or s
 - Thinking streams live and folds to one row; every tool row shows its run time.
 - Warnings that turn up mid-turn are drawn as transcript lines and never break the frame.
 - `/session` shows message and token counts, time in session, last activity, compactions and file size.
-- `/status` adds the provider and model. `/rename <name>` saves a new session title. Installed commands with those names keep precedence.
+- `/status` adds the provider, model and context estimate. Use `/context` for the short view and `/session chart` for the token breakdown. Reports work in memory with `--no-session`.
+- `/rename <name>` saves a new session title. Installed prompts and skills take precedence over local shortcuts.
 - Alt+Left and Alt+Right move by word. Alt+Backspace and Alt+Delete remove a word. Ctrl+Minus undoes the last edit.
 
 </td>

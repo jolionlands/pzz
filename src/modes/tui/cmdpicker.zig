@@ -114,6 +114,21 @@ pub const spark_preset_desc = "Switch model preset";
 /// `/startup`: pz's own command, in both pickers.
 pub const startup_desc = "Show the full startup help and loaded resources";
 
+// These names are fallbacks after installed prompts and skills. Pi's empty
+// menu keeps its own ordering. A typed prefix can discover the local names.
+const session_aliases = [_]Cmd{
+    .{ .name = "context", .desc = "Estimate active context and remaining tokens" },
+    .{ .name = "rename", .hint = "<name>", .desc = "Rename this session" },
+    .{ .name = "status", .desc = "Provider, model and session stats" },
+};
+
+// Keep short searches such as /co and /re in the built-in command list.
+const min_alias_prefix = 3;
+
+pub fn completions(prefix: []const u8) []const Cmd {
+    return if (prefix.len >= min_alias_prefix) &native_all_cmds else &cmds;
+}
+
 pub const cmds = [_]Cmd{
     .{ .name = "changelog", .desc = "What's new" },
     .{ .name = "clear", .desc = "Clear transcript" },
@@ -160,6 +175,8 @@ pub const cmds = [_]Cmd{
     // endpoint, so the command prints the report it would carry.
     .{ .name = "bug", .hint = "<description>", .desc = "Report a bug to the Pi developers" },
 };
+
+const native_all_cmds = cmds ++ session_aliases;
 
 /// Max visible rows in the dropdown (pi uses 5).
 pub const max_vis: u8 = 5;
@@ -367,10 +384,12 @@ const pi_plugin_cmds = [_]struct { plugin: PiPlugin, cmd: Cmd }{
 
 /// Pi's own list, then the plugin commands. A picker row indexes this table; the first
 /// `pi_cmds.len` rows are Pi's, so an index into `pi_cmds` stays an index here.
-pub const pi_all_cmds: [pi_cmds.len + pi_plugin_cmds.len]Cmd = blk: {
-    var all: [pi_cmds.len + pi_plugin_cmds.len]Cmd = undefined;
+const pi_alias_start = pi_cmds.len + pi_plugin_cmds.len;
+pub const pi_all_cmds: [pi_alias_start + session_aliases.len]Cmd = blk: {
+    var all: [pi_alias_start + session_aliases.len]Cmd = undefined;
     for (pi_cmds, 0..) |cmd, i| all[i] = cmd;
     for (pi_plugin_cmds, pi_cmds.len..) |entry, i| all[i] = entry.cmd;
+    for (session_aliases, pi_alias_start..) |cmd, i| all[i] = cmd;
     break :blk all;
 };
 
@@ -406,13 +425,13 @@ pub const Picker = struct {
 
     /// The command table `matches` indexes.
     fn table(self: *const Picker) []const Cmd {
-        return if (self.pi) &pi_all_cmds else &cmds;
+        return if (self.pi) &pi_all_cmds else &native_all_cmds;
     }
 
     pub fn update(prefix: []const u8) ?Picker {
         var cp = Picker{ .matches = undefined, .n = 0 };
         // Try prefix matching first
-        for (cmds, 0..) |cmd, i| {
+        for (completions(prefix), 0..) |cmd, i| {
             if (cp.n >= max_match) break;
             if (prefix.len <= cmd.name.len and std.mem.startsWith(u8, cmd.name, prefix)) {
                 cp.matches[cp.n] = @intCast(i);
@@ -473,7 +492,9 @@ pub const Picker = struct {
         var cp = Picker{ .matches = undefined, .n = 0, .pi = true };
         var scores: [pi_all_cmds.len]i32 = undefined;
         for (pi_all_cmds, 0..) |cmd, i| {
-            if (i >= pi_cmds.len and !plugins.active(pi_plugin_cmds[i - pi_cmds.len].plugin)) continue;
+            if (i >= pi_alias_start) {
+                if (prefix.len < min_alias_prefix or !std.ascii.startsWithIgnoreCase(cmd.name, prefix)) continue;
+            } else if (i >= pi_cmds.len and !plugins.active(pi_plugin_cmds[i - pi_cmds.len].plugin)) continue;
             if (cp.n >= max_match) break;
             if (cmd.worktree and !plugins.worktree) continue;
             if (cmd.subagents and !plugins.subagents) continue;
@@ -778,7 +799,7 @@ fn piMatchScore(token: []const u8, text: []const u8) ?i32 {
                 }
             } else {
                 // Cmd mode: "/name" + description
-                const cmd = cmds[self.matches[idx]];
+                const cmd = self.table()[self.matches[idx]];
                 if (x < w) {
                     try frm.set(x, y, '/', name_st);
                     x += 1;
@@ -2119,6 +2140,32 @@ test "UX09 pi-profile slash picker column follows the matches" {
 }
 
 // -- UX-10: the Pi-profile slash menu completes like pi's --
+
+test "PZZ session report aliases complete in both layouts without changing the empty Pi list" {
+    const menu = Picker.updatePiWith("", .{ .plan = true, .undo = true }).?;
+    for (menu.matches[0..menu.n]) |idx| try std.testing.expect(idx < pi_alias_start);
+    for (session_aliases) |cmd| {
+        for ([_]usize{ 2, 3 }) |length| {
+            const prefix = cmd.name[0..length];
+            for ([_]?Picker{ Picker.updatePi(prefix), Picker.update(prefix) }) |maybe| {
+                var found = false;
+                if (maybe) |results| {
+                    for (results.matches[0..results.n]) |idx| {
+                        if (std.mem.eql(u8, results.table()[idx].name, cmd.name)) found = true;
+                    }
+                }
+                try std.testing.expectEqual(length == 3, found);
+            }
+        }
+        for ([_][]const u8{ cmd.name[0..4], cmd.name }) |prefix| {
+            const pi = Picker.updatePiWith(prefix, .{ .plan = true }).?;
+            try std.testing.expect(pi.n > 0);
+            try std.testing.expectEqualStrings(cmd.name, pi.selected().name);
+            const native = Picker.update(prefix).?;
+            try std.testing.expectEqualStrings(cmd.name, native.selected().name);
+        }
+    }
+}
 
 test "UX10 pi-profile slash menu highlights the exact match, then the first prefix match" {
     // pi's `getBestAutocompleteMatchIndex` (pi-tui editor.js:1860): the row

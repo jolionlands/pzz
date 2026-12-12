@@ -1468,6 +1468,39 @@ test "PZZ prompt history PTY cancels and recalls an older prompt for editing in 
     }
 }
 
+test "PZZ session report PTY shows in-memory messages and the active model window" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{"ReplyFromMemory81"});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "go" ++ enter },
+        .{ .wait_for = .{ .text = "ReplyFromMemory81", .timeout_ms = 40000 } },
+        .{ .sleep = 500 },
+        .{ .inject = "/status" ++ enter },
+        .{ .wait_for = .{ .text = "File: In-memory", .timeout_ms = 10000 } },
+        .{ .snapshot = "memory" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    for ([_][]const u8{ "User: 1", "Assistant: 1", "32,000", "Context" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
+}
+
 test "PZZ session aliases rename and show status without a provider request" {
     const alloc = std.testing.allocator;
     var fx = try Fixture.init(alloc, &.{});

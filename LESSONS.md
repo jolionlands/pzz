@@ -1,5 +1,23 @@
 # Lessons Learned
 
+## Keep session reports and the model footer current
+
+Read a snapshot of the active session even if it lives only in memory.
+Use the latest valid response for context, and lifetime totals for the
+chart. Wait for fresh usage after compaction. Resolve the exact model in
+the current registry before using a Pi default. Update footer facts when
+the selection changes and when a reload replaces borrowed pricing tiers.
+
+Zig 0.17.0 on Linux passed 213 focused tests. The original in-memory
+report failed both terminal runs. A forced allocation failure also caught
+a leak while escaping a long label. Two-turn terminal runs in memory and
+on disk showed 128 active tokens and 256 total. Reloading from 32k to 64k
+and back changed the footer from 0.4% to 0.2% and back. Two provider
+switches and three qualified model switches matched the report at 32k,
+64k and 128k. Only the two ordinary prompts reached the test provider.
+An unavailable model limit remains unknown. Context is an estimate and
+does not reserve the next answer.
+
 ## Publish queue state before acknowledging its change
 
 Reserve output before editing the Pi queue. Keep ownership of its borrowed
