@@ -3,6 +3,7 @@
 const std = @import("std");
 const iog = @import("iog");
 const hc = @import("http_client.zig");
+const pi_retry = @import("pi_retry.zig");
 const auth_mod = @import("auth.zig");
 const providers = @import("api.zig");
 const mock_http = @import("../../test/http_mock.zig");
@@ -203,10 +204,62 @@ test "PZZ retries apply the server cap, priority and veto to HTTP dates" {
     try exerciseHeaders("503 Busy", 0, 1, &.{}, .delay_exceeded, &.{ "Retry-After-Ms: invalid", distant });
     try exerciseHeaders("429 Busy", 0, 2, &.{17}, .none, &.{ "Retry-After-Ms: 17", distant });
     try exerciseHeaders("503 Busy", 0, 1, &.{}, .none, &.{ distant, "X-Should-Retry: false" });
+    providers.start_interrupt.provider_retry.max_retry_delay_ms = 0;
+    try exerciseHeaders("429 Busy", 0, 2, &.{61000}, .none, &.{"Retry-After: 61"});
+    try exerciseHeaders("429 Busy", 0, 2, &.{1}, .none, &.{distant});
     providers.start_interrupt.provider_retry.max_retries = 0;
     try exerciseHeaders("429 Busy", 3, 1, &.{}, .none, &.{distant});
 
     // Default native policy ignores server directions.
     providers.start_interrupt.provider_retry.max_retries = null;
     try exerciseHeaders("429 Busy", 1, 2, &.{2000}, .none, &.{distant});
+}
+
+test "PZZ retries compute HTTP dates relative to the wall clock in milliseconds" {
+    const target = 784111777000;
+    const dates = [_][]const u8{
+        "Sun, 06 Nov 1994 08:49:37 GMT",
+        "Sunday, 06-Nov-94 08:49:37 GMT",
+        "Sun Nov  6 08:49:37 1994",
+    };
+    for (dates) |date| {
+        try testing.expectEqual(@as(f64, 1234), pi_retry.serverDelayMs(null, date, target - 1234).?);
+        try testing.expectEqual(@as(f64, 0), pi_retry.serverDelayMs(null, date, target).?);
+        try testing.expectEqual(@as(f64, 0), pi_retry.serverDelayMs(null, date, target + 1).?);
+    }
+    try testing.expectEqual(@as(f64, 1000), pi_retry.serverDelayMs(null, "Tue, 29 Feb 2000 00:00:01 GMT", 951782400000).?);
+    try testing.expectEqual(@as(f64, 1000), pi_retry.serverDelayMs(null, "Thursday, 01-Jan-70 00:00:01 GMT", 0).?);
+    try testing.expectEqual(@as(f64, 250), pi_retry.serverDelayMs("NaN", "0.25", target).?);
+    try testing.expectEqual(@as(f64, 2000), pi_retry.serverDelayMs(null, "2", target).?);
+    try testing.expectEqual(@as(f64, 0), pi_retry.serverDelayMs("0", dates[0], target - 1000).?);
+    try testing.expectEqual(@as(f64, 0), pi_retry.serverDelayMs(null, "-1", target).?);
+}
+
+test "PZZ retries ignore malformed delay hints and retain jitter" {
+    const invalid = [_][]const u8{
+        "",
+        "later",
+        "NaN",
+        "Infinity",
+        "1e400",
+        "Sun, 06 Nov 1994",
+        "Bog, 06 Nov 1994 08:49:37 GMT",
+        "Sun, 06 Foo 1994 08:49:37 GMT",
+        "Sun, 31 Apr 1994 08:49:37 GMT",
+        "Sun, 29 Feb 2100 08:49:37 GMT",
+        "Sun, 00 Nov 1994 08:49:37 GMT",
+        "Sun, 06 Nov 19_4 08:49:37 GMT",
+        "Sun, 06 Nov 1994 24:49:37 GMT",
+        "Sun, 06 Nov 1994 08:60:37 GMT",
+        "Sun, 06 Nov 1994 08:49:60 GMT",
+        "Sun, 06 Nov 1994 08:49:37 PST",
+        "Sun, 06 Nov 1994 08:49:37 GMT trailing",
+        "Sunday, 06-Nov-94 08:49:37 UTC",
+    };
+    for (invalid) |value| {
+        const delay = pi_retry.serverDelayMs("invalid", value, 0);
+        try testing.expect(delay == null);
+        const result = pi_retry.step(.{}, 1, .{ .status = 429, .server_delay_ms = delay }, &.{}, 0.5);
+        try testing.expectEqual(@as(f64, 437.5), result.retry_after_ms);
+    }
 }
