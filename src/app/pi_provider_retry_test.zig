@@ -74,6 +74,13 @@ fn startup(settings: []const u8, expected: []const u8) !void {
     return error.ExpectedProviderRetryStartupRefusal;
 }
 
+test "D8 startup invalid httpIdleTimeoutMs is a named refusal" {
+    for ([_][]const u8{ "null", "-1", "false", "[]", "{}", "\"\"", "\"NaN\"", "\"-1\"", "\"1_000\"", "\"soon\"" }) |v| {
+        var buf: [100]u8 = undefined;
+        try startup(try std.fmt.bufPrint(&buf, "{{\"httpIdleTimeoutMs\":{s}}}", .{v}), "InvalidPiHttpIdleTimeout");
+    }
+}
+
 test "D8 startup CLI accepts an explicit provider budget" {
     try case(.{ .profile = positive, .budget = 2 });
 }

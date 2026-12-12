@@ -807,6 +807,12 @@ test "UX11: the value of a row is written the way pi writes it" {
     try std.testing.expectEqual(@as(i64, 2), jsonValue(padding, "2").integer);
     // pi's idle timeout is a number of milliseconds.
     const idle = rows[14];
+    const a = std.testing.allocator;
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, "{\"httpIdleTimeoutMs\":120000}", .{});
+    defer parsed.deinit();
+    const shown = try valueText(a, parsed.value, idle);
+    defer a.free(shown);
+    try std.testing.expectEqualStrings("2 min", shown);
     try std.testing.expectEqual(@as(i64, 300_000), jsonValue(idle, "5 min").integer);
     try std.testing.expectEqualStrings("disabled", jsonValue(idle, "disabled").string);
 }
