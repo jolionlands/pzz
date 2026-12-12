@@ -212,6 +212,44 @@ test "B6-F4 display excerpts stay read-only through a rename and a fork" {
     try std.testing.expect(std.mem.startsWith(u8, excerpt, "visible\n[..."));
 }
 
+test "B6-F4 canonical lines fit without a third copy and still reflect in-place edits" {
+    const pi = session.pi_format;
+    const alloc = std.testing.allocator;
+    const text = try toolResult(alloc, 256 * 1024);
+    defer alloc.free(text);
+    const prefix = "\r\n{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"cwd\":\"old\"}\n\t\r\n" ++
+        "{\"type\":\"future\",\"id\":\"a\",\"parentId\":null,\"payload\":\"";
+    // The uppercase escape has the same length as the canonical lowercase
+    // spelling. Only a byte comparison distinguishes them.
+    const suffix = "\"}\n" ++
+        "{\"type\":\"future\",\"id\":\"b\",\"parentId\":\"a\",\"x\":\"\\u000B\"}\n" ++
+        "{\"type\":\"future\",\"id\":\"c\",\"parentId\":\"b\",\"d\":0,\"d\":1,\"n\":2.50e-3}\r\n \t\n";
+    const raw = try std.mem.concat(alloc, u8, &.{ prefix, text, suffix });
+    defer alloc.free(raw);
+    const scratch = try alloc.dupe(u8, raw);
+    defer alloc.free(scratch);
+    const space = try alloc.alloc(u8, raw.len * 5 / 2);
+    defer alloc.free(space);
+    var fixed = std.heap.FixedBufferAllocator.init(space);
+    var doc = try pi.parseSession(fixed.allocator(), scratch);
+    defer doc.deinit();
+    @memset(scratch, '?');
+    const before = try pi.writeSessionAlloc(alloc, &doc);
+    defer alloc.free(before);
+    try std.testing.expectEqualStrings(raw, before);
+
+    const payload = doc.findEntry("a").?.stringField("payload").?;
+    @constCast(payload)[0] = '!';
+    raw[prefix.len] = '!';
+    const after = try pi.writeSessionAlloc(alloc, &doc);
+    defer alloc.free(after);
+    try std.testing.expectEqualStrings(raw, after);
+    doc.header.cwd = "typed";
+    @memcpy(@constCast(doc.header_obj.?.get("cwd").?.string), "new");
+    try std.testing.expectError(error.ConflictingSessionHeader, pi.writeSessionAlloc(alloc, &doc));
+    try std.testing.expectError(error.TornSessionLine, pi.parseSession(alloc, raw[0 .. raw.len - 1]));
+}
+
 test "B6-F4 revision check catches same-length edits beyond the first buffer with bounded scratch" {
     const document = @import("document.zig");
     const alloc = std.testing.allocator;
