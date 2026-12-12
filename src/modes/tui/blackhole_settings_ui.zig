@@ -204,9 +204,13 @@ pub const Flow = struct {
     }
 
     fn openEdit(self: *Flow, scope: st.Scope) anyerror!void {
+        // Never start an editable draft from fallback defaults.
+        self.values = st.layerValues(self.a, self.paths, self.env, layerFor(scope)) catch |err| {
+            self.message = st.problem(err) orelse return err;
+            return;
+        };
         self.screen = .edit;
         self.scope = scope;
-        self.values = try st.layerValues(self.a, self.paths, self.env, layerFor(scope));
         self.initial = try st.cloneObject(self.a, self.values);
         self.touched = .empty;
         self.search = .empty;
@@ -237,7 +241,19 @@ pub const Flow = struct {
         if (self.screen == .edit) return self.values;
         const layer = self.tabs()[self.tab_index].layer;
         if (layer == .defaults) return st.defaults(scratch);
-        return st.layerValues(scratch, self.paths, self.env, layer);
+        return self.displayLayer(scratch, layer);
+    }
+
+    fn displayLayer(self: *Flow, a: Allocator, layer: st.Layer) !ObjectMap {
+        return st.layerValues(a, self.paths, self.env, layer) catch |err| {
+            self.message = st.problem(err) orelse return err;
+            return st.defaults(a);
+        };
+    }
+
+    fn failed(self: *Flow, err: anyerror) anyerror!Outcome {
+        self.message = st.problem(err) orelse return err;
+        return .keep;
     }
 
     fn queryText(self: *const Flow, scratch: Allocator) anyerror![]const u8 {
@@ -683,13 +699,7 @@ pub const Flow = struct {
         if (std.mem.eql(u8, action, "discard")) return .close;
         if (std.mem.eql(u8, action, "save")) {
             const validated = try st.validate(self.a, self.values, self.env);
-            const result = st.save(self.a, self.paths, self.scope, validated) catch |err| switch (err) {
-                error.ConfigWriteFailed => {
-                    self.message = st.write_failed_text;
-                    return .keep;
-                },
-                else => return err,
-            };
+            const result = st.save(self.a, self.paths, self.scope, validated) catch |err| return self.failed(err);
             if (result.created and self.scope == .project) {
                 self.notice = try std.fmt.allocPrint(self.a, "Project config written to {s}", .{result.path});
             }
@@ -698,17 +708,11 @@ pub const Flow = struct {
         }
         if (std.mem.eql(u8, action, "reset") or std.mem.eql(u8, action, "delete")) {
             if (std.mem.eql(u8, action, "reset")) {
-                st.resetScope(scratch, self.paths, self.scope) catch |err| switch (err) {
-                    error.ConfigWriteFailed => {
-                        self.message = st.write_failed_text;
-                        return .keep;
-                    },
-                    else => return err,
-                };
+                st.resetScope(scratch, self.paths, self.scope) catch |err| return self.failed(err);
             } else {
-                try st.deleteScope(scratch, self.paths, self.scope);
+                st.deleteScope(scratch, self.paths, self.scope) catch |err| return self.failed(err);
             }
-            self.values = try st.layerValues(self.a, self.paths, self.env, layerFor(self.scope));
+            self.values = try self.displayLayer(self.a, layerFor(self.scope));
             self.initial = try st.cloneObject(self.a, self.values);
             self.touched = .empty;
         }
@@ -742,6 +746,7 @@ pub const Flow = struct {
         const inner = box.frameContentWidth(width);
         var body: std.ArrayList(box.Row) = .empty;
         try body.append(scratch, try box.single(scratch, try repeatStr(scratch, "─", inner), .dim));
+        if (self.message) |message| try body.append(scratch, try box.single(scratch, message, .warning));
         for (entries, 0..) |entry, i| {
             if (i > 0) try body.append(scratch, try box.single(scratch, "", .text));
             var avail_index: ?usize = null;
@@ -920,7 +925,11 @@ pub const Flow = struct {
         const content_width = box.frameContentWidth(width);
         const inner = box.responsiveInnerRows(self.terminal_rows, 45, 14);
         const shown = try self.shownValues(scratch);
-        const inspection = try st.inspect(scratch, self.paths, self.env);
+        const inspection = st.inspect(scratch, self.paths, self.env) catch |err| blk: {
+            const message = st.problem(err) orelse return err;
+            if (self.message == null) self.message = message;
+            break :blk st.Inspection{ .winners = .empty, .global = null, .project = null, .env_keys = &.{} };
+        };
         const visible = try self.visibleFields(scratch);
         const count = visible.len;
         self.selected = if (count == 0) 0 else @min(self.selected, count - 1);
