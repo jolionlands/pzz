@@ -1166,7 +1166,9 @@ test "command center applies streaming progress without allocating for session h
     var meter = std.testing.FailingAllocator.init(a, .{});
     var center = try Center.init(meter.allocator(), rows);
     defer center.deinit();
+    const index_bytes = meter.allocated_bytes - meter.freed_bytes;
     _ = try center.applyPresence(&peers, "Alpha", false);
+    const snapshot_bytes = meter.allocated_bytes - meter.freed_bytes - index_bytes;
     _ = try center.handleKey(.tab);
     _ = try center.handleKey(.tab);
     _ = try center.handleKey(.end);
@@ -1189,4 +1191,43 @@ test "command center applies streaming progress without allocating for session h
     try std.testing.expect(selected.last_outcome == .timeout);
     try std.testing.expectEqual(@as(usize, 2), center.counts[@backingInt(Filter.working)]);
     try std.testing.expectEqual(@as(usize, 0), meter.allocated_bytes - before);
+    // One new row and two records must not retain another copy of the index.
+    try std.testing.expect(snapshot_bytes < rows.len * @sizeOf(Row));
+}
+
+test "command center keeps the winning owner and applies mixed scans atomically" {
+    var meter = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const rows = [_]Row{
+        .{ .sid = "p", .session_dir = "/one", .title = "Saved", .project = "Alpha" },
+        .{ .sid = "q", .session_dir = "/two", .title = "Local", .project = "Alpha", .current = true },
+    };
+    var title = "term-A".*;
+    var peers = [_]presence.Record{
+        .{ .pid = std.math.maxInt(u32), .sid = "p", .session_dir = "/one", .project = "Alpha", .state = .ready },
+        .{ .pid = 0, .sid = "p", .session_dir = "/one", .project = "Alpha", .state = .working, .phase = .tool, .terminal_title = &title },
+        .{ .pid = 0, .sid = "q", .session_dir = "/two", .project = "Alpha", .state = .working },
+        .{ .pid = 0, .sid = "p", .session_dir = "/one", .project = "Beta", .state = .needs_you },
+        .{ .pid = 0, .sid = "r", .session_dir = "/three", .project = "Alpha", .state = .ready },
+    };
+    var center = try Center.init(meter.allocator(), &rows);
+    defer center.deinit();
+    _ = try center.applyPresence(&peers, "Alpha", false);
+    title[5] = 'B';
+    try std.testing.expectEqualStrings("term-A", center.owner(0).?.terminal_title);
+    peers[1].terminal_title = "term-A";
+    peers[0].phase = .waiting;
+    peers[2].phase = .retry;
+    peers[3].phase = .streaming;
+    try std.testing.expect(try center.applyPresence(&peers, "Alpha", false));
+    try std.testing.expectEqualStrings("Tool", status(center.rows[0]));
+    try std.testing.expect(center.rows[1].phase == null);
+
+    // A later changed title needs a fresh snapshot. If that fails, no earlier
+    // progress from this scan may leak into the rows or their owner records.
+    peers[1].phase = .retry;
+    peers[4].title = "Changed";
+    meter.fail_index = meter.alloc_index;
+    try std.testing.expectError(error.OutOfMemory, center.applyPresence(&peers, "Alpha", false));
+    try std.testing.expectEqualStrings("Tool", status(center.rows[0]));
+    try std.testing.expect(center.owner(0).?.phase == .tool);
 }
