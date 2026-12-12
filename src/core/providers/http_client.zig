@@ -338,11 +338,6 @@ pub fn retryLoop(
 
 const pi_retry = @import("pi_retry.zig");
 
-fn delayHeader(raw: []const u8, factor: f64) ?f64 {
-    const value = (std.fmt.parseFloat(f64, raw) catch return null) * factor;
-    return if (std.math.isFinite(value) and value >= 0) value else null;
-}
-
 fn statusDelay(head: std.http.Client.Response.Head, attempt: u64, policy: RequestPolicy) !?u64 {
     const status: u16 = @intFromEnum(head.status);
     const settings = providers.start_interrupt.provider_retry;
@@ -353,26 +348,31 @@ fn statusDelay(head: std.http.Client.Response.Head, attempt: u64, policy: Reques
     // Never replay successful requests, redirects or authentication exchanges.
     if (attempt >= budget or status < 400 or status == 401) return null;
     var failure: pi_retry.Failure = .{ .status = status, .retry_index = @intCast(attempt) };
-    var seconds: ?f64 = null;
+    var milliseconds: ?[]const u8 = null;
+    var retry_after: ?[]const u8 = null;
     var it = head.iterateHeaders();
     while (it.next()) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "x-should-retry")) {
             if (std.mem.eql(u8, h.value, "true")) failure.should_retry = true;
             if (std.mem.eql(u8, h.value, "false")) failure.should_retry = false;
         } else if (std.ascii.eqlIgnoreCase(h.name, "retry-after-ms")) {
-            failure.server_delay_ms = delayHeader(h.value, 1);
+            milliseconds = h.value;
         } else if (std.ascii.eqlIgnoreCase(h.name, "retry-after")) {
-            seconds = delayHeader(h.value, 1000);
+            retry_after = h.value;
         }
     }
-    if (failure.server_delay_ms == null) failure.server_delay_ms = seconds;
+    if (milliseconds != null or retry_after != null) {
+        failure.server_delay_ms = pi_retry.serverDelayMs(milliseconds, retry_after, iog.unixMilli());
+    }
     var seed: u16 = undefined;
     iog.randomBytes(std.mem.asBytes(&seed));
     switch (pi_retry.step(settings, budget - @as(u32, @intCast(attempt)), failure, &.{}, @as(f64, @floatFromInt(seed)) / 65536)) {
         .fail => return null,
         .server_delay_exceeded => return error.ProviderRetryDelayExceeded,
         .retry_after_ms => |delay| {
-            if (delay >= 18446744073709551616.0) return error.ProviderRetryDelayExceeded;
+            // After the provider cap, match Node's setTimeout overflow behavior
+            // even if the cap was explicitly disabled.
+            if (delay > std.math.maxInt(i32)) return 1;
             return @intFromFloat(delay);
         },
     }

@@ -76,7 +76,8 @@ pub const Center = struct {
     base: []const Row,
     rows: []Row,
     snapshot: ?std.heap.ArenaAllocator = null,
-    records: []const presence.Record = &.{},
+    records: []presence.Record = &.{},
+    record_rows: []const ?usize = &.{},
     snapshot_project: []const u8 = "",
     snapshot_all: ?bool = null,
     reindex_needed: bool = false,
@@ -103,20 +104,21 @@ pub const Center = struct {
     narrow: bool = false,
 
     pub fn init(alloc: std.mem.Allocator, rows: []const Row) !Center {
-        return initRows(alloc, rows, rows);
+        var self = try initRows(alloc, rows, try alloc.dupe(Row, rows));
+        self.rebuild(null);
+        return self;
     }
 
-    fn initRows(alloc: std.mem.Allocator, base: []const Row, rows: []const Row) !Center {
-        const owned = try alloc.dupe(Row, rows);
-        errdefer alloc.free(owned);
+    // Takes ownership of rows. The caller chooses the initial view or inherits
+    // the previous one after a presence change, filtering the list only once.
+    fn initRows(alloc: std.mem.Allocator, base: []const Row, rows: []Row) !Center {
+        errdefer alloc.free(rows);
         const order = try alloc.alloc(usize, rows.len);
         errdefer alloc.free(order);
         const entries = try alloc.alloc(Entry, try std.math.mul(usize, rows.len, 2));
-        var self: Center = .{ .alloc = alloc, .base = base, .rows = owned, .order = order, .entries = entries };
         for (order, 0..) |*index, i| index.* = i;
-        std.mem.sortUnstable(usize, order, rows, groupOrder);
-        self.rebuild(null);
-        return self;
+        std.mem.sortUnstable(usize, order, @as([]const Row, rows), groupOrder);
+        return .{ .alloc = alloc, .base = base, .rows = rows, .order = order, .entries = entries };
     }
 
     fn groupOrder(rows: []const Row, a: usize, b: usize) bool {
@@ -233,38 +235,63 @@ pub const Center = struct {
         return null;
     }
 
-    /// Updating live status uses the in-memory transcript index. Only a changed
-    /// snapshot allocates, and strings returned by the presence scan are copied.
+    // Activity does not affect grouping, filtering, search or selection. Replay
+    // the accepted overlays in scan order so a higher priority owner still wins.
+    fn updateProgress(self: *Center, records: []const presence.Record) void {
+        for (self.records, records, self.record_rows) |*old, new, idx| {
+            old.phase = new.phase;
+            old.activity_ms = new.activity_ms;
+            old.last_outcome = new.last_outcome;
+            const row = &self.rows[idx orelse continue];
+            row.phase = new.phase;
+            row.activity_ms = new.activity_ms;
+            row.last_outcome = new.last_outcome;
+        }
+    }
+
+    /// Copy the scan's strings when rebuilding the snapshot. Progress alone
+    /// costs one pass over live records to compare and one to apply.
     pub fn applyPresence(self: *Center, records: []const presence.Record, project: []const u8, all_projects: bool) !bool {
         if (self.snapshot_all == all_projects and sameDir(self.snapshot_project, project) and self.records.len == records.len) {
+            var changed = false;
             for (self.records, records) |old, new| {
-                if (old.phase != new.phase or old.activity_ms != new.activity_ms or old.last_outcome != new.last_outcome or
-                    old.pid != new.pid or old.window != new.window or old.window_pid != new.window_pid or
+                if (old.pid != new.pid or old.window != new.window or old.window_pid != new.window_pid or
+                    !std.meta.eql(old.wezterm, new.wezterm) or !std.mem.eql(u8, old.terminal_title, new.terminal_title) or
                     !std.meta.eql(old.question_id, new.question_id) or old.state != new.state or !presence.samePathText(old.sid, new.sid) or !sameDir(old.session_dir, new.session_dir) or
                     !sameDir(old.project, new.project) or
                     !std.mem.eql(u8, old.title, new.title)) break;
-            } else return false;
+                if (old.phase != new.phase or old.activity_ms != new.activity_ms or old.last_outcome != new.last_outcome) changed = true;
+            } else {
+                // Validate the whole scan before mutating the current snapshot.
+                if (changed) self.updateProgress(records);
+                return changed;
+            }
         }
         var arena = std.heap.ArenaAllocator.init(self.alloc);
         errdefer arena.deinit();
         const a = arena.allocator();
         const snapshot_project = try a.dupe(u8, project);
         const snapshot = try a.dupe(presence.Record, records);
-        var rows = try std.ArrayList(Row).initCapacity(a, self.base.len + records.len);
+        const record_rows = try a.alloc(?usize, records.len);
+        @memset(record_rows, null);
+        var rows = try std.ArrayList(Row).initCapacity(self.alloc, self.base.len + records.len);
+        defer rows.deinit(self.alloc);
         rows.appendSliceAssumeCapacity(self.base);
-        for (snapshot) |*rec| {
+        for (snapshot, record_rows) |*rec, *idx| {
             rec.sid = try a.dupe(u8, rec.sid);
             rec.session_dir = try a.dupe(u8, rec.session_dir);
             rec.project = try a.dupe(u8, rec.project);
             rec.title = try a.dupe(u8, rec.title);
+            rec.terminal_title = try a.dupe(u8, rec.terminal_title);
             if (rec.pid == presence.currentPid() or (!all_projects and !sameDir(rec.project, project))) continue;
             const label = if (rec.title.len != 0)
                 try files_widget.sanitizeTerminalLabel(a, rec.title)
             else
                 try std.fmt.allocPrint(a, "Session {s}", .{rec.sid[rec.sid.len -| 8 ..]});
-            for (rows.items) |*row| {
+            for (rows.items, 0..) |*row, i| {
                 if (!sameSession(row.*, rec.session_dir, rec.sid)) continue;
                 if (!row.current and (row.live_state == null or priority(rec.state) > priority(row.live_state.?))) {
+                    idx.* = i;
                     row.live_state = rec.state;
                     row.owner_pid = rec.pid;
                     row.peer_label = label;
@@ -274,18 +301,21 @@ pub const Center = struct {
                     row.question_id = rec.question_id;
                 }
                 break;
-            } else rows.appendAssumeCapacity(.{
-                .sid = rec.sid,
-                .session_dir = rec.session_dir,
-                .project = rec.project,
-                .title = label,
-                .phase = rec.phase,
-                .activity_ms = rec.activity_ms,
-                .last_outcome = rec.last_outcome,
-                .live_state = rec.state,
-                .owner_pid = rec.pid,
-                .question_id = rec.question_id,
-            });
+            } else {
+                idx.* = rows.items.len;
+                rows.appendAssumeCapacity(.{
+                    .sid = rec.sid,
+                    .session_dir = rec.session_dir,
+                    .project = rec.project,
+                    .title = label,
+                    .phase = rec.phase,
+                    .activity_ms = rec.activity_ms,
+                    .last_outcome = rec.last_outcome,
+                    .live_state = rec.state,
+                    .owner_pid = rec.pid,
+                    .question_id = rec.question_id,
+                });
+            }
         }
         var restore: ?Row = null;
         if (self.filter == .all and self.snapshot_all == all_projects and sameDir(self.snapshot_project, project)) {
@@ -304,9 +334,10 @@ pub const Center = struct {
                 };
             }
         }
-        var next = try initRows(self.alloc, self.base, rows.items);
+        var next = try initRows(self.alloc, self.base, try rows.toOwnedSlice(self.alloc));
         errdefer next.deinit();
         next.records = snapshot;
+        next.record_rows = record_rows;
         next.snapshot_project = snapshot_project;
         next.snapshot_all = all_projects;
         next.reindex_needed = self.reindex_needed;
@@ -1151,4 +1182,83 @@ test "PZZ peer labels and progress are independent of saved messages and owner l
     try std.testing.expectEqualStrings("Build", center.visibleRow(0).title);
     try std.testing.expect(try center.applyPresence(&.{}, "project", false));
     try std.testing.expectEqualStrings("2h ago", activity(center.rows[0], &buf, 6000));
+}
+
+test "command center applies streaming progress without allocating for session history" {
+    const a = std.testing.allocator;
+    const rows = try a.alloc(Row, 2400);
+    defer a.free(rows);
+    @memset(rows, .{ .title = "History", .project = "Alpha" });
+    rows[rows.len - 1] = .{ .sid = "saved", .session_dir = "/one", .title = "Saved work", .project = "Alpha" };
+    var peers = [_]presence.Record{
+        .{ .pid = 0, .sid = "saved", .session_dir = "/one", .project = "Alpha", .state = .working, .phase = .streaming },
+        .{ .pid = 0, .sid = "live", .session_dir = "/two", .project = "Alpha", .state = .working, .phase = .waiting },
+    };
+    var meter = std.testing.FailingAllocator.init(a, .{});
+    var center = try Center.init(meter.allocator(), rows);
+    defer center.deinit();
+    const index_bytes = meter.allocated_bytes - meter.freed_bytes;
+    _ = try center.applyPresence(&peers, "Alpha", false);
+    const snapshot_bytes = meter.allocated_bytes - meter.freed_bytes - index_bytes;
+    _ = try center.handleKey(.tab);
+    _ = try center.handleKey(.tab);
+    _ = try center.handleKey(.end);
+    const before = meter.allocated_bytes;
+    for (1..9) |tick| {
+        peers[0].activity_ms = @intCast(tick * 1000);
+        if (tick == 2) peers[1].phase = .streaming;
+        if (tick == 8) {
+            peers[1].phase = .retry;
+            peers[1].last_outcome = .timeout;
+        }
+        try std.testing.expect(try center.applyPresence(&peers, "Alpha", false));
+        try std.testing.expect(!try center.applyPresence(&peers, "Alpha", false));
+        try std.testing.expectEqual(peers[0].activity_ms.?, center.rows[rows.len - 1].activity_ms.?);
+        try std.testing.expectEqual(peers[0].activity_ms.?, center.owner(rows.len - 1).?.activity_ms.?);
+    }
+    const selected = center.rows[center.selected().?];
+    try std.testing.expectEqualStrings("live", selected.sid);
+    try std.testing.expectEqualStrings("Retry", status(selected));
+    try std.testing.expect(selected.last_outcome == .timeout);
+    try std.testing.expectEqual(@as(usize, 2), center.counts[@backingInt(Filter.working)]);
+    try std.testing.expectEqual(@as(usize, 0), meter.allocated_bytes - before);
+    // One new row and two records must not retain another copy of the index.
+    try std.testing.expect(snapshot_bytes < rows.len * @sizeOf(Row));
+}
+
+test "command center keeps the winning owner and applies mixed scans atomically" {
+    var meter = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const rows = [_]Row{
+        .{ .sid = "p", .session_dir = "/one", .title = "Saved", .project = "Alpha" },
+        .{ .sid = "q", .session_dir = "/two", .title = "Local", .project = "Alpha", .current = true },
+    };
+    var title = "term-A".*;
+    var peers = [_]presence.Record{
+        .{ .pid = std.math.maxInt(u32), .sid = "p", .session_dir = "/one", .project = "Alpha", .state = .ready },
+        .{ .pid = 0, .sid = "p", .session_dir = "/one", .project = "Alpha", .state = .working, .phase = .tool, .terminal_title = &title },
+        .{ .pid = 0, .sid = "q", .session_dir = "/two", .project = "Alpha", .state = .working },
+        .{ .pid = 0, .sid = "p", .session_dir = "/one", .project = "Beta", .state = .needs_you },
+        .{ .pid = 0, .sid = "r", .session_dir = "/three", .project = "Alpha", .state = .ready },
+    };
+    var center = try Center.init(meter.allocator(), &rows);
+    defer center.deinit();
+    _ = try center.applyPresence(&peers, "Alpha", false);
+    title[5] = 'B';
+    try std.testing.expectEqualStrings("term-A", center.owner(0).?.terminal_title);
+    peers[1].terminal_title = "term-A";
+    peers[0].phase = .waiting;
+    peers[2].phase = .retry;
+    peers[3].phase = .streaming;
+    try std.testing.expect(try center.applyPresence(&peers, "Alpha", false));
+    try std.testing.expectEqualStrings("Tool", status(center.rows[0]));
+    try std.testing.expect(center.rows[1].phase == null);
+
+    // A later changed title needs a fresh snapshot. If that fails, no earlier
+    // progress from this scan may leak into the rows or their owner records.
+    peers[1].phase = .retry;
+    peers[4].title = "Changed";
+    meter.fail_index = meter.alloc_index;
+    try std.testing.expectError(error.OutOfMemory, center.applyPresence(&peers, "Alpha", false));
+    try std.testing.expectEqualStrings("Tool", status(center.rows[0]));
+    try std.testing.expect(center.owner(0).?.phase == .tool);
 }
