@@ -222,10 +222,8 @@ pub const Config = struct {
     memory: bool = true,
     /// `debugLog: false` (`:304`).
     debug_log: bool = false,
-    /// `providerIdleTimeoutMs` (pi-blackhole PR #48): body-idle cap for
-    /// background worker streams. Null = unset (inherit pi's
-    /// `httpIdleTimeoutMs` default); 0 = disabled; > 0 = milliseconds of
-    /// silence allowed between stream events before the read is interrupted.
+    /// providerIdleTimeoutMs covers startup and gaps between bytes for
+    /// Blackhole workers. Null inherits the Pi timeout and zero disables it.
     provider_idle_timeout_ms: ?u64 = null,
     /// A worker model override slot (`model`, `observerModel`, …).
     model: ?WorkerModel = null,
@@ -415,15 +413,10 @@ fn nonNegativeInt(value: ?Value) ?u64 {
     };
 }
 
-/// Pi's default `httpIdleTimeoutMs` (300 s), inherited when
-/// `providerIdleTimeoutMs` is unset (`plugin_http.zig:30`).
-pub const default_http_idle_timeout_ms: u64 = 300_000;
-
-/// The body-idle cap a worker stream runs under: the explicit
-/// `providerIdleTimeoutMs` when set (0 = disabled), else pi's
-/// `httpIdleTimeoutMs` default. The result 0 always means disabled.
-pub fn resolvedIdleTimeoutMs(cfg: Config) u64 {
-    return cfg.provider_idle_timeout_ms orelse default_http_idle_timeout_ms;
+/// An explicit worker limit wins, including zero. Otherwise use the
+/// effective idle timeout of this Pi run.
+pub fn resolvedIdleTimeoutMs(cfg: Config, inherited: u64) u64 {
+    return cfg.provider_idle_timeout_ms orelse inherited;
 }
 
 /// `LEGACY_SCAFFOLD_COMPACT_AFTER_TOKENS` (`src/core/unified-config.ts:315`).

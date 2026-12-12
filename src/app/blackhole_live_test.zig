@@ -529,7 +529,7 @@ test "PZZ idle budget resets on partial data and interrupted EOF is classified" 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_]u64{ 150, 0, bh.resolvedIdleTimeoutMs(.{}) }) |limit| {
+    for ([_]u64{ 150, 0, bh.resolvedIdleTimeoutMs(.{}, 300_000) }) |limit| {
         var silent = Stall{};
         const result = try adapterTurn(a, &silent, limit, null);
         if (limit == 150) {
@@ -548,7 +548,10 @@ test "PZZ idle setting distinguishes inherited, zero and explicit timeouts" {
     for ([_][]const u8{ "{}", "{\"providerIdleTimeoutMs\":0}", "{\"providerIdleTimeoutMs\":150}", "{\"providerIdleTimeoutMs\":1.8446744073709552e19}" }, [_]u64{ 300000, 0, 150, 300000 }) |raw, expected| {
         var parsed = try bh.parseConfig(std.testing.allocator, raw);
         defer parsed.deinit();
-        try std.testing.expectEqual(expected, bh.resolvedIdleTimeoutMs(parsed.cfg));
+        try std.testing.expectEqual(expected, bh.resolvedIdleTimeoutMs(parsed.cfg, 300_000));
+        const inherits = expected == 300_000;
+        try std.testing.expectEqual(if (inherits) @as(u64, 333) else expected, bh.resolvedIdleTimeoutMs(parsed.cfg, 333));
+        try std.testing.expectEqual(if (inherits) @as(u64, 0) else expected, bh.resolvedIdleTimeoutMs(parsed.cfg, 0));
     }
 }
 
