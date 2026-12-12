@@ -792,6 +792,7 @@ test "PZZ session aliases rename and show status without a provider request" {
     var out = try H.runPtyInteractive(alloc, fx.cwd, &env, args[0 .. args.len - 1], &steps);
     defer out.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "/rename review notes") == null);
     for ([_][]const u8{ "Provider: acme", "Model: m", "Session Info", "Name: review notes" }) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
 }

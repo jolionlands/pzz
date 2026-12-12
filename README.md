@@ -76,6 +76,8 @@ You need [Zig 0.17.0](https://ziglang.org/download/). Sign in from the TUI, or s
 - Thinking streams live and folds to one row; every tool row shows its run time.
 - Warnings that turn up mid-turn are drawn as transcript lines and never break the frame.
 - `/session` shows message and token counts, time in session, last activity, compactions and file size.
+- `/status` adds the provider and model. `/rename <name>` saves a new session title. Installed commands with those names keep precedence.
+- Alt+Left and Alt+Right move by word. Alt+Backspace and Alt+Delete remove a word. Ctrl+Minus undoes the last edit.
 
 </td>
 <td width="50%" valign="top">
@@ -83,6 +85,7 @@ You need [Zig 0.17.0](https://ziglang.org/download/). Sign in from the TUI, or s
 ### pi-compatible
 - Reads a pi profile: settings, auth, `models.json`, providers.
 - Reads and writes sessions in pi's version 3 format.
+- Set `retry.provider.maxRetries` to retry transient HTTP statuses. Zero disables those retries. Omit it to keep the provider default. The request deadline includes backoff.
 - Drift detection reports when the installed pi, or a pi-side file `pz` was reviewed against, changes.
 
 </td>

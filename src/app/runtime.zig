@@ -16724,6 +16724,7 @@ fn piCommandLeavesNoEcho(prompt: []const u8) bool {
     const answered_by_pi = [_][]const u8{
         "model",       "settings",    "help",     "hotkeys", "mcp",
         "session",     "name",        "copy",     "export",
+        "status",      "rename",
         "compact",     "new",         "thinking", "resume",
         "login",       "logout",      "changelog", "reload",
         "share",       "bug",         "scoped-models",
@@ -16746,6 +16747,8 @@ test "UXR2-40 pi leaves no echo of the commands it answers itself" {
     // The four the audit saw echoed, then the rest of pi's set that pz has.
     for ([_][]const u8{
         "/name demo-name",
+        "/rename demo-name",
+        "/status",
         "/mcp demo",
         "/copy",
         "/export out.html",
