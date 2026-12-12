@@ -8,6 +8,36 @@ comptime {
     _ = @import("pi_json_diag.zig");
 }
 
+test "B6-F4 session JSON writes long text in runs with exact Pi escaping" {
+    const Sink = struct {
+        writer: std.Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
+        output: std.Io.Writer,
+        calls: usize = 0,
+
+        fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *@This() = @fieldParentPtr("writer", writer);
+            self.calls += 1;
+            const start = self.output.end;
+            for (data[0 .. data.len - 1]) |part| try self.output.writeAll(part);
+            for (0..splat) |_| try self.output.writeAll(data[data.len - 1]);
+            return self.output.end - start;
+        }
+    };
+    var text: [8192]u8 = @splat('x');
+    const special = "\"\\\x00\x08\t\n\x0c\r\x1f\xed\xa0\x80é🌙";
+    @memcpy(text[4095..][0..special.len], special);
+    var expected: [8448]u8 = undefined;
+    var oracle = std.Io.Writer.fixed(&expected);
+    try @import("../tools/pi_args.zig").writeJsonString(&oracle, &text);
+    var actual: [8448]u8 = undefined;
+    var sink = Sink{ .output = std.Io.Writer.fixed(&actual) };
+    try @import("pi_json.zig").scalar(&sink.writer, std.json.Value{ .string = &text });
+    try std.testing.expectEqualStrings(oracle.buffered(), sink.output.buffered());
+    try std.testing.expectEqual(oracle.end, try depth.valueSize(.{ .string = &text }, 0, oracle.end));
+    try std.testing.expectError(error.SessionTooLarge, depth.valueSize(.{ .string = &text }, 0, oracle.end - 1));
+    try std.testing.expect(sink.calls < 64);
+}
+
 test "H0c R2 scalar quotes count toward the public output ceiling" {
     const text = try a.alloc(u8, depth.max_bytes);
     defer a.free(text);

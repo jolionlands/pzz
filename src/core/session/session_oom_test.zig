@@ -79,6 +79,74 @@ fn toolResult(alloc: std.mem.Allocator, len: usize) ![]u8 {
     return out;
 }
 
+test "B6-F4 replay keeps the full selected tool result without storing rewrite snapshots" {
+    const alloc = std.testing.allocator;
+    const old = try toolResult(alloc, 512 * 1024);
+    defer alloc.free(old);
+    const kept = old[0 .. 96 * 1024];
+    const raw = try std.mem.concat(alloc, u8, &.{
+        "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\n" ++
+            "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"old\",\"content\":\"",
+        old,
+        "\"}}\n" ++
+            "{\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"keep\",\"content\":[{\"type\":\"text\",\"text\":\"",
+        kept,
+        "\"}]}}\n" ++
+            "{\"type\":\"message\",\"id\":\"side\",\"parentId\":\"a\",\"message\":{\"role\":\"user\",\"content\":\"off branch\"}}\n" ++
+            "{\"type\":\"compaction\",\"id\":\"c\",\"parentId\":\"b\",\"summary\":\"summary\",\"firstKeptEntryId\":\"b\"}\n",
+    });
+    defer alloc.free(raw);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = raw });
+
+    // Space for the input, the decoded tree and the selected events. Two
+    // more copies of every line for a future rewrite would exceed this.
+    const space = try alloc.alloc(u8, 3 * raw.len);
+    defer alloc.free(space);
+    var fixed = std.heap.FixedBufferAllocator.init(space);
+    var rdr = try session.ReplayReader.init(fixed.allocator(), tmp.dir, "s", .{});
+    defer rdr.deinit();
+    try std.testing.expectEqualStrings("summary", (try rdr.next()).?.data.prompt.text);
+    const result = (try rdr.next()).?.data.tool_result;
+    try std.testing.expectEqualStrings("keep", result.id);
+    try std.testing.expectEqualStrings(kept, result.output);
+    try std.testing.expect((try rdr.next()) == null);
+    try std.testing.expectEqual(@as(usize, 5), rdr.line());
+}
+
+test "B6-F4 filesystem replay work belongs to the reader outside the run arena" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try toolResult(alloc, 96 * 1024);
+    defer alloc.free(text);
+    const raw = try std.mem.concat(alloc, u8, &.{
+        "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\n" ++
+            "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"",
+        text,
+        "\"}}\n",
+    });
+    defer alloc.free(raw);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = raw });
+    var storage: [8192]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    var store = try fs_store.Store.init(.{
+        .alloc = fixed.allocator(),
+        .work = alloc,
+        .dir = try tmp.dir.openDir(iog.get(), ".", .{}),
+    });
+    defer store.deinit();
+    for ([_]bool{ false, true, false }) |view| {
+        const ss = store.sessionStore();
+        const rdr = if (view) try ss.replayView("s") else try ss.replay("s");
+        defer rdr.deinit();
+        const prompt = (try rdr.next()).?.data.prompt.text;
+        try std.testing.expect((try rdr.next()) == null);
+        try std.testing.expectEqualStrings(text, prompt);
+    }
+}
+
 /// The tool results the session file holds.
 fn countResults(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !usize {
     var session_doc = try @import("document.zig").load(alloc, dir, sid);
