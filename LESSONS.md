@@ -1,5 +1,19 @@
 # Lessons Learned
 
+## Isolated staging for session writes and exports
+
+A nested writer could consume the outer writer's temporary file. Create
+an exclusive private staging file per operation, sync and close it, then
+recheck the destination before committing the rename. Clean up only the
+staging file created by that operation. Reject aliases of the source
+session across HTML, Markdown and JSONL destinations. The checks protect
+against accidental source replacement. They cannot guarantee safety if
+another process changes path components during the rename.
+
+The nested writer fixture reproduced the lost rename and now passes.
+On Linux Zig 0.17.0 the combined suite passed 1,239 tests with 19 skips.
+The final focused run passed 77 with three skips.
+
 ## Command discovery and HTML export over Pi RPC
 
 List the scope and source of loaded prompts and skills. A first line of

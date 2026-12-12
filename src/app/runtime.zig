@@ -16054,26 +16054,21 @@ fn exportFormatFor(path: []const u8) ExportFormat {
     // markdown export. Every other path is HTML, so an unknown extension is
     // HTML too.
     const ext = std.fs.path.extension(path);
-    if (std.mem.eql(u8, ext, ".jsonl")) return .jsonl;
-    if (std.mem.eql(u8, ext, ".md")) return .md;
+    if (std.ascii.eqlIgnoreCase(ext, ".jsonl")) return .jsonl;
+    if (std.ascii.eqlIgnoreCase(ext, ".md")) return .md;
     return .html;
 }
 
 /// Write `data` to `dest` atomically: exclusive temp file in the same
 /// directory, then a rename over the destination.
-fn writeExportFile(dest: []const u8, data: []const u8) !void {
+fn writeExportFile(alloc: std.mem.Allocator, session_dir: std.Io.Dir, sid: []const u8, dest: []const u8, data: []const u8) !void {
     const dir_path = std.fs.path.dirname(dest) orelse return error.InvalidExportPath;
     const name = std.fs.path.basename(dest);
     if (name.len == 0 or !std.mem.endsWith(u8, dest, name)) return error.InvalidExportPath;
     var dir = try iog.cwd().openDir(iog.get(), dir_path, .{});
     defer dir.close(iog.get());
-    // A user may already own the sibling "<name>.tmp". Always stage the
-    // transcript in a fresh, private file in the destination directory.
-    var file = try dir.createFileAtomic(iog.get(), name, .{ .replace = true, .permissions = center_presence.private_file });
-    defer file.deinit(iog.get());
-    try file.file.writeStreamingAll(iog.get(), data);
-    try file.file.sync(iog.get());
-    try file.replace(iog.get());
+    try core.session.@"export".checkDestination(alloc, session_dir, sid, dir, name);
+    try core.fs_secure.atomicWriteAt(dir, name, data);
 }
 
 fn exportSessionHtml(
@@ -16140,7 +16135,7 @@ fn exportSessionHtml(
 
     const html = try core_export_html.renderAlloc(alloc, msgs.items);
     defer alloc.free(html);
-    try writeExportFile(dest, html);
+    try writeExportFile(alloc, dir, sid, dest, html);
 }
 
 /// Copy the raw session log (JSONL) to `dest`.
@@ -16160,7 +16155,7 @@ fn exportSessionJsonl(
     // reload the source between validation and the raw, lossless copy.
     var doc = try core.session.pi_format.parseSession(alloc, data);
     defer doc.deinit();
-    try writeExportFile(dest, data);
+    try writeExportFile(alloc, dir, sid, dest, data);
 }
 
 test "session depth: runtime JSONL and HTML exports refuse deep disk JSON" {
@@ -26528,7 +26523,7 @@ fn cloneRunSkills(alloc: std.mem.Allocator, skills: []const core_skill.SkillInfo
             .body = "",
             .disable_model_invocation = skill.meta.disable_model_invocation,
             .user_invocable = skill.meta.user_invocable,
-        }, .dir_name = "", .source = skill.source };
+        }, .dir_name = "", .source = skill.source, .pi_origin = skill.pi_origin };
     }
     errdefer core_skill.freeSkills(alloc, copy);
     for (skills, copy) |skill, *dst| {
@@ -48343,6 +48338,33 @@ test "UX7: /export writes HTML by default" {
     try std.testing.expect(std.mem.indexOf(u8, html, "hi there") != null);
 }
 
+test "PZZ session exports reject aliases of the active log in every format" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const events = [_]core.session.Event{.{ .at_ms = 1, .data = .{ .prompt = .{ .text = "preserved" } } }};
+    try writeSessionEventsFile(tmp, "source.jsonl", &events);
+    const original = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(1 << 20));
+    defer a.free(original);
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const alias = try std.fs.path.join(a, &.{ dir, ".", "source.jsonl" });
+    defer a.free(alias);
+    for ([_]ExportFormat{ .html, .jsonl, .md }) |format| {
+        try std.testing.expectError(error.OutputAliasesSource, exportSessionTo(a, tmp.dir, "source", alias, format, .{}));
+    }
+    try std.testing.expectEqual(ExportFormat.jsonl, exportFormatFor("source.JSONL"));
+    try std.testing.expectEqual(ExportFormat.md, exportFormatFor("source.Md"));
+    if (builtin.os.tag == .windows) {
+        const upper = try std.fs.path.join(a, &.{ dir, "source.JSONL" });
+        defer a.free(upper);
+        try std.testing.expectError(error.OutputAliasesSource, exportSessionTo(a, tmp.dir, "source", upper, .html, .{}));
+    }
+    const after = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(1 << 20));
+    defer a.free(after);
+    try std.testing.expectEqualStrings(original, after);
+}
+
 test "UX7: /export with a .jsonl extension copies the session log" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -49739,7 +49761,7 @@ test "SC01 skill clone rolls back every bounded allocation failure" {
     const alloc = std.testing.allocator;
     const skills = [_]core_skill.SkillInfo{
         .{ .meta = .{ .name = "first", .description = "First", .body = "First body" }, .dir_name = "first", .path = "first/SKILL.md", .source = .global },
-        .{ .meta = .{ .name = "second", .description = "Second", .body = "Second body", .disable_model_invocation = true, .user_invocable = false }, .dir_name = "second", .path = "second/SKILL.md", .source = .project },
+        .{ .meta = .{ .name = "second", .description = "Second", .body = "Second body", .disable_model_invocation = true, .user_invocable = false }, .dir_name = "second", .path = "second/SKILL.md", .source = .project, .pi_origin = .project },
     };
     var failures: usize = 0;
     var successes: usize = 0;
@@ -49748,7 +49770,9 @@ test "SC01 skill clone rolls back every bounded allocation failure" {
     for (0..32) |index| {
         var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = index });
         if (cloneRunSkills(failing.allocator(), &skills)) |copy| {
-            core_skill.freeSkills(failing.allocator(), copy);
+            defer core_skill.freeSkills(failing.allocator(), copy);
+            try std.testing.expect(copy[0].pi_origin == null);
+            try std.testing.expect(copy[1].pi_origin == .project);
             successes += 1;
         } else |err| {
             if (err != error.OutOfMemory) return err;

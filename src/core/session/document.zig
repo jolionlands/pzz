@@ -125,24 +125,7 @@ fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: 
     const bytes = try pi.writeSessionAlloc(alloc, session);
     defer alloc.free(bytes);
     if (exclusive) {
-        const tmp = try std.fmt.allocPrint(alloc, ".{s}.tmp", .{name});
-        defer alloc.free(tmp);
-        // Only the holder of the exclusive session lock owns this temp leaf.
-        dir.deleteFile(iog.get(), tmp) catch |err| switch (err) {
-            error.FileNotFound => {},
-            else => return err,
-        };
-        var file = try secure.createConfined(dir, tmp, .{ .exclusive = true });
-        var open = true;
-        defer {
-            if (open) file.close(iog.get());
-            dir.deleteFile(iog.get(), tmp) catch {}; // Best-effort cleanup after publication/failure.
-        }
-        try file.writeStreamingAll(iog.get(), bytes);
-        try file.sync(iog.get());
-        file.close(iog.get());
-        open = false;
-        try dir.renamePreserve(tmp, dir, name, iog.get());
+        try secure.atomicCreateAt(dir, name, bytes);
     } else try secure.atomicWriteAtGuarded(dir, name, bytes, guard);
     session.revision.hash = digest(bytes);
 }

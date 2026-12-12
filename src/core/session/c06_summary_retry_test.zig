@@ -176,7 +176,7 @@ test "PZZ compaction checks cancellation after stream cleanup before publishing"
 
 test "PZZ compaction checks cancellation again after syncing temporary bytes" {
     const a = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try writeSession(a, tmp.dir);
     const io = @import("iog").get();
@@ -187,11 +187,26 @@ test "PZZ compaction checks cancellation again after syncing temporary bytes" {
     const Probe = struct {
         dir: std.Io.Dir,
         observed: bool = false,
+        failure: ?anyerror = null,
+
+        fn staged(self: *@This()) !bool {
+            var it = self.dir.iterate();
+            while (try it.next(@import("iog").get())) |entry| {
+                if (!std.mem.startsWith(u8, entry.name, ".pz-") or !std.mem.endsWith(u8, entry.name, ".tmp")) continue;
+                const stat = try self.dir.statFile(@import("iog").get(), entry.name, .{});
+                if (stat.size == 0) return error.EmptyStage;
+                return true;
+            }
+            return false;
+        }
+
         fn cancel(raw: ?*anyopaque) bool {
             const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.dir.access(@import("iog").get(), ".s1.jsonl.tmp", .{}) catch return false;
-            self.observed = true;
-            return true;
+            self.observed = self.staged() catch |err| {
+                self.failure = err;
+                return true;
+            };
+            return self.observed;
         }
     };
     var probe: Probe = .{ .dir = tmp.dir };
@@ -202,8 +217,9 @@ test "PZZ compaction checks cancellation again after syncing temporary bytes" {
         defer run.deinit(a);
         return error.PublishedAfterCancel;
     } else |err| try std.testing.expectEqual(error.SummaryCanceled, err);
+    if (probe.failure) |err| return err;
     try std.testing.expect(probe.observed);
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".s1.jsonl.tmp", .{}));
+    try std.testing.expect(!try probe.staged());
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "s1.jsonl.lock", .{}));
     const after = try tmp.dir.readFileAlloc(io, "s1.jsonl", a, .limited(1 << 20));
     defer a.free(after);

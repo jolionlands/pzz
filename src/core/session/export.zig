@@ -139,6 +139,35 @@ const StreamCtx = struct {
 };
 
 /// Atomic streaming write via fs_secure (O_EXCL + O_NOFOLLOW temp).
+pub fn checkDestination(
+    alloc: std.mem.Allocator,
+    session_dir: std.Io.Dir,
+    sid: []const u8,
+    out_dir: std.Io.Dir,
+    name: []const u8,
+) !void {
+    const session = try sid_path.sidJsonlAlloc(alloc, sid);
+    defer alloc.free(session);
+    const source = try iog.realpathAlloc(alloc, session_dir, session);
+    defer alloc.free(source);
+    try rejectSourceAlias(alloc, source, out_dir, name);
+}
+
+pub fn rejectSourceAlias(alloc: std.mem.Allocator, real_source: []const u8, dir: std.Io.Dir, name: []const u8) !void {
+    const file = fs_secure.openConfined(dir, name, .{}) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    defer file.close(iog.get());
+    const real_target = try iog.realpathAlloc(alloc, dir, name);
+    defer alloc.free(real_target);
+    const same = if (@import("builtin").os.tag == .windows)
+        std.ascii.eqlIgnoreCase(real_source, real_target)
+    else
+        std.mem.eql(u8, real_source, real_target);
+    if (same) return error.OutputAliasesSource;
+}
+
 fn atomicExportStream(
     dest: []const u8,
     ctx: *StreamCtx,
@@ -153,6 +182,7 @@ fn atomicExportStream(
         try iog.cwd().openDir(iog.get(), dir_path, .{});
     defer out_dir.close(iog.get());
 
+    try checkDestination(ctx.alloc, ctx.session_dir, ctx.sid, out_dir, basename);
     try fs_secure.atomicWriteAtFn(out_dir, basename, ctx, writeFn);
 }
 
