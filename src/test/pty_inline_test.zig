@@ -1521,6 +1521,38 @@ test "PZZ local slash PTY cancels and confirms a local JSONL import" {
     try std.testing.expectEqualStrings(data, after);
 }
 
+test "PZZ terminal hangup exits a detached PTY without SIGKILL" {
+    try detachedHangup("still editable", "still editable");
+}
+
+test "PZZ terminal hangup leaves a pending local import unconfirmed" {
+    try detachedHangup("/import closed.jsonl" ++ enter, "History may reach");
+}
+
+test "PZZ terminal hangup stops a running local shell without redrawing" {
+    try detachedHangup("!!exec sleep 8" ++ enter, "to cancel)");
+}
+
+fn detachedHangup(input: []const u8, visible: []const u8) !void {
+    if (comptime is_win) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{"unused"});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    H.initial_cols = cols;
+    H.initial_rows = rows;
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = input },
+        .{ .wait_for = .{ .text = visible, .timeout_ms = 5000 } },
+    };
+    var out = try H.runDetachedHangup(a, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expect(out.term == .exited);
+    try std.testing.expectEqual(@as(u8, 0), out.term.exited);
+}
+
 test "PZZ local slash PTY keeps paths and commands away from the provider" {
     const a = std.testing.allocator;
     var fx = try Fixture.init(a, &.{"UNEXPECTED_REPLY"});

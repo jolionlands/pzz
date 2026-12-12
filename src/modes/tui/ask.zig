@@ -152,7 +152,7 @@ pub const AskUiCtx = struct {
             if (self.ui.ov) |*ov| {
                 ov.deinit(self.alloc);
                 self.ui.ov = null;
-                self.ui.draw(self.out) catch {}; // cleanup: propagation impossible
+                if (!reader.input_closed) self.ui.draw(self.out) catch {}; // cleanup: propagation impossible
             }
         }
 
@@ -223,6 +223,7 @@ pub const AskUiCtx = struct {
                     }
                 }
                 const input_event = reader.nextSized(self.ui.frm.w, self.ui.frm.h);
+                if (reader.input_closed) return buildAskResult(self.alloc, true, &.{});
                 // Keep the existing frame while waiting for a key or a remote answer.
                 if (input_event != .none and input_event != .notify) break input_event;
             };
@@ -564,6 +565,7 @@ test "resizing an open question retains its selected option and the underlying d
     const Script = struct {
         index: usize = 0,
         resized: bool = false,
+        input_closed: bool = false,
         fn nextSized(self: *@This(), w: usize, h: usize) tui_input.Event {
             const step = self.index;
             self.index += 1;
@@ -598,6 +600,16 @@ test "resizing an open question retains its selected option and the underlying d
         defer a.free(result);
         try std.testing.expect(input.resized);
         try std.testing.expectEqualStrings("{\"cancelled\":false,\"answers\":[{\"id\":\"item\",\"answer\":\"Second\",\"index\":1}]}", result);
+        try std.testing.expectEqualStrings("retained draft", ui.ed.text());
+
+        // The script now returns .err. A setup error must not grant or
+        // cancel a decision. A real disconnect must return no answers.
+        try std.testing.expectError(error.TerminalSetupFailed, ctx.runWithReader(&input, args, .local));
+        input.input_closed = true;
+        const closed = try ctx.runWithReader(&input, args, .local);
+        defer a.free(closed);
+        try std.testing.expectEqualStrings("{\"cancelled\":true,\"answers\":[]}", closed);
+        try std.testing.expect(ui.ov == null);
         try std.testing.expectEqualStrings("retained draft", ui.ed.text());
     }
 }

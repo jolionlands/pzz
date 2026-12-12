@@ -8464,7 +8464,7 @@ fn runTui(
             &thinking,
             provider,
         );
-        if (cmd == .quit) return;
+        if (reader.input_closed or cmd == .quit) return;
         if (thinking != thinking_before) {
             popts = thinking.toProviderOpts();
             ui.panels.setThinkingLevel(thinkingLabel(thinking));
@@ -8502,7 +8502,8 @@ fn runTui(
             try ui.panels.setSessionName(resumed_name orelse "");
         }
         if (cmd == .undo) {
-            try runUndoForTui(alloc, &ui, session_dir_path, no_session, sid.*, prompt, false, selection_refs, null);
+            try runUndoForTui(alloc, &ui, session_dir_path, no_session, sid.*, prompt, false, selection_refs, if (raw_on) &reader else null);
+            if (reader.input_closed) return;
         }
         if (cmd == .select_model) {
             ui.ov = try openModelOverlay(alloc, scope_models, &registry, model);
@@ -8830,6 +8831,9 @@ fn runTui(
             else
                 reader.nextSized(ui.frm.w, ui.frm.h);
             if (builtin.is_test) test_events_processed += 1;
+            // EOF can finish a partial paste. Do not redraw or submit it.
+            // Leave through the normal cancel and join defers.
+            if (reader.input_closed) return;
             switch (ev) {
                 .key => |key| {
                     // Any key snaps the crest's intro to its settled frame;
@@ -8958,6 +8962,7 @@ fn runTui(
                                             try infoTextSafe(alloc, &ui, message);
                                             break :failed true;
                                         };
+                                        if (reader.input_closed) return;
                                         if (handled) {
                                             next_presence_scan = 0;
                                             try ui.draw(out);
@@ -9764,7 +9769,7 @@ fn runTui(
                                 &thinking,
                                 provider,
                             );
-                            if (cmd == .quit) return;
+                            if (reader.input_closed or cmd == .quit) return;
                             // UX-15: pi leaves no echo of a line it answers
                             // itself: the commands pi answers open a selector
                             // or show a status, not a copy of the typed line.
@@ -9829,6 +9834,7 @@ fn runTui(
                             }
                             if (cmd == .undo) {
                                 try runUndoForTui(alloc, &ui, session_dir_path, no_session, sid.*, prompt, live_turn.isBusy() or pending.total() != 0, selection_refs, &reader);
+                                if (reader.input_closed) return;
                                 try ui.draw(out);
                                 continue;
                             }
@@ -9998,6 +10004,7 @@ fn runTui(
                             // Bash mode: !cmd or !!cmd
                             if (parseBashCmd(prompt)) |bcmd| {
                                 try runBashMode(alloc, &ui, bcmd, sid.*, store, pol, &reader, out);
+                                if (reader.input_closed) return;
                                 try ui.draw(out);
                                 continue;
                             }
@@ -10403,7 +10410,9 @@ fn runTui(
                             ask_ui_ctx.runShared(&reader, ask_txn.args.view(), if (presence.lease) |*lease| lease else null)
                         else
                             ask_ui_ctx.runOnMain(&reader, ask_txn.args.view());
+                        if (reader.input_closed) live_turn.requestCancel();
                         live_turn.finishAsk(ask_txn, answer);
+                        if (reader.input_closed) return;
                         try presence.update(.working);
                     }
 
@@ -16876,6 +16885,7 @@ const ManualSurface = struct {
     native_route: ?*NativeRoute = null,
 
     fn update(self: ManualSurface) !void {
+        if (self.reader) |reader| if (reader.input_closed) return;
         if (self.presence.lease) |*lease| {
             const stamp = self.ui.request_clock.read();
             const phase: ?center_presence.Phase = if (stamp > 0) .waiting else if (stamp < 0) .streaming else null;
@@ -39133,14 +39143,14 @@ fn checkBashModeInterruption(full: bool) !void {
     defer ui.deinit();
     ui.setPiMode(true);
 
-    // A read-only /dev/null stands in for the terminal: reading it returns
-    // EOF without consuming anything, so the escape is the only cancellation
-    // signal the reader sees.
-    const dev_null = try iog.openFileAbsolute("/dev/null", .{ .mode = .read_only });
-    defer dev_null.close(iog.get());
-    var reader = tui_input.Reader.init(dev_null.handle);
+    // An open idle pipe lets Escape time out. /dev/null is already at EOF.
+    const input = try wake_pair.make();
+    defer wake_pair.close(input[0]);
+    defer wake_pair.close(input[1]);
+    var reader = tui_input.Reader.init(input[0]);
     defer reader.deinit();
     if (full) {
+        wake_pair.signal(input[1]);
         reader.typeahead = try std.heap.page_allocator.alloc(u8, 8 * 1024 * 1024);
         @memset(reader.typeahead, 'q');
         reader.len = reader.typeahead.len;

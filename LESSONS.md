@@ -1,5 +1,24 @@
 # Lessons Learned
 
+## Distinguish terminal hangup from an idle poll
+
+Timed terminal reads can return zero without a hangup. Poll first, drain
+final input and stop waiting at EOF. Retire a closed wake descriptor and
+give a terminal hangup priority over another worker notification. In a
+foreground job, cancel instead of accepting queued input. Preserve genuine
+descriptor errors. Exit via the existing cancel and join path without
+redrawing a closed terminal. Leave questions owned by another session
+unanswered.
+
+Three detached Linux PTYs still consumed CPU 1.05 s after disconnect.
+On Zig 0.17.0, 266 focused tests passed with five skips. In six live tests
+the client exited cleanly in 3 to 64 ms with saved and private sessions,
+an unanswered provider request, a shell command, import confirmation and
+Pi compaction. Active leases cleared, the shell child was reaped and both
+requests disconnected. The canceled summary left the log unchanged.
+TLC explored 153 states and detected all six deliberate faults. These
+tests cover terminal EOF independently of SIGHUP.
+
 ## Reserve local actions before prompt expansion and queuing
 
 Check the command name, its expanded value and alternate submit paths.
