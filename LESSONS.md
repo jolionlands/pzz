@@ -1,5 +1,14 @@
 # Lessons Learned
 
+## Keep summary bookkeeping out of terminal output
+
+A session can have hundreds of ordinary messages and no tool calls.
+Counting skipped messages and writing a diagnostic to stderr corrupted
+the visible draft in a debug terminal. The cancellation PTY reproduced
+the stray text twice. Keep the screen assertion and check the PTY byte
+stream for the diagnostic as well. Tool-call extraction is unchanged.
+On Linux with Zig 0.17.0, all 32 targeted tests passed after the change.
+
 ## Keep native compaction responsive through the save decision
 
 Run native and Pi compaction through the same interactive worker lifecycle.

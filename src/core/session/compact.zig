@@ -17,7 +17,6 @@ const shared = @import("../tools/shared.zig");
 const pc = @import("pi_compaction.zig");
 const pi_errors = @import("../pi_errors.zig");
 const pi_http_error = @import("../providers/pi_http_error.zig");
-const log = std.log.scoped(.compact);
 
 test "thinking history compaction cut counts escaped lone high as JSON string" {
     try losslessCutFixture("\\ud800", 1, "u2");
@@ -552,14 +551,10 @@ fn extractFileOps(alloc: std.mem.Allocator, events: []const schema.Event) !?File
         mod_set.deinit(alloc);
     }
 
-    var skipped: usize = 0;
     for (events) |ev| {
         const tc = switch (ev.data) {
             .tool_call => |tc| tc,
-            else => {
-                skipped += 1;
-                continue;
-            },
+            else => continue,
         };
         const p = try extractPath(alloc, tc.args) orelse continue;
         if (isToolKind(tc.name, &write_tools)) {
@@ -579,7 +574,6 @@ fn extractFileOps(alloc: std.mem.Allocator, events: []const schema.Event) !?File
             alloc.free(p);
         }
     }
-    if (skipped > 0) log.debug("extractFileOps: skipped {d} non-tool_call events", .{skipped});
 
     if (read_set.count() == 0 and mod_set.count() == 0) return null;
 

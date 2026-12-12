@@ -2909,7 +2909,12 @@ fn nativeCompactionPty(disconnect: bool) !void {
         .{ .sleep = 350 },
     };
     const args = [_][]const u8{
-        "--no-config", "--model", "m", "--session", file, "--provider-cmd",
+        "--no-config",
+        "--model",
+        "m",
+        "--session",
+        file,
+        "--provider-cmd",
         "cat >/dev/null; printf '1\\n2\\n' > started/request.jsonl; exec sleep 8",
     };
     var result = if (disconnect)
@@ -2919,6 +2924,7 @@ fn nativeCompactionPty(disconnect: bool) !void {
     defer result.deinit(a);
     try std.testing.expect(result.term == .exited);
     try std.testing.expectEqual(@as(u8, 0), result.term.exited);
+    try std.testing.expect(std.mem.indexOf(u8, result.raw, "extractFileOps:") == null);
     if (!disconnect) {
         try std.testing.expect(std.mem.indexOf(u8, result.output, "Compaction cancelled") != null);
         try std.testing.expectEqual(@as(usize, 1), result.snapshots.len);
