@@ -147,6 +147,44 @@ test "B6-F4 filesystem replay work belongs to the reader outside the run arena" 
     }
 }
 
+test "B6-F4 revision check catches same-length edits beyond the first buffer with bounded scratch" {
+    const document = @import("document.zig");
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try toolResult(alloc, 192 * 1024);
+    defer alloc.free(text);
+    const tail = "\"}}\n";
+    const raw = try std.mem.concat(alloc, u8, &.{
+        "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\n" ++
+            "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"message\":{\"role\":\"assistant\",\"content\":\"",
+        text,
+        tail,
+    });
+    defer alloc.free(raw);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = raw });
+    var doc = try document.load(alloc, tmp.dir, "s");
+    defer doc.deinit();
+
+    // An independent save changes the final byte of the message, but neither
+    // the file size nor any earlier chunk. A stale writer must leave it alone.
+    const last = raw.len - tail.len - 1;
+    raw[last] = '!';
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = raw });
+    var scratch: [16 * 1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&scratch);
+    try std.testing.expectError(error.SessionChanged, document.save(fixed.allocator(), tmp.dir, "s", &doc));
+    try std.testing.expectError(error.PathAlreadyExists, document.saveExclusive(fixed.allocator(), tmp.dir, "s", &doc));
+    const after = try tmp.dir.readFileAlloc(iog.get(), "s.jsonl", alloc, .limited(raw.len + 1));
+    defer alloc.free(after);
+    try std.testing.expectEqualStrings(raw, after);
+
+    // Restoring the original must agree with the digest made at load time.
+    raw[last] = text[text.len - 1];
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = raw });
+    try document.save(alloc, tmp.dir, "s", &doc);
+}
+
 /// The tool results the session file holds.
 fn countResults(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !usize {
     var session_doc = try @import("document.zig").load(alloc, dir, sid);
