@@ -35,20 +35,25 @@ pub const ReplayReader = struct {
         defer alloc.free(name);
         const file = try secure.openConfined(dir, name, .{ .mode = .read_only });
         defer file.close(iog.get());
-        const bytes = try iog.readFileAllocHandle(alloc, file, pi.max_session_bytes);
-        defer alloc.free(bytes);
-        var lines = std.mem.splitScalar(u8, bytes, '\n');
-        var n: usize = 0;
-        while (lines.next()) |raw| {
-            n += 1;
-            if (raw.len > opts.max_line_bytes) {
-                diagnostic.line = n;
-                return error.ReplayLineTooLong;
+        var line_no: usize = 0;
+        var doc = read: {
+            const bytes = try iog.readFileAllocHandle(alloc, file, pi.max_session_bytes);
+            defer alloc.free(bytes);
+            var lines = std.mem.splitScalar(u8, bytes, '\n');
+            while (lines.next()) |raw| {
+                line_no += 1;
+                if (raw.len > opts.max_line_bytes) {
+                    diagnostic.line = line_no;
+                    return error.ReplayLineTooLong;
+                }
             }
-        }
-        var doc = try pi.parseSessionWithDiagnostic(alloc, bytes, diagnostic);
+            // A valid document ends in LF. The last split is the empty tail.
+            line_no -= 1;
+            break :read try pi.parseReplay(alloc, bytes, diagnostic);
+        };
         defer doc.deinit();
-        return .{ .alloc = alloc, .events = try interop.importEventsDiagnosticOpts(alloc, &doc, diagnostic, .{ .pi_carriers = opts.pi_carriers }), .line_no = std.mem.count(u8, bytes, "\n") };
+        const events = try interop.importEventsDiagnosticOpts(alloc, &doc, diagnostic, .{ .pi_carriers = opts.pi_carriers });
+        return .{ .alloc = alloc, .events = events, .line_no = line_no };
     }
 
     /// The replay for a view: the document comes from `display.load`, so a

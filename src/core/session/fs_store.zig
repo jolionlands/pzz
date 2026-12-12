@@ -23,10 +23,8 @@ pub const Store = struct {
         dir: std.Io.Dir,
         flush: writer.FlushPolicy = .{ .always = {} },
         replay: reader.Opts = .{},
-        /// The allocator for the working set of a publish. It has to give
-        /// memory back: a caller's arena never does, and a publish that took
-        /// its working set from one kept a whole session's worth of memory
-        /// per publish.
+        /// The allocator for a publish or replay. It must release memory
+        /// when the flush ends or the last borrowed replay event expires.
         work: std.mem.Allocator = std.heap.smp_allocator,
         /// The path the session directory was opened from, for the messages
         /// that name a file.
@@ -56,33 +54,29 @@ pub const Store = struct {
     }
 
     fn replay(self: *Store, sid: []const u8) !*session.Reader {
-        try self.wr.flushSid(sid);
-        const owned = try self.alloc.create(OwnedReplay);
-        errdefer self.alloc.destroy(owned);
-
-        owned.* = .{
-            .alloc = self.alloc,
-            .rdr = try reader.ReplayReader.init(self.alloc, self.dir, sid, self.replay_opts),
-        };
-
-        return &owned.reader;
+        return self.openReplay(sid, .model);
     }
 
-    /// The replay for a view of the session (`SessionStore.replayView`).
-    fn replayView(self: *Store, sid: []const u8) !*session.Reader {
+    fn openReplay(self: *Store, sid: []const u8, mode: enum { model, view }) !*session.Reader {
         try self.wr.flushSid(sid);
-        const owned = try self.alloc.create(OwnedReplay);
-        errdefer self.alloc.destroy(owned);
+        // The run's allocator can be an arena. Neither the temporary document
+        // nor the reader's events should accumulate across prompts in it.
+        const work = self.wr.work;
+        const owned = try work.create(OwnedReplay);
+        errdefer work.destroy(owned);
         owned.* = .{
-            .alloc = self.alloc,
-            .rdr = try reader.ReplayReader.initView(self.alloc, self.dir, sid, self.replay_opts),
+            .alloc = work,
+            .rdr = switch (mode) {
+                .model => try reader.ReplayReader.init(work, self.dir, sid, self.replay_opts),
+                .view => try reader.ReplayReader.initView(work, self.dir, sid, self.replay_opts),
+            },
         };
         return &owned.reader;
     }
 
     fn replayViewFn(ss: *session.SessionStore, sid: []const u8) anyerror!*session.Reader {
         const self: *Store = @fieldParentPtr("session_store", ss);
-        return self.replayView(sid);
+        return self.openReplay(sid, .view);
     }
 
     fn deinitStore(self: *Store) void {
