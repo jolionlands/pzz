@@ -26,16 +26,45 @@ test "B6-F4 session JSON writes long text in runs with exact Pi escaping" {
     var text: [8192]u8 = @splat('x');
     const special = "\"\\\x00\x08\t\n\x0c\r\x1f\xed\xa0\x80é🌙";
     @memcpy(text[4095..][0..special.len], special);
-    var expected: [8448]u8 = undefined;
-    var oracle = std.Io.Writer.fixed(&expected);
-    try @import("../tools/pi_args.zig").writeJsonString(&oracle, &text);
+    const expected = try std.mem.concat(a, u8, &.{
+        "\"", text[0..4095], "\\\"\\\\\\u0000\\b\\t\\n\\f\\r\\u001f\\ud800é🌙", text[4095 + special.len ..], "\"",
+    });
+    defer a.free(expected);
     var actual: [8448]u8 = undefined;
     var sink = Sink{ .output = std.Io.Writer.fixed(&actual) };
     try @import("pi_json.zig").scalar(&sink.writer, std.json.Value{ .string = &text });
-    try std.testing.expectEqualStrings(oracle.buffered(), sink.output.buffered());
-    try std.testing.expectEqual(oracle.end, try depth.valueSize(.{ .string = &text }, 0, oracle.end));
-    try std.testing.expectError(error.SessionTooLarge, depth.valueSize(.{ .string = &text }, 0, oracle.end - 1));
+    try std.testing.expectEqualStrings(expected, sink.output.buffered());
+    try std.testing.expectEqual(expected.len, try depth.valueSize(.{ .string = &text }, 0, expected.len));
+    try std.testing.expectError(error.SessionTooLarge, depth.valueSize(.{ .string = &text }, 0, expected.len - 1));
     try std.testing.expect(sink.calls < 64);
+}
+
+test "B6-F4 session JSON preserves escape boundaries and rejects malformed strings before output" {
+    const codec = @import("pi_json.zig");
+    const Case = struct { input: []const u8, expected: []const u8 };
+    const cases = [_]Case{
+        .{ .input = "", .expected = "\"\"" },
+        .{ .input = "x\\", .expected = "\"x\\\\\"" },
+        .{ .input = "\"x\"", .expected = "\"\\\"x\\\"\"" },
+        .{ .input = "한글\xed\xbf\xbf", .expected = "\"한글\\udfff\"" },
+        .{ .input = "\xed\xa0\x80\xed\xb0\x80", .expected = "\"\\ud800\\udc00\"" },
+        .{ .input = "\x00\x07\x0b\x0e\x1f", .expected = "\"\\u0000\\u0007\\u000b\\u000e\\u001f\"" },
+    };
+    var buf: [64]u8 = undefined;
+    for (cases) |case| {
+        var writer = std.Io.Writer.fixed(&buf);
+        const value: std.json.Value = .{ .string = case.input };
+        try codec.scalar(&writer, value);
+        try std.testing.expectEqualStrings(case.expected, writer.buffered());
+        try std.testing.expectEqual(case.expected.len, try depth.valueSize(value, 0, case.expected.len));
+    }
+    for ([_][]const u8{ "left\xed", "left\xed\xa0", "left\xed\xa0\x7f", "left\xff" }) |bad| {
+        var writer = std.Io.Writer.fixed(&buf);
+        const value: std.json.Value = .{ .string = bad };
+        try std.testing.expectError(error.InvalidUtf8, codec.scalar(&writer, value));
+        try std.testing.expectEqual(@as(usize, 0), writer.end);
+        try std.testing.expectError(error.InvalidSessionJson, depth.valueSize(value, 0, buf.len));
+    }
 }
 
 test "H0c R2 scalar quotes count toward the public output ceiling" {
