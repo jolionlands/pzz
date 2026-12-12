@@ -169,6 +169,7 @@ pub fn compactionEndNote(aborted: bool, error_message: ?[]const u8) ?[]const u8 
 }
 
 pub const ManualControl = struct {
+    report: ?*compact.PiCompactReport = null,
     provider_label: ?[]const u8 = null,
     cancel: ?*loop.CancelSrc = null,
     slot: ?*providers.AbortSlot = null,
@@ -197,6 +198,7 @@ pub fn manual(
         .control = control,
         .clock = .{ .now_ms = Runner.clockNow },
         .provider = provider,
+        .report = controls.report,
         .provider_label = controls.provider_label,
         .model = model,
         .model_max_tokens = model_max_tokens,

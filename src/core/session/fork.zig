@@ -112,6 +112,96 @@ pub fn prepareSession(alloc: std.mem.Allocator, src_dir: std.Io.Dir, src_sid: []
     return session;
 }
 
+/// Trim a private working copy of a document to one ancestor path.
+/// Callers discard the copy on error. Native full-file forks are unchanged.
+pub fn retainBranch(session: *pi.Session, leaf: ?[]const u8) !void {
+    const a = session.allocator();
+    var path: std.ArrayList(pi.Entry) = .empty;
+    var replacements: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var next: ?[]const u8 = null;
+    var cursor = leaf;
+    var steps: usize = 0;
+    while (cursor) |id| {
+        if (steps >= session.entries.items.len) return error.CyclicParentGraph;
+        steps += 1;
+        const entry = session.findEntry(id) orelse return error.InvalidNavigationTarget;
+        cursor = entry.parentId();
+        if (entry.kind == .label) {
+            if (next) |after| try replacements.put(a, id, after);
+            continue;
+        }
+        next = id;
+        try path.append(a, entry.*);
+    }
+    std.mem.reverse(pi.Entry, path.items);
+
+    // Retain the latest label for a surviving target, including updates
+    // written from another branch. Discard deleted labels and old revisions.
+    var labels: std.ArrayList(pi.Entry) = .empty;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var pos = session.entries.items.len;
+    while (pos != 0) {
+        pos -= 1;
+        const entry = session.entries.items[pos];
+        if (entry.kind != .label) continue;
+        const target = entry.labelTargetId() orelse continue;
+        if ((try seen.getOrPut(a, target)).found_existing) continue;
+        if (entry.labelText()) |text| if (text.len > 0) try labels.append(a, entry);
+    }
+
+    session.entries.clearRetainingCapacity();
+    session.by_id.clearRetainingCapacity();
+    var parent: ?[]const u8 = null;
+    for (path.items) |*entry| {
+        try entry.obj.put(a, "parentId", if (parent) |id| .{ .string = id } else .null);
+        if (entry.kind == .compaction) {
+            if (entry.stringField("firstKeptEntryId")) |first| {
+                if (replacements.get(first)) |kept| try entry.obj.put(a, "firstKeptEntryId", .{ .string = kept });
+            }
+        }
+        try pi.appendEntry(session, entry.*);
+        parent = entry.id();
+    }
+    std.mem.reverse(pi.Entry, labels.items);
+    const seed: u64 = @bitCast(iog.unixMilli());
+    for (labels.items, 0..) |*label, i| {
+        const target = label.labelTargetId().?;
+        if (session.findEntry(target) == null) continue;
+        const id = try document.nextId(session, seed +% i);
+        try pi.appendEntry(session, try pi.newLabel(a, id, parent, label.timestamp() orelse session.header.timestamp, target, label.labelText()));
+        parent = id;
+    }
+}
+
+test "fork retains current labels on the selected path and redirects a removed compaction boundary" {
+    const raw =
+        \\{"type":"session","version":3,"id":"src","cwd":"/work","timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"message","id":"u0","parentId":null,"message":{"role":"user","content":"first"},"timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"label","id":"old","parentId":"u0","targetId":"u0","label":"old","timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"message","id":"u1","parentId":"old","message":{"role":"user","content":"second"},"timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"compaction","id":"c","parentId":"u1","summary":"compressed","firstKeptEntryId":"old","tokensBefore":42,"timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"message","id":"other","parentId":"u0","message":{"role":"user","content":"sibling"},"timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"label","id":"latest","parentId":"other","targetId":"u0","label":"new","timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"label","id":"sibling","parentId":"latest","targetId":"other","label":"ignore","timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"label","id":"discard","parentId":"sibling","targetId":"u1","label":"discarded","timestamp":"2026-03-01T00:00:00.000Z"}
+        \\{"type":"label","id":"unset","parentId":"discard","targetId":"u1","timestamp":"2026-03-01T00:00:00.000Z"}
+        \\
+    ;
+    var session = try pi.parseSession(std.testing.allocator, raw);
+    defer session.deinit();
+    try retainBranch(&session, "c");
+    try std.testing.expectEqual(@as(usize, 4), session.entries.items.len);
+    try std.testing.expect(session.findEntry("other") == null);
+    try std.testing.expect(session.findEntry("old") == null);
+    try std.testing.expectEqualStrings("u0", session.findEntry("u1").?.parentId().?);
+    try std.testing.expectEqualStrings("u1", session.findEntry("c").?.compactionFirstKeptEntryId().?);
+    const current = session.entries.items[3];
+    try std.testing.expectEqualStrings("c", current.parentId().?);
+    try std.testing.expectEqualStrings("u0", current.labelTargetId().?);
+    try std.testing.expectEqualStrings("new", current.labelText().?);
+    try std.testing.expectEqualStrings(current.id().?, document.leaf(&session).?);
+}
+
 test "fork copies the complete source and records the parent link" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

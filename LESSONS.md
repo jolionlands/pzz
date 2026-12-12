@@ -1,5 +1,24 @@
 # Lessons Learned
 
+## Selecting Pi branches and reporting compaction
+
+Resolve a typed switch request to an exact file in the active session
+directory. Reject a queued switch or clone before deferring work. Keep
+the original file intact and publish a child only after preparing its
+selection. Carry the current labels of retained entries and redirect any
+compaction boundary that pointed at a removed label. Build the summary
+reply before saving so an allocation failure leaves the file unchanged.
+
+In a synthetic 17-request run a clone and two user forks preserved the
+source byte for byte. An assistant target, a missing path and an empty
+clone failed without changing the selection. A private in-memory run
+retained four messages on clone and two on fork, with no transcript on
+disk. Both requests to summarize a 4,800-token fixture carried the custom
+instructions. The saved entry and the reply had identical summaries, file
+details, token counts and first retained IDs.
+
+Zig 0.17.0 on Linux passed 867 combined tests with nine skips.
+
 ## Retry cancellation and the end of an RPC turn
 
 Expose a retry only while the backoff is interruptible. Claim cancellation

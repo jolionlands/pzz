@@ -80,6 +80,7 @@ or appear in a queue response.
 | `set_session_name` | - | Rename this Pi session and emit `session_info_changed` before the response. |
 | `tree` | - | The session tree. |
 | `fork` | - | Fork a session. |
+| `clone` | - | With Pi, copy the selected branch through its current leaf. |
 | `compact` | - | Compact the session. |
 | `help` | - | The list of the commands. |
 | `commands` | `get_commands` | The list of the commands, as an array. |
@@ -198,6 +199,23 @@ compaction, tokens and percent stay null until fresh usage is available.
 A later context edit invalidates an old measurement, so pz estimates the
 edited messages and current system prompt. An unknown model window omits
 `contextUsage`.
+
+## Switching, forking and cloning Pi sessions
+
+| Command | Pi behavior |
+| --- | --- |
+| `switch_session` | Use `sessionPath` with the exact JSONL file in this run's session directory. A missing file or a different directory fails without changing the selection. |
+| `new_session` | Optionally pass `parentSession` to link a new empty session to its parent. |
+| `fork` | Pass a user message's `entryId`. The new branch ends immediately before that prompt. The reply includes its editable `text`. |
+| `clone` | Copy the path through the selected leaf and its current labels. An empty session has no leaf to clone. |
+| `compact` | Optionally pass `customInstructions`. The reply includes the saved summary, `firstKeptEntryId`, `tokensBefore`, file details and usage when available. |
+
+Successful Pi session changes return `cancelled: false`. Query `get_state`
+for the resulting session ID and file. Finish or clear pending messages
+before switching sessions. In-memory forks and clones keep their messages
+in memory. File switching and persisted compaction require a session directory.
+Use `type` for Pi requests. Legacy `cmd` requests can still use `sid` or `arg`.
+The native `fork` command retains the complete document, including siblings.
 
 ## The responses
 

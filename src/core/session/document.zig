@@ -65,6 +65,13 @@ pub fn createEmpty(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !
 }
 
 /// Make an existing selection durable without rewriting its transcript.
+/// A fork at the first prompt can have a parent but no conversation yet.
+/// Publish such a session with the same exclusive start as a fresh header.
+pub fn startChild(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, child: *const pi.Session) !void {
+    if (child.header.parent_session == null) return error.MissingParent;
+    try publish(alloc, dir, sid, child, .start, null);
+}
+
 pub fn ensureStarted(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !void {
     const name = try path.sidJsonlAlloc(alloc, sid);
     defer alloc.free(name);

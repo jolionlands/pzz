@@ -4139,6 +4139,10 @@ const RpcReq = struct {
     model: ?[]const u8 = null,
     model_id: ?[]const u8 = null,
     session_path: ?[]const u8 = null,
+    sessionPath: RpcField = .{},
+    parentSession: RpcField = .{},
+    entryId: RpcField = .{},
+    customInstructions: RpcField = .{},
     sid: ?[]const u8 = null,
     targetId: ?[]const u8 = null,
     modelId: RpcField = .{},
@@ -6748,6 +6752,7 @@ fn execWithIoTuiHooksOwned(
                 if (native_route) |*route| route else null,
                 pi_info,
                 .{
+                    .memory = if (sess_store == &memory_store.session_store) &memory_store else null,
                     .fresh_session = fresh_session,
                     .models = try rpc_models.unique(alloc, registry_rows),
                     .keep_thinking = persisted_selection.thinking != null or spark_model_owned != null,
@@ -10952,6 +10957,8 @@ const HistoryCmd = enum { get_entries, get_tree, get_messages, get_fork_messages
 fn allowsRpc(pol: *const RuntimePolicy, cmd: []const u8, pi: bool) bool {
     if (!pol.allowsCmd(normalizeRpcCmd(cmd, pi))) return false;
     if (!pi) return true;
+    if (std.mem.eql(u8, cmd, "clone")) return pol.allowsCmd("fork");
+    if (std.mem.eql(u8, cmd, "switch_session") or std.mem.eql(u8, cmd, "new_session")) return pol.allowsCmd(cmd);
     if (std.mem.eql(u8, cmd, "abort_retry")) return pol.allowsCmd("abort");
     if (std.mem.eql(u8, cmd, "model")) return pol.allowsCmd("provider");
     if (std.meta.stringToEnum(RpcSetting, cmd)) |kind| {
@@ -11403,7 +11410,130 @@ const RpcSettings = struct {
     }
 };
 
+fn rpcNonempty(field: RpcField) ![]const u8 {
+    const value = field.value orelse return error.MissingArgument;
+    if (value != .string or value.string.len == 0 or std.mem.indexOfScalar(u8, value.string, 0) != null) return error.InvalidArgument;
+    return value.string;
+}
+
+fn rpcSwitch(
+    alloc: std.mem.Allocator,
+    sid: *([]u8),
+    directory: ?[]const u8,
+    private: bool,
+    token: ?[]const u8,
+    field: ?RpcField,
+    refs: SelectionRefs,
+) !void {
+    if (field) |path| {
+        if (path.value != null) {
+            const dir = try requireSessionDir(directory, private);
+            const raw = try rpcNonempty(path);
+            if (!std.mem.endsWith(u8, raw, ".jsonl")) return error.InvalidSessionPath;
+            if (std.fs.path.dirname(raw)) |parent| {
+                const base = try iog.realpathAlloc(alloc, iog.cwd(), dir);
+                defer alloc.free(base);
+                const wanted = try iog.realpathAlloc(alloc, iog.cwd(), parent);
+                defer alloc.free(wanted);
+                if (!std.mem.eql(u8, base, wanted)) return error.InvalidSessionPath;
+            }
+            const filename = std.fs.path.basename(raw);
+            if (filename.len <= ".jsonl".len) return error.InvalidSessionPath;
+            const stem = filename[0 .. filename.len - ".jsonl".len];
+            try core.session.path.validateSid(stem);
+            // A path names one file. Never fall back to a matching prefix.
+            return resumeExactSid(alloc, sid, dir, try alloc.dupe(u8, stem), null, refs);
+        }
+        return error.InvalidSessionPath;
+    }
+    return resumeSession(alloc, sid, directory, private, token, null, refs);
+}
+
+fn newRpcSession(
+    alloc: std.mem.Allocator,
+    sid: *([]u8),
+    directory: ?[]const u8,
+    private: bool,
+    pi: bool,
+    parent: RpcField,
+    control: *core.plan_control.Control,
+) !bool {
+    const next = try newSid(alloc, pi);
+    errdefer alloc.free(next);
+    const has_parent = pi and parent.value != null;
+    if (has_parent) {
+        const path = try rpcNonempty(parent);
+        if (!private) {
+            var dir = try iog.cwd().openDir(iog.get(), directory orelse return error.SessionDisabled, .{});
+            defer dir.close(iog.get());
+            var doc = try core.session.document.init(alloc, next);
+            defer doc.deinit();
+            doc.header.parent_session = try doc.allocator().dupe(u8, path);
+            try core.session.document.startChild(alloc, dir, next, &doc);
+        }
+    }
+    try resetPlanSelection(alloc, control, null);
+    alloc.free(sid.*);
+    sid.* = next;
+    return !private and !has_parent;
+}
+
+fn rpcBranch(
+    a: std.mem.Allocator,
+    sid: *([]u8),
+    directory: ?[]const u8,
+    private: bool,
+    memory: ?*core.session.MemoryStore,
+    store: *core.session.SessionStore,
+    entry_id: ?[]const u8,
+    refs: SelectionRefs,
+) !?[]u8 {
+    const next = try newSid(a, true);
+    errdefer a.free(next);
+    var opened: ?std.Io.Dir = if (private) null else try iog.cwd().openDir(iog.get(), directory orelse return error.SessionDisabled, .{});
+    defer if (opened) |*dir| dir.close(iog.get());
+    var doc = if (opened) |dir|
+        try core.session.fork.prepareSession(a, dir, sid.*, next)
+    else
+        try pi_rpc_history.load(a, store, null, sid.*, true);
+    defer doc.deinit();
+    var prompt: ?[]u8 = null;
+    errdefer if (prompt) |s| a.free(s);
+    var before: ?usize = null;
+    const leaf = if (entry_id) |id| blk: {
+        const entry = doc.findEntry(id) orelse return error.InvalidNavigationTarget;
+        if (entry.kind != .message or !std.mem.eql(u8, entry.messageRole() orelse "", "user")) return error.InvalidNavigationTarget;
+        prompt = try a.dupe(u8, try pi_rpc_history.text(doc.allocator(), entry));
+        if (private) {
+            var count: usize = 0;
+            for (doc.entries.items[0..doc.by_id.get(id).?]) |*prior| {
+                if (prior.kind == .message and std.mem.eql(u8, prior.messageRole() orelse "", "user")) count += 1;
+            }
+            before = count;
+        }
+        break :blk entry.parentId();
+    } else core.session.document.leaf(&doc) orelse return error.EmptySession;
+    try core.session.fork.retainBranch(&doc, leaf);
+    var selection = try session_view.selection(a, &doc, refs.models);
+    defer selection.deinit();
+    var plan = try preparePlanSelection(refs, &doc, null);
+    defer if (plan) |*prepared| prepared.deinit();
+    if (opened) |dir| {
+        doc.header.id = try doc.allocator().dupe(u8, core.session.path.sessionIdOf(next));
+        try core.session.document.startChild(a, dir, next, &doc);
+    } else {
+        const history = memory orelse return error.SessionDisabled;
+        try history.forkBefore(sid.*, next, before);
+    }
+    a.free(sid.*);
+    sid.* = next;
+    if (plan) |*prepared| prepared.accept();
+    refs.accept(a, &selection, null);
+    return prompt;
+}
+
 const RpcLaunch = struct {
+    memory: ?*core.session.MemoryStore = null,
     fresh_session: bool = false,
     keep_thinking: bool = false,
     models: []const list_models.Entry = &.{},
@@ -11665,7 +11795,8 @@ fn runRpc(
 
         const history_cmd = if (run_cmd.profile != null) std.meta.stringToEnum(HistoryCmd, raw_cmd) else null;
         const setting_cmd = if (run_cmd.profile != null) std.meta.stringToEnum(RpcSetting, raw_cmd) else null;
-        const resolved: RpcCmd = if (history_cmd != null) .history else if (setting_cmd != null) .settings else rpc_map.get(cmd) orelse {
+        const clone = run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "clone");
+        const resolved: RpcCmd = if (clone) .fork else if (history_cmd != null) .history else if (setting_cmd != null) .settings else rpc_map.get(cmd) orelse {
             // `rpc-mode.js:556`: `error(id, type, \`Unknown command: ${type}\`)`.
             if (run_cmd.profile != null) {
                 const message = try std.fmt.allocPrint(alloc, "Unknown command: {s}", .{raw_cmd});
@@ -11693,6 +11824,14 @@ fn runRpc(
         }
         // A line split across turns normally waits for idle. An explicit queue
         // choice still applies when the command completes during a later turn.
+        switch (resolved) {
+            .new, .@"resume", .fork, .navigate_tree, .undo => if (pending.total() != 0) {
+                try responder.fail(req.id, raw_cmd, "Finish the queued messages before switching sessions.");
+                continue;
+            },
+            else => {},
+        }
+
         const streaming_prompt = next_line.while_running or (busy and req.streamingBehavior != null);
         // The worker owns the current request. Only control commands can
         // run concurrently. Preserve the other lines for the next idle pass.
@@ -11708,14 +11847,6 @@ fn runRpc(
                 transferred = true;
                 continue;
             }
-        }
-
-        switch (resolved) {
-            .new, .@"resume", .fork, .navigate_tree, .undo => if (pending.total() != 0) {
-                try responder.fail(req.id, raw_cmd, "Finish the queued messages before switching sessions.");
-                continue;
-            },
-            else => {},
         }
 
         switch (resolved) {
@@ -12034,24 +12165,27 @@ fn runRpc(
             },
             .new => {
                 try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
-                const next_sid = try newSid(alloc, run_cmd.profile != null);
-                resetPlanSelection(alloc, &tools_rt.plan, null) catch |err| {
-                    alloc.free(next_sid);
-                    return err;
+                const pi = run_cmd.profile != null;
+                fresh_document = newRpcSession(alloc, sid, session_dir_path, no_session, pi, req.parentSession, &tools_rt.plan) catch |err| {
+                    try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                    const msg = try report.rpc(alloc, "new session", err);
+                    defer alloc.free(msg);
+                    try responder.fail(req.id, raw_cmd, msg);
+                    continue;
                 };
-                alloc.free(sid.*);
-                sid.* = next_sid;
-                fresh_document = !no_session;
                 try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .ok, null, &.{});
-                try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
+                if (pi and std.mem.eql(u8, raw_cmd, "new_session")) {
+                    try responder.ok(req.id, raw_cmd, .{ .cancelled = false });
+                } else try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
             },
             .@"resume" => {
+                const pi_switch = run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "switch_session");
                 const token = req.session_path orelse req.session orelse req.sid orelse req.arg;
                 if (token) |raw| {
                     const argv: core.audit.Str = .{ .text = raw, .vis = .mask };
                     try runtimeCtlAudit(&ctl_audit, alloc, "resume", .sess, runtimeSessResName(), argv, .start, null, &.{});
                 }
-                resumeSession(alloc, sid, session_dir_path, no_session, token, null, selection_refs) catch |err| {
+                rpcSwitch(alloc, sid, session_dir_path, no_session, token, if (pi_switch and (req.type != null or req.sessionPath.value != null)) req.sessionPath else null, selection_refs) catch |err| {
                     try runtimeCtlAudit(
                         &ctl_audit,
                         alloc,
@@ -12080,7 +12214,9 @@ fn runRpc(
                     &.{},
                 );
                 fresh_document = false;
-                try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
+                if (pi_switch) {
+                    try responder.ok(req.id, raw_cmd, .{ .cancelled = false });
+                } else try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
             },
             .settings => {
                 const controller = RpcSettings{
@@ -12203,6 +12339,31 @@ fn runRpc(
                 });
             },
             .fork => {
+                if (clone or (run_cmd.profile != null and (req.entryId.value != null or req.type != null))) {
+                    const entry = if (clone) null else rpcNonempty(req.entryId) catch {
+                        try responder.fail(req.id, raw_cmd, "Invalid entry ID for forking");
+                        continue;
+                    };
+                    try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .sess, runtimeSessResName(), null, .start, null, &.{});
+                    const prompt = rpcBranch(alloc, sid, session_dir_path, no_session, launch.memory, store, entry, selection_refs) catch |err| {
+                        try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                        const message = switch (err) {
+                            error.InvalidNavigationTarget => try alloc.dupe(u8, "Invalid entry ID for forking"),
+                            error.EmptySession, error.SessionNotFound => try alloc.dupe(u8, if (clone) "Cannot clone session: no current entry selected" else "Invalid entry ID for forking"),
+                            else => try report.rpc(alloc, "fork session", err),
+                        };
+                        defer alloc.free(message);
+                        try responder.fail(req.id, raw_cmd, message);
+                        continue;
+                    };
+                    defer if (prompt) |s| alloc.free(s);
+                    fresh_document = false;
+                    try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .sess, runtimeSessResName(), null, .ok, null, &.{});
+                    if (prompt) |selected| {
+                        try responder.ok(req.id, raw_cmd, .{ .text = selected, .cancelled = false });
+                    } else try responder.ok(req.id, raw_cmd, .{ .cancelled = false });
+                    continue;
+                }
                 const fork_arg = req.sid orelse req.arg;
                 if (fork_arg) |raw| {
                     const argv: core.audit.Str = .{ .text = raw, .vis = .mask };
@@ -12263,6 +12424,17 @@ fn runRpc(
                 if (tools_rt.pi) |pi_mode_state| {
                     // A selection can change before the next ordinary prompt.
                     // Bind the route and limits before asking it to summarize.
+                    const instructions = if (req.customInstructions.value) |value| blk: {
+                        if (value != .string) {
+                            try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = "invalid instructions", .vis = .mask }, &.{});
+                            try responder.fail(req.id, raw_cmd, "Expected customInstructions to be a string.");
+                            continue;
+                        }
+                        break :blk value.string;
+                    } else req.arg orelse "";
+                    var response = std.heap.ArenaAllocator.init(alloc);
+                    defer response.deinit();
+                    var capture: core.session.compact.PiCompactReport = .{ .arena = response.allocator() };
                     const selected = turn.refreshCompaction(provider_label, model) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const message = try report.rpc(alloc, "select compaction settings", err);
@@ -12281,7 +12453,7 @@ fn runRpc(
                     const max_tokens = if (limits) |l| l.max_tokens else pi_mode_state.max_tokens;
                     const reasoning = if (limits) |l| l.reasoning else pi_mode_state.reasoning;
                     var manual_sleeper: core.loop.PollSleeper = .{ .cancel = audit_hooks.run_hooks.cancel };
-                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, selected.id, max_tokens, tctx.pi_compaction, if (req.arg) |a| (if (a.len > 0) a else null) else null, pi_auto_compact.summaryThinking(reasoning, popts), tctx.pi_retry, &manual_sleeper.sleeper, .{ .provider_label = selected.provider, .cancel = audit_hooks.run_hooks.cancel, .slot = audit_hooks.run_hooks.abort_slot }) catch |err| {
+                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, selected.id, max_tokens, tctx.pi_compaction, if (instructions.len == 0) null else instructions, pi_auto_compact.summaryThinking(reasoning, popts), tctx.pi_retry, &manual_sleeper.sleeper, .{ .report = &capture, .provider_label = selected.provider, .cancel = audit_hooks.run_hooks.cancel, .slot = audit_hooks.run_hooks.abort_slot }) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const err_msg = try report.rpc(alloc, "compact session", err);
                         defer alloc.free(err_msg);
@@ -12295,9 +12467,9 @@ fn runRpc(
                             try responder.fail(req.id, raw_cmd, text);
                             continue;
                         },
-                        .compacted => |stats| {
+                        .compacted => {
                             try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .ok, null, &.{});
-                            try writeJsonLine(alloc, out, .{ .type = "rpc_compact", .id = req.id, .sid = sid.*, .tokens_before = stats.tokens_before, .tokens_after = stats.tokens_after });
+                            try responder.ok(req.id, raw_cmd, capture.result orelse return error.MissingCompactionReport);
                             continue;
                         },
                     }
@@ -12374,7 +12546,7 @@ fn runRpc(
             },
             .help, .commands => {
                 const shared = [_][]const u8{ "prompt", "model", "provider", "tools", "bg", "login", "logout", "upgrade", "new", "resume", "session", "tree", "fork", "compact", "undo", "navigate_tree", "plan", "plan_status", "help", "commands", "quit" };
-                const pi_controls = [_][]const u8{ "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
+                const pi_controls = [_][]const u8{ "clone", "new_session", "switch_session", "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
                 const names = comptime blk: {
                     const history = std.meta.fieldNames(HistoryCmd);
                     const settings = std.meta.fieldNames(RpcSetting);
@@ -16250,6 +16422,17 @@ fn resumeSession(
 ) !void {
     const dir = try requireSessionDir(session_dir_path, no_session);
     const next_sid = try resolveResumeSid(alloc, dir, token);
+    return resumeExactSid(alloc, sid, dir, next_sid, view_target, rpc_refs);
+}
+
+fn resumeExactSid(
+    alloc: std.mem.Allocator,
+    sid: *([]u8),
+    dir: []const u8,
+    next_sid: []u8,
+    view_target: ?ResumeView,
+    rpc_refs: ?SelectionRefs,
+) !void {
     errdefer alloc.free(next_sid);
     var opened = try iog.cwd().openDir(iog.get(), dir, .{});
     defer opened.close(iog.get());
@@ -38861,6 +39044,8 @@ test "PZZ RPC active controls acknowledge queued work, clear it and cancel the c
         \\{"type":"steer","id":"2","message":"first"}
         \\{"type":"prompt","id":"3","message":"later","streamingBehavior":"followUp"}
         \\{"type":"get_state","id":"4"}
+        \\{"type":"clone","id":"busy-clone"}
+        \\{"type":"switch_session","sessionPath":"probe.jsonl","id":"busy-switch"}
         \\{"type":"clear_queue","id":"5"}
         \\{"type":"get_state","id":"6"}
         \\{"type":"abort","id":"7"}
@@ -38874,12 +39059,22 @@ test "PZZ RPC active controls acknowledge queued work, clear it and cancel the c
     try std.testing.expect(std.mem.startsWith(u8, output.written(), "{\"id\":\"1\",\"type\":\"response\",\"command\":\"prompt\",\"success\":true,"));
     var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
     var seen: usize = 0;
+    var blocked: usize = 0;
     while (lines.next()) |line| {
         var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
         defer parsed.deinit();
         const obj = parsed.value.object;
         if (!std.mem.eql(u8, obj.get("type").?.string, "response")) continue;
-        const id = obj.get("id").?.string[0];
+        const request_id = obj.get("id").?.string;
+        if (std.mem.startsWith(u8, request_id, "busy-")) {
+            try std.testing.expectEqual(@as(usize, 4), seen);
+            try std.testing.expectEqualStrings(if (blocked == 0) "busy-clone" else "busy-switch", request_id);
+            try std.testing.expect(!obj.get("success").?.bool);
+            try std.testing.expectEqualStrings("Finish the queued messages before switching sessions.", obj.get("error").?.string);
+            blocked += 1;
+            continue;
+        }
+        const id = request_id[0];
         try std.testing.expectEqual(@as(u8, '1') + @as(u8, @intCast(seen)), id);
         seen += 1;
         try std.testing.expect(obj.get("success").?.bool);
@@ -38899,6 +39094,7 @@ test "PZZ RPC active controls acknowledge queued work, clear it and cancel the c
         }
     }
     try std.testing.expectEqual(@as(usize, 8), seen);
+    try std.testing.expectEqual(@as(usize, 2), blocked);
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "staleResponse86") == null);
 }
 
@@ -39431,6 +39627,118 @@ test "PZZ RPC history honors command and parent policy and counts numeric JSON u
     try std.testing.expectEqual(@as(u64, 100), jsonUint(.{ .number_string = "1e2" }));
     try std.testing.expectEqual(@as(u64, 5), jsonUint(.{ .number_string = "5.0" }));
     try std.testing.expectEqual(@as(u64, 0), jsonUint(.{ .number_string = "-5" }));
+}
+
+test "PZZ RPC branches keep a selected path and fork before the selected user text" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const source =
+        \\{"type":"session","version":3,"id":"probe","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}
+        \\{"type":"message","id":"base","parentId":null,"message":{"role":"user","content":"first"}}
+        \\{"type":"message","id":"sibling","parentId":"base","message":{"role":"assistant","content":[{"type":"text","text":"elsewhere"}]}}
+        \\{"type":"message","id":"active","parentId":"base","message":{"role":"user","content":[{"type":"text","text":"part "},{"type":"text","text":"two"}]}}
+        \\{"type":"label","id":"mark","parentId":"active","targetId":"base","label":"first label"}
+        \\
+    ;
+    try iog.writeFile(tmp.dir, "probe.jsonl", source);
+    const path = try iog.realpathAlloc(a, tmp.dir, "probe.jsonl");
+    defer a.free(path);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.session = .{ .explicit = path };
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    var input = std.Io.Reader.fixed(
+        \\{"type":"clone","id":"clone"}
+        \\{"type":"get_entries","id":"cloned"}
+        \\{"type":"switch_session","sessionPath":"probe.jsonl","id":"resume"}
+        \\{"type":"fork","entryId":"active","id":"fork"}
+        \\{"type":"get_entries","id":"forked"}
+        \\{"type":"switch_session","sessionPath":"probe.jsonl","id":"back"}
+        \\{"type":"fork","entryId":"sibling","id":"wrongrole"}
+        \\{"type":"fork","entryId":null,"id":"nullid"}
+        \\{"type":"switch_session","sessionPath":"pro.jsonl","id":"missing"}
+        \\{"type":"switch_session","sessionPath":23,"id":"badpath"}
+        \\{"type":"switch_session","sid":"pro","id":"sidonly"}
+        \\{"type":"switch_session","sessionPath":"probe.jsonl/","id":"trailing"}
+        \\{"type":"switch_session","sessionPath":"//probe.jsonl","id":"unc"}
+        \\{"type":"new_session","parentSession":{},"id":"badparent"}
+        \\{"type":"fork","arg":"target","id":"argonly"}
+        \\{"type":"fork","entryId":1,"id":"numberid"}
+        \\{"type":"get_state","id":"state"}
+        \\{"type":"fork","entryId":"base","id":"first"}
+        \\{"type":"get_entries","id":"empty"}
+        \\{"type":"clone","id":"noleaf"}
+        \\{"type":"new_session","parentSession":"parent.jsonl","id":"child"}
+        \\{"type":"quit"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const id = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(id);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var seen: usize = 0;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const reply = parsed.value.object;
+        const cmd = (reply.get("id") orelse continue).string;
+        seen += 1;
+        const eq = std.mem.eql;
+        const rejected = eq(u8, cmd, "wrongrole") or eq(u8, cmd, "nullid") or eq(u8, cmd, "missing") or eq(u8, cmd, "badpath") or
+            eq(u8, cmd, "sidonly") or eq(u8, cmd, "trailing") or eq(u8, cmd, "unc") or eq(u8, cmd, "badparent") or
+            eq(u8, cmd, "argonly") or eq(u8, cmd, "numberid") or eq(u8, cmd, "noleaf");
+        try std.testing.expectEqual(!rejected, reply.get("success").?.bool);
+        if (rejected) continue;
+        const data = reply.get("data").?.object;
+        if (eq(u8, cmd, "state")) {
+            try std.testing.expectEqualStrings("probe", data.get("sessionId").?.string);
+        } else if (data.get("entries")) |entries| {
+            const rows = entries.array.items;
+            if (eq(u8, cmd, "empty")) {
+                try std.testing.expectEqual(@as(usize, 0), rows.len);
+            } else {
+                try std.testing.expectEqual(@as(usize, if (eq(u8, cmd, "cloned")) 3 else 2), rows.len);
+                try std.testing.expectEqualStrings("base", rows[0].object.get("id").?.string);
+                if (rows.len == 3) try std.testing.expectEqualStrings("active", rows[1].object.get("id").?.string);
+                try std.testing.expectEqualStrings("first label", rows[rows.len - 1].object.get("label").?.string);
+            }
+        } else {
+            try std.testing.expect(!data.get("cancelled").?.bool);
+            if (eq(u8, cmd, "fork")) try std.testing.expectEqualStrings("part two", data.get("text").?.string);
+            if (eq(u8, cmd, "first")) try std.testing.expectEqualStrings("first", data.get("text").?.string);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 21), seen);
+    const original = try tmp.dir.readFileAlloc(iog.get(), "probe.jsonl", a, .limited(1 << 20));
+    defer a.free(original);
+    try std.testing.expectEqualStrings(source, original);
+    var child = try core.session.document.load(a, tmp.dir, id);
+    defer child.deinit();
+    try std.testing.expectEqualStrings("parent.jsonl", child.header.parent_session.?);
+}
+
+test "PZZ RPC branches enforce exact and parent permissions" {
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/fork", .effect = .deny },
+        .{ .pattern = "runtime/cmd/switch_session", .effect = .deny },
+        .{ .pattern = "runtime/cmd/new_session", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    for ([_][]const u8{ "clone", "fork", "switch_session", "new_session" }) |command| {
+        try std.testing.expect(!allowsRpc(&pol, command, true));
+    }
+    try std.testing.expect(allowsRpc(&pol, "resume", true));
+    try std.testing.expect(allowsRpc(&pol, "new_session", false));
 }
 
 test "PZZ RPC history inspects empty and renamed saved and memory-only sessions" {

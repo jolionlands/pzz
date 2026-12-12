@@ -1187,7 +1187,43 @@ pub const Clock = struct {
 };
 
 /// What a Pi-profile compaction needs.
+/// Optional caller-owned response. Prepare it before saving, and expose it
+/// only once the session has been published. Other modes need no extra copy.
+pub const PiCompactReport = struct {
+    arena: Allocator,
+    result: ?Result = null,
+
+    pub const Result = struct {
+        summary: []const u8,
+        firstKeptEntryId: []const u8,
+        tokensBefore: std.json.Value,
+        details: struct { readFiles: []const []const u8, modifiedFiles: []const []const u8 },
+        usage: ?std.json.Value,
+    };
+
+    fn files(a: Allocator, source: []const []const u8) ![]const []const u8 {
+        const copy = try a.alloc([]const u8, source.len);
+        for (source, copy) |name, *dest| dest.* = try a.dupe(u8, name);
+        return copy;
+    }
+
+    fn prepare(self: *PiCompactReport, entry: *const pi.Entry, lists: pc.FileLists, usage: ?pc.Usage) !Result {
+        const a = self.arena;
+        return .{
+            .summary = try a.dupe(u8, entry.compactionSummary() orelse return error.MalformedMessage),
+            .firstKeptEntryId = try a.dupe(u8, entry.compactionFirstKeptEntryId() orelse return error.MalformedMessage),
+            .tokensBefore = entry.field("tokensBefore") orelse return error.MalformedMessage,
+            .details = .{
+                .readFiles = try files(a, lists.read_files),
+                .modifiedFiles = try files(a, lists.modified_files),
+            },
+            .usage = if (usage) |u| try pc.usageValue(a, u) else null,
+        };
+    }
+};
+
 pub const PiCompactOptions = struct {
+    report: ?*PiCompactReport = null,
     provider_label: ?[]const u8 = null,
     control: SummaryControl = .{},
     /// When set, the entry is stamped with this clock read after the summary requests, not with
@@ -1498,6 +1534,7 @@ pub fn compactPi(
     // `summaryUsage`: the history usage, the prefix usage, or `combineUsage` of both for a split turn.
     const usage: ?pc.Usage = if (history_usage != null and prefix_usage != null) pc.combineUsage(history_usage.?, prefix_usage.?) else history_usage orelse prefix_usage;
     try pc.appendCompaction(&session, id, &stamp, summary, prep.first_kept_entry_id, prep.tokens_before, lists, usage);
+    const receipt = if (opts.report) |capture| try capture.prepare(&session.entries.items[session.entries.items.len - 1], lists, usage) else null;
     // Rebuild what the next request will carry before publishing, so the stats describe the saved file.
     const after_path = try pc.branchEntries(alloc, &session);
     defer alloc.free(after_path);
@@ -1513,6 +1550,7 @@ pub fn compactPi(
         .context = &opts.control,
         .check = SummaryControl.beforeReplace,
     });
+    if (opts.report) |capture| capture.result = receipt;
     return .{ .compacted = .{
         .tokens_before = prep.tokens_before,
         .tokens_after = tokens_after,
@@ -3323,4 +3361,58 @@ test "pi compaction session: a tool-use stop without a tool call is not a failur
     const outcome = try compactPi(alloc, tmp.dir, "s", 1_790_000_000_000, .{ .provider = &provider.provider, .model = "fixture", .settings = piRefSettings(piRefValue(plain_case, "settings")) });
     defer outcome.deinit(alloc);
     try std.testing.expect(outcome == .compacted);
+}
+
+test "PZZ RPC compact prepares its reply before publication and returns exactly the saved result" {
+    const a = std.testing.allocator;
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, pi_ref_json, .{});
+    defer parsed.deinit();
+    for (piRefValue(parsed.value, "cases").array.items) |case| {
+        if (!std.mem.eql(u8, piRefValue(case, "id").string, "tools")) continue;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try writePiRefSession(a, tmp.dir, "s", case);
+        const before = try readSessionBytes(a, tmp.dir, "s");
+        defer a.free(before);
+        for ([_]bool{ true, false }) |inject| {
+            var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+            var response = std.heap.ArenaAllocator.init(if (inject) failing.allocator() else a);
+            defer response.deinit();
+            var capture: PiCompactReport = .{ .arena = response.allocator() };
+            var provider = ScriptedPiProvider{};
+            defer provider.deinit();
+            const result = compactPi(a, tmp.dir, "s", 1_790_000_000_000, .{
+                .report = &capture,
+                .provider = &provider.provider,
+                .model = "fixture",
+                .model_max_tokens = 4096,
+                .settings = piRefSettings(piRefValue(case, "settings")),
+                .custom_instructions = "focus",
+            });
+            if (inject) {
+                try std.testing.expectError(error.OutOfMemory, result);
+                try std.testing.expect(capture.result == null);
+                const current = try readSessionBytes(a, tmp.dir, "s");
+                defer a.free(current);
+                try std.testing.expectEqualStrings(before, current);
+                continue;
+            }
+            const outcome = try result;
+            defer outcome.deinit(a);
+            try std.testing.expect(outcome == .compacted);
+            const reply = capture.result orelse return error.MissingCompactionReport;
+            var saved = try document.load(a, tmp.dir, "s");
+            defer saved.deinit();
+            const entry = saved.entries.items[saved.entries.items.len - 1];
+            try std.testing.expectEqualStrings(entry.compactionSummary().?, reply.summary);
+            try std.testing.expectEqualStrings(entry.compactionFirstKeptEntryId().?, reply.firstKeptEntryId);
+            try std.testing.expectEqual(entry.compactionTokensBefore().?, reply.tokensBefore.integer);
+            const details = entry.field("details").?.object;
+            try std.testing.expectEqual(details.get("readFiles").?.array.items.len, reply.details.readFiles.len);
+            try std.testing.expectEqual(details.get("modifiedFiles").?.array.items.len, reply.details.modifiedFiles.len);
+            try std.testing.expectEqual(entry.field("usage") != null, reply.usage != null);
+        }
+        return;
+    }
+    return error.MissingToolFixture;
 }
