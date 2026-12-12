@@ -823,7 +823,9 @@ const NativeRoute = struct {
     ready: *bool,
     registry: *const models_json.Registry,
     hooks: core.providers.auth.Hooks,
-    api_key: ?[]const u8,
+    // A CLI override belongs to the initially resolved provider. Retain
+    // that name even as the active transport is replaced or reloaded.
+    cli_credential: ?struct { provider: []u8, key: []const u8 },
     el: ?*event_loop.EventLoop,
     current_provider: []u8,
     current_model: []u8,
@@ -842,10 +844,17 @@ const NativeRoute = struct {
         const provider_copy = try alloc.dupe(u8, resolveProviderForModel(provider, model));
         errdefer alloc.free(provider_copy);
         const model_copy = try alloc.dupe(u8, core.providers.model_id.modelId(registry.models, model));
-        return .{ .alloc = alloc, .runtime = runtime, .ready = ready, .registry = registry, .hooks = hooks, .api_key = api_key, .el = el, .current_provider = provider_copy, .current_model = model_copy, .missing = missing, .subscription = .init(ready.* and runtime.isSub()) };
+        errdefer alloc.free(model_copy);
+        return .{ .alloc = alloc, .runtime = runtime, .ready = ready, .registry = registry, .hooks = hooks, .cli_credential = if (api_key) |key| .{ .provider = try alloc.dupe(u8, provider_copy), .key = key } else null, .el = el, .current_provider = provider_copy, .current_model = model_copy, .missing = missing, .subscription = .init(ready.* and runtime.isSub()) };
+    }
+
+    fn keyFor(self: *const NativeRoute, provider: []const u8) ?[]const u8 {
+        const credential = self.cli_credential orelse return null;
+        return if (std.mem.eql(u8, provider, credential.provider)) credential.key else null;
     }
 
     fn deinit(self: *NativeRoute) void {
+        if (self.cli_credential) |credential| self.alloc.free(credential.provider);
         self.alloc.free(self.current_provider);
         self.alloc.free(self.current_model);
     }
@@ -863,11 +872,11 @@ const NativeRoute = struct {
         const model_copy = try self.alloc.dupe(u8, model);
         errdefer self.alloc.free(model_copy);
         var replacement: NativeProviderRuntime = if (self.prepared_hub != null and hubnames.isHub(resolved_provider))
-            .{ .custom = try initSelectedCustomProviderWithAuth(self.alloc, self.registry, self.prepared_hub.?.config.get(hubnames.real("hub")) orelse return error.SelectedProviderMissing, model, self.api_key, self.prepared_hub, self.pi, self.pi_auth) }
+            .{ .custom = try initSelectedCustomProviderWithAuth(self.alloc, self.registry, self.prepared_hub.?.config.get(hubnames.real("hub")) orelse return error.SelectedProviderMissing, model, self.keyFor(hubnames.real("hub")), self.prepared_hub, self.pi, self.pi_auth) }
         else if (resolveCustomSelection(self.registry, resolved_provider, model)) |sel|
-            .{ .custom = try initSelectedCustomProviderWithAuth(self.alloc, self.registry, sel.entry, sel.model_id, self.api_key, self.prepared_hub, self.pi, self.pi_auth) }
+            .{ .custom = try initSelectedCustomProviderWithAuth(self.alloc, self.registry, sel.entry, sel.model_id, self.keyFor(sel.entry.name), self.prepared_hub, self.pi, self.pi_auth) }
         else if (parseNativeProviderKind(resolved_provider)) |kind|
-            try initNativeProviderWithAuth(self.alloc, kind, self.registry.providerEntry(resolved_provider), models_json.parseModelSpec(model).id, self.api_key, self.hooks, self.pi, self.pi_auth)
+            try initNativeProviderWithAuth(self.alloc, kind, self.registry.providerEntry(resolved_provider), models_json.parseModelSpec(model).id, self.keyFor(resolved_provider), self.hooks, self.pi, self.pi_auth)
         else
             return error.UnknownProvider;
         errdefer replacement.deinit();
@@ -45930,6 +45939,30 @@ test "native Plan completion renders once and clears progress" {
     defer output.deinit();
     try ui.draw(&output.writer);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output.written(), "Plan Complete!"));
+}
+
+test "PZZ model switches bind the command line key to its original provider" {
+    const a = std.testing.allocator;
+    var reg = try testRegistry(a,
+        \\{"providers":{"a":{"baseUrl":"http://127.0.0.1:1/first","api":"openai-completions","apiKey":"first-profile","models":[{"id":"m"}]},"b":{"baseUrl":"http://127.0.0.1:1/second","api":"openai-completions","apiKey":"second-profile","models":[{"id":"m"}]}}}
+    );
+    defer reg.deinit();
+    var runtime: NativeProviderRuntime = undefined;
+    var ready = false;
+    defer if (ready) runtime.deinit();
+    var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
+    var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "first-cli", null, "a", "m", &missing.provider);
+    defer route.deinit();
+    route.pi = true;
+
+    try route.select("b", "m");
+    try std.testing.expectEqualStrings("second-profile", runtime.custom.openai.endpoint.api_key.?);
+    try route.selectMode("b", "m", true);
+    try std.testing.expectEqualStrings("second-profile", runtime.custom.openai.endpoint.api_key.?);
+    try route.select("a", "m");
+    try std.testing.expectEqualStrings("first-cli", runtime.custom.openai.endpoint.api_key.?);
+    try route.select("a", "b/m");
+    try std.testing.expectEqualStrings("second-profile", runtime.custom.openai.endpoint.api_key.?);
 }
 
 test "session-undo: native transport follows branch provider and model atomically" {

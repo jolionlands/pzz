@@ -17,6 +17,20 @@
   and PTY checks. TLC explored 92 distinct states for ToolSteering. Four
   deliberate changes broke the corresponding invariants.
 
+## Credential selection on provider changes
+
+Use the resolved provider when choosing credentials for a replacement
+client. A CLI key wins for the initial provider and when returning to it.
+A different provider must use its own configured credentials. The same
+rule applies on reload and to a qualified model reference.
+
+Two synthetic three-request loopback runs switched providers and then
+switched back. Before the change the middle request used the first key.
+After it, each request used the expected key. The second run included
+a model ID that was also a reference to the first provider. Linux with
+Zig 0.17 passed 128 focused tests with one skip, including allocation
+failure and transport replacement checks.
+
 ## Prompt search and queued drafts
 
 - Keep search in the same process-local history as Up and Down. Check both terminal layouts. Enter loads a match for editing, and closing search leaves draft text, cursor and paste markers untouched.
