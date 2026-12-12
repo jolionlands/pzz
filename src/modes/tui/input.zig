@@ -2213,9 +2213,9 @@ fn parseKittyKey(params: []const u8) ?editor.Key {
             'd', 'D' => .alt_d,
             'f', 'F' => .alt_f,
             127 => if (actual == 2) .ctrl_w else null,
-            57417 => if (actual == 2) .alt_b else null,
-            57418 => if (actual == 2) .alt_f else null,
-            57426 => if (actual == 2) .alt_d else null,
+            57350, 57417 => if (actual == 2) .alt_b else null,
+            57351, 57418 => if (actual == 2) .alt_f else null,
+            57349, 57426 => if (actual == 2) .alt_d else null,
             // §6 R-12: `alt+r` is the settings flow's reset beside `ctrl+r`
             // (`body.ts:378`); Kitty reports it as `114;3u`.
             'r', 'R' => .alt_r,
@@ -2566,6 +2566,9 @@ test "PZZ word shortcut aliases leave real cancellation and key releases distinc
         .{ "\x1b\x08", .ctrl_w },
         .{ "\x1b[27;3;127~", .ctrl_w },
         .{ "\x1b[127;3u", .ctrl_w },
+        .{ "\x1b[57350;3u", .alt_b },
+        .{ "\x1b[57351;3u", .alt_f },
+        .{ "\x1b[57349;3u", .alt_d },
         .{ "\x1b[57417;3u", .alt_b },
         .{ "\x1b[57418;3u", .alt_f },
         .{ "\x1b[57426;3u", .alt_d },

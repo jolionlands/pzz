@@ -286,8 +286,10 @@ test "PZZ word shortcuts move and delete in both directions in the Pi editor" {
         .{ .inject = if (is_win) "\x1b[1;3C\x1b\x08" else "\x1b[1;3C\x1b\x7f" },
         .{ .wait_for = .{ .text = "apple cedar", .timeout_ms = 5000 } },
         .{ .snapshot = "deleted" },
-        .{ .inject = "\x19" }, // Ctrl+Y restores the last deleted word.
-        .{ .wait_for = .{ .text = "apple pear cedar", .timeout_ms = 5000 } },
+        // A fresh suffix proves Ctrl+Y restored the word at the cursor.
+        // POSIX wait_for can match a previous frame in accumulated output.
+        .{ .inject = "\x19oak " },
+        .{ .wait_for = .{ .text = "apple pear oak cedar", .timeout_ms = 5000 } },
         .{ .snapshot = "restored" },
         .{ .inject = "\x03\x03" },
         .{ .sleep = 800 },
@@ -297,7 +299,7 @@ test "PZZ word shortcuts move and delete in both directions in the Pi editor" {
     }, &steps);
     defer out.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
-    for (out.snapshots, [_][]const u8{ "apple cedar", "apple pear cedar" }) |snap, expected| {
+    for (out.snapshots, [_][]const u8{ "apple cedar", "apple pear oak cedar" }) |snap, expected| {
         const row = editorRow(snap.grid) orelse return error.TestUnexpectedResult;
         try std.testing.expect(std.mem.indexOf(u8, row, expected) != null);
     }
