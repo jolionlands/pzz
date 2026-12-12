@@ -38,6 +38,13 @@ can disappear from the list and its literal slash ID can select a
 different provider. Exact native and custom names win. Reject ambiguous
 case variants and keep the original binding across a reload.
 
+When a key has a configured provider, constrain automatic model selection
+to it even when no explicit provider flag was used. Two providers that
+shared one model ID exposed this bug in both Windows jobs. The same
+startup test reproduced it on Linux and now checks the exact refused
+dialect through all five entry modes on every platform. With Zig 0.17.0
+the combined Linux run passed 180 tests with eight skips.
+
 The expanded Zig 0.17 Linux run passed 270 tests with eight skips.
 Five synthetic loopback runs sent all 11 requests to the expected
 provider with its matching key and model. This covered a command-line

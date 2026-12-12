@@ -6341,7 +6341,7 @@ fn execWithIoTuiHooksOwned(
         }
         const credentialed = try list_models.credentialedBuiltinProviders(alloc, &envz.lookup, if (key_owner != null) auth_names.items else stored_names);
         defer alloc.free(credentialed);
-        const choice = try selectPiProfileModel(&run_cmd, &registry, credentialed);
+        const choice = try selectPiProfileModel(&run_cmd, &registry, credentialed, key_owner);
         switch (choice) {
             .model => |model| {
                 profile_model_owned = try alloc.dupe(u8, model.id);
@@ -20183,9 +20183,11 @@ fn wireApiName(api: models_json.Api) []const u8 {
 /// profile's built-in providers are available when `auth.json` holds their
 /// credential, so an empty `settings.json` and an anthropic key still name a
 /// model.
-fn selectPiProfileModel(run_cmd: *cli.Run, reg: *const models_json.Registry, credentialed: []const []const u8) !pi_model_choice.Choice {
+fn selectPiProfileModel(run_cmd: *cli.Run, reg: *const models_json.Registry, credentialed: []const []const u8, key_owner: ?[]const u8) !pi_model_choice.Choice {
     const profile = run_cmd.profile.?;
-    const provider: ?[]const u8 = if (run_cmd.provider_set) run_cmd.cfg.provider else null;
+    // A keyed provider restored from configuration or a session also
+    // constrains automatic selection when several providers share an ID.
+    const provider: ?[]const u8 = key_owner orelse if (run_cmd.provider_set) run_cmd.cfg.provider else null;
     // The command line named a model: it is resolved against the file.
     if (run_cmd.model_set) {
         return pi_model_choice.choose(reg, run_cmd.cfg.model, provider);
@@ -20240,7 +20242,7 @@ test "CLI-01 a Pi profile names the model a run uses, and refuses a name that na
         .profile = profile,
     };
     defer run.cfg.deinit(alloc);
-    const chosen = try selectPiProfileModel(&run, &registry, &.{});
+    const chosen = try selectPiProfileModel(&run, &registry, &.{}, null);
     try std.testing.expectEqualStrings("stub", chosen.model.provider);
     try std.testing.expectEqualStrings("stub-chat", chosen.model.id);
 
@@ -20259,7 +20261,7 @@ test "CLI-01 a Pi profile names the model a run uses, and refuses a name that na
         .model_set = true,
     };
     defer named.cfg.deinit(alloc);
-    try std.testing.expect(try selectPiProfileModel(&named, &registry, &.{}) == .unknown);
+    try std.testing.expect(try selectPiProfileModel(&named, &registry, &.{}, null) == .unknown);
 }
 
 test "CLI-01 a Pi profile without a models.json names no model" {
@@ -20289,7 +20291,7 @@ test "CLI-01 a Pi profile without a models.json names no model" {
         .profile = profile,
     };
     defer run.cfg.deinit(alloc);
-    try std.testing.expect(try selectPiProfileModel(&run, &registry, &.{}) == .empty);
+    try std.testing.expect(try selectPiProfileModel(&run, &registry, &.{}, null) == .empty);
 }
 
 test "PROV-4 a Pi profile with no model in settings and a credential names the provider's default" {
@@ -20322,18 +20324,18 @@ test "PROV-4 a Pi profile with no model in settings and a credential names the p
 
     // The profile names no model anywhere: pi's `findInitialModel` takes the
     // first available provider with credentials, then its default model.
-    const anthropic = try selectPiProfileModel(&run, &registry, &.{"anthropic"});
+    const anthropic = try selectPiProfileModel(&run, &registry, &.{"anthropic"}, null);
     try std.testing.expectEqualStrings("anthropic", anthropic.model.provider);
     try std.testing.expectEqualStrings("claude-opus-4-6", anthropic.model.id);
-    const google = try selectPiProfileModel(&run, &registry, &.{"google"});
+    const google = try selectPiProfileModel(&run, &registry, &.{"google"}, null);
     try std.testing.expectEqualStrings("google", google.model.provider);
     try std.testing.expectEqualStrings("gemini-2.5-pro", google.model.id);
     // Several credentialed providers: pi's own provider order decides.
-    const first = try selectPiProfileModel(&run, &registry, &.{ "google", "openai" });
+    const first = try selectPiProfileModel(&run, &registry, &.{ "google", "openai" }, null);
     try std.testing.expectEqualStrings("openai", first.model.provider);
     try std.testing.expectEqualStrings("gpt-5", first.model.id);
     // No credential at all still names nothing, so the report keeps saying so.
-    try std.testing.expect(try selectPiProfileModel(&run, &registry, &.{}) == .empty);
+    try std.testing.expect(try selectPiProfileModel(&run, &registry, &.{}, null) == .empty);
 }
 
 /// Resolve `--provider` and `--model` against the models.json providers.
@@ -21403,7 +21405,7 @@ test "CD OD2 native routes still serve all four dialects" {
 }
 
 test "CD OD2 startup propagates the named refusal before print json TUI sync TUI live and RPC" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    defer models_json.refused_dialect = null;
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -21450,6 +21452,8 @@ test "CD OD2 startup propagates the named refusal before print json TUI sync TUI
             var out = std.Io.Writer.fixed(&buf);
             const sid = execWithIoTuiHooks(a, run, eofReader(), &out, .{ .auth_home = root }, .{ .live = entry.live, .raw_mode = false }) catch |err| {
                 try std.testing.expectEqual(error.PiDialectNotPorted, err);
+                const dialect = if (std.mem.eql(u8, name, "acme")) "openai-decisions" else "llama-cpp-classify";
+                try std.testing.expectEqualStrings(dialect, models_json.lastRefusedDialect() orelse return error.MissingRefusal);
                 try std.testing.expectEqual(@as(usize, 0), out.buffered().len);
                 continue;
             };
