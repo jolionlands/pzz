@@ -888,6 +888,7 @@ pub const Editor = struct {
 
     fn yank(self: *Editor) !void {
         if (self.kr_len == 0) return;
+        try self.snapshot(.other);
         self.kr_yank_idx = 0;
         const idx = (self.kr_head + 8 - 1) % 8;
         const entry = self.kill_ring[idx] orelse return;
@@ -900,6 +901,7 @@ pub const Editor = struct {
     fn yankPop(self: *Editor) !void {
         const mark = self.yank_mark orelse return;
         if (self.kr_len <= 1) return;
+        try self.snapshot(.other);
         deleteRange(self, mark.pos, mark.pos + mark.len);
         self.cur = mark.pos;
         self.kr_yank_idx = (self.kr_yank_idx + 1) % self.kr_len;

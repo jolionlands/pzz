@@ -179,13 +179,7 @@ test "IR5 ConPTY: the editor cursor is a reverse-video cell, and PI_HARDWARE_CUR
     const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
     defer alloc.free(profile);
 
-    // A provider and a model so the run has somewhere to submit to; nothing is
-    // submitted, so no request is made.
-    const models =
-        "{\"providers\":{\"acme\":{\"baseUrl\":\"http://127.0.0.1:1/v1\",\"api\":\"openai-completions\",\"apiKey\":\"sk-x\"," ++
-        "\"models\":[{\"id\":\"m\",\"contextWindow\":32000,\"maxTokens\":4096}]}}}";
-    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/settings.json", .data = "{}" });
-    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+    try writeProfile(&tmp);
 
     // ── the default: pi's own cursor ───────────────────────────────────────
     var plain = try session(alloc, &tmp, cwd, profile, home, false);
@@ -246,4 +240,65 @@ test "IR5 ConPTY: the editor cursor is a reverse-video cell, and PI_HARDWARE_CUR
     // Both runs leave the same document on the screen, including the editor's
     // own row: the cursor is drawn on the cell, never as an extra character.
     try std.testing.expectEqualStrings(plain_row, shown_row);
+}
+
+fn writeProfile(tmp: *std.testing.TmpDir) !void {
+    // A provider and a model so the run has somewhere to submit to; nothing is
+    // submitted, so no request is made.
+    const models =
+        "{\"providers\":{\"acme\":{\"baseUrl\":\"http://127.0.0.1:1/v1\",\"api\":\"openai-completions\",\"apiKey\":\"sk-x\"," ++
+        "\"models\":[{\"id\":\"m\",\"contextWindow\":32000,\"maxTokens\":4096}]}}}";
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/settings.json", .data = "{}" });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+}
+
+test "PZZ word shortcuts move and delete in both directions in the Pi editor" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "home/.pz");
+    try iog.makePath(tmp.dir, "profile");
+    try writeProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try H.baseEnv(alloc, home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "apple berry cedar" },
+        .{ .wait_for = .{ .text = "apple berry cedar", .timeout_ms = 5000 } },
+        // Alt+Left twice, Alt+Delete, then type a replacement.
+        .{ .inject = "\x1b[1;3D\x1b[1;3D\x1b[3;3~pear" },
+        .{ .wait_for = .{ .text = "apple pear cedar", .timeout_ms = 5000 } },
+        // Alt+Right, Alt+Backspace. Keep the cursor before the last word.
+        .{ .inject = if (is_win) "\x1b[1;3C\x1b\x08" else "\x1b[1;3C\x1b\x7f" },
+        .{ .wait_for = .{ .text = "apple cedar", .timeout_ms = 5000 } },
+        .{ .snapshot = "deleted" },
+        .{ .inject = "\x19" }, // Ctrl+Y restores the last deleted word.
+        .{ .wait_for = .{ .text = "apple pear cedar", .timeout_ms = 5000 } },
+        .{ .snapshot = "restored" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 800 },
+    };
+    var out = try H.runPtyInteractive(alloc, cwd, &env, &.{
+        "--pi-profile", profile, "--tui-mode", "regular", "--provider", "acme", "--model", "m", "--no-session",
+    }, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    for (out.snapshots, [_][]const u8{ "apple cedar", "apple pear cedar" }) |snap, expected| {
+        const row = editorRow(snap.grid) orelse return error.TestUnexpectedResult;
+        try std.testing.expect(std.mem.indexOf(u8, row, expected) != null);
+    }
 }
