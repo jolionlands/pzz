@@ -6280,6 +6280,22 @@ fn execWithIoTuiHooksOwned(
     // provider is called with the id of the model the session names.
     var registry = try buildProviderModelListsPrepared(alloc, home, selectedModelsPath(&run_cmd), run_cmd.prepared_hub, .{ .no_extensions = run_cmd.no_extensions });
     defer registry.deinit();
+    // Do this before interpreting a slash as another provider's prefix.
+    // Otherwise the initial request could send the launch key to that route.
+    const key_owner: ?[]const u8 = if (run_cmd.cfg.api_key != null and run_cmd.cfg.provider_cmd == null and
+        (run_cmd.provider_set or !run_cmd.model_set) and !std.mem.eql(u8, run_cmd.cfg.provider, config.provider_default))
+        if (run_cmd.profile != null) try canonicalKeyOwner(&registry, run_cmd.cfg.provider) else run_cmd.cfg.provider
+    else
+        null;
+    var key_provider_owned: ?[]u8 = null;
+    defer if (key_provider_owned) |name| alloc.free(name);
+    if (key_owner) |name| {
+        if (!std.mem.eql(u8, name, run_cmd.cfg.provider)) {
+            key_provider_owned = try alloc.dupe(u8, name);
+            run_cmd.cfg.provider = key_provider_owned.?;
+        }
+        try registry.includeKeyedProvider(name);
+    }
     // A model reference names its provider (`Registry.refProvider`): a
     // session saved with the provider the run had before a pick resumes on
     // the provider that serves the picked model, and the footer says so.
@@ -6317,7 +6333,13 @@ fn execWithIoTuiHooksOwned(
         var stored_names: []const []const u8 = &.{};
         defer if (stored_names.len > 0) alloc.free(stored_names);
         if (profile_auth) |auth| stored_names = try auth.file.providers(alloc);
-        const credentialed = try list_models.credentialedBuiltinProviders(alloc, &envz.lookup, stored_names);
+        var auth_names: std.ArrayList([]const u8) = .empty;
+        defer auth_names.deinit(alloc);
+        if (key_owner) |name| {
+            try auth_names.appendSlice(alloc, stored_names);
+            try auth_names.append(alloc, name);
+        }
+        const credentialed = try list_models.credentialedBuiltinProviders(alloc, &envz.lookup, if (key_owner != null) auth_names.items else stored_names);
         defer alloc.free(credentialed);
         const choice = try selectPiProfileModel(&run_cmd, &registry, credentialed);
         switch (choice) {
@@ -6333,6 +6355,7 @@ fn execWithIoTuiHooksOwned(
         // P20 part C: the models the run can call, with the facts the package's
         // provider catalog classifies them by (`ctx.modelRegistry.getAvailable()`,
         // `profiles.js:404`). The rows borrow the registry, which outlives them.
+        if (run_cmd.cfg.api_key != null) try registry.includeKeyedProvider(run_cmd.cfg.provider);
         const registry_rows = try list_models.availablePiRows(alloc, &registry, &pi_builtin_catalog.models, .{
             .env = &envz.lookup,
             .builtin_providers = credentialed,
@@ -6381,7 +6404,9 @@ fn execWithIoTuiHooksOwned(
         provider = &provider_rt.client.provider;
     } else {
         const provider_name = resolveProviderForModel(run_cmd.cfg.provider, run_cmd.cfg.model);
+        try checkKeyOwner(key_owner, provider_name);
         if (resolveCustomSelection(&registry, provider_name, run_cmd.cfg.model)) |sel| {
+            try checkKeyOwner(key_owner, sel.entry.name);
             custom_model_owned = try alloc.dupe(u8, sel.model_id);
             custom_provider_owned = try alloc.dupe(u8, sel.entry.name);
             run_cmd.cfg.model = custom_model_owned.?;
@@ -7745,6 +7770,7 @@ fn runTui(
     var cycle_reg = try cycleRegistryPrepared(alloc, home, selectedModelsPath(&run_cmd), run_cmd.prepared_hub);
     defer cycle_reg.reg.deinit();
     defer if (cycle_reg.notice) |n| alloc.free(n);
+    if (run_cmd.cfg.api_key != null and run_cmd.cfg.provider_cmd == null) try cycle_reg.reg.includeKeyedProvider(run_cmd.cfg.provider);
     var cycle_scope = try cycleScope(alloc, cycle_reg.reg, cycle_patterns);
     defer alloc.free(cycle_scope.refs);
     defer alloc.free(cycle_scope.thinking);
@@ -7758,6 +7784,7 @@ fn runTui(
     // What the `/model` picker lists: built-ins, then the models.json entries.
     var registry = try buildProviderModelListsPrepared(alloc, home, selectedModelsPath(&run_cmd), run_cmd.prepared_hub, .{ .no_extensions = run_cmd.no_extensions });
     defer registry.deinit();
+    if (run_cmd.cfg.api_key != null and run_cmd.cfg.provider_cmd == null) try registry.includeKeyedProvider(run_cmd.cfg.provider);
     var picker_models = try registry.refList(alloc);
     defer alloc.free(picker_models);
     // pi's selector order: the current model first, the default model second,
@@ -20680,6 +20707,31 @@ const SamplingSettings = struct {
     top_p: ?f32 = null,
 };
 
+/// Pi accepts a case-insensitive provider name. Resolve it once and keep
+/// credential comparisons exact, even if the profile has case variants.
+fn canonicalKeyOwner(reg: *const models_json.Registry, name: []const u8) ![]const u8 {
+    if (parseNativeProviderKind(name) != null) return name;
+    const cfg = reg.config orelse return name;
+    if (cfg.get(name)) |provider| return provider.name;
+    var found: ?[]const u8 = null;
+    for (native_provider_kind_map.keys()) |builtin_name| {
+        if (std.ascii.eqlIgnoreCase(name, builtin_name)) found = builtin_name;
+    }
+    for (cfg.providers) |provider| {
+        if (!std.ascii.eqlIgnoreCase(name, provider.name)) continue;
+        if (found) |prev| if (!std.mem.eql(u8, prev, provider.name)) return error.ModelNotFound;
+        found = provider.name;
+    }
+    return found orelse name;
+}
+
+/// Reject a conflicting provider before opening a client with a launch key.
+fn checkKeyOwner(owner: ?[]const u8, provider: []const u8) !void {
+    if (owner) |name| {
+        if (!std.mem.eql(u8, name, provider)) return error.ModelNotFound;
+    }
+}
+
 /// True when `--api-key` was given but no model was selected.
 ///
 /// pi's rule: the key is set on the *selected* provider, so it needs a model
@@ -26583,6 +26635,7 @@ fn reloadModelState(
         next_reg.reg.deinit();
         if (next_reg.notice) |n| alloc.free(n);
     }
+    if (cycle_reg.reg.keyed_provider) |name| try next_reg.reg.includeKeyedProvider(name);
     const next_scope = try cycleScope(alloc, next_reg.reg, patterns);
     errdefer {
         alloc.free(next_scope.refs);
@@ -26590,6 +26643,7 @@ fn reloadModelState(
     }
     var next_registry = try buildProviderModelListsPrepared(alloc, home, selected_path, prepared, .{});
     errdefer next_registry.deinit();
+    if (registry.keyed_provider) |name| try next_registry.includeKeyedProvider(name);
     const next_picker = try next_registry.refList(alloc);
     errdefer alloc.free(next_picker);
 
@@ -45956,6 +46010,52 @@ test "PZZ model switches reclaim the pinned provider name on allocation failure"
     var reg = try testRegistry(std.testing.allocator, "{}");
     defer reg.deinit();
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Fixture.exercise, .{&reg});
+}
+
+fn testKeyedRegistry(a: std.mem.Allocator) !void {
+    var reg = blk: {
+        var cfg = try models_json.parse(a,
+            \\{"providers":{"a":{"baseUrl":"https://a.invalid","api":"openai-completions","models":[{"id":"b/x"},{"id":"z"}]},"b":{"baseUrl":"https://b.invalid","api":"openai-completions","apiKey":"b-profile","models":[{"id":"x"}]},"c":{"baseUrl":"https://c.invalid","api":"openai-completions","models":[{"id":"y"}]}}}
+        );
+        errdefer cfg.deinit();
+        break :blk try models_json.buildRegistryOpts(a, builtinRegistryNames(), cfg, null, .{ .configured_only = true });
+    };
+    defer reg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), reg.models.len);
+    var removed = try models_json.buildRegistry(a, builtinRegistryNames(), null, null);
+    defer removed.deinit();
+    const owner = try canonicalKeyOwner(&reg, "A");
+    try removed.includeKeyedProvider(owner);
+    try std.testing.expect(removed.keyed_provider.?.ptr != owner.ptr);
+    try std.testing.expect(!removed.hasProvider(owner));
+    try std.testing.expectEqualStrings("a", owner);
+    try reg.includeKeyedProvider(removed.keyed_provider.?);
+    try reg.includeKeyedProvider("a");
+    try std.testing.expectEqual(@as(usize, 3), reg.models.len);
+    try std.testing.expect(reg.hasProvider("a") and reg.hasProvider("b") and !reg.hasProvider("c"));
+    try std.testing.expectEqualStrings("a", reg.keyed_provider.?);
+    try std.testing.expectEqualStrings("b/x", core.providers.model_id.target(reg.models, "a", "b/x").id);
+    try std.testing.expectEqualStrings("b/x", reg.resolveModel("a/b/x").?.entry.id);
+    try std.testing.expect(reg.resolveModel("c/y") == null);
+    try checkKeyOwner("a", "a");
+    try std.testing.expectError(error.ModelNotFound, checkKeyOwner("a", "b"));
+}
+
+test "PZZ model switches refuse ambiguous case variants of the launch provider" {
+    var reg = try testRegistry(std.testing.allocator,
+        \\{"providers":{"Mix":{"baseUrl":"https://a.invalid","api":"openai-completions","models":[{"id":"one"}]},"OpenAI":{"baseUrl":"https://c.invalid","api":"openai-completions","models":[{"id":"three"}]}}}
+    );
+    defer reg.deinit();
+    try std.testing.expectEqualStrings("openai", try canonicalKeyOwner(&reg, "openai"));
+    try std.testing.expectEqualStrings("OpenAI", try canonicalKeyOwner(&reg, "OpenAI"));
+    try std.testing.expectError(error.ModelNotFound, canonicalKeyOwner(&reg, "OPENAI"));
+    try std.testing.expectEqualStrings("Mix", try canonicalKeyOwner(&reg, "Mix"));
+    try std.testing.expectEqualStrings("Mix", try canonicalKeyOwner(&reg, "mix"));
+    try std.testing.expectEqualStrings("Mix", try canonicalKeyOwner(&reg, "MIX"));
+}
+
+test "PZZ model switches include only the provider authenticated by the CLI before resolving slash IDs" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, testKeyedRegistry, .{});
 }
 
 test "PZZ model switches bind the command line key to its original provider" {

@@ -32,6 +32,19 @@ Zig 0.17 passed 140 focused tests with eight skips, including allocation
 failure and transport replacement checks. A separate Linux replay of both
 Windows transport fixtures passed all six checks.
 
+Resolve a Pi command-line provider before filtering the catalog or
+interpreting a slash. Without this step, a provider with no stored key
+can disappear from the list and its literal slash ID can select a
+different provider. Exact native and custom names win. Reject ambiguous
+case variants and keep the original binding across a reload.
+
+The expanded Zig 0.17 Linux run passed 270 tests with eight skips.
+Five synthetic loopback runs sent all 11 requests to the expected
+provider with its matching key and model. This covered a command-line
+key as the only credential, a literal slash ID, case variants and a
+round trip to a second provider. A conflicting selection caused no
+outbound requests.
+
 ## Prompt search and queued drafts
 
 - Keep search in the same process-local history as Up and Down. Check both terminal layouts. Enter loads a match for editing, and closing search leaves draft text, cursor and paste markers untouched.

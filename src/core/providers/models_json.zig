@@ -2355,10 +2355,53 @@ pub const Registry = struct {
     /// The only way a `!command` apiKey may be run.
     runner: ?CommandRunner = null,
 
+    // The launch credential can make an otherwise filtered provider available.
+    // Retain only its name so a replacement registry can rebuild the same rows.
+    keyed_provider: ?[]const u8 = null,
+
     pub fn deinit(self: *Registry) void {
         if (self.config) |*c| c.deinit();
         self.arena.deinit();
         self.* = undefined;
+    }
+
+    /// Include a launch provider that has no stored key. Publish the provider
+    /// and its rows together after all allocations succeed.
+    pub fn includeKeyedProvider(self: *Registry, name: []const u8) Allocator.Error!void {
+        const ar = self.arena.allocator();
+        if (self.keyed_provider) |existing| if (std.mem.eql(u8, existing, name)) return;
+        const provider = self.providerEntry(name) orelse {
+            // Survive a reload that temporarily removes the definition. The
+            // previous registry is released as soon as the swap completes.
+            self.keyed_provider = try ar.dupe(u8, name);
+            return;
+        };
+        for (self.models) |row| {
+            if (row.provider) |present| if (std.mem.eql(u8, present, provider.name)) {
+                self.keyed_provider = provider.name;
+                return;
+            };
+        }
+
+        const providers = if (self.hasProvider(provider.name)) self.providers else blk: {
+            const next = try ar.alloc([]const u8, self.providers.len + 1);
+            @memcpy(next[0..self.providers.len], self.providers);
+            next[self.providers.len] = provider.name;
+            break :blk next;
+        };
+        const rows = try ar.alloc(ModelEntry, self.models.len + provider.models.len);
+        @memcpy(rows[0..self.models.len], self.models);
+        for (provider.models, rows[self.models.len..]) |model, *row| {
+            row.* = .{
+                .provider = provider.name,
+                .id = model.id,
+                .name = model.name,
+                .ref = try std.fmt.allocPrint(ar, "{s}/{s}", .{ provider.name, model.id }),
+            };
+        }
+        self.providers = providers;
+        self.models = rows;
+        self.keyed_provider = provider.name;
     }
 
     /// True when `--provider <name>` names a known provider: a built-in or an
