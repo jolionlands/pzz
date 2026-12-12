@@ -66,6 +66,8 @@ or appear in a queue response.
 | `new` | `new_session` | Start a new session. |
 | `resume` | `switch_session` | Resume a session. |
 | `session` | `get_state` | Get the native session record. With a Pi profile, `get_state` returns a Pi state response. |
+| `bash` | - | With a Pi profile, run `command` and stream output. |
+| `abort_bash` | - | Request cancellation of the active Pi shell command. |
 | `abort` | - | With a Pi profile, interrupt the active prompt and acknowledge once its worker has stopped. |
 | `abort_retry` | - | With a Pi profile, cancel the current agent retry delay. Acknowledge without changing anything if no retry is waiting. |
 | `clear_queue` | - | With a Pi profile, return and remove the pending `steering` and `followUp` arrays. |
@@ -176,6 +178,39 @@ Other commands wait for the worker. Switching sessions requires an empty
 queue. Abort leaves queued messages available for delivery. Send
 `clear_queue` before `abort` to discard them. A request to quit also waits
 for the worker, so abort first to interrupt an outstanding request.
+
+## Running a shell command with a Pi profile
+
+Only accept RPC input from trusted clients. A `bash` request runs a command
+with the user's permissions in the current working directory. It requires
+Bash to be enabled by the active tool selection and policy. Plan mode blocks
+execution. This path uses the built-in Pi shell launcher and does not apply
+custom `shellPath` or `shellCommandPrefix` settings.
+
+```json
+{"type":"bash","id":"s","command":"printf hello","excludeFromContext":true}
+```
+
+Each `bash_execution_update` carries a cleaned text `delta` and the request
+ID when provided. The final response returns `output`, `exitCode` when known,
+`cancelled` and `truncated`. Nonzero exit codes are command results. A long
+result keeps up to 2,000 lines and 50 KiB of the tail, with the full cleaned
+output available at `fullOutputPath`. A truncated tail omits the last
+newline. Treat the local file as sensitive. The shell removes its temporary
+log if it cannot save the entry.
+A save failure returns an error even if the command already ran. Check the
+effects before retrying.
+
+The local history entry has role `bashExecution`. Set the optional boolean
+`excludeFromContext` to keep the command and result out of model requests.
+This still allows local history, RPC clients and exports to show the entry.
+
+Run one command at a time. An active model turn or shell rejects another
+`bash`. A prompt sent during a shell waits for its result and history save.
+`get_state.isStreaming` describes the model, so it stays false during a shell.
+`abort` targets the model. Send `{"type":"abort_bash"}` to request shell
+cancellation, then wait for the original `bash` response. An idle
+`abort_bash` succeeds without changing the next command.
 
 ## Selecting a Pi model and changing settings
 

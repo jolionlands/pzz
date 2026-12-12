@@ -4144,6 +4144,8 @@ const RpcReq = struct {
     entryId: RpcField = .{},
     customInstructions: RpcField = .{},
     outputPath: RpcField = .{},
+    command: RpcField = .{},
+    excludeFromContext: RpcField = .{},
     sid: ?[]const u8 = null,
     targetId: ?[]const u8 = null,
     modelId: RpcField = .{},
@@ -8733,17 +8735,18 @@ fn runTui(
                 const stamp = ui.request_clock.read();
                 const phase: ?center_presence.Phase = if (run_state == .ready) null else if (live_turn.memory_busy.load(.acquire)) .memory else if (ui.pi_retry != null) .retry else if (stamp > 0) .waiting else if (stamp < 0) .streaming else if (ui.panels.run_state == .tool) .tool else null;
                 const outcome: ?center_presence.Outcome = if (ui.peer_aborted) .aborted else if (ui.peer_timeout) .timeout else null;
-                try lease.progress(run_state, phase, @abs(stamp), ui.panels.prog_bytes, outcome, iog.unixMilli());
+                const limit = ui.request_clock.limit(stamp, ui.provider_timeout_ms);
+                try lease.progress(run_state, phase, @abs(stamp), ui.panels.prog_bytes, outcome, limit, iog.unixMilli());
             }
             ui.peer_aborted = false;
             ui.peer_timeout = false;
             if (ui.ov) |*ov| {
                 if (ov.center) |center| {
                     center.setCurrentStatus(run_state);
-                    const now = iog.unixMilli();
+                    const now = core.loop.RequestClock.now();
                     if (now >= next_presence_scan) {
-                        next_presence_scan = now + 500;
-                        if (try presence.refresh(center) or center.records.len > 1) try ui.draw(out);
+                        next_presence_scan = now +| 500;
+                        if (try presence.refresh(center) or center.records.len > 1 or center.hasCountdown()) try ui.draw(out);
                     }
                     if (center.reindex_needed and center_job == null) {
                         try startCenterIndex(alloc, &ui, run_cmd, presence.sessionDir(), sid.*, model, live_turn.isBusy(), center.all_projects, &center_job);
@@ -10974,7 +10977,7 @@ fn allowsRpc(pol: *const RuntimePolicy, cmd: []const u8, pi: bool) bool {
     if (std.mem.eql(u8, cmd, "export_html")) return pol.allowsCmd("export");
     if (std.mem.eql(u8, cmd, "clone")) return pol.allowsCmd("fork");
     if (std.mem.eql(u8, cmd, "switch_session") or std.mem.eql(u8, cmd, "new_session")) return pol.allowsCmd(cmd);
-    if (std.mem.eql(u8, cmd, "abort_retry")) return pol.allowsCmd("abort");
+    if (std.mem.eql(u8, cmd, "abort_retry") or std.mem.eql(u8, cmd, "abort_bash")) return pol.allowsCmd("abort");
     if (std.mem.eql(u8, cmd, "model")) return pol.allowsCmd("provider");
     if (std.meta.stringToEnum(RpcSetting, cmd)) |kind| {
         if (!pol.allowsCmd(cmd)) return false;
@@ -11140,6 +11143,55 @@ fn selectRpcStream(writer: *json_event.Writer, catalog: ?*const models_json.Regi
     writer.info.provider = selected.provider;
     writer.info.model = selected.id;
     writer.info.api = selected.api;
+}
+
+const RpcBash = @import("rpc_bash.zig").Task;
+
+fn rpcBashAllowed(pol: *const RuntimePolicy, tools: *const core.tools.builtin.Runtime, command: []const u8) !bool {
+    if (!pol.allowsCmd("bash") or !pol.allowsCmdKind("bash", "bash", null)) return false;
+    if (tools.plan.mode() == .plan or tools.effectiveToolMask() & core.tools.builtin.mask_bash == 0) return false;
+    const pi = tools.pi orelse return false;
+    if (!core.tools.builtin.piAllows(pi, "bash")) return false;
+    for (pi.order) |name| {
+        if (std.mem.eql(u8, name, "bash")) break;
+    } else return false;
+    return pol.allowsTool("bash", .{
+        .id = "bash",
+        .kind = .bash,
+        .args = .{ .bash = .{ .cmd = command } },
+        .src = .system,
+        .at_ms = 0,
+    });
+}
+
+fn finishRpcBash(
+    task: *RpcBash,
+    reply: rpc_record.Responder,
+    store: *core.session.SessionStore,
+    directory: ?[]const u8,
+    sid: []const u8,
+    private: bool,
+    may_create: *bool,
+) !void {
+    defer task.deinit();
+    const result = task.join() catch |err| {
+        if (err == error.Denied) return reply.fail(task.id(), "bash", "Bash denied by protected-path policy.");
+        const message = try report.rpc(reply.alloc, "run bash", err);
+        defer reply.alloc.free(message);
+        return reply.fail(task.id(), "bash", message);
+    };
+    if (!private) ensureRpcDocument(reply.alloc, directory, sid, may_create) catch |err| {
+        const message = try report.rpc(reply.alloc, "bash ran but the session could not be opened", err);
+        defer reply.alloc.free(message);
+        return reply.fail(task.id(), "bash", message);
+    };
+    store.append(sid, task.event(!private)) catch |err| {
+        const message = try report.rpc(reply.alloc, "bash ran but the result was not saved", err);
+        defer reply.alloc.free(message);
+        return reply.fail(task.id(), "bash", message);
+    };
+    task.output.saved = true;
+    try reply.ok(task.id(), "bash", result);
 }
 
 const RpcTurn = struct {
@@ -11833,6 +11885,8 @@ fn runRpc(
     var retry_wait: core.loop.RetryWait = .{};
     if (run_cmd.profile != null) tctx.pi_retry.retry_wait = &retry_wait;
     var turn = RpcTurn{ .input = &input, .tctx = &tctx, .events = sink_impl.pi, .catalog = rpc_catalog, .run_config = &run_cmd };
+    var shell_task: ?*RpcBash = null;
+    defer if (shell_task) |task| task.deinit();
     defer turn.deinit();
     // A late file probe cannot distinguish a fresh selection from a
     // previously opened document that disappeared during startup.
@@ -11844,7 +11898,13 @@ fn runRpc(
 
     while (true) {
         const busy = turn.active();
-        const next_line = if (busy)
+        const next_line = if (shell_task) |task|
+            (try input.nextDuringTurn(&task.done)) orelse {
+                shell_task = null;
+                try finishRpcBash(task, responder, store, session_dir_path, sid.*, no_session, &fresh_document);
+                continue;
+            }
+        else if (busy)
             (try input.nextDuringTurn(&turn.done)) orelse {
                 try turn.join();
                 fresh_document = false;
@@ -11895,7 +11955,7 @@ fn runRpc(
         var transferred = false;
         defer if (!transferred) alloc.free(raw_line);
 
-        if (!busy) {
+        if (!busy and shell_task == null) {
             const bg_done = try bg_mgr.drainDone(alloc);
             defer bg.deinitViews(alloc, bg_done);
             for (bg_done) |job| {
@@ -11913,7 +11973,7 @@ fn runRpc(
         const line = std.mem.trim(u8, raw_line, " \t\r");
         if (line.len == 0) continue;
 
-        if (!busy) try web_access_cmds.syncSession(sid.*, iog.unixMilli());
+        if (!busy and shell_task == null) try web_access_cmds.syncSession(sid.*, iog.unixMilli());
         const parsed = parseRpcRequest(alloc, line, run_cmd.profile != null) catch {
             try responder.failNoCommand("invalid JSON request payload");
             continue;
@@ -11927,7 +11987,7 @@ fn runRpc(
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
 
-        const RpcCmd = enum { history, settings, export_html, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
+        const RpcCmd = enum { history, settings, export_html, bash, abort_bash, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
             .{ "prompt", .prompt },
             // Pi's own commands (`rpc-mode.js:317-325`). A native run normalizes both to `prompt`
@@ -11935,6 +11995,8 @@ fn runRpc(
             .{ "steer", .steer },
             .{ "abort", .abort },
             .{ "abort_retry", .abort_retry },
+            .{ "bash", .bash },
+            .{ "abort_bash", .abort_bash },
             .{ "clear_queue", .clear_queue },
             .{ "follow_up", .follow_up },
             .{ "set_steering_mode", .set_steering_mode },
@@ -12003,12 +12065,32 @@ fn runRpc(
             else => {},
         }
 
+        // A session has one writer. Never defer a shell launch behind
+        // another worker where an acknowledged abort could miss it.
+        if (resolved == .bash and (busy or shell_task != null or next_line.while_running)) {
+            try responder.fail(req.id, raw_cmd, "Wait for the active request before running bash.");
+            continue;
+        }
+        if (shell_task) |task| {
+            const control = switch (resolved) {
+                .abort_bash, .abort, .abort_retry, .clear_queue => true,
+                .session => std.mem.eql(u8, raw_cmd, "get_state"),
+                else => false,
+            };
+            if (!control) {
+                if (resolved == .quit or resolved == .exit) task.requestStop();
+                try turn.hold(next_line);
+                transferred = true;
+                continue;
+            }
+        }
+
         const streaming_prompt = next_line.while_running or (busy and req.streamingBehavior != null);
         // The worker owns the current request. Only control commands can
         // run concurrently. Preserve the other lines for the next idle pass.
         if (busy) {
             const control = switch (resolved) {
-                .abort, .abort_retry, .clear_queue, .steer, .follow_up, .set_steering_mode, .set_follow_up_mode => true,
+                .abort, .abort_retry, .abort_bash, .clear_queue, .steer, .follow_up, .set_steering_mode, .set_follow_up_mode => true,
                 .session => std.mem.eql(u8, raw_cmd, "get_state"),
                 .prompt => streaming_prompt,
                 else => false,
@@ -12036,6 +12118,39 @@ fn runRpc(
         const prompt_text = expanded orelse submitted;
 
         switch (resolved) {
+            .bash, .abort_bash => {
+                if (run_cmd.profile == null) {
+                    try responder.fail(req.id, raw_cmd, "This command requires a Pi profile.");
+                    continue;
+                }
+                if (resolved == .abort_bash) {
+                    if (shell_task) |task| task.requestStop();
+                    try responder.ok(req.id, raw_cmd, .{});
+                    continue;
+                }
+                const command = if (req.command.value) |v| (if (v == .string) v.string else "") else "";
+                if (std.mem.trim(u8, command, " \t\r\n").len == 0 or std.mem.indexOfScalar(u8, command, 0) != null) {
+                    try responder.fail(req.id, raw_cmd, "Expected a nonempty command string without NUL.");
+                    continue;
+                }
+                const excluded = if (req.excludeFromContext.value) |v| blk: {
+                    if (v != .bool) {
+                        try responder.fail(req.id, raw_cmd, "Expected excludeFromContext to be a boolean.");
+                        continue;
+                    }
+                    break :blk v.bool;
+                } else false;
+                if (!try rpcBashAllowed(pol, tools_rt, command)) {
+                    try responder.fail(req.id, raw_cmd, policy_denied_msg);
+                    continue;
+                }
+                shell_task = RpcBash.start(&input, responder, req.id, command, excluded, audit_hooks.run_hooks.cancel orelse tctx.cancel) catch |err| {
+                    const message = try report.rpc(alloc, "start bash", err);
+                    defer alloc.free(message);
+                    try responder.fail(req.id, raw_cmd, message);
+                    continue;
+                };
+            },
             .abort, .abort_retry, .clear_queue => {
                 if (run_cmd.profile == null) {
                     try responder.fail(req.id, raw_cmd, "This command requires a Pi profile.");
@@ -12762,7 +12877,7 @@ fn runRpc(
                     continue;
                 }
                 const shared = [_][]const u8{ "prompt", "model", "provider", "tools", "bg", "login", "logout", "upgrade", "new", "resume", "session", "tree", "fork", "compact", "undo", "navigate_tree", "plan", "plan_status", "help", "commands", "quit" };
-                const pi_controls = [_][]const u8{ "get_commands", "export_html", "clone", "new_session", "switch_session", "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
+                const pi_controls = [_][]const u8{ "get_commands", "export_html", "clone", "new_session", "switch_session", "get_state", "abort", "abort_retry", "bash", "abort_bash", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
                 const names = comptime blk: {
                     const history = std.meta.fieldNames(HistoryCmd);
                     const settings = std.meta.fieldNames(RpcSetting);
@@ -12775,6 +12890,7 @@ fn runRpc(
                 var count: usize = 0;
                 for (names[0..supported]) |name| {
                     if (!allowsRpc(pol, name, run_cmd.profile != null)) continue;
+                    if (std.mem.eql(u8, name, "bash") and !try rpcBashAllowed(pol, tools_rt, "")) continue;
                     allowed[count] = name;
                     count += 1;
                 }
@@ -16522,7 +16638,8 @@ const ManualSurface = struct {
         if (self.presence.lease) |*lease| {
             const stamp = self.ui.request_clock.read();
             const phase: ?center_presence.Phase = if (stamp > 0) .waiting else if (stamp < 0) .streaming else null;
-            try lease.progress(.working, phase, @abs(stamp), 0, null, iog.unixMilli());
+            const limit = self.ui.request_clock.limit(stamp, self.ui.provider_timeout_ms);
+            try lease.progress(.working, phase, @abs(stamp), 0, null, limit, iog.unixMilli());
         }
         try self.ui.draw(self.out);
     }
@@ -39515,13 +39632,118 @@ test "PZZ RPC controls advertise active commands in both Pi help formats" {
     const names = commands.value.object.get("commands").?.array.items;
     for (names) |name| try std.testing.expectEqualStrings(name.string, csv.next() orelse return error.MissingHelpEntry);
     try std.testing.expect(csv.next() == null);
-    for ([_][]const u8{ "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" }) |name| {
+    for ([_][]const u8{ "get_state", "abort", "abort_retry", "bash", "abort_bash", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" }) |name| {
         var count: usize = 0;
         for (names) |entry| if (std.mem.eql(u8, entry.string, name)) {
             count += 1;
         };
         try std.testing.expectEqual(@as(usize, 1), count);
     }
+}
+
+test "PZZ RPC shell applies command and tool policy, Pi selection, ceilings and plan mode" {
+    const a = std.testing.allocator;
+    var rt = core.tools.builtin.Runtime.init(.{ .alloc = a });
+    defer rt.deinit();
+    var pol = noopPolicy();
+    const check = struct {
+        fn allowed(p: *const RuntimePolicy, r: *const core.tools.builtin.Runtime) !bool {
+            return rpcBashAllowed(p, r, "printf allowed");
+        }
+    }.allowed;
+    try std.testing.expect(!try check(&pol, &rt));
+    rt.pi = .{ .order = &.{"read"} };
+    try std.testing.expect(!try check(&pol, &rt));
+    rt.pi.?.order = &.{"bash"};
+    try std.testing.expect(try check(&pol, &rt));
+    rt.pi.?.exclude = &.{"bash"};
+    try std.testing.expect(!try check(&pol, &rt));
+    rt.pi.?.exclude = &.{};
+    rt.pi.?.allow = &.{"read"};
+    try std.testing.expect(!try check(&pol, &rt));
+    rt.pi.?.allow = null;
+    rt.tool_ceiling &= ~core.tools.builtin.mask_bash;
+    try std.testing.expect(!try check(&pol, &rt));
+    rt.tool_ceiling |= core.tools.builtin.mask_bash;
+    rt.tool_mask &= ~core.tools.builtin.mask_bash;
+    try std.testing.expect(!try check(&pol, &rt));
+    rt.tool_mask |= core.tools.builtin.mask_bash;
+    pol.resolved.has_files = true;
+    for ([_][]const u8{ "cmd/bash", "runtime/cmd/bash", "runtime/tool/bash" }) |denied| {
+        pol.resolved.doc.rules = &.{
+            .{ .pattern = denied, .effect = .deny },
+            .{ .pattern = "**", .effect = .allow },
+        };
+        try std.testing.expect(!try check(&pol, &rt));
+    }
+    pol.resolved.doc.rules = &.{.{ .pattern = "**", .effect = .allow }};
+    try std.testing.expect(try check(&pol, &rt));
+    const Publisher = struct {
+        pub fn save(_: @This(), _: []const u8, _: bool) !void {}
+    };
+    try rt.plan.change(.enter, Publisher{});
+    try std.testing.expect(!try check(&pol, &rt));
+}
+
+test "PZZ RPC shell executes once with nonzero status and returns the local history entry" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.no_session = true;
+    run.prompt = null;
+    run.cfg.provider_cmd = try a.dupe(u8, "false");
+    var input = std.Io.Reader.fixed(
+        \\{"type":"bash","id":"s","command":"printf 'text\\r\\n'; exit 7","excludeFromContext":true}
+        \\{"type":"get_messages","id":"m"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var streamed: std.ArrayList(u8) = .empty;
+    defer streamed.deinit(a);
+    var seen: usize = 0;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        if (std.mem.eql(u8, obj.get("type").?.string, "bash_execution_update")) {
+            try std.testing.expectEqual(@as(usize, 0), seen);
+            try std.testing.expectEqualStrings("s", obj.get("id").?.string);
+            try streamed.appendSlice(a, obj.get("delta").?.string);
+            continue;
+        }
+        try std.testing.expect(obj.get("success").?.bool);
+        const data = obj.get("data").?.object;
+        if (seen == 0) {
+            try std.testing.expectEqualStrings("s", obj.get("id").?.string);
+            try std.testing.expectEqualStrings("text\n", streamed.items);
+            try std.testing.expectEqualStrings(streamed.items, data.get("output").?.string);
+            try std.testing.expectEqual(@as(i64, 7), data.get("exitCode").?.integer);
+            try std.testing.expect(!data.get("cancelled").?.bool and !data.get("truncated").?.bool);
+            try std.testing.expect(data.get("fullOutputPath") == null);
+        } else {
+            try std.testing.expectEqualStrings("m", obj.get("id").?.string);
+            const msgs = data.get("messages").?.array.items;
+            try std.testing.expectEqual(@as(usize, 1), msgs.len);
+            const msg = msgs[0].object;
+            try std.testing.expectEqualStrings("bashExecution", msg.get("role").?.string);
+            try std.testing.expect(msg.get("excludeFromContext").?.bool);
+            try std.testing.expectEqualStrings("text\n", msg.get("output").?.string);
+        }
+        seen += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), seen);
 }
 
 test "PZZ RPC active controls acknowledge queued work, clear it and cancel the current prompt" {

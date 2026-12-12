@@ -1,5 +1,71 @@
 # Lessons Learned
 
+## Match the Blackhole provider budget to its effective settings source
+
+Validate the optional idle budget before applying a layer. A higher
+invalid value used to mask a valid project budget of 6,300 ms, leaving
+the observer with the profile's 8,100 ms instead. Keep the package's
+raw key attribution separate from the setting the worker can use. Zero
+is a valid override and disables the limit.
+
+A forced observer inspected the socket budget at the provider entry in
+15 combinations of file, process, session and inherited settings. Each
+case checked the effective layer, settings value, restoration of the
+outer socket budget and absence of partial observations on failure. Both
+a mock panel and a real keyboard run verified the source label when a
+project and an environment override were invalid. The combined
+Linux run with Zig 0.17.0 passed 135 checks with two skips.
+
+## A peer's timeout and last activity are different clocks
+
+Publish the earlier request or idle limit while waiting or streaming.
+Use the operating system's awake clock to compare deadlines, refresh the
+dashboard and throttle progress writes. Keep wall time for activity
+labels. Peers that have no deadline stay readable. A countdown reaching
+zero is an estimate. Only the owner can report a confirmed timeout.
+
+The previous dashboard failed the real keyboard check at the missing
+countdown in both layouts. With Zig 0.17.0 on Linux, 66 focused checks
+passed and two were skipped. Two keyboard snapshots two seconds apart
+confirmed the limit decreased. Mock terminals covered seven widths from
+24 to 120 columns, a hidden peer and a confirmed timeout. A simulated
+five-minute wall-clock rollback left renewal intact. Eight updates over
+2,400 stored rows allocated zero additional bytes in applyPresence.
+That measurement excludes discovery, drawing and changes of owner.
+
+A two-terminal loopback used a 3.2 s idle limit. The provider sent one
+chunk after 1.45 s, then stalled. The peer's published deadline moved
+by 1,451 ms. Its dashboard showed the countdown during the request and
+a confirmed timeout after 4.67 s. The prior run showed both live phases
+without a countdown.
+
+## Run and cancel Pi RPC shell commands independently of the model
+
+A request read during a shell can still be waiting in the input queue
+when the process exits. Freeze the pending count with the reader lock and
+dispatch those lines before joining and starting a held prompt. That keeps
+a second command from running and a delayed abort from hitting a new turn.
+Keep the shell's UTF-8 and escape state across reads, truncate its rolling
+text as a user command and remove unpublished logs after a failed save.
+
+Zig 0.17.0 on Linux passed 125 focused tests with 98 skips. The RpcShell
+model checked 160 states. Seven deliberate changes produced the expected
+counterexamples. A live client paused reads while submitting 160 state
+queries. Before the fix both commands ran. After it, only the first one
+reached history and a model abort left the held prompt intact.
+
+The 14 live checks covered disk, fresh and in-memory sessions, restricted
+tools, cancellation, simultaneous work, output limits and save failures.
+Four cancellations of a 1.2 s command took 10.6 to 12.2 ms. A 21,000-line
+command streamed 114,894 bytes, saved a matching private log and returned
+2,000 lines. A 250,000-byte line ending in LF returned 51,200 bytes instead
+of zero. The Unicode fixture stopped at a complete character at 51,198
+bytes. A moved session produced an error without recreating its file or
+leaving an inaccessible log.
+
+Custom shell settings and extension overrides are outside this path.
+The RPC dispatcher serializes shell execution and model work.
+
 ## Synthetic border fixture
 
 Use a fictional provider and model for the narrow Spark test. A label

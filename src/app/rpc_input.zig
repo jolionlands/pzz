@@ -16,6 +16,9 @@ pub const RpcInput = struct {
     want: bool = false,
     notified: bool = false,
     looking: bool = false,
+    // Only a model turn treats a concurrent prompt as steering input.
+    shell: bool = false,
+    shell_remaining: usize = 0,
     turn: u64 = 0,
     first_byte_turn: u64 = 0,
     closed: bool = false,
@@ -113,6 +116,13 @@ pub const RpcInput = struct {
             if (builtin.is_test) self.test_turn_wait.set(io);
             try self.cv.wait(io, &self.mu);
         }
+        // A blocked writer can leave complete commands in the queue when
+        // the shell exits. Dispatch those with the shell still selected,
+        // before joining it and starting a held prompt. Later lines stay idle.
+        if (self.shell_remaining != 0) {
+            self.shell_remaining -= 1;
+            return self.pop().?;
+        }
         return null;
     }
 
@@ -126,11 +136,20 @@ pub const RpcInput = struct {
     // A failed spawn must leave lookahead unchanged. Hold the input lock
     // through publication so even a fast finishTurn cannot overtake it.
     pub fn spawnTurn(self: *RpcInput, comptime spawn: anytype, comptime entry: anytype, args: anytype) !std.Thread {
+        return self.spawnWorker(false, spawn, entry, args);
+    }
+
+    pub fn spawnShell(self: *RpcInput, comptime entry: anytype, args: anytype) !std.Thread {
+        return self.spawnWorker(true, std.Thread.spawn, entry, args);
+    }
+
+    fn spawnWorker(self: *RpcInput, shell: bool, comptime spawn: anytype, comptime entry: anytype, args: anytype) !std.Thread {
         const io = iog.get();
         self.mu.lockUncancelable(io);
         defer self.mu.unlock(io);
         const thread = try spawn(.{}, entry, args);
         self.beginLocked(io);
+        self.shell = shell;
         return thread;
     }
 
@@ -143,6 +162,7 @@ pub const RpcInput = struct {
 
     fn beginLocked(self: *RpcInput, io: std.Io) void {
         self.turn +%= 1;
+        self.shell = false;
         self.looking = true;
         self.cv.broadcast(io);
     }
@@ -159,6 +179,7 @@ pub const RpcInput = struct {
         const io = iog.get();
         self.mu.lockUncancelable(io);
         defer self.mu.unlock(io);
+        if (self.shell) self.shell_remaining = self.queue.items.len - self.head;
         self.looking = false;
         done.store(true, .release);
         self.cv.broadcast(io);
@@ -248,7 +269,7 @@ pub const RpcInput = struct {
             }
             // A partial line can outlive a turn and finish during a later one.
             // Only a read wholly inside the same turn needs streamingBehavior.
-            const while_running = self.looking and self.first_byte_turn == self.turn;
+            const while_running = self.looking and !self.shell and self.first_byte_turn == self.turn;
             self.queue.append(self.alloc, .{ .text = text, .while_running = while_running }) catch |err| {
                 self.alloc.free(text);
                 self.err = err;
@@ -382,6 +403,65 @@ fn expectCrossTurnRead(prefix: []const u8, while_running: bool) !void {
     }
     try waitForEvent(&joined);
     try std.testing.expectEqual(error.Canceled, probe.failure orelse return error.ReaderDidNotExit);
+}
+
+test "PZZ RPC reader keeps a prompt during a shell separate from model steering" {
+    const alloc = std.testing.allocator;
+    var reader = std.Io.Reader.fixed("next\n");
+    var input: RpcInput = .{ .alloc = alloc, .in = &reader };
+    defer input.deinit();
+    var done = std.atomic.Value(bool).init(false);
+    var release: std.Io.Event = .unset;
+    const Worker = struct {
+        fn run(in: *RpcInput, signal: *std.Io.Event, finished: *std.atomic.Value(bool)) void {
+            signal.waitUncancelable(iog.get());
+            in.finishTurn(finished);
+        }
+    };
+    const thread = try input.spawnShell(Worker.run, .{ &input, &release, &done });
+    defer {
+        release.set(iog.get());
+        thread.join();
+    }
+    try input.start();
+    try waitForInputEnd(&input);
+    const line = (try input.nextDuringTurn(&done)).?;
+    defer alloc.free(line.text.?);
+    try std.testing.expect(!line.while_running);
+    try std.testing.expectEqualStrings("next\n", line.text.?);
+}
+
+test "PZZ RPC reader drains shell requests and controls before a held prompt can start" {
+    const a = std.testing.allocator;
+    var reader = std.Io.Reader.fixed("prompt\nbash\nabort\n");
+    var input: RpcInput = .{ .alloc = a, .in = &reader };
+    defer input.deinit();
+    var done = std.atomic.Value(bool).init(false);
+    const Worker = struct {
+        fn run() void {}
+    };
+    // Let the reader finish while the dispatcher is still delivering a
+    // response. Signal completion before it comes back to poll the queue.
+    const thread = try input.spawnShell(Worker.run, .{});
+    thread.join();
+    try input.start();
+    const first = (try input.nextDuringTurn(&done)).?;
+    defer a.free(first.text.?);
+    try std.testing.expectEqualStrings("prompt\n", first.text.?);
+    try waitForInputEnd(&input);
+    input.finishTurn(&done);
+    try input.queue.ensureUnusedCapacity(a, 1);
+    input.queue.appendAssumeCapacity(.{ .text = try a.dupe(u8, "later\n"), .while_running = false });
+    for ([_][]const u8{ "bash\n", "abort\n" }) |expected| {
+        const line = (try input.nextDuringTurn(&done)) orelse return error.PrematureShellJoin;
+        defer a.free(line.text.?);
+        try std.testing.expectEqualStrings(expected, line.text.?);
+        try std.testing.expect(!line.while_running);
+    }
+    try std.testing.expect(try input.nextDuringTurn(&done) == null);
+    const idle = try input.next();
+    defer a.free(idle.text.?);
+    try std.testing.expectEqualStrings("later\n", idle.text.?);
 }
 
 test "PZZ RPC reader reserves a prompt after agent_end for dispatch after join" {

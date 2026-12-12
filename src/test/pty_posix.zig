@@ -4564,6 +4564,51 @@ fn finishPluginProfile(tmp: *std.testing.TmpDir, name: []const u8, version: []co
     );
 }
 
+test "PZZ Blackhole idle picker shows the real source after a rejected override" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try finishPluginProfile(&tmp, "pi-blackhole", "0.5.3", "./index.ts");
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+
+    try tmp.dir.createDirPath(iog.get(), "profile/pi-blackhole");
+    try tmp.dir.createDirPath(iog.get(), "cwd/.pi");
+    try iog.writeFile(tmp.dir, "profile/pi-blackhole/pi-blackhole-config.json", "{\"providerIdleTimeoutMs\":7200}");
+    try iog.writeFile(tmp.dir, "cwd/.pi/pi-blackhole-config.json", "{\"providerIdleTimeoutMs\":-1}");
+    try env.put("PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS", "1e22");
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 10000 } },
+        .{ .inject = "/blackhole settings\r" },
+        .{ .wait_for = .{ .text = "Configure Global settings", .timeout_ms = 5000 } },
+        .{ .inject = "3" },
+        .{ .wait_for = .{ .text = "Compaction mode", .timeout_ms = 5000 } },
+        .{ .inject = "provideridletimeoutms" },
+        .{ .wait_for = .{ .text = "Inherit", .timeout_ms = 5000 } },
+        .{ .sleep = 250 },
+        .{ .snapshot = "source" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 150 },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 200 },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 250 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--offline" }, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    const grid = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Provider idle timeout") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Inherit") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "(from Global)") != null);
+}
+
 test "PZZ Blackhole idle picker saves and reopens disabled from the keyboard" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

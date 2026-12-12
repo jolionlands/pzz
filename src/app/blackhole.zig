@@ -361,7 +361,7 @@ pub fn parseConfig(alloc: Allocator, raw: []const u8) !ParsedConfig {
     // `parsed.memory = false` overwrites any explicit `memory` (`:645-648`).
     if (passive) out.cfg.memory = false;
     if (boolValue(obj.get("debugLog"))) |value| out.cfg.debug_log = value;
-    if (nonNegativeInt(obj.get("providerIdleTimeoutMs"))) |value| out.cfg.provider_idle_timeout_ms = value;
+    if (@import("blackhole_settings.zig").idleMillis(obj.get("providerIdleTimeoutMs"))) |value| out.cfg.provider_idle_timeout_ms = value;
     if (obj.get("model")) |value| out.cfg.model = parseWorkerModel(value);
     if (obj.get("observerModel")) |value| out.cfg.observer_model = parseWorkerModel(value);
     if (obj.get("reflectorModel")) |value| out.cfg.reflector_model = parseWorkerModel(value);
@@ -394,21 +394,6 @@ fn positiveInt(value: ?Value) ?i64 {
     const v = value orelse return null;
     return switch (v) {
         .integer => |i| if (i > 0) i else null,
-        else => null,
-    };
-}
-
-/// `nonNegativeInt` (`src/core/unified-config.ts:520-530`): a finite integer
-/// >= 0 as u64; 0 is a real value (disabled), not "unset".
-fn nonNegativeInt(value: ?Value) ?u64 {
-    const v = value orelse return null;
-    return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else null,
-        .float => |f| if (std.math.isFinite(f) and f >= 0 and @floor(f) == f and
-            f < 18446744073709551616.0)
-            @intFromFloat(f)
-        else
-            null,
         else => null,
     };
 }

@@ -1186,6 +1186,13 @@ fn manualCompactionStall(scenario: enum { escape, timeout, startup, paste }) !vo
     try std.testing.expectEqualStrings(before, after);
 }
 
+fn peerSecondsLeft(grid: []const u8) !u64 {
+    const end = std.mem.indexOf(u8, grid, "s left") orelse return error.MissingPeerTimer;
+    var start = end;
+    while (start > 0 and std.ascii.isDigit(grid[start - 1])) start -= 1;
+    return std.fmt.parseInt(u64, grid[start..end], 10);
+}
+
 test "PZZ peer dashboard opens from the keyboard with a short live label" {
     const presence = @import("../app/center_presence.zig");
     const alloc = std.testing.allocator;
@@ -1197,7 +1204,8 @@ test "PZZ peer dashboard opens from the keyboard with a short live label" {
     defer alloc.free(root);
     var peer = try presence.Lease.acquireForProject(alloc, root, fx.cwd, "peer-abcdef01", .working, fx.cwd);
     defer peer.deinit();
-    try peer.progress(.working, .waiting, 1, 0, null, iog.unixMilli() - 5000);
+    const limit = presence.RequestClock.Limit{ .until_ms = presence.RequestClock.now() + 90_000, .idle = true };
+    try peer.progress(.working, .waiting, 1, 0, null, limit, iog.unixMilli() - 5000);
     if (comptime is_win) {
         harness.conpty.screen_cols = 80;
         harness.conpty.screen_rows = 24;
@@ -1211,6 +1219,8 @@ test "PZZ peer dashboard opens from the keyboard with a short live label" {
         .{ .wait_for = .{ .text = "Session abcdef01", .timeout_ms = 6000 } },
         .{ .sleep = 350 },
         .{ .snapshot = "peer" },
+        .{ .sleep = 2000 },
+        .{ .snapshot = "later" },
         .{ .inject = "\x1b" },
         .{ .sleep = 300 },
         .{ .inject = "\x03\x03" },
@@ -1219,10 +1229,14 @@ test "PZZ peer dashboard opens from the keyboard with a short live label" {
     const args = fx.argv();
     var out = try H.runPtyInteractive(alloc, fx.cwd, &env, args[0 .. args.len - 1], &steps);
     defer out.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
     const grid = out.snapshots[0].grid;
     try std.testing.expect(std.mem.indexOf(u8, grid, "Waiting") != null);
     try std.testing.expect(std.mem.indexOf(u8, grid, "s ago") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "s left") != null);
+    const first = try peerSecondsLeft(grid);
+    const later = try peerSecondsLeft(out.snapshots[1].grid);
+    try std.testing.expect(first <= 90 and later < first and later > 0);
 }
 
 test "PZZ history router PTY Escape restores queued pasted text without login arguments" {
