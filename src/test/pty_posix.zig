@@ -1134,7 +1134,7 @@ test "real pz PTY failure walkthrough covers command provider bg compact and pol
     ).expectEqual(Snap{
         .has_unknown_command = std.mem.indexOf(u8, out.output, "unknown command: /zzz") != null,
         .has_invalid_tools = std.mem.indexOf(u8, out.output, "error: invalid tools value; use all, none, or comma list of read,write,bash,edit,grep,find,ls,ask,skill") != null,
-        .has_unknown_provider = std.mem.indexOf(u8, out.output, "unknown provider: bogus") != null,
+        .has_unknown_provider = std.mem.indexOf(u8, out.output, "unknown provider for /login") != null,
         .has_bg_not_found = std.mem.indexOf(u8, out.output, "bg not found id=42") != null,
         .has_policy_deny = std.mem.indexOf(u8, out.output, "blocked by policy: /share") != null,
         .has_session_disabled = std.mem.indexOf(u8, out.output, "reason: session persistence is disabled") != null,

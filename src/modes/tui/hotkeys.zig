@@ -134,6 +134,7 @@ pub const entries = [_]Entry{
         .web = true,
     },
     .{ .keys = "Up/Down", .action = "Input history", .bytes = "\x1b[A", .expect = .{ .key = .up } },
+    .{ .keys = "Ctrl+R", .action = "Search prompt history", .bytes = "\x12", .expect = .{ .key = .ctrl_r } },
     .{ .keys = "Left", .action = "Command center (empty editor)", .bytes = "\x1b[D", .expect = .{ .key = .left } },
     .{ .keys = "Ctrl+A", .action = "Move to start", .bytes = "\x01", .expect = .{ .key = .ctrl_a } },
     .{ .keys = "Ctrl+E", .action = "Move to end", .bytes = "\x05", .expect = .{ .key = .ctrl_e } },
@@ -881,6 +882,23 @@ test "IR3 hotkeys: regular+Pi hides scroll, wheel, prompt-jump and search rows" 
     try std.testing.expect(std.mem.indexOf(u8, reg_text, "Scroll by page") != null);
 }
 
+test "PZZ prompt history is discoverable in both hotkeys documents without Kitty support" {
+    for ([_]keybindings.Os{ .windows, .posix }) |os| {
+        const h = keybindings.Host{ .os = os, .kitty = false, .mouse = false };
+        for ([_]bool{ false, true }) |pi| {
+            var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+            defer out.deinit();
+            if (pi) try writePiTextFor(&out.writer, h, 120) else try writeTextFor(&out.writer, h);
+            var rows = std.mem.splitScalar(u8, out.written(), '\n');
+            while (rows.next()) |row| {
+                if (std.mem.indexOf(u8, row, "Search prompt history") == null) continue;
+                try std.testing.expect(std.mem.indexOf(u8, row, "Ctrl+R ") != null);
+                break;
+            } else return error.MissingHistoryShortcut;
+        }
+    }
+}
+
 test "every advertised entry belongs to the registry" {
     // An app action that the screen shows must be the one the registry
     // picked for this host, so the screen can never drift from the table.
@@ -950,6 +968,7 @@ pub fn writePiTextWithKeys(out: *std.Io.Writer, h: keybindings.Host, width: usiz
 /// pi's Navigation table (`interactive-mode.js:5704-5715`).
 const pi_nav_rows = [_][2][]const u8{
     .{ "Up / Down / Left/Ctrl+B / Right/Ctrl+F", "Move cursor / browse history" },
+    .{ "Ctrl+R", "Search prompt history" },
     .{ "Alt+Left/Ctrl+Left/Alt+B / Alt+Right/Ctrl+Right/Alt+F", "Move by word" },
     .{ "Home/Ctrl+A", "Start of line" },
     .{ "End/Ctrl+E", "End of line" },

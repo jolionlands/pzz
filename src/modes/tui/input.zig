@@ -1252,6 +1252,7 @@ pub const Reader = struct {
                 // focused row" (`body.ts:378`). A terminal without the Kitty
                 // keyboard protocol can send it: it is a bare C0 byte. The session
                 // selector reads it as pi's `app.session.rename` (UX-12).
+                // At the composer the same key searches prompt history.
                 self.pos += 1;
                 break :sw .{ .key = .ctrl_r };
             },
@@ -2589,6 +2590,37 @@ test "PZZ word shortcut aliases leave real cancellation and key releases distinc
     try std.testing.expect(mapCsiParam("127;3:3u") == .none);
     try std.testing.expect(mapCsiParam("57426;3:2u") == .none);
     try std.testing.expect(mapCsiParam("127;11u") == .none);
+}
+
+test "PZZ prompt history accepts CSI-u, pasted Unicode and plain Ctrl+R without expanding draft markers" {
+    const alloc = std.testing.allocator;
+    var ed = editor.Editor.initComposer(alloc);
+    defer ed.deinit();
+    ed.pi_markers = true;
+    const older = "[paste #1] Ångström\nsecond line";
+    try ed.pushHistory(older);
+    try ed.pushHistory("Recent ÅNGSTRÖM");
+    try ed.paste("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk");
+    try std.testing.expect(ed.hasPastes());
+
+    const bytes = "\x1b[114;5u\x1b[200~ångström\x1b[201~\x12\r";
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    @memcpy(reader.buf[0..bytes.len], bytes);
+    reader.len = bytes.len;
+    while (reader.parseOne()) |ev| switch (ev) {
+        .key => |key| try std.testing.expectEqual(editor.Action.none, try ed.apply(key)),
+        .paste => |text| try ed.paste(text),
+        else => return error.UnexpectedInput,
+    };
+    try std.testing.expect(!ed.searchingHistory());
+    try std.testing.expect(!ed.hasPastes());
+    const expanded = try ed.expandPastes(alloc, ed.text());
+    defer alloc.free(expanded);
+    try std.testing.expectEqualStrings(older, expanded);
+    _ = try ed.apply(.{ .char = '!' });
+    _ = try ed.apply(.ctrl_z);
+    try std.testing.expectEqualStrings(older, ed.text());
 }
 
 test "PZZ word shortcuts edit the visible prompt and share undo and yank history" {

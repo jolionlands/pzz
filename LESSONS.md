@@ -1,5 +1,12 @@
 # Lessons Learned
 
+## Prompt search and queued drafts
+
+- Keep search in the same process-local history as Up and Down. Check both terminal layouts. Enter loads a match for editing, and closing search leaves draft text, cursor and paste markers untouched.
+- Classify login commands after paste expansion and before queueing, path completion or template expansion. Never splice a login argument into ordinary queued prompts. Test Escape during a delayed request with both an ordinary paste and a login draft present.
+- Expand long pastes before the editor retires their backing data. The unfixed run restored a literal marker. The updated mock test checks the entire text and the terminal test edits its final characters.
+- Zig 0.17.0 on Linux passed 64 history, routing, hotkey and terminal checks with one skip. Login arguments can still be visible while typing. The privacy checks cover pz history, dispatch and transcript output.
+
 ## Live progress and retry dates
 
 - Reuse the existing dashboard index when only activity changes. Check all owner metadata before updating any row, and copy labels from temporary scans.
