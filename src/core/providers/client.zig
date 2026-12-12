@@ -9,6 +9,12 @@ const proc_wire = @import("proc_transport.zig");
 
 pub const Err = types.Err;
 pub const Policy = retry.Policy(Err);
+const AttemptError = Err || error{Canceled};
+
+fn checkCanceled(cancel: ?*providers.CancelPoll) error{Canceled}!void {
+    if (cancel) |poll| if (poll.isCanceled()) return error.Canceled;
+    if (providers.start_interrupt.cancel) |src| if (src.isCanceled()) return error.Canceled;
+}
 
 /// Generic client parameterized by raw transport and error mapper types.
 ///
@@ -53,6 +59,7 @@ pub fn Client(comptime RawTr: type, comptime Map: type, comptime Slp: type) type
 
         fn providerStart(p: *providers.Provider, req: providers.Request) anyerror!*providers.Stream {
             const self: *Self = @fieldParentPtr("provider", p);
+            try checkCanceled(self.cancel);
             const req_wire = try proc_wire.buildReq(self.alloc, req);
             defer self.alloc.free(req_wire);
 
@@ -62,7 +69,7 @@ pub fn Client(comptime RawTr: type, comptime Map: type, comptime Slp: type) type
                 .req_wire = req_wire,
             };
 
-            const out = try streamRun(
+            var out = try streamRun(
                 RunTr,
                 Slp,
                 self.alloc,
@@ -72,6 +79,8 @@ pub fn Client(comptime RawTr: type, comptime Map: type, comptime Slp: type) type
                 self.slp,
                 self.cancel,
             );
+            errdefer out.deinit();
+            try checkCanceled(self.cancel);
 
             const st = try self.alloc.create(BufStream);
             st.* = .{
@@ -82,14 +91,19 @@ pub fn Client(comptime RawTr: type, comptime Map: type, comptime Slp: type) type
             return &st.stream;
         }
 
+        fn mapError(map: *Map, err: anyerror) AttemptError {
+            if (err == error.Canceled) return error.Canceled;
+            return map.map(err);
+        }
+
         const ChunkCtx = struct {
             raw: RawChunkIter = undefined,
             has_raw: bool = false,
             map_ctx: *Map = undefined,
 
-            pub fn next(self: *ChunkCtx) Err!?[]const u8 {
+            pub fn next(self: *ChunkCtx) AttemptError!?[]const u8 {
                 if (!self.has_raw) return error.TransportFatal;
-                return self.raw.next() catch |err| return self.map_ctx.map(err);
+                return self.raw.next() catch |err| return mapError(self.map_ctx, err);
             }
 
             pub fn deinit(self: *ChunkCtx) void {
@@ -106,8 +120,8 @@ pub fn Client(comptime RawTr: type, comptime Map: type, comptime Slp: type) type
             req_wire: []const u8,
             chunk: ChunkCtx = .{},
 
-            pub fn start(self: *RunTr, _: providers.Request) Err!ChunkCtx {
-                const raw = self.tr.start(self.req_wire) catch |err| return self.map.map(err);
+            pub fn start(self: *RunTr, _: providers.Request) AttemptError!ChunkCtx {
+                const raw = self.tr.start(self.req_wire) catch |err| return mapError(self.map, err);
 
                 self.chunk = .{
                     .raw = raw,
@@ -182,10 +196,10 @@ fn streamRun(
     pol: Policy,
     slp: ?*Slp,
     cancel: ?*providers.CancelPoll,
-) (retry.StepErr || Err)!RunResult {
+) (retry.StepErr || AttemptError)!RunResult {
     var tries: u16 = 0;
     while (true) {
-        if (cancel) |c| if (c.isCanceled()) return error.TransportFatal;
+        try checkCanceled(cancel);
         tries += 1;
 
         var arena = std.heap.ArenaAllocator.init(alloc);
@@ -200,20 +214,23 @@ fn streamRun(
         } else |err| {
             arena.deinit();
 
-            const step = try pol.next(err, tries);
+            const cause: Err = switch (err) {
+                error.Canceled => return error.Canceled,
+                else => |failure| failure,
+            };
+            try checkCanceled(cancel);
+            const step = try pol.next(cause, tries);
             switch (step) {
                 .retry_after_ms => |wait_ms| {
-                    if (cancel) |c| if (c.isCanceled()) return error.TransportFatal;
                     if (slp) |s| s.wait(wait_ms);
-                    if (cancel) |c| if (c.isCanceled()) return error.TransportFatal;
                 },
-                .fail => return err,
+                .fail => return cause,
             }
         }
     }
 }
 
-fn streamOnce(comptime Tr: type, alloc: std.mem.Allocator, tr: *Tr, req: providers.Request, cancel: ?*providers.CancelPoll) Err![]providers.Event {
+fn streamOnce(comptime Tr: type, alloc: std.mem.Allocator, tr: *Tr, req: providers.Request, cancel: ?*providers.CancelPoll) AttemptError![]providers.Event {
     var stream = try tr.start(req);
     defer stream.deinit();
 
@@ -224,9 +241,10 @@ fn streamOnce(comptime Tr: type, alloc: std.mem.Allocator, tr: *Tr, req: provide
     errdefer evs.deinit(alloc);
 
     while (try stream.next()) |chunk| {
-        if (cancel) |c| if (c.isCanceled()) return error.TransportFatal;
+        try checkCanceled(cancel);
         try p.feed(alloc, &evs, chunk);
     }
+    try checkCanceled(cancel);
     try p.finish(alloc, &evs);
 
     return evs.toOwnedSlice(alloc);
@@ -831,7 +849,7 @@ test "stream run aborts immediately when cancel is set before start" {
     const cancel = &flag.cancel_poll;
 
     try std.testing.expectError(
-        error.TransportFatal,
+        error.Canceled,
         streamRun(
             MockTr,
             WaitLog,
@@ -873,7 +891,7 @@ test "stream run aborts between retry sleep when cancel fires" {
     var slp = CancelSleeper{ .flag = &flag };
 
     try std.testing.expectError(
-        error.TransportFatal,
+        error.Canceled,
         streamRun(
             MockTr,
             CancelSleeper,
@@ -917,4 +935,133 @@ test "AbortSlot.abort holds mutex for entire call" {
     slot.set(&ctx.aborter);
     slot.abort();
     try std.testing.expect(called);
+}
+
+const ProcStart = struct {
+    slot: providers.AbortSlot = .{},
+    phase: ProcPhase,
+    canceled: std.atomic.Value(bool) = .init(false),
+    cancel_src: providers.CancelSrc = .{ .vt = &providers.CancelSrc.Bind(ProcStart, isCanceled).vt },
+    err: ?anyerror = null,
+
+    fn isCanceled(self: *ProcStart) bool {
+        return self.canceled.load(.acquire);
+    }
+
+    fn run(self: *ProcStart, provider: *providers.Provider, model: []const u8) void {
+        const stream = provider.startInterruptibly(.{ .model = model, .msgs = &.{} }, .{
+            .slot = &self.slot,
+            .cancel = switch (self.phase) {
+                .read, .write_error => null,
+                else => &self.cancel_src,
+            },
+        }) catch |err| {
+            self.err = err;
+            return;
+        };
+        stream.deinit();
+    }
+};
+
+const ProcPhase = enum { before_spawn, write, write_error, read, wait };
+
+fn expectProcAbort(phase: ProcPhase) !void {
+    const iog = @import("iog");
+    const now = @import("deadline.zig").nowMs;
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(cwd);
+
+    // Each fixture is finite even if the abort is lost. The marker comes from
+    // the child so slow shell startup cannot make a blocked I/O test pass.
+    const cmd: []const u8 = switch (phase) {
+        .before_spawn => ": > ready; cat >/dev/null; printf 'text:late\\nstop:done\\n'",
+        .write => ": > ready; sleep 3; cat >/dev/null; printf 'text:late\\nstop:done\\n'",
+        // Consume one byte so the worker has published its callback. Exit
+        // independently with the write still blocked when the test lets us.
+        .write_error => "if test -e release; then : > retried; cat >/dev/null; printf 'text:late\\nstop:done\\n'; exit 0; fi; " ++
+            "read -r -n 1; : > ready; for i in {1..100}; do test -e release && break; sleep 0.05; done; exit 0",
+        .read => "cat >/dev/null; (trap '' TERM; : > ready; sleep 3; printf 'text:late\\nstop:done\\n') & wait",
+        .wait => "cat >/dev/null; printf 'text:late\\nstop:done\\n'; exec >&-; : > ready; sleep 3",
+    };
+    var tr = try proc_wire.Transport.init(.{ .alloc = alloc, .cmd = cmd, .cwd = cwd });
+    defer tr.deinit();
+    var map = MapCtx{};
+    var client = Client(proc_wire.Transport, MapCtx, VoidSleeper).init(alloc, &tr, &map, try mkPol(2));
+    var start = ProcStart{ .phase = phase };
+    if (phase == .before_spawn) {
+        start.canceled.store(true, .release);
+        start.run(&client.provider, "stub");
+        try std.testing.expectError(error.FileNotFound, iog.access(tmp.dir, "ready"));
+    } else {
+        // Exceed the pipe capacity while the child deliberately ignores stdin.
+        const model = try alloc.alloc(u8, if (phase == .write or phase == .write_error) 2 * 1024 * 1024 else 4);
+        defer alloc.free(model);
+        @memset(model, 'x');
+        const stop_at = try pushProcAbort(&start, &client.provider, model, tmp.dir);
+        if (phase == .write_error) try std.testing.expectError(error.FileNotFound, iog.access(tmp.dir, "retried"));
+        try std.testing.expect(now() - stop_at < 1500);
+    }
+    try std.testing.expectEqual(error.Canceled, start.err orelse return error.ExpectedProviderCancellation);
+    try std.testing.expect(start.slot.cur == null);
+    start.slot.abort();
+}
+
+fn pushProcAbort(start: *ProcStart, provider: *providers.Provider, model: []const u8, dir: std.Io.Dir) !i64 {
+    const iog = @import("iog");
+    const now = @import("deadline.zig").nowMs;
+    const thread = try std.Thread.spawn(.{}, ProcStart.run, .{ start, provider, model });
+    defer thread.join();
+    const until = now() + 10_000;
+    while (true) {
+        iog.access(dir, "ready") catch |err| {
+            if (err != error.FileNotFound) return err;
+            if (now() >= until) return error.ProviderDidNotStart;
+            try iog.sleepNs(5 * std.time.ns_per_ms);
+            continue;
+        };
+        break;
+    }
+    if (start.phase == .write_error) {
+        // Pause AbortSlot.abort after taking its lock. Let the child break
+        // the pipe first, then wait until slot.set(null) is blocked by us.
+        if (!start.slot.mu.tryLock()) return error.AbortSlotBusy;
+        defer start.slot.mu.unlock(iog.get());
+        const aborter = start.slot.cur orelse return error.NoProviderAborter;
+        try iog.writeFile(dir, "release", "");
+        while (start.slot.mu.state.load(.acquire) != .contended) {
+            if (now() >= until) return error.ProviderDidNotRetire;
+            try iog.sleepNs(std.time.ns_per_ms);
+        }
+        const stop_at = now();
+        aborter.abort();
+        return stop_at;
+    }
+    const stop_at = now();
+    start.canceled.store(true, .release);
+    start.slot.abort();
+    start.slot.abort();
+    return stop_at;
+}
+
+test "proc cancellation prevents an already canceled request from spawning" {
+    try expectProcAbort(.before_spawn);
+}
+
+test "proc cancellation interrupts a blocked request write without retrying" {
+    try expectProcAbort(.write);
+}
+
+test "proc cancellation during retirement of a broken pipe prevents a second spawn" {
+    try expectProcAbort(.write_error);
+}
+
+test "proc cancellation interrupts a read held by a TERM-ignoring descendant" {
+    try expectProcAbort(.read);
+}
+
+test "proc cancellation interrupts the wait after stdout closes" {
+    try expectProcAbort(.wait);
 }
