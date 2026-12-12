@@ -8,6 +8,8 @@ const jsonl_ext = ".jsonl";
 pub const Plan = struct {
     sid: []u8,
     dir_path: []u8,
+    /// This selection reserved a new key without publishing a document.
+    fresh: bool = false,
 
     pub fn deinit(self: *Plan, alloc: std.mem.Allocator) void {
         alloc.free(self.sid);

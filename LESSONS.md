@@ -1,5 +1,24 @@
 # Lessons Learned
 
+## Reading and naming a Pi session
+
+- Keep the active context separate from the full transcript. Apply edits
+  and compaction for messages and current usage, but count metered work
+  on every branch. In a synthetic RPC session the active context used
+  nine tokens while all branches accounted for 31 and a cost of 1.25.
+- Carry the fresh-session decision from selection. A missing file could
+  mean a new exact ID or a moved conversation. A live rename once
+  recreated a moved file and reported success. The same probe now
+  returns an error without creating a file. Publish a title before its
+  notification and keep memory-only entry IDs stable across renames.
+- Keep the strict JSON parser first. Pi history can round-trip isolated
+  UTF-16 escapes, but that exception must not affect provider commands.
+  Test valid nested input in both protocols as well as malformed input.
+- The Zig 0.17 Linux run passed 454 focused tests with six skips.
+  CLI probes covered both storage modes, a moved file, escaped keys
+  and an 85-level ignored field in a state request. The tree test
+  covers a chain of 2,048 entries.
+
 ## Steering after a tool batch
 
 - Treat a steering message as delivered when its user entry is published.

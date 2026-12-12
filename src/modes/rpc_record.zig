@@ -63,7 +63,7 @@ pub const Responder = struct {
             // `rpc-mode.js:31-37`: {id, type, command, success, data}.
             if (id) |value| {
                 try js.objectField("id");
-                try js.write(value);
+                try @import("../core/tools/pi_args.zig").writeProjected(&js, value);
             }
             try js.objectField("type");
             try js.write("response");
@@ -73,7 +73,8 @@ pub const Responder = struct {
             try js.write(true);
             if (fields.len != 0) {
                 try js.objectField("data");
-                try js.write(data);
+                // Pi session entries may contain escaped lone UTF-16 units.
+                try @import("../core/tools/pi_args.zig").writeProjected(&js, data);
             }
         } else {
             try js.objectField("type");
@@ -103,7 +104,7 @@ pub const Responder = struct {
         if (self.pi) {
             if (id) |value| {
                 try js.objectField("id");
-                try js.write(value);
+                try @import("../core/tools/pi_args.zig").writeProjected(&js, value);
             }
             try js.objectField("type");
             try js.write("response");
@@ -112,7 +113,7 @@ pub const Responder = struct {
             try js.objectField("success");
             try js.write(false);
             try js.objectField("error");
-            try js.write(message);
+            try @import("../core/tools/pi_args.zig").writeProjected(&js, message);
         } else {
             try js.objectField("type");
             try js.write("rpc_error");

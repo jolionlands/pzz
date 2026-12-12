@@ -36,6 +36,8 @@ each line and keep stdin open. An oversized line ends the input stream.
 | `text`, `message` | Prompt content. `prompt` checks `text` first. Pi steering and follow-up commands check `message` first. |
 | `streamingBehavior` | Use `steer` or `followUp` on a Pi prompt sent during a turn. |
 | `mode` | Use `one-at-a-time` or `all` when changing a queue mode. |
+| `since` | Optional entry ID string for `get_entries`. Omit it for the complete session. |
+| `name` | New session title for `set_session_name`. |
 | `arg` | An alternative to `text`, and the argument for `bg`, `fork` and `resume`. |
 | `model`, `model_id` | The model, for `model`. |
 | `provider` | The provider, for `model` and `provider`. |
@@ -68,6 +70,13 @@ or appear in a queue response.
 | `clear_queue` | - | With a Pi profile, return and remove the pending `steering` and `followUp` arrays. |
 | `set_steering_mode` | - | Save the Pi steering queue mode and apply it to this session. |
 | `set_follow_up_mode` | - | Save the Pi follow-up queue mode independently. |
+| `get_entries` | - | Pi entries in file order, optionally after `since`, with `leafId`. |
+| `get_tree` | - | Pi branch nodes with labels and children, plus `leafId`. |
+| `get_messages` | - | The current Pi conversation after compaction and context edits. |
+| `get_fork_messages` | - | User prompts with text and entry IDs across all branches. |
+| `get_last_assistant_text` | - | Text from the last assistant reply, skipping empty aborted replies. |
+| `get_session_stats` | - | Whole-session usage and the active context estimate when available. |
+| `set_session_name` | - | Rename this Pi session and emit `session_info_changed` before the response. |
 | `tree` | - | The session tree. |
 | `fork` | - | Fork a session. |
 | `compact` | - | Compact the session. |
@@ -125,6 +134,34 @@ Other commands wait for the worker. Switching sessions requires an empty
 queue. Abort leaves queued messages available for delivery. Send
 `clear_queue` before `abort` to discard them. A request to quit also waits
 for the worker, so abort first to interrupt an outstanding request.
+
+## Reading a Pi session
+
+These commands wait for the active turn to finish. Use `get_state` to
+check progress during a turn. Read `get_messages` for the current model
+context and `get_entries` for the complete record, including other branches,
+custom entries and messages removed from context. Treat these responses as
+private session data. A saved conversation can contain tool output and
+`pz.events` records. A memory-only session exposes no session file.
+
+```jsonl
+{"id":"a","type":"get_entries"}
+{"id":"b","type":"get_entries","since":"entry-id-from-a"}
+{"id":"c","type":"get_messages"}
+{"id":"d","type":"set_session_name","name":"Release checks"}
+```
+
+The cursor is exclusive. Use the last returned entry ID for the next
+incremental read. An unknown or null cursor fails the request. The latest
+entry may be absent in a new session, in which case `leafId` is null.
+If there is no final assistant text, the response data omits `text`.
+
+`get_session_stats` counts all branches, including usage from earlier
+compactions. Its `contextUsage` concerns only the active context. After a
+compaction, tokens and percent stay null until fresh usage is available.
+A later context edit invalidates an old measurement, so pz estimates the
+edited messages and current system prompt. An unknown model window omits
+`contextUsage`.
 
 ## The responses
 

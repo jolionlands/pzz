@@ -100,7 +100,7 @@ pub const Writer = struct {
     }
 
     pub fn append(self: *Writer, sid: []const u8, ev: Event) !void {
-        if (ev.custom != null or ev.steering_prompt) return self.appendImmediately(sid, ev);
+        if (ev.custom != null or ev.explicit_rename or ev.steering_prompt) return self.appendImmediately(sid, ev);
         try self.queue(sid, ev);
         try self.flushSid(sid);
     }
@@ -108,7 +108,7 @@ pub const Writer = struct {
     /// Streaming stores batch deltas until a tool/message boundary. One flush
     /// reads and publishes the document once, instead of once per character.
     pub fn appendBuffered(self: *Writer, sid: []const u8, ev: Event) !void {
-        if (ev.custom != null or ev.steering_prompt) return self.appendImmediately(sid, ev);
+        if (ev.custom != null or ev.explicit_rename or ev.steering_prompt) return self.appendImmediately(sid, ev);
         if (ev.data == .prompt) try self.flushSid(sid);
         try self.queue(sid, ev);
         const item = self.sessions.get(sid).?;
@@ -172,10 +172,11 @@ pub const Writer = struct {
     fn publish(self: *Writer, sid: []const u8, item: *Pending, work: std.mem.Allocator) !void {
         var session = document.load(work, self.dir, sid) catch |err| switch (err) {
             error.FileNotFound => blk: {
-                // Steering follows an already published tool result. Never
-                // recreate a missing conversation with just the correction.
+                // Renames and steering require a previously published session.
+                // Do not replace a missing file with only the new entry.
                 const events = item.events.items;
-                if (events[events.len - 1].steering_prompt) return error.SessionChanged;
+                const last = events[events.len - 1];
+                if (last.steering_prompt or last.explicit_rename) return error.SessionChanged;
                 break :blk try document.init(work, sid);
             },
             else => return err,
@@ -228,6 +229,32 @@ test "plan publication failure cannot persist a rejected queued transition later
         for (saved.entries.items) |entry| {
             try std.testing.expect(!std.mem.eql(u8, entry.customType() orelse "", "pi-plan"));
         }
+    }
+}
+
+test "PZZ RPC history rejected renames cannot be acknowledged or published by a later flush" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |buffered| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var writer = try Writer.init(a, tmp.dir, .{});
+        defer writer.deinit();
+        try document.ensureStarted(a, tmp.dir, "rename");
+        try writer.appendBuffered("rename", schema.renameEvent("original", 42));
+        try tmp.dir.rename("rename.jsonl", tmp.dir, "kept.jsonl", iog.get());
+        const change = schema.renameEvent("unsaved", 43);
+        try std.testing.expectError(error.SessionChanged, if (buffered) writer.appendBuffered("rename", change) else writer.append("rename", change));
+        try std.testing.expectEqual(@as(usize, 0), writer.sessions.get("rename").?.events.items.len);
+        try tmp.dir.rename("kept.jsonl", tmp.dir, "rename.jsonl", iog.get());
+        try writer.flushAll();
+        var session = try document.load(a, tmp.dir, "rename");
+        defer session.deinit();
+        var count: usize = 0;
+        for (session.entries.items) |*entry| if (entry.kind == .session_info) {
+            try std.testing.expectEqualStrings("original", entry.sessionName().?);
+            count += 1;
+        };
+        try std.testing.expectEqual(@as(usize, 1), count);
     }
 }
 
@@ -499,6 +526,7 @@ test "jsonl append preserves event order" {
         \\      null
         \\    .pi_response_pending: bool = false
         \\    .steering_prompt: bool = false
+        \\    .explicit_rename: bool = false
         \\  [1]: core.session.schema.Event
         \\    .version: u16 = 1
         \\    .at_ms: i64 = 2
@@ -522,6 +550,7 @@ test "jsonl append preserves event order" {
         \\      null
         \\    .pi_response_pending: bool = false
         \\    .steering_prompt: bool = false
+        \\    .explicit_rename: bool = false
         \\  [2]: core.session.schema.Event
         \\    .version: u16 = 1
         \\    .at_ms: i64 = 3
@@ -545,6 +574,7 @@ test "jsonl append preserves event order" {
         \\      null
         \\    .pi_response_pending: bool = false
         \\    .steering_prompt: bool = false
+        \\    .explicit_rename: bool = false
     ).expectEqual(rows.items);
     if (@import("builtin").os.tag != .windows) {
         const st = try tmp.dir.statFile(iog.get(), "s1.jsonl", .{});
