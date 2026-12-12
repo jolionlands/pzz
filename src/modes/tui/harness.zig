@@ -1,6 +1,7 @@
 //! TUI harness: main event loop, input dispatch, panel management.
 const std = @import("std");
 const iog = @import("iog");
+const hotkeys = @import("hotkeys.zig");
 const core = @import("../../core.zig");
 /// P27: whether this run publishes the owner's `pi-worktree` commands. The
 /// runtime sets that answer once per run; the picker reads it here.
@@ -107,12 +108,24 @@ pub const Ui = struct {
 
     /// Replace the queued-message display (Pi updatePendingMessagesDisplay).
     pub fn setQueue(self: *Ui, steering: []const []u8, follow_up: []const []u8) !void {
+        return self.setQueueFor(steering, follow_up, hotkeys.host());
+    }
+
+    fn setQueueFor(self: *Ui, steering: []const []u8, follow_up: []const []u8, host: hotkeys.Host) !void {
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         errdefer buf.deinit(self.alloc);
-        if (steering.len + follow_up.len > 0) {
-            for (steering) |m| try buf.print(self.alloc, "Steering: {s}\n", .{firstLine(m)});
-            for (follow_up) |m| try buf.print(self.alloc, "Follow-up: {s}\n", .{firstLine(m)});
-            try buf.appendSlice(self.alloc, "\u{21B3} Alt+Up to edit all queued messages");
+        const count = steering.len + follow_up.len;
+        if (count > 0) {
+            // Reserve the final row for the restore shortcut even when crowded.
+            const visible = if (count >= max_queue_rows) max_queue_rows - 2 else count;
+            const first = @min(steering.len, visible);
+            for (steering[0..first]) |m| try buf.print(self.alloc, "Steering: {s}\n", .{firstLine(m)});
+            for (follow_up[0 .. visible - first]) |m| try buf.print(self.alloc, "Follow-up: {s}\n", .{firstLine(m)});
+            if (visible < count) try buf.print(self.alloc, "+{d} more queued\n", .{count - visible});
+            const keys = @import("../../core/keybindings.zig").tableFor(host);
+            const chord = keys.canonical(.message_dequeue) orelse return error.MissingQueueShortcut;
+            var label: [48]u8 = undefined;
+            try buf.print(self.alloc, "\u{21B3} {s} to edit all queued messages", .{try hotkeys.displayChord(chord, &label)});
         }
         const next = try buf.toOwnedSlice(self.alloc);
         if (self.queue_text.len != 0) self.alloc.free(self.queue_text);
@@ -123,11 +136,13 @@ pub const Ui = struct {
         return if (std.mem.indexOfScalar(u8, m, '\n')) |i| m[0..i] else m;
     }
 
+    const max_queue_rows = 6;
+
     fn queueHeight(self: *const Ui) usize {
         if (self.queue_text.len == 0) return 0;
         const h = self.frm.h;
         if (h < 10) return 0;
-        return @min(1 + std.mem.count(u8, self.queue_text, "\n"), 6);
+        return @min(1 + std.mem.count(u8, self.queue_text, "\n"), max_queue_rows);
     }
 
     const BorderStatus = struct {
@@ -2593,6 +2608,27 @@ test "harness resize reallocates frame and renderer" {
     out.clear();
     try ui.draw(&out);
     try std.testing.expect(out.view().len != 0);
+}
+
+test "PZZ live save alert queue displays the host restore shortcut in both layouts" {
+    const alloc = std.testing.allocator;
+    var ui = try Ui.init(alloc, 80, 24, "m", "p");
+    defer ui.deinit();
+    var draft = "draft".*;
+    for ([_]bool{ false, true }) |regular| {
+        ui.setPiMode(true);
+        if (regular) ui.enableMainScreen();
+        for ([_]hotkeys.Host{ .{ .os = .windows }, .{ .os = .wsl }, .{ .os = .posix } }) |host| {
+            try ui.setQueueFor(&.{&draft}, &.{}, host);
+            const expected = if (host.os == .posix) "Alt+Up to edit all queued messages" else "Alt+Q to edit all queued messages";
+            try std.testing.expect(std.mem.indexOf(u8, ui.queue_text, expected) != null);
+            try ui.setQueueFor(&.{ &draft, &draft, &draft }, &.{ &draft, &draft, &draft, &draft }, host);
+            try std.testing.expectEqual(@as(usize, 6), ui.queueHeight());
+            try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, ui.queue_text, "\n"));
+            try std.testing.expect(std.mem.indexOf(u8, ui.queue_text, "Follow-up: draft\n+3 more queued\n") != null);
+            try std.testing.expect(std.mem.endsWith(u8, ui.queue_text, expected));
+        }
+    }
 }
 
 test "PZZ live queue modes preserve the previous display on allocation failure" {

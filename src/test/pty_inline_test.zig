@@ -720,6 +720,68 @@ test "PZZ HTTP idle timeout can be changed from the keyboard before sending" {
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "HTTP idle timeout") == null);
 }
 
+test "PZZ live save alert PTY shows unsaved history and keeps the queued draft recoverable" {
+    for ([_][]const u8{ "regular", "fullscreen" }) |mode| try checkLiveSaveAlert(mode);
+}
+
+fn checkLiveSaveAlert(mode: []const u8) !void {
+    const a = std.testing.allocator;
+    const core = @import("../core.zig");
+    var fx = try Fixture.init(a, &.{"AnswerBeforeSave83"});
+    defer fx.deinit();
+    var doc = try core.session.pi_format.initSession(a, .{ .id = "save", .version = 3, .parent_session = null, .timestamp = "2026-03-01T00:00:00.000Z", .cwd = fx.cwd });
+    defer doc.deinit();
+    const raw = try core.session.pi_format.writeSessionAlloc(a, &doc);
+    defer a.free(raw);
+    try fx.tmp.dir.writeFile(iog.get(), .{ .sub_path = "save.jsonl", .data = raw });
+    const target = try std.fs.path.join(a, &.{ fx.cwd, "save.jsonl" });
+    defer a.free(target);
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 108;
+        harness.conpty.screen_rows = 30;
+    } else {
+        harness.tui.initial_cols = 108;
+        harness.tui.initial_rows = 30;
+    }
+    fx.stub.refuse_session_in = fx.tmp.dir;
+    fx.stub.header_delay_ms = 700;
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "%/", .timeout_ms = 20000 } },
+        .{ .inject = "check" ++ enter ++ "DraftAfterSave83\x11second\x11third\x11fourth\x11fifth\x11sixth\x11LastDraft83\x11" },
+        .{ .wait_for = .{ .text = "History may be incomplete", .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "Queued messages kept", .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "+3 more queued", .timeout_ms = 8000 } },
+        .{ .snapshot = "warning" },
+        .{ .inject = if (@import("../modes/tui/hotkeys.zig").host().windowsKeybindings()) "\x1bq" else "\x1b[1;3A" },
+        .{ .wait_for = .{ .text = "Restored 7 queued messages", .timeout_ms = 8000 } },
+        .{ .inject = "_ready" },
+        .{ .wait_for = .{ .text = "LastDraft83_ready", .timeout_ms = 8000 } },
+        .{ .snapshot = "restored" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    const args: []const []const u8 = &.{ "--pi-profile", fx.profile, "--tui-mode", mode, "--provider", "acme", "--model", "m", "--session", target };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, args, &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    const screen = out.snapshots[0].grid;
+    const hint = if (@import("../modes/tui/hotkeys.zig").host().windowsKeybindings()) "Alt+Q to edit all queued messages" else "Alt+Up to edit all queued messages";
+    try std.testing.expect(std.mem.indexOf(u8, screen, hint) != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, screen, "Session write failed"));
+    const prefix = "Session write failed (";
+    const start = (std.mem.indexOf(u8, screen, prefix) orelse return error.NoWriteCause) + prefix.len;
+    const end = std.mem.indexOfScalarPos(u8, screen, start, ')') orelse return error.NoWriteCause;
+    try std.testing.expect(end > start);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, screen, screen[start..end]));
+    try std.testing.expect(std.mem.indexOf(u8, screen, "AnswerBeforeSave83") != null);
+    try std.testing.expect(std.mem.indexOf(u8, screen, "Follow-up: DraftAfterSave83") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "LastDraft83_ready") != null);
+}
+
 test "PZZ live queue modes PTY resume cannot carry a queued draft to another session" {
     const a = std.testing.allocator;
     const core = @import("../core.zig");

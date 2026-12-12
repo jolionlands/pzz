@@ -112,7 +112,14 @@ and history shortcuts.
 Enter submits a message. While the agent is working, Enter queues a steering
 message and Ctrl+Q queues a follow-up. POSIX terminals also support Alt+Enter
 for follow-ups. The queue appears above the editor. Use Alt+Q or Alt+Up to
-restore queued text for editing before switching sessions.
+restore queued text for editing before switching sessions. The hint shows
+Alt+Q on Windows and WSL and Alt+Up on other systems.
+
+If the session cannot be saved, pz keeps the visible answer and shows
+the first write error for the turn. When the error ends the turn, pz
+keeps queued text for editing until you restore it. A later background
+turn cannot send the drafts. Check the session location before retrying.
+The latest answer may be missing from saved history.
 
 When the current turn ends, pz sends steering messages before follow-ups.
 Within each queue, older messages go first. In a Pi profile, use

@@ -68,6 +68,8 @@ pub const SlowSse = struct {
     /// the stub stops answering and `second_len` stays 0.
     second_request: [128 * 1024]u8 = undefined,
     second_len: usize = 0,
+    // Break only this fixture's session target after reading the request.
+    refuse_session_in: ?std.Io.Dir = null,
 
     pub fn port(self: *const SlowSse) u16 {
         return self.server.socket.address.getPort();
@@ -132,6 +134,17 @@ pub const SlowSse = struct {
             }
             if (len >= want) break;
         }
+        if (index == 0) if (self.refuse_session_in) |dir| {
+            if (len < want) return false;
+            dir.rename("save.jsonl", dir, "before.jsonl", iog.get()) catch |err| {
+                std.debug.print("could not move fixture session: {s}\n", .{@errorName(err)});
+                return false;
+            };
+            dir.createDir(iog.get(), "save.jsonl", .default_dir) catch |err| {
+                std.debug.print("could not block fixture save: {s}\n", .{@errorName(err)});
+                return false;
+            };
+        };
         if (index == 1) {
             // Cut at the buffer, the request would lose the steered text at its end, and the
             // test would blame steering for the stub's buffer.
@@ -392,7 +405,11 @@ test "UXR2-32 PTY: Enter queues steering during a stream, Alt+Enter a follow-up,
     const g = out.snapshots;
     // Enter queued a steering message: Pi's pending area, and the turn runs on.
     try std.testing.expect(std.mem.indexOf(u8, g[0].grid, "Steering: steer me") != null);
-    try std.testing.expect(std.mem.indexOf(u8, g[0].grid, "Alt+Up to edit all queued messages") != null);
+    const restore_hint = if (@import("../modes/tui/hotkeys.zig").host().windowsKeybindings())
+        "Alt+Q to edit all queued messages"
+    else
+        "Alt+Up to edit all queued messages";
+    try std.testing.expect(std.mem.indexOf(u8, g[0].grid, restore_hint) != null);
     try std.testing.expect(std.mem.indexOf(u8, g[0].grid, "Operation aborted") == null);
     // Alt+Enter added a follow-up line next to it.
     try std.testing.expect(std.mem.indexOf(u8, g[1].grid, "Steering: steer me") != null);

@@ -2484,11 +2484,7 @@ const TuiSink = struct {
                     else => return err,
                 };
             },
-            .session_write_err => |msg| {
-                const note = try std.fmt.allocPrint(self.ui.alloc, "[session write failed: {s}]", .{msg});
-                defer self.ui.alloc.free(note);
-                try self.ui.tr.infoText(note);
-            },
+            .session_write_err => |msg| try noteSessionWriteErr(self.ui, msg),
             .agent_status => |as| {
                 const phase: tui_transcript.AgentPhase = switch (as.phase) {
                     .running => .running,
@@ -2899,7 +2895,6 @@ const SettingsTurn = struct {
         live.thr = null;
         live.running = false;
         live.done = false;
-        if (live.err_name) |name| live.alloc.free(name);
         live.err_name = null;
         live.mu.unlock(iog.get());
         self.finishJoined(live);
@@ -2983,7 +2978,7 @@ const LiveTurn = struct {
     next_seq: u64 = 1,
     done: bool = false,
     running: bool = false,
-    err_name: ?[]u8 = null,
+    err_name: ?[]const u8 = null,
     thr: ?std.Thread = null,
     wake_r: std.posix.fd_t,
     wake_w: std.posix.fd_t,
@@ -2996,6 +2991,11 @@ const LiveTurn = struct {
     /// Retry notices from the loop thread, owned text lines drained by the UI thread.
     retry_notes: std.ArrayListUnmanaged(UiNote) = .empty,
     retry_head: usize = 0,
+    // Separate from the allocating retry queue. The event can contain a
+    // borrowed slice and failure to copy it must never release queued drafts.
+    write_notice: ?WriteNotice = null,
+    write_pending: bool = false,
+    write_origin: enum { none, primary, superseded } = .none,
     last_stop: ?core.providers.StopReason = null,
     last_err: ?[]u8 = null,
     last_model: ?[]u8 = null,
@@ -3105,7 +3105,6 @@ const LiveTurn = struct {
         self.agent_statuses.deinit(self.alloc);
         for (self.retry_notes.items[self.retry_head..]) |note| note.free(self.alloc);
         self.retry_notes.deinit(self.alloc);
-        if (self.err_name) |name| self.alloc.free(name);
         if (self.last_err) |e| self.alloc.free(e);
         if (self.last_model) |m| self.alloc.free(m);
         if (self.last_req) |*req| req.deinit(self.alloc);
@@ -3376,6 +3375,69 @@ const LiveTurn = struct {
         self.nudge();
     }
 
+    // Streaming can fail on every append. Show the first failure promptly
+    // and keep it visible without repeating the warning for each delta.
+    const WriteNotice = struct {
+        buf: [128]u8 = undefined,
+        len: usize = 0,
+
+        fn init(name: []const u8) WriteNotice {
+            var out: WriteNotice = .{};
+            const value = if (name.len <= out.buf.len) name else "unknown error";
+            @memcpy(out.buf[0..value.len], value);
+            out.len = value.len;
+            return out;
+        }
+
+        fn text(self: *const WriteNotice) []const u8 {
+            return self.buf[0..self.len];
+        }
+    };
+
+    fn warnWrite(self: *LiveTurn, name: []const u8, terminal: bool) void {
+        {
+            self.mu.lockUncancelable(iog.get());
+            defer self.mu.unlock(iog.get());
+            // A hook can report its stored failure after the diagnostic has
+            // already replaced it. Never reinstate a superseded cause.
+            if (terminal and self.write_origin != .superseded) self.write_origin = .primary;
+            if (self.write_notice != null) return;
+            self.write_notice = WriteNotice.init(name);
+            self.write_pending = true;
+        }
+        self.nudge();
+    }
+
+    fn popWrite(self: *LiveTurn) ?WriteNotice {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        if (!self.write_pending) return null;
+        self.write_pending = false;
+        return self.write_notice;
+    }
+
+    fn renderNotes(self: *LiveTurn, ui: *tui_harness.Ui) !void {
+        const alloc = self.alloc;
+        if (self.popWrite()) |notice| try noteSessionWriteErr(ui, notice.text());
+        while (self.popRetry()) |note| {
+            defer note.free(alloc);
+            switch (note) {
+                .text => |t| try ui.tr.infoText(t),
+                .retry_start => |r| try ui.startRetry(r.at_ms, r.attempt, r.max, r.delay_ms),
+                .retry_end => |r| {
+                    ui.endRetry();
+                    if (!r.success) {
+                        // UXJ-4: an exhausted retry says so in the header row.
+                        ui.retryGaveUp(r.attempt);
+                        const msg = try retryFailText(alloc, r.attempt, r.final_error);
+                        defer alloc.free(msg);
+                        try ui.tr.showError(msg);
+                    }
+                },
+            }
+        }
+    }
+
     /// The caller frees the returned note with `UiNote.free`.
     fn popRetry(self: *LiveTurn) ?UiNote {
         self.mu.lockUncancelable(iog.get());
@@ -3405,10 +3467,24 @@ const LiveTurn = struct {
     }
 
     const Completion = struct {
-        err_name: ?[]u8 = null,
+        err_name: ?[]const u8 = null,
+        write_failed: bool = false,
+        error_shown: bool = false,
+
+        fn keepDrafts(self: Completion) bool {
+            return self.write_failed and self.err_name != null;
+        }
+
+        fn reportError(self: Completion, ui: *tui_harness.Ui) !void {
+            if (self.error_shown) return;
+            const name = self.err_name orelse return;
+            const msg = try report.fromName(ui.alloc, name);
+            defer ui.alloc.free(msg);
+            try ui.tr.infoText(msg);
+        }
     };
 
-    fn takeCompletion(self: *LiveTurn) ?Completion {
+    fn takeCompletion(self: *LiveTurn, mode: enum { rendered, join_only }) ?Completion {
         var thr: ?std.Thread = null;
         var out: Completion = .{};
 
@@ -3417,9 +3493,22 @@ const LiveTurn = struct {
             self.mu.unlock(iog.get());
             return null;
         }
+        // A worker can append after the corresponding UI drain but before
+        // publishing done. Starting the next turn would clear those events.
+        if (mode == .rendered and (self.write_pending or self.ev_head < self.evs.items.len or
+            self.retry_head < self.retry_notes.items.len or self.agent_head < self.agent_statuses.items.len))
+        {
+            self.mu.unlock(iog.get());
+            self.nudge();
+            return null;
+        }
         self.done = false;
         thr = self.thr;
         self.thr = null;
+        if (self.write_notice) |notice| {
+            out.write_failed = true;
+            if (self.err_name) |name| out.error_shown = self.write_origin == .primary and !self.write_pending and std.mem.eql(u8, name, notice.text());
+        }
         out.err_name = self.err_name;
         self.err_name = null;
         self.mu.unlock(iog.get());
@@ -3450,10 +3539,7 @@ const LiveTurn = struct {
         }
         self.running = true;
         self.done = false;
-        if (self.err_name) |name| {
-            self.alloc.free(name);
-            self.err_name = null;
-        }
+        self.err_name = null;
         self.last_stop = null;
         if (self.last_err) |e| {
             self.alloc.free(e);
@@ -3469,6 +3555,9 @@ const LiveTurn = struct {
         for (self.retry_notes.items[self.retry_head..]) |note| note.free(self.alloc);
         self.retry_notes.items.len = 0;
         self.retry_head = 0;
+        self.write_notice = null;
+        self.write_pending = false;
+        self.write_origin = .none;
         for (self.agent_statuses.items[self.agent_head..]) |as| self.alloc.free(as.agent_id);
         self.agent_statuses.items.len = 0;
         self.agent_head = 0;
@@ -3518,15 +3607,12 @@ const LiveTurn = struct {
 
         if (ctx.live.watchdog) |bridge| bridge.source().setActive(false);
 
-        var err_name: ?[]u8 = null;
-        if (run_res) |_| {} else |err| {
-            err_name = ctx.live.alloc.dupe(u8, @errorName(err)) catch null;
-        }
+        // @errorName returns static storage. A fatal result must survive OOM.
+        const err_name: ?[]const u8 = if (run_res) |_| null else |err| @errorName(err);
 
         ctx.live.mu.lockUncancelable(iog.get());
         ctx.live.running = false;
         ctx.live.done = true;
-        if (ctx.live.err_name) |name| ctx.live.alloc.free(name);
         ctx.live.err_name = err_name;
         ctx.live.mu.unlock(iog.get());
         ctx.live.nudge();
@@ -3550,8 +3636,19 @@ const LiveTurn = struct {
 };
 
 const LiveTurnSink = struct {
-    mode_sink: core.loop.ModeSink = .{ .vt = &core.loop.ModeSink.Bind(@This(), @This().push).vt },
+    mode_sink: core.loop.ModeSink = .{ .vt = &.{
+        .push = core.loop.ModeSink.Bind(@This(), @This().push).vt.push,
+        .terminal_write = terminalWrite,
+    } },
     live: *LiveTurn,
+
+    fn terminalWrite(mode: *core.loop.ModeSink, cause: ?anyerror) void {
+        const self: *LiveTurnSink = @fieldParentPtr("mode_sink", mode);
+        if (cause) |err| return self.live.warnWrite(@errorName(err), true);
+        self.live.mu.lockUncancelable(iog.get());
+        defer self.live.mu.unlock(iog.get());
+        self.live.write_origin = .superseded;
+    }
 
     fn push(self: *LiveTurnSink, ev: core.loop.ModeEv) !void {
         switch (ev) {
@@ -3572,7 +3669,8 @@ const LiveTurnSink = struct {
                     if (parsed.value == .string) try self.live.enqueueCustom(parsed.value.string);
                 };
             },
-            else => {}, // replay/session_write_err are handled by the owning session
+            .session_write_err => |name| self.live.warnWrite(name, false),
+            else => {},
         }
     }
 };
@@ -3787,6 +3885,14 @@ fn freeProviderEv(alloc: std.mem.Allocator, ev: core.providers.Event) void {
 }
 
 test "PZZ JSON terminal plan and memory saves and cancellation settle with the original failure" {
+    try checkAuxiliaryFailure(false);
+}
+
+test "PZZ live save alert shows a plan or memory write failure only once" {
+    try checkAuxiliaryFailure(true);
+}
+
+fn checkAuxiliaryFailure(comptime terminal: bool) !void {
     const alloc = std.testing.allocator;
     const Fixture = struct {
         session_store: core.session.SessionStore = .{ .vt = &core.session.SessionStore.Bind(@This(), append, replay, deinit).vt },
@@ -3794,6 +3900,7 @@ test "PZZ JSON terminal plan and memory saves and cancellation settle with the o
         fail: bool = false,
         stopped: bool = false,
         early_abort: bool,
+        diagnostic_oom: ?*std.testing.FailingAllocator = null,
         saves: usize = 0,
 
         fn append(self: *@This(), _: []const u8, event: core.session.Event) !void {
@@ -3801,6 +3908,10 @@ test "PZZ JSON terminal plan and memory saves and cancellation settle with the o
             if (self.fail and event.custom != null) {
                 try std.testing.expect(self.stopped != self.early_abort);
                 self.saves += 1;
+                if (self.diagnostic_oom) |failing| {
+                    failing.fail_index = failing.alloc_index;
+                    return error.OutOfMemory;
+                }
                 return error.FixtureCustomSaveFailed;
             }
         }
@@ -3813,29 +3924,40 @@ test "PZZ JSON terminal plan and memory saves and cancellation settle with the o
         }
         fn close(_: *@This()) void {}
 
-        fn finish(ctx: ?*anyopaque, _: *const core.loop.CompletedTurn) !?core.loop.TurnDecision {
+        fn start(ctx: ?*anyopaque) !void {
             const store: *core.session.SessionStore = @ptrCast(@alignCast(ctx.?));
             const records = [_]core.session.Event.Custom{.{ .custom_type = "memory", .data_json = "{}" }};
             try store.append("work", .{ .at_ms = 1, .custom = &records });
+        }
+        fn finish(ctx: ?*anyopaque, _: *const core.loop.CompletedTurn) !?core.loop.TurnDecision {
+            try start(ctx);
             return null;
         }
     };
-    const Phase = enum { plan, memory, canceled };
-    for ([_]Phase{ .plan, .memory, .canceled }) |phase| {
-        const plan = phase == .plan;
+    const Phase = enum { plan, memory, canceled, custom, diagnostic, startup };
+    for ([_]Phase{ .plan, .memory, .canceled, .custom, .diagnostic, .startup }) |phase| {
+        const diagnostic = phase == .diagnostic or phase == .startup;
+        if (!terminal and (phase == .custom or diagnostic)) continue;
+        const plan = phase == .plan or phase == .diagnostic;
+        var failing = std.testing.FailingAllocator.init(alloc, .{});
         var flag: TurnCancelFlag = .{};
         if (phase == .canceled) flag.request();
-        var fixture: Fixture = .{ .early_abort = phase == .canceled };
+        var fixture: Fixture = .{ .early_abort = phase == .canceled or phase == .custom or phase == .startup };
         var buf: std.Io.Writer.Allocating = .init(alloc);
         defer buf.deinit();
         var writer = json_event.Writer.init(alloc, &buf.writer, .{});
         defer writer.deinit();
         var sink = JsonSink{ .alloc = alloc, .out = &buf.writer, .pi = &writer };
+        var live = try LiveTurn.init(alloc);
+        defer live.deinit();
+        var live_sink: LiveTurnSink = .{ .live = &live };
+        const mode = if (terminal) &live_sink.mode_sink else &sink.mode_sink;
         var extra: core.loop.AuxiliaryStore = .{ .inner = &fixture.session_store };
         var control = core.plan_control.Control.init(alloc);
         defer control.deinit();
         if (plan) try control.change(.enter, core.loop.PlanPublisher{ .store = &fixture.session_store, .sid = "work", .at_ms = 1 });
         fixture.fail = true;
+        if (diagnostic) fixture.diagnostic_oom = &failing;
         const mock_provider = @import("../test/provider_mock.zig");
         var provider = try mock_provider.ScriptedProvider.init(&.{
             .{ .ev = .{ .text = "Plan:\n1. Inspect the runtime\n2. Verify the result" } },
@@ -3843,21 +3965,40 @@ test "PZZ JSON terminal plan and memory saves and cancellation settle with the o
         });
         defer provider.deinit();
         const result = core.loop.run(.{
-            .alloc = alloc,
+            .alloc = if (diagnostic) failing.allocator() else alloc,
             .sid = "work",
             .prompt = "Design the change",
+            .start = if (phase == .custom) .{ .custom = .{ .custom_type = "watchdog", .text = "Check status" } } else .prompt,
             .model = "mock",
-            .pi_turns = true,
+            .pi_turns = phase != .diagnostic,
             .cancel = &flag.cancel_src,
             .provider = &provider.provider,
             .store = &fixture.session_store,
             .reg = core.tools.Registry.init(&.{}),
-            .mode = &sink.mode_sink,
+            .mode = mode,
             .plan = if (plan) &control else null,
-            .hooks = if (plan) .{} else .{ .context = &extra.session_store, .finish_turn = Fixture.finish },
+            .hooks = if (plan) .{} else if (phase == .startup)
+                .{ .context = &extra.session_store, .agent_start = Fixture.start }
+            else
+                .{ .context = &extra.session_store, .finish_turn = Fixture.finish },
         });
-        extra.reportFailure(&sink.mode_sink);
-        try std.testing.expectError(error.FixtureCustomSaveFailed, result);
+        extra.reportFailure(mode, if (result) |_| null else |err| err);
+        const expected: anyerror = if (diagnostic) error.OutOfMemory else error.FixtureCustomSaveFailed;
+        try std.testing.expectError(expected, result);
+        if (diagnostic) try std.testing.expect(failing.has_induced_failure);
+        if (terminal) {
+            var ui = try tui_harness.Ui.init(alloc, 96, 30, "m", "p");
+            defer ui.deinit();
+            try live.renderNotes(&ui);
+            live.done = true;
+            live.err_name = if (result) |_| null else |err| @errorName(err);
+            const done = live.takeCompletion(.join_only) orelse return error.MissingCompletion;
+            try std.testing.expect(done.keepDrafts());
+            try done.reportError(&ui);
+            try std.testing.expectEqual(@as(usize, if (diagnostic) 2 else 1), ui.tr.blocks.items.len);
+            try std.testing.expect(std.mem.indexOf(u8, ui.tr.blocks.items[0].text(), @errorName(expected)) != null);
+            continue;
+        }
         try writer.finishFailedSave();
         try std.testing.expectEqual(@as(usize, 1), fixture.saves);
         const output = buf.written();
@@ -10160,25 +10301,8 @@ fn runTui(
                         try ui.onProviderSeq(sev.seq, pev);
                     }
 
-                    while (live_turn.popRetry()) |note| {
-                        defer note.free(alloc);
-                        switch (note) {
-                            .text => |t| try ui.tr.infoText(t),
-                            .retry_start => |r| try ui.startRetry(r.at_ms, r.attempt, r.max, r.delay_ms),
-                            .retry_end => |r| {
-                                ui.endRetry();
-                                if (!r.success) {
-                                    // UXJ-4: an exhausted retry says so in the header row.
-                                    ui.retryGaveUp(r.attempt);
-                                    const msg = try retryFailText(alloc, r.attempt, r.final_error);
-                                    defer alloc.free(msg);
-                                    try ui.tr.showError(msg);
-                                }
-                            },
-                        }
-                    }
+                    try live_turn.renderNotes(&ui);
 
-                    // Drain agent status updates from loop thread.
                     while (live_turn.popAgent()) |as| {
                         defer alloc.free(as.agent_id);
                         const phase: tui_transcript.AgentPhase = switch (as.phase) {
@@ -10192,10 +10316,9 @@ fn runTui(
                         };
                     }
 
-                    if (live_turn.takeCompletion()) |done| {
-                        defer if (done.err_name) |name| alloc.free(name);
+                    if (live_turn.takeCompletion(.rendered)) |done| {
                         // Pi mode: the loop owns overflow recovery (Pi's classification, one compact-and-retry).
-                        const retry_overflow = run_cmd.profile == null and shouldRetryOverflow(alloc, &live_turn, model, retried_overflow);
+                        const retry_overflow = !done.keepDrafts() and run_cmd.profile == null and shouldRetryOverflow(alloc, &live_turn, model, retried_overflow);
                         // Normal terminal ownership ends after actual join and
                         // before fallible Plan/UI/automatic-compaction work.
                         // Eligible overflow ownership remains for its separate
@@ -10247,17 +10370,16 @@ fn runTui(
                         }
 
                         retried_overflow = false;
-                        if (done.err_name) |name| {
-                            if (compact_out != .stopped) {
-                                const msg = try report.fromName(alloc, name);
-                                defer alloc.free(msg);
-                                try ui.tr.infoText(msg);
-                            }
+                        if (done.err_name != null) {
+                            if (compact_out != .stopped) try done.reportError(&ui);
                         } else if (auto_compact_on) {
                             _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model);
                         }
 
-                        if (pending.peekBatch(live_tctx.pi_queue_modes)) |batch| {
+                        if (pending.afterCompletion(done)) {
+                            ui.panels.run_state = .idle;
+                            try ui.tr.infoText("Queued messages kept. Restore them to edit before retrying.");
+                        } else if (pending.peekBatch(live_tctx.pi_queue_modes)) |batch| {
                             live_turn.start(&live_tctx, .{
                                 .sid = sid.*,
                                 .prompt = batch.messages[0],
@@ -27254,7 +27376,33 @@ fn syncPending(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *const 
     syncInputFooter(ui, mode, pending.total());
 }
 
-test "ux32 queued messages show Steering lines and Alt+Up hint, not transcript placeholders" {
+test "PZZ live save alert crowded mock draws the restore hint and edits the hidden tail" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |regular| {
+        var ui = try tui_harness.Ui.init(alloc, 100, 32, "m", "p");
+        defer ui.deinit();
+        ui.setPiMode(true);
+        if (regular) ui.enableMainScreen();
+        var pending: PendingQueue = .{};
+        defer pending.deinit(alloc);
+        for ([_][]const u8{ "first", "second", "third" }) |text| try pending.pushSteering(alloc, text);
+        for ([_][]const u8{ "fourth", "fifth", "sixth", "seventh" }) |text| try pending.pushFollowUp(alloc, text);
+        try syncPending(&ui, .steering, &pending);
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        try ui.draw(&out.writer);
+        const hint = if (tui_hotkeys.host().windowsKeybindings()) "Alt+Q to edit" else "Alt+Up to edit";
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), hint) != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "+3 more queued") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "seventh") == null);
+        try std.testing.expectEqual(@as(usize, 7), try pending.restoreToEditor(alloc, &ui));
+        try ui.ed.insertSlice("_edited");
+        try std.testing.expectEqualStrings("first\n\nsecond\n\nthird\n\nfourth\n\nfifth\n\nsixth\n\nseventh_edited", ui.editorText());
+        try std.testing.expectEqual(@as(usize, 0), pending.total());
+    }
+}
+
+test "ux32 queued messages show Steering lines and the host restore hint" {
     const alloc = std.testing.allocator;
     var ui = try tui_harness.Ui.init(alloc, 60, 20, "m", "p");
     defer ui.deinit();
@@ -27265,7 +27413,10 @@ test "ux32 queued messages show Steering lines and Alt+Up hint, not transcript p
     try pending.pushFollowUp(alloc, "later");
     try syncPending(&ui, .steering, &pending);
     try std.testing.expectEqualStrings(
-        "Steering: first\nSteering: second\nFollow-up: later\n\u{21B3} Alt+Up to edit all queued messages",
+        if (tui_hotkeys.host().windowsKeybindings())
+            "Steering: first\nSteering: second\nFollow-up: later\n\u{21B3} Alt+Q to edit all queued messages"
+        else
+            "Steering: first\nSteering: second\nFollow-up: later\n\u{21B3} Alt+Up to edit all queued messages",
         ui.queue_text,
     );
     var raw: [16384]u8 = undefined;
@@ -27289,6 +27440,7 @@ const PendingBatch = struct {
 };
 
 const PendingQueue = struct {
+    held_for_restore: bool = false,
     steering: std.ArrayListUnmanaged([]u8) = .empty,
     follow_up: std.ArrayListUnmanaged([]u8) = .empty,
 
@@ -27313,7 +27465,14 @@ const PendingQueue = struct {
 
     /// Borrow a single queue until start succeeds. A spawn or allocation
     /// failure leaves its messages available to restore in the editor.
+    fn afterCompletion(self: *PendingQueue, done: LiveTurn.Completion) bool {
+        if (!done.keepDrafts() or self.total() == 0 or self.held_for_restore) return false;
+        self.held_for_restore = true;
+        return true;
+    }
+
     fn peekBatch(self: *const PendingQueue, modes: queue_modes.Modes) ?PendingBatch {
+        if (self.held_for_restore) return null;
         const steering = self.steering.items.len != 0;
         const items = if (steering) self.steering.items else self.follow_up.items;
         if (items.len == 0) return null;
@@ -27372,6 +27531,7 @@ const PendingQueue = struct {
         try ui.updatePreview();
         clearQueueSlice(alloc, &self.steering);
         clearQueueSlice(alloc, &self.follow_up);
+        self.held_for_restore = false;
         return queued_ct;
     }
 };
@@ -28288,9 +28448,9 @@ const BashCmd = struct {
 };
 
 fn noteSessionWriteErr(ui: *tui_harness.Ui, msg: []const u8) !void {
-    const note = try std.fmt.allocPrint(ui.alloc, "[session write failed: {s}]", .{msg});
+    const note = try std.fmt.allocPrint(ui.alloc, "Session write failed ({s}). History may be incomplete.", .{msg});
     defer ui.alloc.free(note);
-    try ui.tr.infoText(note);
+    try ui.tr.showError(note);
 }
 
 fn appendSessionOrNote(
@@ -29585,14 +29745,23 @@ const TurnCtx = struct {
         return self.skip_prompt_guard;
     }
 
+    // A watchdog error can take priority over the loop's own error.
+    // Keep the save notice but render the winning failure separately.
+    fn checkWatchdog(mode: *core.loop.ModeSink, result: anyerror!void) !void {
+        errdefer mode.supersedeWriteFailure();
+        try result;
+    }
+
     fn run(self: *TurnCtx, input: TurnOpts) !void {
         if (self.audit_hooks.watchdog_messages) |bridge| bridge.source().setActive(true);
         defer if (self.audit_hooks.watchdog_messages) |bridge| bridge.source().setActive(false);
         var committed = false;
         const result = self.runInner(input, &committed);
         if (input.watchdog_claim) |id| {
-            const bridge = self.audit_hooks.watchdog_messages orelse return error.MissingWatchdogOwner;
-            try bridge.finishStart(id, committed);
+            try checkWatchdog(self.mode, if (self.audit_hooks.watchdog_messages) |bridge|
+                bridge.finishStart(id, committed)
+            else
+                error.MissingWatchdogOwner);
         }
         try result;
     }
@@ -29784,8 +29953,8 @@ const TurnCtx = struct {
             .approver = self.approver,
             .skip_prompt_guard = skip_prompt_guard,
         });
-        memory_store.reportFailure(self.mode);
-        if (self.audit_hooks.watchdog_messages) |bridge| try bridge.checkError();
+        memory_store.reportFailure(self.mode, if (loop_result) |_| null else |err| err);
+        if (self.audit_hooks.watchdog_messages) |bridge| try checkWatchdog(self.mode, bridge.checkError());
         _ = try loop_result;
     }
 };
@@ -36547,6 +36716,149 @@ test "PrintSink surfaces session write errors non-fatally" {
     try std.testing.expect(std.mem.indexOf(u8, w_out_fbs.buffered(), "hello\n[session write failed: DiskFull]") != null);
 }
 
+test "PZZ live save alert reports the first failure once even with repeated appends" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |regular| {
+        var ui = try tui_harness.Ui.init(alloc, 92, 24, "m", "p");
+        defer ui.deinit();
+        ui.setPiMode(true);
+        if (regular) ui.enableMainScreen();
+        var live = try LiveTurn.init(alloc);
+        defer live.deinit();
+        var sink: LiveTurnSink = .{ .live = &live };
+        try sink.push(.{ .session_write_err = "DiskFull" });
+        try sink.push(.{ .session_write_err = "DiskFull" });
+        try live.renderNotes(&ui);
+        try sink.push(.{ .session_write_err = "AccessDenied" });
+        try live.renderNotes(&ui);
+        live.err_name = @errorName(error.ProviderDown);
+        live.done = true;
+        const done = live.takeCompletion(.rendered) orelse return error.MissingCompletion;
+        try std.testing.expect(done.keepDrafts());
+        try done.reportError(&ui);
+        try std.testing.expectEqual(@as(usize, 2), ui.tr.blocks.items.len);
+        try std.testing.expect(std.mem.indexOf(u8, ui.tr.blocks.items[1].text(), "ProviderDown") != null);
+        var count: usize = 0;
+        for (ui.tr.blocks.items) |blk| {
+            const text = blk.text();
+            if (std.mem.indexOf(u8, text, "Session write failed") == null) continue;
+            count += 1;
+            try std.testing.expect(std.mem.indexOf(u8, text, "DiskFull") != null);
+            try std.testing.expect(std.mem.indexOf(u8, text, "History may be incomplete") != null);
+        }
+        try std.testing.expectEqual(@as(usize, 1), count);
+    }
+}
+
+test "PZZ live save alert does not hide a separate fault with the same error name" {
+    const alloc = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(alloc, 92, 24, "m", "p");
+    defer ui.deinit();
+    var live = try LiveTurn.init(alloc);
+    defer live.deinit();
+    var sink: LiveTurnSink = .{ .live = &live };
+    try sink.mode_sink.sessionWriteFailed(error.OutOfMemory, false);
+    try live.renderNotes(&ui);
+    live.err_name = @errorName(error.OutOfMemory);
+    live.done = true;
+    const done = live.takeCompletion(.rendered) orelse return error.MissingCompletion;
+    try done.reportError(&ui);
+    try std.testing.expectEqual(@as(usize, 2), ui.tr.blocks.items.len);
+}
+
+test "PZZ live save alert watchdog can supersede a matching terminal write error" {
+    const alloc = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(alloc, 92, 24, "m", "p");
+    defer ui.deinit();
+    var live = try LiveTurn.init(alloc);
+    defer live.deinit();
+    var sink: LiveTurnSink = .{ .live = &live };
+    try sink.mode_sink.sessionWriteFailed(error.OutOfMemory, true);
+    try live.renderNotes(&ui);
+    try std.testing.expectError(error.OutOfMemory, TurnCtx.checkWatchdog(&sink.mode_sink, error.OutOfMemory));
+    live.err_name = @errorName(error.OutOfMemory);
+    live.done = true;
+    const done = live.takeCompletion(.rendered) orelse return error.MissingCompletion;
+    try std.testing.expect(done.keepDrafts());
+    try done.reportError(&ui);
+    try std.testing.expectEqual(@as(usize, 2), ui.tr.blocks.items.len);
+}
+
+test "PZZ live save alert keeps the fault without any worker allocations" {
+    const alloc = std.testing.allocator;
+    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
+    var live = try LiveTurn.init(failing.allocator());
+    defer live.deinit();
+    var sink: LiveTurnSink = .{ .live = &live };
+    var reason = "DiskFull".*;
+    try sink.push(.{ .session_write_err = &reason });
+    reason[0] = 'x';
+    try sink.mode_sink.sessionWriteFailed(error.DiskFull, true);
+    try TurnCtx.checkWatchdog(&sink.mode_sink, {});
+    live.err_name = @errorName(error.DiskFull);
+    live.done = true;
+    try std.testing.expect(live.takeCompletion(.rendered) == null);
+    var ui = try tui_harness.Ui.init(alloc, 92, 24, "m", "p");
+    defer ui.deinit();
+    try live.renderNotes(&ui);
+    const done = live.takeCompletion(.rendered) orelse return error.MissingCompletion;
+    try std.testing.expect(done.keepDrafts());
+    try done.reportError(&ui);
+    try std.testing.expectEqual(@as(usize, 1), ui.tr.blocks.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, ui.tr.blocks.items[0].text(), "DiskFull") != null);
+}
+
+test "PZZ live save alert holds drafts across later successful background turns until restored" {
+    const alloc = std.testing.allocator;
+    var pending = PendingQueue{};
+    defer pending.deinit(alloc);
+    try pending.pushSteering(alloc, "keep");
+    try pending.pushFollowUp(alloc, "also keep");
+    const failed = LiveTurn.Completion{ .write_failed = true, .err_name = "DiskFull" };
+    const later = LiveTurn.Completion{};
+    try std.testing.expect(pending.afterCompletion(failed));
+    try std.testing.expect(!pending.afterCompletion(later));
+    try std.testing.expect(pending.peekBatch(.{}) == null);
+    var ui = try tui_harness.Ui.init(alloc, 92, 24, "m", "p");
+    defer ui.deinit();
+    try ui.ed.setText("/login credential");
+    try std.testing.expectEqual(@as(usize, 0), try pending.restoreToEditor(alloc, &ui));
+    try std.testing.expect(pending.peekBatch(.{}) == null);
+    ui.ed.clear();
+    try std.testing.expectEqual(@as(usize, 2), try pending.restoreToEditor(alloc, &ui));
+    try std.testing.expectEqualStrings("keep\n\nalso keep", ui.editorText());
+    try pending.pushSteering(alloc, "new");
+    try std.testing.expectEqualStrings("new", pending.peekBatch(.{}).?.messages[0]);
+}
+
+test "PZZ live save alert completion waits for late messages, notes and agent status" {
+    const alloc = std.testing.allocator;
+    var live = try LiveTurn.init(alloc);
+    defer live.deinit();
+    var ui = try tui_harness.Ui.init(alloc, 92, 24, "m", "p");
+    defer ui.deinit();
+    var sink: LiveTurnSink = .{ .live = &live };
+    try live.renderNotes(&ui);
+    try sink.push(.{ .provider = .{ .text = "last words" } });
+    live.done = true;
+    try std.testing.expect(live.takeCompletion(.rendered) == null);
+    const event = live.popProvider() orelse return error.MissingProviderEvent;
+    defer event.ev.deinit(alloc);
+    try std.testing.expectEqualStrings("last words", event.ev.provider.text);
+    try sink.push(.{ .agent_status = .{ .agent_id = "helper", .phase = .done } });
+    try std.testing.expect(live.takeCompletion(.rendered) == null);
+    const status = live.popAgent() orelse return error.MissingAgentStatus;
+    defer alloc.free(status.agent_id);
+    try live.enqueueNote(try alloc.dupe(u8, "late note"));
+    try std.testing.expect(live.takeCompletion(.rendered) == null);
+    try live.renderNotes(&ui);
+    try sink.push(.{ .session_write_err = "DiskFull" });
+    try std.testing.expect(live.takeCompletion(.rendered) == null);
+    try live.renderNotes(&ui);
+    try std.testing.expect(live.takeCompletion(.rendered) != null);
+    try std.testing.expect(!live.isBusy());
+}
+
 test "TuiSink surfaces session write errors in transcript" {
     var ui = try tui_harness.Ui.init(std.testing.allocator, 60, 10, "m", "p");
     defer ui.deinit();
@@ -36562,7 +36874,7 @@ test "TuiSink surfaces session write errors in transcript" {
 
     var found = false;
     for (ui.tr.blocks.items) |blk| {
-        if (std.mem.indexOf(u8, blk.buf.items, "session write failed: DiskFull") != null) {
+        if (std.mem.indexOf(u8, blk.buf.items, "Session write failed (DiskFull)") != null) {
             found = true;
             break;
         }
@@ -36599,7 +36911,7 @@ test "runBashMode include write failure is non-fatal for denied bash" {
     var saw_write_err = false;
     for (ui.tr.blocks.items) |blk| {
         if (std.mem.indexOf(u8, blk.buf.items, "bash denied: protected path") != null) saw_deny = true;
-        if (std.mem.indexOf(u8, blk.buf.items, "session write failed: DiskFull") != null) saw_write_err = true;
+        if (std.mem.indexOf(u8, blk.buf.items, "Session write failed (DiskFull)") != null) saw_write_err = true;
     }
     try std.testing.expect(saw_deny);
     try std.testing.expect(saw_write_err);
@@ -36634,7 +36946,7 @@ test "runBashMode include write failure is non-fatal for bash output" {
     var saw_write_err = false;
     for (ui.tr.blocks.items) |blk| {
         if (std.mem.indexOf(u8, blk.buf.items, "ok") != null) saw_ok = true;
-        if (std.mem.indexOf(u8, blk.buf.items, "session write failed: DiskFull") != null) saw_write_err = true;
+        if (std.mem.indexOf(u8, blk.buf.items, "Session write failed (DiskFull)") != null) saw_write_err = true;
     }
     try std.testing.expect(saw_ok);
     try std.testing.expect(saw_write_err);
@@ -42238,7 +42550,7 @@ test "LiveTurn refuses a new start while a finished turn awaits collection" {
     live.mu.lockUncancelable(iog.get());
     live.thr = finished;
     live.done = true;
-    live.err_name = try alloc.dupe(u8, "ProviderDown");
+    live.err_name = @errorName(error.ProviderDown);
     live.mu.unlock(iog.get());
     try std.testing.expect(live.isBusy());
     const Never = struct {
@@ -42259,8 +42571,7 @@ test "LiveTurn refuses a new start while a finished turn awaits collection" {
     const ev = live.popProvider() orelse return error.TestUnexpectedResult;
     defer ev.ev.deinit(alloc);
     try std.testing.expectEqualStrings("final words", ev.ev.provider.text);
-    const done = live.takeCompletion() orelse return error.TestUnexpectedResult;
-    defer if (done.err_name) |name| alloc.free(name);
+    const done = live.takeCompletion(.rendered) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings("ProviderDown", done.err_name.?);
     try std.testing.expect(!live.isBusy());
 }
@@ -48925,7 +49236,7 @@ const Mw03t1 = struct {
         var events: [event_loop.max_events]event_loop.Event = undefined;
         const deadline = std.Io.Clock.now(.awake, iog.get()).nanoseconds + 5 * std.time.ns_per_s;
         while (true) {
-            if (live.takeCompletion()) |completion| return completion;
+            if (live.takeCompletion(.join_only)) |completion| return completion;
             if (std.Io.Clock.now(.awake, iog.get()).nanoseconds >= deadline) return error.TestCompletionTimeout;
             _ = try loop.wait(100, &events);
             drainWake(live.wakeFd());
@@ -49158,7 +49469,6 @@ test "MW03T1 request aliases and terminal detach follow actual worker join" {
     try std.testing.expectEqual(@as(usize, 0), tracking.frees);
     proceed.set();
     const completion = try Mw03t1.collect(&live);
-    defer if (completion.err_name) |name| live.alloc.free(name);
     try std.testing.expect(completion.err_name == null);
     try Mw03c.restored(&run.rt, run.probe.previous);
     try std.testing.expect(owner.current == operation);
@@ -49229,7 +49539,6 @@ test "MW03T1 overlap refuses active and completed unjoined workers without freei
         try std.testing.expect(live.last_req.?.settings_operation == operation);
     }
     const completion = try Mw03t1.collect(&live);
-    defer if (completion.err_name) |name| live.alloc.free(name);
     try std.testing.expect(completion.err_name == null);
     owner.finishJoined(&live);
     try std.testing.expectEqual(@as(usize, 1), tracking.frees);
@@ -49637,8 +49946,7 @@ test "MW03T1 cancellation before actual worker ask publication cannot strand shu
     // Broken production gets a behavioral failure after successful cleanup.
     if (late_publication) live.failAsk(error.Canceled);
     try exited.wait();
-    const completion = try Mw03t1.collect(&live);
-    defer if (completion.err_name) |name| live.alloc.free(name);
+    _ = try Mw03t1.collect(&live);
     owner.finishJoined(&live);
     try std.testing.expect(empty_before_cancel and empty_after_fail);
     try std.testing.expectEqual(error.Canceled, gate.result.?);

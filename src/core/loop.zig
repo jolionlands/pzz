@@ -451,7 +451,22 @@ pub const ModeSink = struct {
 
     pub const Vt = struct {
         push: *const fn (self: *ModeSink, ev: ModeEv) anyerror!void,
+        /// A null cause means a later error superseded this terminal append.
+        terminal_write: ?*const fn (*ModeSink, ?anyerror) void = null,
     };
+
+    /// Mark only the append that ended this turn. A secondary recovery
+    /// failure leaves the original cause in force, even for matching names.
+    pub fn sessionWriteFailed(self: *ModeSink, err: anyerror, terminal: bool) !void {
+        if (terminal) {
+            if (self.vt.terminal_write) |notify| return notify(self, err);
+        }
+        try self.push(.{ .session_write_err = @errorName(err) });
+    }
+
+    pub fn supersedeWriteFailure(self: *ModeSink) void {
+        if (self.vt.terminal_write) |notify| notify(self, null);
+    }
 
     pub fn push(self: *ModeSink, ev: ModeEv) !void {
         return self.vt.push(self, ev);
@@ -919,10 +934,12 @@ pub const AuxiliaryStore = struct {
     }
     fn deinit(_: *@This()) void {}
 
-    pub fn reportFailure(self: *@This(), mode: *ModeSink) void {
+    /// The plan publisher and memory hook propagate their append errors.
+    /// Report the stored cause once, even when an outer hook handles it.
+    pub fn reportFailure(self: *@This(), mode: *ModeSink, propagated: ?anyerror) void {
         const failure = self.failure orelse return;
         self.failure = null;
-        reportWriteFailure(mode, failure);
+        reportWriteFailure(mode, failure, if (propagated) |err| err == failure else false);
     }
 };
 
@@ -931,13 +948,13 @@ pub const AuxiliaryStore = struct {
 // leave the receipt unset, even if the diagnostic channel also fails.
 fn storeCustom(store: *session.SessionStore, sid: []const u8, mode: *ModeSink, ev: session.Event) !void {
     store.append(sid, ev) catch |append_err| {
-        reportWriteFailure(mode, append_err);
+        reportWriteFailure(mode, append_err, true);
         return append_err;
     };
 }
 
-fn reportWriteFailure(mode: *ModeSink, err: anyerror) void {
-    mode.push(.{ .session_write_err = @errorName(err) }) catch |sink_err| {
+fn reportWriteFailure(mode: *ModeSink, err: anyerror, terminal: bool) void {
+    mode.sessionWriteFailed(err, terminal) catch |sink_err| {
         std.log.err("could not report session save failure {s}: {s}", .{ @errorName(err), @errorName(sink_err) });
     };
 }
@@ -2350,7 +2367,7 @@ pub const LoopCtx = struct {
         self.capture_stage = .store_append;
         self.opts.store.append(self.opts.sid, terminal) catch |append_err| {
             self.assistant_persisted = false;
-            self.opts.mode.push(.{ .session_write_err = @errorName(append_err) }) catch |mode_err| {
+            self.opts.mode.sessionWriteFailed(append_err, failure == null) catch |mode_err| {
                 std.log.err("assistant write error {s} could not be reported: {s}", .{ @errorName(append_err), @errorName(mode_err) });
             };
             return append_err;
@@ -2598,10 +2615,11 @@ pub const LoopCtx = struct {
                     if (self.opts.plan) |control| {
                         if (self.assistant_persisted and self.assistant_valid and (control.mode() != .plan or !self.saw_tool_call)) {
                             var plan_store = AuxiliaryStore{ .inner = self.opts.store };
-                            defer plan_store.reportFailure(self.opts.mode);
+                            defer plan_store.reportFailure(self.opts.mode, null);
                             const publisher: PlanPublisher = .{ .store = &plan_store.session_store, .sid = self.opts.sid, .at_ms = nowMs(self.opts) };
                             self.capture_stage = .store_append;
                             _ = (if (self.saw_tool_call) control.observeTurn(self.assistant_text.items, publisher) else control.observeAssistant(self.assistant_text.items, publisher)) catch |save_err| {
+                                plan_store.reportFailure(self.opts.mode, save_err);
                                 if (self.opts.pi_turns) return save_err;
                                 return failWithReport(self.opts, .store_append, save_err);
                             };
@@ -2975,7 +2993,12 @@ fn onSessionAppend(opts: Opts, append_ct: *u64, hist: *Hist, refresh_hist: bool)
 }
 
 fn failWithReport(opts: Opts, stage: Stage, cause: anyerror) anyerror {
-    if (reportRuntimeErr(opts, stage, cause)) |_| {} else |report_err| return report_err;
+    reportRuntimeErr(opts, stage, cause) catch |report_err| {
+        // Diagnostic failure can supersede a plan write already reported
+        // or a memory hook's write that will be reported after loop.run.
+        opts.mode.supersedeWriteFailure();
+        return report_err;
+    };
     return cause;
 }
 
