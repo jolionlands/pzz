@@ -822,6 +822,146 @@ test "PZZ peer dashboard opens from the keyboard with a short live label" {
     try std.testing.expect(std.mem.indexOf(u8, grid, "s ago") != null);
 }
 
+test "PZZ history router PTY Escape restores queued pasted text without login arguments" {
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, &.{"UNEXPECTED_LATE_REPLY"});
+    defer fx.deinit();
+    try fx.settings("{\"httpIdleTimeoutMs\":12000,\"retry\":{\"enabled\":false}}");
+    fx.stub.header_delay_ms = 4000;
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 96;
+        harness.conpty.screen_rows = 28;
+    } else {
+        harness.tui.initial_cols = 96;
+        harness.tui.initial_rows = 28;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "go" ++ enter },
+        .{ .wait_for = .{ .text = "Waiting ", .timeout_ms = 8000 } },
+        .{ .inject = "\x1b[200~queued" ++ @as([1010]u8, @splat('x')) ++ "pastetail\x1b[201~" },
+        .{ .wait_for = .{ .text = "[paste #", .timeout_ms = 4000 } },
+        .{ .inject = "\x11" },
+        .{ .sleep = 140 },
+        .{ .inject = "/login fixture privateDraft92" },
+        .{ .sleep = 200 },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "Operation aborted", .timeout_ms = 8000 } },
+        .{ .inject = "_restored" },
+        .{ .sleep = 200 },
+        .{ .snapshot = "ordinary draft" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 400 },
+    };
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    const done = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, done, "privateDraft92") == null);
+    try std.testing.expect(std.mem.indexOf(u8, done, "pastetail_restored") != null);
+    try std.testing.expect(std.mem.indexOf(u8, done, "[paste #") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "UNEXPECTED_LATE_REPLY") == null);
+}
+
+test "PZZ prompt history privacy PTY skips an offline login in search and Up" {
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/rename safe prompt" ++ enter },
+        .{ .wait_for = .{ .text = "Session name set: safe prompt", .timeout_ms = 8000 } },
+        .{ .inject = "/login fixture syntheticmarker72" ++ enter },
+        .{ .wait_for = .{ .text = "offline: /login is off", .timeout_ms = 8000 } },
+        .{ .inject = "\x12SYNTHETICMARKER" },
+        .{ .wait_for = .{ .text = "SYNTHETICMARKER", .timeout_ms = 4000 } },
+        .{ .snapshot = "private search" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 250 },
+        .{ .inject = "\x1b[A_recalled" },
+        .{ .wait_for = .{ .text = "_recalled", .timeout_ms = 4000 } },
+        .{ .snapshot = "safe prompt" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    const args = fx.argv();
+    fx.args[args.len - 1] = "--offline";
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, args, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    for (out.snapshots) |shot| try std.testing.expect(std.mem.indexOf(u8, shot.grid, "syntheticmarker72") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "No match") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "/rename safe prompt_recalled") != null);
+}
+
+test "PZZ prompt history PTY cancels and recalls an older prompt for editing in both layouts" {
+    const alloc = std.testing.allocator;
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    // Local slash commands populate the same prompt history without needing a
+    // provider. Each wait uses a unique string to rule out stale terminal output.
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/rename alpha older" ++ enter },
+        .{ .wait_for = .{ .text = "Session name set: alpha older", .timeout_ms = 8000 } },
+        .{ .inject = "/rename alpha latest" ++ enter },
+        .{ .wait_for = .{ .text = "Session name set: alpha latest", .timeout_ms = 8000 } },
+        // "No match" can already be in the captured "No matching commands"
+        // from slash completion. Wait for the last query character instead.
+        .{ .inject = "draft\x1b[D\x12ZZQuery83" },
+        .{ .wait_for = .{ .text = "ZZQuery83", .timeout_ms = 4000 } },
+        .{ .snapshot = "miss" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 250 }, // disambiguate bare Escape from an Alt chord
+        .{ .inject = "X" },
+        .{ .wait_for = .{ .text = "drafXt", .timeout_ms = 4000 } },
+        .{ .snapshot = "cancelled" },
+        .{ .inject = "\x12ALPHA" },
+        .{ .wait_for = .{ .text = "ALPHA", .timeout_ms = 4000 } },
+        .{ .snapshot = "recent" },
+        .{ .inject = "\x12" ++ enter ++ "!" },
+        .{ .wait_for = .{ .text = "/rename alpha older!", .timeout_ms = 4000 } },
+        .{ .snapshot = "editing" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    for ([_][]const u8{ "regular", "fullscreen" }) |mode| {
+        var fx = try Fixture.init(alloc, &.{});
+        defer fx.deinit();
+        var env = try H.baseEnv(alloc, fx.home);
+        defer env.deinit();
+        const args = fx.argv();
+        fx.args[3] = mode;
+        var out = try H.runPtyInteractive(alloc, fx.cwd, &env, args[0 .. args.len - 1], &steps);
+        defer out.deinit(alloc);
+        try std.testing.expectEqual(@as(usize, 4), out.snapshots.len);
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "ZZQuery83") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "No match") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "drafXt") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[2].grid, "ALPHA") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[2].grid, "/rename alpha latest") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[3].grid, "/rename alpha older!") != null);
+    }
+}
+
 test "PZZ session aliases rename and show status without a provider request" {
     const alloc = std.testing.allocator;
     var fx = try Fixture.init(alloc, &.{});

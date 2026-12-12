@@ -8006,7 +8006,7 @@ fn runTui(
         const thinking_before = thinking;
         // A prompt template or a skill command is expanded before the slash
         // dispatcher sees the line: the expanded text is what the turn gets.
-        const init_expansion = try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
+        const init_expansion = if (tui_editor.isLoginCommand(prompt)) resources.Expansion{} else try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
         const init_expanded = init_expansion.text;
         defer if (init_expanded) |e| alloc.free(e);
         if (init_expansion.failure) |failure| try showSkillExpansionError(alloc, &ui, failure);
@@ -8415,6 +8415,17 @@ fn runTui(
                     // Any key snaps the crest's intro to its settled frame;
                     // the key itself goes on to be handled.
                     if (startup_anim.active) _ = try startup_anim.finishNow(alloc, &ui.tr, ui.frm.w, ui.frm.h, ui.topVisible());
+                    // History search owns the key before slash-command, queue and
+                    // submission dispatch. Accepting a match only fills the editor.
+                    if (ui.ov == null and ui.ed.searchingHistory()) {
+                        _ = try ui.onKey(key);
+                        if (!ui.ed.searchingHistory()) {
+                            ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
+                            try ui.updatePreview();
+                        }
+                        try ui.draw(out);
+                        continue;
+                    }
                     if (key == .ctrl_alt_p and ui.ov == null) {
                         if (try settings_turn.refuseControl(&ui)) {
                             try ui.draw(out);
@@ -9157,6 +9168,13 @@ fn runTui(
                     const alternate_submit = key == .ctrl_q or (key == .alt_enter and eff_key != .enter);
                     const alternate = if (alternate_submit and snap.len != 0) try ui.submitText(alloc, snap) else null;
                     defer if (alternate) |text| alloc.free(text);
+                    // A login belongs to the local command handler. It must
+                    // never become a steering or follow-up message.
+                    if (alternate) |text| if (tui_editor.isLoginCommand(text)) {
+                        try ui.tr.infoText("Use Enter to run /login locally.");
+                        try ui.draw(out);
+                        continue;
+                    };
                     if (pre orelse alternate) |prompt| if (std.mem.eql(u8, slashCommandName(prompt) orelse "", "image")) {
                         defer if (pre) |text| alloc.free(text);
                         const line = std.mem.trim(u8, prompt, " \t");
@@ -9222,7 +9240,7 @@ fn runTui(
                             // Resolve only the native raw command here; its
                             // handler and resource expansion must not mutate a
                             // selected owner that the old turn still borrows.
-                            if (settingsMutationCommand(prompt) and try settings_turn.refuseControl(&ui)) {
+                            if ((settingsMutationCommand(prompt) or tui_editor.isLoginCommand(prompt)) and try settings_turn.refuseControl(&ui)) {
                                 try ui.draw(out);
                                 continue;
                             }
@@ -9237,7 +9255,7 @@ fn runTui(
                             // A prompt template or a skill command is expanded
                             // before the slash dispatcher sees the line: the
                             // expanded text is what the model receives.
-                            const expansion = try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
+                            const expansion = if (tui_editor.isLoginCommand(prompt)) resources.Expansion{} else try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
                             const expanded = expansion.text;
                             defer if (expanded) |e| alloc.free(e);
                             if (expansion.failure) |failure| try showSkillExpansionError(alloc, &ui, failure);
@@ -9557,9 +9575,9 @@ fn runTui(
                                 // no chat line of its own (`setupKeyHandlers`:
                                 // `restoreQueuedMessagesToEditor({ abort: true })`,
                                 // interactive-mode.js:2377-2380).
-                                _ = try pending.restoreToEditor(alloc, &ui);
-                                syncPending(alloc, &ui, input_mode, &pending);
                                 live_turn.requestCancel();
+                                try pending.restoreAfterStop(alloc, &ui);
+                                syncPending(alloc, &ui, input_mode, &pending);
                             }
                             try ui.draw(out);
                         },
@@ -9694,8 +9712,7 @@ fn runTui(
                         },
                         .queue_followup => {
                             if (pre) |p| alloc.free(p);
-                            const snap2 = ui.editorText();
-                            if (snap2.len > 0) {
+                            if (alternate) |snap2| {
                                 // Pi's Alt+Enter: `prompt(text, {streamingBehavior:
                                 // "followUp"})` (interactive-mode.js:3632-3638)
                                 // appends `Follow-up: …` to the pending area and
@@ -9713,7 +9730,9 @@ fn runTui(
                             syncPending(alloc, &ui, input_mode, &pending);
                             // Pi's `handleDequeue` status texts
                             // (interactive-mode.js:3643-3650).
-                            if (restored == 0) {
+                            if (restored == 0 and pending.total() != 0) {
+                                try ui.tr.piShowStatus("Finish or clear /login before restoring queued messages.");
+                            } else if (restored == 0) {
                                 try ui.tr.piShowStatus("No queued messages to restore");
                             } else {
                                 const msg = try std.fmt.allocPrint(alloc, "Restored {d} queued message{s} to editor", .{
@@ -10091,6 +10110,7 @@ fn runTui(
                     if (tui_hooks.exit_on_idle and !live_turn.isBusy() and pending.total() == 0) return;
                 },
                 .model_next, .model_prev => {
+                    if (ui.ed.searchingHistory()) continue;
                     if (ui.ov) |overlay| if (overlay.kind == .keys or overlay.kind == .image or overlay.kind == .mcp or overlay.center != null) continue;
                     if (try settings_turn.refuseControl(&ui)) {
                         try ui.draw(out);
@@ -10170,11 +10190,14 @@ fn runTui(
                     if (text.len > 0) {
                         // UX-08: a Pi-profile editor turns a big paste into
                         // pi's `[paste #N ...]` marker; native types it in.
-                        ui.ed.paste(text) catch {
-                            try ui.tr.infoText("[paste: invalid UTF-8]");
+                        ui.ed.paste(text) catch |err| switch (err) {
+                            error.InvalidUtf8 => try ui.tr.infoText("[paste: invalid UTF-8]"),
+                            else => return err,
                         };
-                        ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
-                        try ui.updatePreview();
+                        if (!ui.ed.searchingHistory()) {
+                            ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
+                            try ui.updatePreview();
+                        }
                         try ui.draw(out);
                     }
                 },
@@ -10256,7 +10279,7 @@ fn runTui(
 
             // A prompt template or a skill command is expanded before the
             // slash dispatcher sees the line.
-            const expansion = try resources.expandResourceCommandReported(alloc, trimmed, resource_cmds);
+            const expansion = if (tui_editor.isLoginCommand(trimmed)) resources.Expansion{} else try resources.expandResourceCommandReported(alloc, trimmed, resource_cmds);
             const expanded = expansion.text;
             defer if (expanded) |e| alloc.free(e);
             if (expansion.failure) |failure| try resources.writeExpansionError(out, failure);
@@ -11747,7 +11770,7 @@ fn handleSlashCommandWithStore(
     session_store: ?*core.session.SessionStore,
     resume_view: ?ResumeView,
     alloc: std.mem.Allocator,
-    line: []const u8,
+    submitted: []const u8,
     sid: *([]u8),
     model: *([]const u8),
     model_owned: *?[]u8,
@@ -11771,6 +11794,12 @@ fn handleSlashCommandWithStore(
     /// The provider that writes the summary of a compaction.
     summary_provider: ?*core.providers.Provider,
 ) !CmdRes {
+    const login = tui_editor.isLoginCommand(submitted);
+    const line = if (login) std.mem.trim(u8, submitted, " \t\r\n") else submitted;
+    if (login and std.mem.indexOfAny(u8, line, "\r\n") != null) {
+        try out.writeAll("Use a single line for /login.\n");
+        return .handled;
+    }
     if (line.len == 0 or line[0] != '/') return .unhandled;
 
     const body = std.mem.trim(u8, line[1..], " \t");
@@ -12726,8 +12755,8 @@ fn handleSlashCommandWithStore(
             }
             if (arg.len == 0) return .select_login;
             const req = parseAuthReq(arg, null) catch {
-                const prov_name = if (std.mem.indexOfAny(u8, arg, " \t")) |i| arg[0..i] else arg;
-                try writeTextLine(alloc, out, "unknown provider: {s}\n", .{prov_name});
+                // The first argument may itself be a misplaced credential.
+                try out.writeAll("unknown provider for /login. Use /login to choose a provider.\n");
                 return .handled;
             };
             runLoginFlow(alloc, out, req, audit_hooks.auth()) catch |err| {
@@ -14828,6 +14857,7 @@ fn completeSlashCmd(ed: *tui_harness.editor.Editor) void {
 }
 
 fn completeFilePath(alloc: std.mem.Allocator, ui: *tui_harness.Ui) !void {
+    if (ui.ed.loginDraft()) return;
     const text = ui.ed.text();
     const cur = ui.ed.cursor();
     if (cur == 0) return;
@@ -16767,6 +16797,7 @@ fn slashCommandName(line: []const u8) ?[]const u8 {
 /// (`/model`) or prints its own output (`/help`, `/hotkeys`), and the line
 /// itself is never copied into the chat.
 fn piCommandLeavesNoEcho(prompt: []const u8) bool {
+    if (tui_editor.isLoginCommand(prompt)) return true;
     const name = slashCommandName(prompt) orelse return false;
     // P25: `/simplify` answers itself — the transcript shows the review prompt
     // the package sends, not the typed line, the way `/model` shows a status.
@@ -26763,9 +26794,18 @@ const PendingQueue = struct {
         return null;
     }
 
+    // On Escape the pending prompts must stop too. Never append a login
+    // draft to them, where its arguments would become ordinary prompt text.
+    fn restoreAfterStop(self: *PendingQueue, alloc: std.mem.Allocator, ui: *tui_harness.Ui) !void {
+        const clear_login = self.total() != 0 and ui.ed.loginDraft();
+        if (clear_login) ui.ed.clear();
+        _ = try self.restoreToEditor(alloc, ui);
+        if (clear_login) try ui.tr.infoText("Cleared the /login draft before restoring queued messages.");
+    }
+
     fn restoreToEditor(self: *PendingQueue, alloc: std.mem.Allocator, ui: *tui_harness.Ui) !usize {
         const queued_ct = self.total();
-        if (queued_ct == 0) return 0;
+        if (queued_ct == 0 or ui.ed.loginDraft()) return 0;
 
         var out: std.ArrayListUnmanaged(u8) = .empty;
         defer out.deinit(alloc);
@@ -26781,10 +26821,12 @@ const PendingQueue = struct {
             first = false;
             try out.appendSlice(alloc, msg);
         }
-        const cur = ui.editorText();
-        if (cur.len > 0) {
+        if (ui.editorText().len > 0) {
+            // setText retires the draft's paste table. Expand it first.
+            const draft = try ui.submitText(alloc, ui.editorText());
+            defer alloc.free(draft);
             if (!first) try out.appendSlice(alloc, "\n\n");
-            try out.appendSlice(alloc, cur);
+            try out.appendSlice(alloc, draft);
         }
 
         try ui.ed.setText(out.items);
@@ -31544,6 +31586,61 @@ test "pending queue pops steering before follow-up" {
     try std.testing.expectEqualStrings("follow-2", three.text);
 
     try std.testing.expect(pending.popNext() == null);
+}
+
+test "PZZ history router keeps login drafts separate when editing queued prompts" {
+    const a = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(a, 80, 12, "m", "p");
+    defer ui.deinit();
+    var pending: PendingQueue = .{};
+    defer pending.deinit(a);
+    try pending.pushSteering(a, "first");
+    try pending.pushFollowUp(a, "second");
+    const draft = "  /login fixture synthetic-private-marker";
+    try ui.ed.setText(draft);
+    try std.testing.expectEqual(@as(usize, 0), try pending.restoreToEditor(a, &ui));
+    try std.testing.expectEqual(@as(usize, 2), pending.total());
+    try std.testing.expectEqualStrings(draft, ui.ed.text());
+
+    try pending.restoreAfterStop(a, &ui);
+    try std.testing.expectEqualStrings("first\n\nsecond", ui.ed.text());
+    try std.testing.expectEqual(@as(usize, 0), pending.total());
+    try ui.ed.setText(draft);
+    try pending.restoreAfterStop(a, &ui);
+    try std.testing.expectEqualStrings(draft, ui.ed.text());
+}
+
+test "PZZ history router Tab never completes a path inside a login" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var guard = try path_guard.CwdGuard.enter(tmp.dir);
+    defer guard.deinit();
+    try iog.writeFile(tmp.dir, "credential-example.txt", "fixture");
+    var ui = try tui_harness.Ui.init(a, 80, 12, "m", "p");
+    defer ui.deinit();
+    const draft = "  /login fixture @credential-ex";
+    try ui.ed.setText(draft);
+    try completeFilePath(a, &ui);
+    try std.testing.expectEqualStrings(draft, ui.ed.text());
+    try ui.ed.setText("ordinary @credential-ex");
+    try completeFilePath(a, &ui);
+    try std.testing.expectEqualStrings("ordinary @credential-example.txt", ui.ed.text());
+}
+
+test "PZZ history router restoring an ordinary paste keeps the actual text" {
+    const a = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(a, 80, 12, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    var pending: PendingQueue = .{};
+    defer pending.deinit(a);
+    try pending.pushSteering(a, "first");
+    const draft = "start" ++ @as([1024]u8, @splat('x')) ++ "last";
+    try ui.ed.paste(draft);
+    try std.testing.expect(std.mem.startsWith(u8, ui.editorText(), "[paste #"));
+    try std.testing.expectEqual(@as(usize, 1), try pending.restoreToEditor(a, &ui));
+    try std.testing.expectEqualStrings("first\n\n" ++ draft, ui.editorText());
 }
 
 test "pending queue restore merges steering follow-up and editor text" {
@@ -42758,9 +42855,10 @@ test "UX7: /login unknown provider shows error" {
     var out_buf: [512]u8 = undefined;
     var w_out_fbs = std.Io.Writer.fixed(&out_buf);
 
-    const got = try slashHelper(alloc, "/login bogus-provider", &sid, &model, &model_owned, &provider, &provider_owned, &pol, &tools_rt, &bg_mgr, null, true, &w_out_fbs, &ctl_audit);
+    const got = try slashHelper(alloc, "  /  login bogus-provider", &sid, &model, &model_owned, &provider, &provider_owned, &pol, &tools_rt, &bg_mgr, null, true, &w_out_fbs, &ctl_audit);
     try std.testing.expectEqual(CmdRes.handled, got);
-    try std.testing.expect(std.mem.indexOf(u8, w_out_fbs.buffered(), "unknown provider: bogus-provider") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w_out_fbs.buffered(), "unknown provider for /login") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w_out_fbs.buffered(), "bogus-provider") == null);
 }
 
 test "UX7: /logout with unknown provider shows error" {
@@ -50584,6 +50682,140 @@ test "IR3 runtime: wheel report is ignored" {
     // frame after the report is byte-identical to the one before it.
     try std.testing.expectEqual(@as(usize, 0), driver.scroll_off);
     try std.testing.expectEqual(driver.before, driver.after);
+}
+
+test "PZZ history router keeps model and submission events inside search" {
+    const alloc = std.testing.allocator;
+    var fixture = try UxPiFixture.init(alloc);
+    defer fixture.deinit(alloc);
+    var run = try fixture.run(alloc, null);
+    defer run.cfg.deinit(alloc);
+    defer run.profile.?.deinit();
+
+    const Driver = struct {
+        step: usize = 0,
+        changed: bool = false,
+        editing: bool = false,
+
+        fn next(raw: *anyopaque, v: *const TuiTestView) tui_input.Event {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.step += 1;
+            if (self.step >= 6) {
+                self.changed = self.changed or transcriptHas(v, "Switched to ") or transcriptHas(v, "no models to cycle") or
+                    !std.mem.eql(u8, v.model.*, "stub-1") or v.pending.total() != 0 or v.live.isBusy();
+            }
+            return switch (self.step) {
+                1 => .{ .paste = "/rename first" },
+                2 => .{ .key = .enter },
+                3 => .{ .paste = "draft" },
+                4 => .{ .key = .ctrl_r },
+                5 => .model_next,
+                6 => .model_prev,
+                7 => .{ .key = .ctrl_q },
+                8 => .{ .key = .alt_enter },
+                9 => .{ .key = .enter },
+                else => blk: {
+                    self.editing = std.mem.eql(u8, v.ui.ed.text(), "/rename first") and v.ui.ed.hist.items.len == 1;
+                    break :blk .err;
+                },
+            };
+        }
+        fn scopeExit(_: *anyopaque, _: *const TuiTestView) void {}
+    };
+    var driver: Driver = .{};
+    const hooks: TuiTestHooks = .{ .context = &driver, .next_event = Driver.next, .scope_exit = Driver.scopeExit };
+    var output: std.Io.Writer.Allocating = .init(alloc);
+    defer output.deinit();
+    var input = std.Io.Reader.fixed("");
+    const run_sid = try execWithIoTuiHooks(alloc, run, &input, &output.writer, .{}, .{
+        .live = true,
+        .raw_mode = false,
+        .test_hooks = &hooks,
+    });
+    defer alloc.free(run_sid);
+    try std.testing.expect(!driver.changed);
+    try std.testing.expect(driver.editing);
+}
+
+test "PZZ history router never queues an indented login or sends it as a prompt" {
+    const alloc = std.testing.allocator;
+    var fixture = try UxPiFixture.init(alloc);
+    defer fixture.deinit(alloc);
+    var run = try fixture.run(alloc, null);
+    defer run.cfg.deinit(alloc);
+    defer run.profile.?.deinit();
+    const Driver = struct {
+        step: usize = 0,
+        unsafe: bool = false,
+        local: bool = false,
+
+        fn next(raw: *anyopaque, v: *const TuiTestView) tui_input.Event {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.step += 1;
+            self.unsafe = self.unsafe or v.live.isBusy() or v.pending.total() != 0 or v.ui.ed.hist.items.len != 0 or
+                transcriptHas(v, "synthetic-private-marker");
+            return switch (self.step) {
+                1 => .{ .paste = "  /  login fixture synthetic-private-marker" },
+                2 => .{ .key = .ctrl_q },
+                3 => .{ .key = .alt_enter },
+                else => blk: {
+                    self.local = transcriptHas(v, "Use Enter to run /login locally.") and
+                        transcriptHas(v, offline_rules.refusal(.login));
+                    break :blk .err;
+                },
+            };
+        }
+        fn scopeExit(_: *anyopaque, _: *const TuiTestView) void {}
+    };
+    var driver: Driver = .{};
+    const hooks: TuiTestHooks = .{ .context = &driver, .next_event = Driver.next, .scope_exit = Driver.scopeExit };
+    var output: std.Io.Writer.Allocating = .init(alloc);
+    defer output.deinit();
+    var input = std.Io.Reader.fixed("");
+    const run_sid = try execWithIoTuiHooks(alloc, run, &input, &output.writer, .{}, .{
+        .live = true,
+        .raw_mode = false,
+        .test_hooks = &hooks,
+    });
+    defer alloc.free(run_sid);
+    try std.testing.expect(!driver.unsafe);
+    try std.testing.expect(driver.local);
+}
+
+test "PZZ compaction command providers have the same profile policy as chat" {
+    const alloc = std.testing.allocator;
+    var fixture = try UxPiFixture.init(alloc);
+    defer fixture.deinit(alloc);
+    var run = try fixture.run(alloc, "unused-offline-test-provider");
+    defer run.cfg.deinit(alloc);
+    defer run.profile.?.deinit();
+    run.pi_retry.timeout_ms = 357;
+    run.pi_retry.http_idle_timeout_ms = 246;
+    run.pi_compaction.keep_recent_tokens = 719;
+    const Driver = struct {
+        observed: bool = false,
+        fn next(raw: *anyopaque, v: *const TuiTestView) tui_input.Event {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            if (v.tools.pi) |state| {
+                self.observed = state.retry.timeout_ms == 357 and state.retry.httpIdleMs() == 246 and
+                    state.compaction.keep_recent_tokens == 719;
+            }
+            return .err;
+        }
+        fn scopeExit(_: *anyopaque, _: *const TuiTestView) void {}
+    };
+    var driver: Driver = .{};
+    const hooks: TuiTestHooks = .{ .context = &driver, .next_event = Driver.next, .scope_exit = Driver.scopeExit };
+    var output: std.Io.Writer.Allocating = .init(alloc);
+    defer output.deinit();
+    var input = std.Io.Reader.fixed("");
+    const run_sid = try execWithIoTuiHooks(alloc, run, &input, &output.writer, .{}, .{
+        .live = true,
+        .raw_mode = false,
+        .test_hooks = &hooks,
+    });
+    defer alloc.free(run_sid);
+    try std.testing.expect(driver.observed);
 }
 
 test "IR3 runtime: /hotkeys in regular mode lists what pi lists" {

@@ -160,7 +160,7 @@ pub const Ui = struct {
         errdefer next_frame.deinit(alloc);
         return .{
             .alloc = alloc,
-            .ed = editor.Editor.init(alloc),
+            .ed = editor.Editor.initComposer(alloc),
             .tr = transcript.Transcript.init(alloc),
             .panels = next_panels,
             .frm = next_frame,
@@ -373,6 +373,8 @@ pub const Ui = struct {
     }
 
     pub fn onKey(self: *Ui, key: editor.Key) !editor.Action {
+        // Search takes the arrows even when the saved draft wraps or is empty.
+        if (self.ed.searchingHistory()) return self.ed.apply(key);
         // Intercept up/down for wrapped-line navigation
         switch (key) {
             .left => if (self.ed.text().len == 0) return .command_center,
@@ -392,17 +394,24 @@ pub const Ui = struct {
             else => {}, // other keys delegated to editor.apply below
         }
         const act = try self.ed.apply(key);
+        if (self.ed.searchingHistory()) self.picker = null;
         if (act == .submit) {
             const raw = self.ed.text();
-            if (raw.len != 0) {
-                // UX-08: pi shows the pasted text, not its marker, and the
-                // history keeps what the turn was given.
-                const shown = try self.submitText(self.alloc, raw);
-                defer self.alloc.free(shown);
-                try self.ed.pushHistory(shown);
-                try self.tr.userText(shown);
+            if (self.ed.loginDraft()) {
+                // The local dispatcher already owns the expanded command.
+                // Pi drops exactly one user block after handling it.
+                self.ed.clear();
+                try self.tr.userText("/login [redacted]");
+            } else {
+                if (raw.len != 0) {
+                    const expanded = if (self.pi and self.ed.hasPastes()) try self.ed.expandPastes(self.alloc, raw) else null;
+                    defer if (expanded) |owned| self.alloc.free(owned);
+                    const shown = expanded orelse raw;
+                    try self.ed.pushHistory(shown);
+                    try self.tr.userText(shown);
+                }
+                self.ed.clear();
             }
-            self.ed.clear();
             self.tr.scrollToBottom();
         }
         return act;
@@ -479,6 +488,13 @@ pub const Ui = struct {
         return self.chat_lines.count() <= self.transcriptHeight();
     }
 
+    fn editorLayout(self: *const Ui, width: usize) WrapInfo {
+        // Search always paints a query and a one-line preview. Leave even a
+        // very large multiline draft alone until it returns to the screen.
+        if (self.ed.searchingHistory()) return .{ .rows = 2, .cur_row = 0, .cur_col = 0 };
+        return wrapInfo(self.ed.text(), self.ed.cursor(), width);
+    }
+
     /// The height of the transcript viewport. The draw pass uses the same
     /// numbers, so a scroll to a prompt lands where the render expects it.
     pub fn transcriptHeight(self: *const Ui) usize {
@@ -488,7 +504,7 @@ pub const Ui = struct {
         const border_h: usize = if (h >= 5) 2 else 0;
         const max_ed: usize = self.maxEditorRows(); // max editor rows
         const ed_room = if (w > 1) w - 1 else 1; // editor display width (pad=1)
-        const wi = wrapInfo(self.ed.text(), self.ed.cursor(), ed_room);
+        const wi = self.editorLayout(ed_room);
         const want_ed = @max(wi.rows, 1);
         const plan_h = self.panels.planHeight(h) + self.queueHeight();
         const avail_ed = if (h > footer_h + border_h + plan_h + 1) h - footer_h - border_h - plan_h - 1 else 1;
@@ -647,7 +663,7 @@ pub const Ui = struct {
         const border_h: usize = if (h >= 5) 2 else 0;
         const max_ed: usize = self.maxEditorRows(); // max editor rows
         const ed_room = if (w > 1) w - 1 else 1; // editor display width (pad=1)
-        const wi = wrapInfo(self.ed.text(), self.ed.cursor(), ed_room);
+        var wi = self.editorLayout(ed_room);
         const want_ed = @max(wi.rows, 1);
         const q_h = self.queueHeight();
         const plan_only_h = self.panels.planHeight(h);
@@ -686,6 +702,12 @@ pub const Ui = struct {
         if (editor_h > 0) {
             // Editor scroll: ensure cursor row is visible
             const ed_scroll = if (wi.cur_row >= editor_h) wi.cur_row - editor_h + 1 else 0;
+            const top = editor_top + @min(border_h, 1);
+            if (self.ed.history_search) |*search| {
+                wi.cur_col = try search.draw(&self.frm, top, editor_h, self.ed.hist.items);
+            } else {
+                try self.drawEditor(top, editor_h, ed_room, ed_scroll);
+            }
             // D2/IR-5: pi draws the cell under the editor's cursor in reverse
             // video (`renderFakeCursor`, `edit:437-460`) and drops the fake
             // cursor when the hardware cursor is shown instead
@@ -703,7 +725,7 @@ pub const Ui = struct {
                 }
             else
                 null;
-            try self.drawEditor(editor_top + @min(border_h, 1), editor_h, ed_room, ed_scroll, fake_cursor);
+            self.drawEditorCursor(fake_cursor);
         }
 
         if (border_h >= 2) {
@@ -904,9 +926,8 @@ pub const Ui = struct {
         return self.ed.text();
     }
 
-    /// The text a submit carries (UX-08). A Pi-profile editor has expanded its
-    /// paste markers by now, so the turn, the history and the transcript all
-    /// see the pasted text and never `[paste #N ...]`.
+    /// The dispatcher's owned copy, including expanded Pi paste markers.
+    /// Login arguments are private to the local handler.
     pub fn submitText(self: *const Ui, alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
         if (!self.pi) return alloc.dupe(u8, raw);
         return self.ed.expandPastes(alloc, raw);
@@ -958,6 +979,7 @@ pub const Ui = struct {
 
     pub fn updatePreview(self: *Ui) !void {
         self.picker = null;
+        if (self.ed.searchingHistory()) return;
 
         const text = self.ed.text();
         if (text.len > 0 and text[0] == '/') {
@@ -985,11 +1007,12 @@ pub const Ui = struct {
                     cmdpicker_mod.Picker.update(prefix);
             }
         } else if (text.len > 0) {
-            // Check for @ mention in last word
+            // Indented login commands and Pi markers bypass the slash menu.
+            // Keep their arguments out of path lookups and the prefix cache.
             const cur = self.ed.cursor();
             const ws = lastWordStart(text, cur);
             const word = text[ws..cur];
-            if (word.len > 0 and word[0] == '@') {
+            if (word.len > 0 and word[0] == '@' and !self.ed.loginDraft()) {
                 const pattern = word[1..];
                 try self.updatePathCompletion(pattern);
             } else {
@@ -1367,7 +1390,7 @@ pub const Ui = struct {
         }
     }
 
-    fn drawEditor(self: *Ui, y_base: usize, rows: usize, width: usize, scroll: usize, fake_cursor: ?EditorCursorCell) !void {
+    fn drawEditor(self: *Ui, y_base: usize, rows: usize, width: usize, scroll: usize) !void {
         const pad: usize = 1;
         if (self.frm.w <= pad or rows == 0) return;
         const text = self.ed.text();
@@ -1421,7 +1444,9 @@ pub const Ui = struct {
             col += step.w;
             i += step.n;
         }
+    }
 
+    fn drawEditorCursor(self: *Ui, fake_cursor: ?EditorCursorCell) void {
         // D2/IR-5: pi draws the cell under the editor's cursor in reverse video,
         // so a terminal with the hardware cursor hidden still shows where the
         // cursor is. The cell is whatever is under it: the grapheme there, or
@@ -2912,6 +2937,350 @@ test "lastWordStart finds word boundary" {
     try std.testing.expectEqual(@as(usize, 6), lastWordStart("hello @src/", 11));
     try std.testing.expectEqual(@as(usize, 0), lastWordStart("@src/", 5));
     try std.testing.expectEqual(@as(usize, 4), lastWordStart("foo @", 5));
+}
+
+test "PZZ prompt history privacy skips path lookup in login arguments and keeps provider completion" {
+    var ui = try Ui.init(std.testing.allocator, 80, 16, "m", "p");
+    defer ui.deinit();
+    try ui.ed.setText("@src/");
+    try ui.updatePreview();
+    try std.testing.expect(ui.path_prefix != null);
+    try ui.ed.setText(" \t/login fixture @src/");
+    try ui.updatePreview();
+    try std.testing.expect(ui.path_prefix == null);
+    try std.testing.expect(ui.path_items == null);
+    try std.testing.expect(ui.picker == null);
+
+    ui.arg_src = &.{"fixture"};
+    try ui.ed.setText("/login fi");
+    try ui.updatePreview();
+    const picker = ui.picker orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("fixture", picker.selectedArg().?);
+}
+
+test "PZZ prompt history privacy excludes login commands and keeps the previous prompt and echo" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |pi| {
+        var ui = try Ui.init(alloc, 80, 16, "m", "p");
+        defer ui.deinit();
+        ui.setPiMode(pi);
+        try ui.ed.setText("ordinary prompt");
+        _ = try ui.onKey(.enter);
+        for ([_][]const u8{
+            "/login",
+            "/login fixture",
+            "/login fixture synthetic-private-marker",
+            " \t/login\tfixture\tcallback?code=synthetic-private-marker",
+            "/ \tlogin fixture synthetic-private-marker",
+            "\n/login fixture synthetic-private-marker\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10",
+        }) |line| {
+            try ui.ed.paste(line);
+            const dispatch = try ui.submitText(alloc, ui.editorText());
+            defer alloc.free(dispatch);
+            try std.testing.expect(std.mem.indexOf(u8, dispatch, "/") != null);
+            if (std.mem.indexOf(u8, line, "synthetic-private-marker") != null)
+                try std.testing.expect(std.mem.indexOf(u8, dispatch, "synthetic-private-marker") != null);
+            if (pi and line[0] == '\n') try std.testing.expect(ui.ed.hasPastes());
+            try std.testing.expectEqual(editor.Action.submit, try ui.onKey(.enter));
+            try std.testing.expectEqual(@as(usize, 1), ui.ed.hist.items.len);
+            try std.testing.expectEqual(@as(usize, 2), ui.tr.blocks.items.len);
+            try std.testing.expectEqualStrings("/login [redacted]", ui.tr.blocks.items[1].buf.items);
+            // Pi removes exactly one block after the local command returns.
+            ui.tr.dropLastBlock();
+            try std.testing.expectEqualStrings("ordinary prompt", ui.tr.blocks.items[0].buf.items);
+            _ = try ui.onKey(.up);
+            try std.testing.expectEqualStrings("ordinary prompt", ui.editorText());
+            _ = try ui.onKey(.down);
+            try std.testing.expectEqualStrings("", ui.editorText());
+        }
+        _ = try ui.onKey(.ctrl_r);
+        try ui.ed.paste("SYNTHETIC-PRIVATE");
+        _ = try ui.paint(false);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "No match") != null);
+        _ = try ui.onKey(.esc);
+        for ([_][]const u8{ "/login-help", "/logout fixture", "explain /login" }) |safe| {
+            try ui.ed.setText(safe);
+            _ = try ui.onKey(.enter);
+            _ = try ui.onKey(.up);
+            try std.testing.expectEqualStrings(safe, ui.editorText());
+            ui.ed.clear();
+        }
+    }
+}
+
+test "PZZ prompt history privacy leaves no login in undo, redo, stash or yank" {
+    var ui = try Ui.init(std.testing.allocator, 80, 16, "m", "p");
+    defer ui.deinit();
+    try ui.ed.pushHistory("safe");
+    const line = "/login fixture synthetic-private-marker";
+    try ui.ed.pushHistory(line);
+    try std.testing.expectEqual(@as(usize, 1), ui.ed.hist.items.len);
+    for ([_]editor.Key{ .enter, .ctrl_c }) |finish| {
+        try ui.ed.setText(line);
+        _ = try ui.onKey(.up);
+        try std.testing.expectEqualStrings(line, ui.editorText());
+        try std.testing.expectEqual(@as(usize, 0), ui.ed.stash.items.len);
+        _ = try ui.onKey(.ctrl_w);
+        try ui.ed.setText(line);
+        _ = try ui.onKey(.backspace);
+        _ = try ui.onKey(.ctrl_z);
+        _ = try ui.onKey(finish);
+        for ([_]editor.Key{ .ctrl_z, .ctrl_shift_z, .ctrl_y, .down }) |key| {
+            _ = try ui.onKey(key);
+            try std.testing.expectEqualStrings("", ui.editorText());
+        }
+        _ = try ui.onKey(.up);
+        try std.testing.expectEqualStrings("safe", ui.editorText());
+        _ = try ui.onKey(.down);
+        try std.testing.expectEqualStrings("", ui.editorText());
+    }
+    ui.setPiMode(true);
+    try ui.ed.setText("/lo");
+    try ui.ed.paste("gin fixture synthetic-private-marker\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10");
+    try std.testing.expect(ui.ed.hasPastes());
+    _ = try ui.onKey(.up);
+    try std.testing.expectEqual(@as(usize, 0), ui.ed.stash.items.len);
+    _ = try ui.onKey(.enter);
+    try std.testing.expectEqual(@as(usize, 1), ui.ed.hist.items.len);
+    try std.testing.expectEqualStrings("/login [redacted]", ui.tr.blocks.items[ui.tr.blocks.items.len - 1].buf.items);
+    try ui.ed.setText(line);
+    _ = try ui.onKey(.ctrl_u);
+    _ = try ui.onKey(.ctrl_z);
+    _ = try ui.onKey(.ctrl_y);
+    try std.testing.expectEqualStrings("", ui.editorText());
+}
+
+test "PZZ prompt history searches in both directions and loads a match without submitting" {
+    for ([_]bool{ false, true }) |regular| {
+        var ui = try Ui.init(std.testing.allocator, 80, 20, "m", "p");
+        defer ui.deinit();
+        if (regular) ui.enableMainScreen();
+        try ui.ed.pushHistory("first\nAlpha older");
+        try ui.ed.pushHistory("unrelated");
+        try ui.ed.pushHistory("alpha recent");
+        try ui.ed.setText("draft\nsecond line");
+        const blocks = ui.tr.blocks.items.len;
+
+        var raw: [32768]u8 = undefined;
+        var out = TestBuf.init(&raw);
+        _ = try ui.onKey(.ctrl_r);
+        for ("ALp") |ch| _ = try ui.onKey(.{ .char = ch });
+        try ui.draw(&out);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "History") != null);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "ALp") != null);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "alpha recent") != null);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "second line") == null);
+
+        _ = try ui.onKey(.ctrl_r);
+        out.clear();
+        try ui.draw(&out);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Alpha older") != null);
+        _ = try ui.onKey(.down);
+        out.clear();
+        try ui.draw(&out);
+        try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "alpha recent") != null);
+        _ = try ui.onKey(.up);
+        try std.testing.expectEqual(editor.Action.none, try ui.onKey(.enter));
+        try std.testing.expectEqualStrings("first\nAlpha older", ui.editorText());
+        try std.testing.expectEqual(ui.editorText().len, ui.ed.cursor());
+        try std.testing.expectEqual(@as(usize, 3), ui.ed.hist.items.len);
+        try std.testing.expectEqual(blocks, ui.tr.blocks.items.len);
+        _ = try ui.onKey(.{ .char = '!' });
+        try std.testing.expectEqualStrings("first\nAlpha older!", ui.editorText());
+    }
+}
+
+test "PZZ prompt history cancels a miss without losing the cursor, paste or completion" {
+    const alloc = std.testing.allocator;
+    var ui = try Ui.init(alloc, 80, 20, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    const pasted = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11";
+    try ui.ed.paste(pasted);
+    try ui.ed.insertSlice(" end");
+    _ = try ui.onKey(.left);
+    const cursor = ui.ed.cursor();
+    try ui.ed.pushHistory("last message");
+    _ = try ui.onKey(.ctrl_r);
+    _ = try ui.onKey(.{ .char = '中' });
+    var raw: [32768]u8 = undefined;
+    var out = TestBuf.init(&raw);
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "No match") != null);
+    for ([_]editor.Key{ .enter, .alt_enter, .ctrl_q }) |key|
+        try std.testing.expectEqual(editor.Action.none, try ui.onKey(key));
+    _ = try ui.onKey(.backspace);
+    out.clear();
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "last message") != null);
+    try std.testing.expectEqual(editor.Action.none, try ui.onKey(.esc));
+    try std.testing.expectEqual(cursor, ui.ed.cursor());
+    const expanded = try ui.submitText(alloc, ui.editorText());
+    defer alloc.free(expanded);
+    try std.testing.expectEqualStrings(pasted ++ " end", expanded);
+
+    try ui.ed.setText("/hel");
+    try ui.updatePreview();
+    try std.testing.expect(ui.picker != null);
+    _ = try ui.onKey(.ctrl_r);
+    try ui.updatePreview();
+    try std.testing.expect(ui.picker == null);
+    _ = try ui.onKey(.esc);
+    try ui.updatePreview();
+    try std.testing.expect(ui.picker != null);
+    try std.testing.expectEqualStrings("/hel", ui.editorText());
+}
+
+test "PZZ prompt history protects a draft from allocation failure and malformed input" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    var ed = editor.Editor.initComposer(failing.allocator());
+    defer ed.deinit();
+    const long: [4096]u8 = @splat('X');
+    try ed.setText("keep");
+    _ = try ed.apply(.left);
+    try std.testing.expectError(error.InvalidUtf8, ed.pushHistory("\xff"));
+    try ed.pushHistory(&long);
+    failing.fail_index = failing.alloc_index;
+    // Query editing and cycling allocate nothing. Accepting this entry must
+    // grow the editor, and a failed growth must leave Escape usable.
+    _ = try ed.apply(.ctrl_r);
+    try ed.paste("xx");
+    try std.testing.expectError(error.InvalidUtf8, ed.paste("\xc3"));
+    _ = try ed.apply(.ctrl_r);
+    try std.testing.expectError(error.OutOfMemory, ed.apply(.enter));
+    try std.testing.expect(ed.searchingHistory());
+    _ = try ed.apply(.esc);
+    try std.testing.expectEqualStrings("keep", ed.text());
+    try std.testing.expectEqual(@as(usize, 3), ed.cursor());
+}
+
+test "PZZ prompt history clips around a deep hit and refuses an oversized query" {
+    var ui = try Ui.init(std.testing.allocator, 34, 12, "m", "p");
+    defer ui.deinit();
+    var entry: [1024]u8 = @splat('a');
+    const tail = "aab needle中";
+    @memcpy(entry[entry.len - tail.len ..], tail);
+    try ui.ed.pushHistory(&entry);
+    try ui.ed.setText("keep");
+    _ = try ui.onKey(.ctrl_r);
+    try ui.ed.paste("aaab NEEDLE");
+    _ = try ui.paint(false);
+    const hit = findAsciiSeqInFrame(&ui.frm, "aab needle") orelse return error.MissingMatch;
+    try std.testing.expect((try ui.frm.cell(hit.x, hit.y)).style.bold);
+    _ = try ui.onKey(.ctrl_u);
+    try ui.ed.paste(entry[0..511]);
+    _ = try ui.onKey(.{ .char = '中' });
+    _ = try ui.paint(false);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Query too long") != null);
+    _ = try ui.onKey(.enter);
+    try std.testing.expect(ui.ed.searchingHistory());
+    try std.testing.expectEqualStrings("keep", ui.editorText());
+    _ = try ui.onKey(.backspace);
+    _ = try ui.onKey(.enter);
+    try std.testing.expectEqualStrings(&entry, ui.editorText());
+}
+
+test "PZZ prompt history keeps the cursor on the query through resizes and removes a full grapheme" {
+    var ui = try Ui.init(std.testing.allocator, 80, 16, "m", "p");
+    defer ui.deinit();
+    ui.enableMainScreen();
+    try ui.ed.pushHistory("result 中");
+    _ = try ui.onKey(.ctrl_r);
+    try ui.ed.paste("中e\u{301}");
+    for ([_]usize{ 80, 44, 21, 12, 9, 44 }) |width| {
+        try ui.resize(width, 5);
+        const info = try ui.paint(true);
+        const cursor = info.cursor orelse return error.MissingSearchCursor;
+        try std.testing.expect(cursor.col < width and cursor.row < ui.frm.h);
+        try std.testing.expect((try ui.frm.cell(cursor.col, cursor.row)).style.inverse);
+        if (width >= 44) {
+            try std.testing.expect(findAsciiSeqX(&ui.frm, cursor.row, "History") != null);
+            try std.testing.expect(findAsciiSeqX(&ui.frm, cursor.row, "No match") != null);
+        }
+    }
+    _ = try ui.onKey(.backspace);
+    try ui.resize(80, 16);
+    const cursor = (try ui.paint(true)).cursor orelse return error.MissingSearchCursor;
+    try std.testing.expectEqual(@as(usize, 1 + "History  ".len + 2), cursor.col);
+    try std.testing.expect(findAsciiSeqX(&ui.frm, cursor.row + 1, "result") != null);
+    _ = try ui.onKey(.enter);
+    try std.testing.expectEqualStrings("result 中", ui.editorText());
+}
+
+test "PZZ prompt history leaves standalone answer fields usable after Ctrl+R" {
+    // The ask dialog's custom answer is a plain Editor without a search UI.
+    var answer = editor.Editor.init(std.testing.allocator);
+    defer answer.deinit();
+    try answer.setText("yes");
+    _ = try answer.apply(.ctrl_r);
+    _ = try answer.apply(.{ .char = '!' });
+    try std.testing.expectEqualStrings("yes!", answer.text());
+    try std.testing.expectEqual(editor.Action.submit, try answer.apply(.enter));
+}
+
+test "PZZ prompt history with no prompts leaves the draft and control keys usable" {
+    var ui = try Ui.init(std.testing.allocator, 44, 10, "m", "p");
+    defer ui.deinit();
+    _ = try ui.onKey(.ctrl_r);
+    _ = try ui.paint(false);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "No prompt history") != null);
+    for ([_]editor.Key{ .left, .up, .down, .enter, .ctrl_r, .tab, .ctrl_q }) |key|
+        try std.testing.expectEqual(editor.Action.none, try ui.onKey(key));
+    _ = try ui.onKey(.ctrl_c);
+    try std.testing.expect(!ui.ed.searchingHistory());
+    try std.testing.expectEqual(editor.Action.command_center, try ui.onKey(.left));
+    _ = try ui.onKey(.ctrl_r);
+    _ = try ui.onKey(.ctrl_d);
+    try std.testing.expectEqual(editor.Action.cancel, try ui.onKey(.ctrl_d));
+}
+
+test "PZZ paste transaction refuses invalid UTF-8 before creating a marker or undo entry" {
+    var ui = try Ui.init(std.testing.allocator, 80, 16, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    try ui.ed.setText("safe");
+    _ = try ui.onKey(.left);
+    var invalid: [1024]u8 = @splat('a');
+    invalid[invalid.len - 1] = 0xff;
+    try std.testing.expectError(error.InvalidUtf8, ui.ed.paste(&invalid));
+    // Stripping a control must not make malformed input valid.
+    try std.testing.expectError(error.InvalidUtf8, ui.ed.paste("\xc3\x01\xa9"));
+    try std.testing.expectEqualStrings("safe", ui.editorText());
+    try std.testing.expectEqual(@as(usize, 3), ui.ed.cursor());
+    try std.testing.expectEqual(@as(usize, 0), ui.ed.undo_stack.items.len);
+    try std.testing.expect(!ui.ed.hasPastes());
+    try std.testing.expectEqual(editor.Action.submit, try ui.onKey(.enter));
+}
+
+test "PZZ paste transaction owns no dangling marker when the editor cannot grow" {
+    const lines = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk";
+    for (0..64) |index| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+        var ed = editor.Editor.initComposer(failing.allocator());
+        ed.pi_markers = true;
+        try ed.setText("safe");
+        _ = try ed.apply(.left);
+        failing.fail_index = failing.alloc_index + index;
+        ed.paste(lines) catch |err| {
+            if (err != error.OutOfMemory) return err;
+            // Inspect ownership before deinit. A stale marker refers to a
+            // freed paste and must not be dereferenced by the test itself.
+            try std.testing.expect(!ed.hasPastes());
+            try std.testing.expectEqualStrings("safe", ed.text());
+            try std.testing.expectEqual(@as(usize, 3), ed.cursor());
+            try std.testing.expectEqual(@as(usize, 0), ed.undo_stack.items.len);
+            ed.deinit();
+            continue;
+        };
+        defer ed.deinit();
+        try std.testing.expectEqualStrings("saf[paste #1 +11 lines]e", ed.text());
+        try std.testing.expectEqual(@as(usize, 1), ed.undo_stack.items.len);
+        const expanded = try ed.expandPastes(std.testing.allocator, ed.text());
+        defer std.testing.allocator.free(expanded);
+        try std.testing.expectEqualStrings("saf" ++ lines ++ "e", expanded);
+        return;
+    }
+    return error.NoSuccessfulPaste;
 }
 
 test "ux08 submit: the transcript and the history carry the paste, not the marker" {

@@ -1,6 +1,7 @@
 //! Input line editor: key bindings, cursor, history.
 const std = @import("std");
 const grapheme = @import("grapheme.zig");
+const prompt_history = @import("prompt_history.zig");
 
 pub const Key = union(enum) {
     char: u21,
@@ -236,13 +237,44 @@ fn cleanPaste(alloc: std.mem.Allocator, raw: []const u8, out: *std.ArrayListUnma
     }
 }
 
-/// Pi counts JS string length, which is UTF-16 code units.
+/// Pi counts UTF-16 code units. handlePaste validates the input before
+/// cleanPaste rewrites ASCII controls, leaving multibyte sequences intact.
 fn pasteCharCount(text: []const u8) usize {
-    var view = std.unicode.Utf8View.init(text) catch return text.len;
     var n: usize = 0;
-    var it = view.iterator();
+    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
     while (it.nextCodepoint()) |cp| n += if (cp > 0xffff) 2 else 1;
     return n;
+}
+
+/// Match the local command token, including whitespace accepted by the
+/// dispatcher. A mention in prose or a different command like /login-help
+/// is an ordinary prompt.
+pub fn isLoginCommand(text: []const u8) bool {
+    return matchesLogin(text, null);
+}
+
+// A command can straddle Pi paste markers. Walk just its prefix using the
+// same single level of expansion as expandPastes, without copying the key.
+fn matchesLogin(text: []const u8, ed: ?*const Editor) bool {
+    const command = "/login";
+    var matched: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const marker = if (ed) |editor| editor.markerAt(i) else null;
+        const part = if (marker) |m| ed.?.pastes.items[m.id - 1] else text[i .. i + 1];
+        i += if (marker) |m| m.len else 1;
+        for (part) |b| {
+            const space = switch (b) {
+                ' ', '\t', '\r', '\n' => true,
+                else => false,
+            };
+            if (matched == command.len) return space;
+            if (space and matched <= 1) continue;
+            if (b != command[matched]) return false;
+            matched += 1;
+        }
+    }
+    return matched == command.len;
 }
 
 pub const Editor = struct {
@@ -252,6 +284,8 @@ pub const Editor = struct {
     hist: std.ArrayListUnmanaged([]u8) = .empty,
     hist_idx: ?usize = null, // null = editing new input
     stash: std.ArrayListUnmanaged(u8) = .empty, // saves current input when browsing history
+    is_composer: bool = false,
+    history_search: ?prompt_history.Search = null,
     // Kill ring (emacs-style)
     kill_ring: [8]?[]u8 = @splat(null),
     kr_head: u8 = 0,
@@ -278,7 +312,14 @@ pub const Editor = struct {
         };
     }
 
+    /// Only the main prompt can display a search. Plain text fields in
+    /// dialogs use init and keep their normal keyboard handling.
+    pub fn initComposer(alloc: std.mem.Allocator) Editor {
+        return .{ .alloc = alloc, .is_composer = true };
+    }
+
     pub fn deinit(self: *Editor) void {
+        self.scrubLogin();
         for (self.hist.items) |h| self.alloc.free(h);
         self.hist.deinit(self.alloc);
         self.stash.deinit(self.alloc);
@@ -309,8 +350,11 @@ pub const Editor = struct {
     }
 
     pub fn setText(self: *Editor, t: []const u8) !void {
+        try self.buf.ensureTotalCapacity(self.alloc, t.len);
+        self.scrubLogin();
+        self.history_search = null;
         self.buf.items.len = 0;
-        try self.buf.appendSlice(self.alloc, t);
+        self.buf.appendSliceAssumeCapacity(t);
         self.cur = self.buf.items.len;
         self.last_was_kill = false;
         self.yank_mark = null;
@@ -319,6 +363,8 @@ pub const Editor = struct {
     }
 
     pub fn clear(self: *Editor) void {
+        self.scrubLogin();
+        self.history_search = null;
         self.buf.items.len = 0;
         self.cur = 0;
         self.hist_idx = null;
@@ -328,15 +374,78 @@ pub const Editor = struct {
         self.clearPastes();
     }
 
+    pub fn loginDraft(self: *const Editor) bool {
+        return matchesLogin(self.text(), self);
+    }
+
+    // Never keep intermediate edits of a login around after replacement,
+    // cancellation or submission, including text deleted from the draft.
+    fn scrubLogin(self: *Editor) void {
+        if (!self.loginDraft()) return;
+        std.crypto.secureZero(u8, self.buf.allocatedSlice());
+        for (self.pastes.items) |paste_text| std.crypto.secureZero(u8, paste_text);
+        self.clearEdits(true);
+    }
+
+    fn clearEdits(self: *Editor, wipe: bool) void {
+        for ([_]*std.ArrayListUnmanaged(UndoEntry){ &self.undo_stack, &self.redo_stack }) |stack| {
+            for (stack.items) |entry| {
+                if (wipe) std.crypto.secureZero(u8, entry.buf);
+                entry.deinit(self.alloc);
+            }
+            stack.clearRetainingCapacity();
+        }
+        self.last_edit = .none;
+    }
+
     pub fn pushHistory(self: *Editor, t: []const u8) !void {
-        if (t.len == 0) return;
+        if (t.len == 0 or isLoginCommand(t)) return;
         // Dedup: skip if same as last entry
         if (self.hist.items.len > 0) {
             const last = self.hist.items[self.hist.items.len - 1];
             if (std.mem.eql(u8, last, t)) return;
         }
+        // Validate once on insertion so the lookup and preview iterators can
+        // use the original bytes without validating the whole list per key.
+        if (!std.unicode.utf8ValidateSlice(t)) return error.InvalidUtf8;
         const dup = try self.alloc.dupe(u8, t);
+        errdefer self.alloc.free(dup);
         try self.hist.append(self.alloc, dup);
+    }
+
+    pub fn searchingHistory(self: *const Editor) bool {
+        return self.history_search != null;
+    }
+
+    fn startHistorySearch(self: *Editor) void {
+        self.history_search = .{};
+        self.history_search.?.seek(self.hist.items, .latest);
+    }
+
+    fn historyKey(self: *Editor, key: Key) !Action {
+        const search = &self.history_search.?;
+        switch (key) {
+            .esc, .ctrl_c, .ctrl_d => self.history_search = null,
+            .ctrl_r, .up => search.seek(self.hist.items, .older),
+            .down => search.seek(self.hist.items, .newer),
+            .ctrl_u => self.startHistorySearch(),
+            .backspace => search.backspace(self.hist.items),
+            .char => |cp| {
+                var bytes: [4]u8 = undefined;
+                const n = try std.unicode.utf8Encode(cp, &bytes);
+                try search.append(self.hist.items, bytes[0..n]);
+            },
+            .enter => if (search.hit) |hit| {
+                // History contains expanded, plain prompts. Reserve space
+                // before dropping the draft, its markers or its undo state.
+                try self.setText(self.hist.items[hit.index]);
+                self.hist_idx = null;
+                self.stash.clearRetainingCapacity();
+                self.clearEdits(false);
+            },
+            else => {}, // never submit, queue or modify the draft while previewing
+        }
+        return .none;
     }
 
     pub fn insertSlice(self: *Editor, s: []const u8) !void {
@@ -349,6 +458,7 @@ pub const Editor = struct {
     /// Insert a bracketed paste (UX-08). A Pi-profile editor goes through pi's
     /// own handlePaste rule; native pz types the text in place.
     pub fn paste(self: *Editor, raw: []const u8) !void {
+        if (self.history_search) |*search| return search.append(self.hist.items, raw);
         if (self.pi_markers) return self.handlePaste(raw);
         return self.insertSlice(raw);
     }
@@ -357,11 +467,7 @@ pub const Editor = struct {
     /// of the buffer and shown as `[paste #N +L lines]` or
     /// `[paste #N C chars]`; anything smaller is inserted as it is.
     pub fn handlePaste(self: *Editor, raw: []const u8) !void {
-        self.yank_mark = null;
-        self.last_was_kill = false;
-        // One paste is one undo step.
-        try self.snapshot(.other);
-
+        if (!std.unicode.utf8ValidateSlice(raw)) return error.InvalidUtf8;
         var clean: std.ArrayListUnmanaged(u8) = .empty;
         defer clean.deinit(self.alloc);
         try cleanPaste(self.alloc, raw, &clean);
@@ -376,20 +482,29 @@ pub const Editor = struct {
         const lines = std.mem.count(u8, clean.items, "\n") + 1;
         const chars = pasteCharCount(clean.items);
         // Pi's threshold: over 10 lines or over 1000 characters.
-        if (lines > 10 or chars > 1000) {
+        const large = lines > 10 or chars > 1000;
+        var mbuf: [64]u8 = undefined;
+        const display = if (large) marker: {
+            if (self.pastes.items.len >= std.math.maxInt(u32)) return error.Overflow;
             const id: u32 = @intCast(self.pastes.items.len + 1);
-            const owned = try self.alloc.dupe(u8, clean.items);
-            errdefer self.alloc.free(owned);
-            try self.pastes.append(self.alloc, owned);
-            var mbuf: [64]u8 = undefined;
-            const marker = if (lines > 10)
+            break :marker if (lines > 10)
                 try std.fmt.bufPrint(&mbuf, "[paste #{d} +{d} lines]", .{ id, lines })
             else
                 try std.fmt.bufPrint(&mbuf, "[paste #{d} {d} chars]", .{ id, chars });
-            try self.insertSlice(marker);
-            return;
-        }
-        try self.insertSlice(clean.items);
+        } else clean.items;
+
+        // Reserve both destinations before recording the undo step. Nothing
+        // after snapshot can fail or leave an unpaired marker and paste.
+        try self.buf.ensureUnusedCapacity(self.alloc, display.len);
+        if (large) try self.pastes.ensureUnusedCapacity(self.alloc, 1);
+        const owned = if (large) try clean.toOwnedSlice(self.alloc) else null;
+        errdefer if (owned) |p| self.alloc.free(p);
+        try self.snapshot(.other);
+        self.buf.replaceRangeAssumeCapacity(self.cur, 0, display);
+        self.cur += display.len;
+        if (owned) |p| self.pastes.appendAssumeCapacity(p);
+        self.yank_mark = null;
+        self.last_was_kill = false;
     }
 
     /// True while the buffer shows at least one `[paste #N ...]` marker.
@@ -499,6 +614,7 @@ pub const Editor = struct {
     }
 
     pub fn apply(self: *Editor, key: Key) !Action {
+        if (self.searchingHistory()) return self.historyKey(key);
         // Jump-to-char mode: next printable char jumps cursor
         if (self.jump_mode) {
             self.jump_mode = false;
@@ -510,6 +626,7 @@ pub const Editor = struct {
         }
         // Track kill accumulation and yank-pop state
         switch (key) {
+            .ctrl_r => {}, // cancelling the preview preserves the editing state
             .ctrl_k, .ctrl_u, .ctrl_w, .alt_d => {
                 self.yank_mark = null;
             },
@@ -589,9 +706,7 @@ pub const Editor = struct {
             .ctrl_l => .select_model,
             .ctrl_o => .toggle_tools,
             .ctrl_p => .cycle_model,
-            // pi's `/resume` selector owns ctrl+n, ctrl+s and ctrl+r
-            // (`session-selector.js` `handleInput`); the editor has no action
-            // for them (ctrl+s and ctrl+r are left alone with R-12's keys below).
+            // Pi's session selector handles Ctrl+N before the editor.
             .ctrl_n => .none,
             .ctrl_alt_p => .none, // The app handles Plan mode before editing.
             .ctrl_t => .toggle_thinking,
@@ -631,10 +746,12 @@ pub const Editor = struct {
             // `ctrl_alt_p` is answered.
             .ctrl_shift_s => .web_curate,
             .ctrl_shift_w => .web_activity,
-            // §6 R-12: the `pi-blackhole` settings keys belong to the settings
-            // overlay, never to the prompt editor, so the editor leaves them
-            // alone (`body.ts:371-392`).
-            .ctrl_s, .ctrl_r, .alt_r => .none,
+            // The session and Blackhole selectors have first use of Ctrl+R.
+            .ctrl_r => blk: {
+                if (self.is_composer) self.startHistorySearch();
+                break :blk .none;
+            },
+            .ctrl_s, .alt_r => .none,
             .ctrl_x => .copy_message,
             .alt_enter => .queue_followup,
             .alt_up => .edit_queued,
@@ -757,6 +874,7 @@ pub const Editor = struct {
     }
 
     fn killLine(self: *Editor) !void {
+        if (self.loginDraft()) return self.clear();
         if (self.buf.items.len > 0) {
             try self.krPush(self.buf.items, true);
         }
@@ -777,10 +895,12 @@ pub const Editor = struct {
 
     fn snapshot(self: *Editor, kind: EditKind) !void {
         if (kind != self.last_edit or self.last_edit == .other) {
+            if (self.loginDraft()) return;
             const snap = UndoEntry{
                 .buf = try self.alloc.dupe(u8, self.buf.items),
                 .cur = self.cur,
             };
+            errdefer snap.deinit(self.alloc);
             try self.undo_stack.append(self.alloc, snap);
             // Clear redo stack on new edit
             for (self.redo_stack.items) |e| e.deinit(self.alloc);
@@ -795,7 +915,7 @@ pub const Editor = struct {
     }
 
     fn undoOp(self: *Editor) !void {
-        if (self.undo_stack.items.len == 0) return;
+        if (self.undo_stack.items.len == 0 or self.loginDraft()) return;
         const redo_snap = UndoEntry{
             .buf = try self.alloc.dupe(u8, self.buf.items),
             .cur = self.cur,
@@ -810,7 +930,7 @@ pub const Editor = struct {
     }
 
     fn redoOp(self: *Editor) !void {
-        if (self.redo_stack.items.len == 0) return;
+        if (self.redo_stack.items.len == 0 or self.loginDraft()) return;
         const undo_snap = UndoEntry{
             .buf = try self.alloc.dupe(u8, self.buf.items),
             .cur = self.cur,
@@ -860,7 +980,7 @@ pub const Editor = struct {
     }
 
     fn krPush(self: *Editor, killed: []const u8, prepend: bool) !void {
-        if (killed.len == 0) return;
+        if (killed.len == 0 or self.loginDraft()) return;
         if (self.last_was_kill and self.kr_len > 0) {
             const idx = (self.kr_head + 8 - 1) % 8;
             if (self.kill_ring[idx]) |prev| {
@@ -940,7 +1060,7 @@ pub const Editor = struct {
     }
 
     fn histPrev(self: *Editor) !void {
-        if (self.hist.items.len == 0) return;
+        if (self.hist.items.len == 0 or self.loginDraft()) return;
         if (self.hist_idx == null) {
             // Stash current input
             self.stash.items.len = 0;
@@ -955,7 +1075,7 @@ pub const Editor = struct {
     }
 
     fn histNext(self: *Editor) !void {
-        if (self.hist_idx == null) return;
+        if (self.hist_idx == null or self.loginDraft()) return;
         if (self.hist_idx.? + 1 < self.hist.items.len) {
             self.hist_idx.? += 1;
             try self.loadHistEntry();

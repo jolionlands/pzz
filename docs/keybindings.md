@@ -53,6 +53,7 @@ Shift+Ctrl+F, which also needs the Kitty protocol.
 | Ctrl+C | Clear the input; quit when the input is already empty. |
 | Ctrl+D | Quit, when the input is empty. |
 | Up / Down | The input history. |
+| Ctrl+R | Search previous prompts and bring a match back for editing. |
 | Left | Open the command center when the composer is empty. While editing, move the cursor left. |
 | Ctrl+A | Move to the start of the line. |
 | Ctrl+E | Move to the end of the line. |
@@ -66,6 +67,25 @@ Shift+Ctrl+F, which also needs the Kitty protocol.
 | Ctrl+] | Jump to a character. |
 | Alt+B, Ctrl+Left | Move the word left. |
 | Alt+F, Ctrl+Right | Move the word right. |
+
+**Search previous prompts** with Ctrl+R. Type or paste a case-insensitive
+substring to search the same in-memory list as Up and Down, newest first.
+This list can include local commands and prompts from earlier sessions in
+the same pz process. Search never reads saved session files. pz excludes
+`/login` from history and hides its arguments in the transcript. The command
+can still be visible on screen while you edit it.
+
+Ctrl+R or Up cycles to an older match. Down cycles to a newer one.
+Backspace removes a character and Ctrl+U clears the query. Queries are limited
+to 512 UTF-8 bytes. If input exceeds the limit, Backspace dismisses the warning.
+Enter replaces your draft with the selected prompt for editing. Press Enter
+again to submit it. Esc, Ctrl+C or Ctrl+D leaves the draft and cursor intact.
+In `/resume`, Ctrl+R still renames the selected session.
+
+The editor keeps `/login` local. Finish or clear a login draft before using
+Alt+Up to edit queued messages. If you stop a running turn with messages
+pending, pz clears the login draft before it restores those messages.
+An ordinary pasted draft is restored in full.
 
 In the command center, Up and Down select sessions and Enter opens the selection.
 Press `n` to start a new session. Enter on **Start session here** uses the displayed folder.
@@ -106,5 +126,10 @@ Three things in the editor are not plain text:
 
 ## Rebinding
 
-pz has no user-rebinding file. The table above is the table pz uses. The
-`/hotkeys` screen always shows the chords that the current host reports.
+In `/keys`, select **Open command center** or **Stop running turn**. Press
+Enter, then choose F5 through F8. Each action needs a different shortcut.
+Press R to restore the selected action’s default (Left or Esc, respectively).
+
+pz saves these choices in `~/.pz/keybindings.json` or, when using a Pi
+profile, in `pz-keybindings.json` inside the profile directory. Use
+`/hotkeys` to see the active shortcuts.
