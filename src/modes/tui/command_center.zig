@@ -1152,3 +1152,41 @@ test "PZZ peer labels and progress are independent of saved messages and owner l
     try std.testing.expect(try center.applyPresence(&.{}, "project", false));
     try std.testing.expectEqualStrings("2h ago", activity(center.rows[0], &buf, 6000));
 }
+
+test "command center applies streaming progress without allocating for session history" {
+    const a = std.testing.allocator;
+    const rows = try a.alloc(Row, 2400);
+    defer a.free(rows);
+    @memset(rows, .{ .title = "History", .project = "Alpha" });
+    rows[rows.len - 1] = .{ .sid = "saved", .session_dir = "/one", .title = "Saved work", .project = "Alpha" };
+    var peers = [_]presence.Record{
+        .{ .pid = 0, .sid = "saved", .session_dir = "/one", .project = "Alpha", .state = .working, .phase = .streaming },
+        .{ .pid = 0, .sid = "live", .session_dir = "/two", .project = "Alpha", .state = .working, .phase = .waiting },
+    };
+    var meter = std.testing.FailingAllocator.init(a, .{});
+    var center = try Center.init(meter.allocator(), rows);
+    defer center.deinit();
+    _ = try center.applyPresence(&peers, "Alpha", false);
+    _ = try center.handleKey(.tab);
+    _ = try center.handleKey(.tab);
+    _ = try center.handleKey(.end);
+    const before = meter.allocated_bytes;
+    for (1..9) |tick| {
+        peers[0].activity_ms = @intCast(tick * 1000);
+        if (tick == 2) peers[1].phase = .streaming;
+        if (tick == 8) {
+            peers[1].phase = .retry;
+            peers[1].last_outcome = .timeout;
+        }
+        try std.testing.expect(try center.applyPresence(&peers, "Alpha", false));
+        try std.testing.expect(!try center.applyPresence(&peers, "Alpha", false));
+        try std.testing.expectEqual(peers[0].activity_ms.?, center.rows[rows.len - 1].activity_ms.?);
+        try std.testing.expectEqual(peers[0].activity_ms.?, center.owner(rows.len - 1).?.activity_ms.?);
+    }
+    const selected = center.rows[center.selected().?];
+    try std.testing.expectEqualStrings("live", selected.sid);
+    try std.testing.expectEqualStrings("Retry", status(selected));
+    try std.testing.expect(selected.last_outcome == .timeout);
+    try std.testing.expectEqual(@as(usize, 2), center.counts[@backingInt(Filter.working)]);
+    try std.testing.expectEqual(@as(usize, 0), meter.allocated_bytes - before);
+}
