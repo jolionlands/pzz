@@ -10424,6 +10424,7 @@ fn runTui(
                     }
 
                     if (live_turn.takeCompletion(.rendered)) |done| {
+                        ui.joinedTurn();
                         // Pi mode: the loop owns overflow recovery (Pi's classification, one compact-and-retry).
                         const retry_overflow = !done.keepDrafts() and run_cmd.profile == null and shouldRetryOverflow(alloc, &live_turn, model, retried_overflow);
                         // Normal terminal ownership ends after actual join and
@@ -10672,10 +10673,7 @@ fn runTui(
                     // Draw on idle polls while a turn is active too: provider
                     // deltas arrive in bursts, and without this the spinner
                     // freezes between bursts (UI looks hung during streaming).
-                    const busy = ui.panels.bg_running > 0 or
-                        ui.panels.run_state == .streaming or
-                        ui.panels.run_state == .tool;
-                    if (busy) {
+                    if (ui.needsStatusTick()) {
                         ui.panels.tickBgSpinner();
                         try ui.draw(out);
                     }

@@ -1,5 +1,19 @@
 # Lessons Learned
 
+## Show when a response is still finishing
+
+The first reply and even the session file can appear before the live
+worker releases the writer. Show Finishing while a normal stop awaits
+collection. Delay the completed-turn count until join. Keep the spinner
+moving, leave room before the Spark model name, and restore the live
+request timer if a continuation starts in the same worker.
+
+The prior terminal check could submit /compact during a write and get a
+busy response. It now waits for the file and the completed turn. A mock
+terminal reproduced the missing status and the 24-column overlap. It
+also exercises a second request with a controlled clock. The final set
+of 114 Linux checks passed with Zig 0.17.0.
+
 ## Keep shell drafts out of model queues
 
 Check the expanded draft before the editor records or clears it. An
