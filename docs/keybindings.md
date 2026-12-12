@@ -48,7 +48,7 @@ Shift+Ctrl+F, which also needs the Kitty protocol.
 
 | Keys | Action |
 |---|---|
-| Enter | Submit the message. While a turn is running, it steers the running turn. |
+| Enter | Submit the message. During a turn, queue a steering message ahead of follow-ups. |
 | Esc | Close the active picker. At the composer, stop a running turn or clear idle input. |
 | Ctrl+C | Clear the input; quit when the input is already empty. |
 | Ctrl+D | Quit, when the input is empty. |

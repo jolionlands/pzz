@@ -106,15 +106,19 @@ either way: a warning is a problem to see, not startup decoration.
 
 ## The editor
 
-The editor is at the bottom, above the footer. It is a plain text editor with
-history, not a full-screen one: the keys are in [Keybindings](keybindings.md).
+The editor sits above the footer. See [Keybindings](keybindings.md) for editing
+and history shortcuts.
 
-Enter submits. While a turn is running, Enter steers the running turn instead
-of queueing a new message.
+Enter submits a message. While the agent is working, Enter queues a steering
+message and Ctrl+Q queues a follow-up. POSIX terminals also support Alt+Enter
+for follow-ups. The queue appears above the editor. Use Alt+Q or Alt+Up to
+restore queued text for editing before switching sessions.
 
-While a turn is running you can queue more messages with Ctrl+Q (Alt+Enter on
-POSIX). The queued messages are shown, and Alt+Q (Alt+Up on POSIX) restores
-them to the editor.
+When the current turn ends, pz sends steering messages before follow-ups.
+Within each queue, older messages go first. In a Pi profile, use
+`/settings steering` and `/settings follow` to choose between one message
+per turn and all waiting messages of that kind. Each message keeps its own
+user entry. Messages added after a batch starts wait for the next turn.
 
 ## The overlays
 

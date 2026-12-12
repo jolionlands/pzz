@@ -46,7 +46,7 @@ An unknown field is ignored. A line that is not valid JSON gets an
 
 | Command | Aliases | What it does |
 |---|---|---|
-| `prompt` | `follow_up`, `steer` | Run a prompt. |
+| `prompt` | `follow_up`, `steer` | Run a prompt. With a Pi profile, a busy `prompt` needs `streamingBehavior` set to `steer` or `followUp`. The named commands choose their respective queues. Steering comes first. [Queue settings](settings.md#the-keys-of-pis-settings-that-pz-acts-on) control batching. |
 | `model` | `set_model` | Set or show the model. |
 | `provider` | - | Set or show the provider. |
 | `tools` | - | Set or show the enabled tools. |

@@ -254,6 +254,7 @@ test "session-undo: replayed Pi images reach the provider request" {
 pub const Err = error{
     EmptySessionId,
     EmptyPrompt,
+    InvalidPromptBatch,
     EmptyModel,
     InvalidMaxTurns,
     InvalidCompactEvery,
@@ -989,6 +990,8 @@ pub const Opts = struct {
     /// Optional durable custom-start receipt; written before rendering.
     start_committed: ?*bool = null,
     prompt: []const u8 = "",
+    /// Text-only user messages following the primary prompt in this request.
+    additional_prompts: []const []const u8 = &.{},
     model: []const u8,
     provider_label: ?[]const u8 = null,
     provider: *providers.Provider,
@@ -1142,6 +1145,8 @@ const Hist = struct {
     ended: bool = false,
     /// A provider response has added an item and its stop event has not been read.
     responding: bool = false,
+    /// A failed prompt append left a user message only in this live history.
+    unwritten_prompt: bool = false,
     /// Scoped to appendFromSession; live provider messages remain unstamped.
     replay_at_ms: ?i64 = null,
 
@@ -1324,6 +1329,7 @@ const Hist = struct {
 
     fn clear(self: *Hist) !void {
         try self.items.append(self.alloc, .{ .clear = {} });
+        self.unwritten_prompt = false;
     }
 
     /// The provider measured the context at `in_tok + out_tok` when a response ended. The usage
@@ -1742,6 +1748,8 @@ pub const LoopCtx = struct {
         };
         if (opts.sid.len == 0) return error.EmptySessionId;
         if (opts.start == .prompt and opts.prompt.len == 0) return error.EmptyPrompt;
+        if (opts.start == .custom and opts.additional_prompts.len != 0) return error.InvalidPromptBatch;
+        for (opts.additional_prompts) |text| if (text.len == 0) return error.EmptyPrompt;
         if (opts.model.len == 0) return error.EmptyModel;
         if (opts.compactor != null and opts.compact_every == 0) return error.InvalidCompactEvery;
 
@@ -1859,24 +1867,16 @@ pub const LoopCtx = struct {
         }
         switch (opts.start) {
             .prompt => {
-                const prompt_ev: session.Event = .{
-                    .at_ms = start_at,
-                    .state = .{ .provider = opts.provider_label orelse "", .model = opts.model, .thinking = sessionThinking(opts.provider_opts) },
-                    .data = .{ .prompt = .{ .text = opts.prompt, .images = if (opts.images.len > 0) opts.images else null } },
-                };
-                const prompt_stored = blk: {
-                    opts.store.append(opts.sid, prompt_ev) catch |append_err| {
-                        try opts.mode.push(.{ .session_write_err = @errorName(append_err) });
-                        break :blk false;
-                    };
-                    break :blk true;
-                };
-                onSessionAppend(opts, &append_ct, &hist, prompt_stored) catch |compact_err| {
-                    return failWithReport(opts, .compact, compact_err);
-                };
-                opts.mode.push(.{ .session = prompt_ev }) catch |mode_err| {
-                    return failWithReport(opts, .mode_push, mode_err);
-                };
+                try emitPrompt(opts, &append_ct, &hist, start_at, .{
+                    .text = opts.prompt,
+                    .images = if (opts.images.len > 0) opts.images else null,
+                });
+                // Each append may reload history after compaction. Install the
+                // next user message only once the preceding append has finished.
+                for (opts.additional_prompts) |text| {
+                    hist.pushPromptDup(text, &.{}) catch |err| return failWithReport(opts, .store_append, err);
+                    try emitPrompt(opts, &append_ct, &hist, nowMs(opts), .{ .text = text });
+                }
             },
             .custom => {
                 try opts.mode.push(.custom_start);
@@ -1996,10 +1996,17 @@ pub const LoopCtx = struct {
         return autoCompaction(self.opts, &self.hist, pcmp, reason, will_retry);
     }
 
+    /// Pi compacts from the persisted session. Check that it contains the
+    /// prompts before dropping any response or claiming an overflow retry.
+    fn activeCompaction(self: *const LoopCtx) ?PiCompaction {
+        const pcmp = self.opts.pi_compaction orelse return null;
+        if (!pcmp.settings.enabled or self.hist.unwritten_prompt) return null;
+        return pcmp;
+    }
+
     /// `_checkCompaction(msg)` after a run ended on this response (`agent-session.js:1634-1727`).
     fn checkCompaction(self: *LoopCtx) !RetryNext {
-        const pcmp = self.opts.pi_compaction orelse return .done;
-        if (!pcmp.settings.enabled) return .done;
+        const pcmp = self.activeCompaction() orelse return .done;
         const facts: RespFacts = .{
             .failed = self.resp_err or (self.resp_stop orelse .done) == .err,
             .stop = self.resp_stop,
@@ -2031,8 +2038,8 @@ pub const LoopCtx = struct {
     /// Pi's `_compactBeforeNextAssistantResponse`: threshold compaction before a request that
     /// follows tool results (`agent-session.js:274-286`).
     fn compactBeforeRequest(self: *LoopCtx) !void {
-        const pcmp = self.opts.pi_compaction orelse return;
-        if (pcmp.context_window == 0 or !pcmp.settings.enabled) return;
+        const pcmp = self.activeCompaction() orelse return;
+        if (pcmp.context_window == 0) return;
         const estimate = try self.hist.estimate(self.opts.alloc);
         if (!pc.shouldCompact(estimate.tokens, @floatFromInt(pcmp.context_window), pcmp.settings)) return;
         _ = try self.runAutoCompaction(pcmp, .threshold, false);
@@ -2820,6 +2827,20 @@ fn isCanceled(opts: Opts) bool {
     return false;
 }
 
+fn emitPrompt(opts: Opts, append_ct: *u64, hist: *Hist, at_ms: i64, prompt: session.Event.Text) !void {
+    const ev: session.Event = .{
+        .at_ms = at_ms,
+        .state = .{ .provider = opts.provider_label orelse "", .model = opts.model, .thinking = sessionThinking(opts.provider_opts) },
+        .data = .{ .prompt = prompt },
+    };
+    opts.store.append(opts.sid, ev) catch |err| {
+        hist.unwritten_prompt = true;
+        try opts.mode.push(.{ .session_write_err = @errorName(err) });
+    };
+    onSessionAppend(opts, append_ct, hist, true) catch |err| return failWithReport(opts, .compact, err);
+    opts.mode.push(.{ .session = ev }) catch |err| return failWithReport(opts, .mode_push, err);
+}
+
 /// Record a stop event the provider did not send, as a provider stop would be recorded.
 fn emitStop(opts: Opts, append_ct: *u64, hist: *Hist, reason: providers.StopReason) !void {
     return emitEvent(opts, append_ct, hist, .{ .stop = .{ .reason = reason } });
@@ -2880,7 +2901,9 @@ fn onSessionAppend(opts: Opts, append_ct: *u64, hist: *Hist, refresh_hist: bool)
         if (opts.compact_every == 0) return error.InvalidCompactEvery;
         if (append_ct.* % opts.compact_every == 0) {
             try compactor.run(opts.sid, nowMs(opts));
-            if (refresh_hist) try reloadHist(opts, hist);
+            // A later successful append cannot restore a missing prompt. Keep
+            // the live batch intact even if steering arrives before the request.
+            if (refresh_hist and !hist.unwritten_prompt) try reloadHist(opts, hist);
         }
     }
 }
@@ -6082,6 +6105,268 @@ test "CA2 replay keeps parallel tool calls and their usage in one response" {
     // The usage measures the whole response and sits on its last assistant item.
     try std.testing.expectEqual(@as(?u64, null), usage[0]);
     try std.testing.expectEqual(@as(?u64, 320), usage[1]);
+}
+
+const PromptBatchProbe = struct {
+    memory: session.MemoryStore = .{ .alloc = std.testing.allocator },
+    provider: providers.Provider = .{ .vt = &providers.Provider.Bind(@This(), start).vt },
+    stream: providers.Stream = .{ .vt = &providers.Stream.Bind(@This(), next, close).vt },
+    mode_sink: ModeSink = .{ .vt = &ModeSink.Bind(@This(), push).vt },
+    compactor: Compactor = .{ .vt = &Compactor.Bind(@This(), compact).vt },
+    compact_runner: PiCompactRunner = .{ .vt = &PiCompactRunner.Bind(@This(), context, auto).vt },
+    log: std.Io.Writer.Allocating = .init(std.testing.allocator),
+    scripts: []const []const providers.Event = &.{&.{.{ .stop = .{ .reason = .done } }}},
+    requests: usize = 0,
+    index: usize = 0,
+    write_errors: usize = 0,
+    compactions: usize = 0,
+
+    fn deinit(self: *@This()) void {
+        self.memory.session_store.deinit();
+        self.log.deinit();
+    }
+
+    fn opts(self: *@This(), alloc: std.mem.Allocator) Opts {
+        return .{
+            .alloc = alloc,
+            .sid = "batch",
+            .pi_turns = true,
+            .model = "m",
+            .provider = &self.provider,
+            .store = &self.memory.session_store,
+            .reg = tools.Registry.init(&.{}),
+            .mode = &self.mode_sink,
+            .hooks = .{ .context = self, .before_agent_start = before },
+            .prompt = "first",
+            .images = &.{.{ .mime_type = "image/png", .data = "aGVsbG8=" }},
+            .additional_prompts = &.{ "second", "third" },
+        };
+    }
+
+    fn before(ctx: ?*anyopaque, info: *const StartInfo) anyerror!?[]const u8 {
+        const self: *@This() = @ptrCast(@alignCast(ctx.?));
+        try self.log.writer.print("before {s} {d}\n", .{ info.prompt, info.images.len });
+        return null;
+    }
+
+    fn note(self: *@This(), source: []const u8, ev: session.Event) !void {
+        if (ev.data != .prompt) return;
+        const p = ev.data.prompt;
+        const count = if (p.images) |images| images.len else 0;
+        try self.log.writer.print("{s} {s} {d}\n", .{ source, p.text, count });
+    }
+
+    fn push(self: *@This(), ev: ModeEv) !void {
+        switch (ev) {
+            .session => |s| try self.note("sink", s),
+            .session_write_err => |name| {
+                try std.testing.expectEqualStrings("OutOfMemory", name);
+                self.write_errors += 1;
+            },
+            .compaction => |ev_compact| try self.log.writer.print("compaction {s}\n", .{@tagName(ev_compact)}),
+            .provider => |pev| if (pev == .err) try self.log.writer.print("error {s}\n", .{pev.err}),
+            .agent_settled => try self.log.writer.writeAll("settled\n"),
+            else => {},
+        }
+    }
+
+    fn start(self: *@This(), req: providers.Request) !*providers.Stream {
+        if (self.requests >= self.scripts.len) return error.UnexpectedBatchRetry;
+        self.requests += 1;
+        self.index = 0;
+        try self.log.writer.writeAll("request\n");
+        for (req.msgs) |msg| {
+            try self.log.writer.print("{s}", .{@tagName(msg.role)});
+            for (msg.parts) |part| switch (part) {
+                .text => |text| try self.log.writer.print(" {s}", .{text}),
+                .image => |img| try self.log.writer.print(" {s} {s}", .{ img.mime_type, img.data }),
+                .tool_call => |tc| try self.log.writer.print(" call {s}", .{tc.id}),
+                .tool_result => |tr| try self.log.writer.print(" result {s}", .{tr.id}),
+            };
+            try self.log.writer.writeByte('\n');
+        }
+        return &self.stream;
+    }
+
+    fn next(self: *@This()) !?providers.Event {
+        const events = self.scripts[self.requests - 1];
+        if (self.index == events.len) return null;
+        defer self.index += 1;
+        return events[self.index];
+    }
+
+    fn close(_: *@This()) void {}
+    fn compact(self: *@This(), _: []const u8, _: i64) !void {
+        self.compactions += 1;
+    }
+    fn context(_: *@This(), _: []const u8) !ContextInfo {
+        return .{
+            .estimate = .{ .tokens = 0, .usage_tokens = 0, .trailing_tokens = 0, .last_usage_index = null },
+            .has_compaction = false,
+            .anchor_from_before_compaction = false,
+        };
+    }
+    fn auto(self: *@This(), _: []const u8, _: i64) !CompactOutcome {
+        self.compactions += 1;
+        return .compacted;
+    }
+};
+
+test "Pi prompt batch keeps separate user messages and primary images through history reload" {
+    for ([_]bool{ false, true }) |reload| {
+        var probe: PromptBatchProbe = .{};
+        defer probe.deinit();
+        var opts = probe.opts(std.testing.allocator);
+        if (reload) {
+            opts.compactor = &probe.compactor;
+            opts.compact_every = 2;
+        }
+        const result = try run(opts);
+        try std.testing.expectEqual(@as(u16, 1), result.turns);
+        const reader = try opts.store.replay(opts.sid);
+        defer reader.deinit();
+        while (try reader.next()) |ev| try probe.note("stored", ev);
+        try (@import("ohsnap"){}).snap(@src(),
+            \\[]u8
+            \\  "before first 1
+            \\sink first 1
+            \\sink second 0
+            \\sink third 0
+            \\request
+            \\user first image/png aGVsbG8=
+            \\user second
+            \\user third
+            \\settled
+            \\stored first 1
+            \\stored second 0
+            \\stored third 0
+            \\"
+        ).expectEqual(probe.log.written());
+    }
+}
+
+const PromptWriteFault = struct {
+    session_store: session.SessionStore = .{ .vt = &session.SessionStore.Bind(@This(), append, replay, deinit).vt },
+    inner: *session.SessionStore,
+    missing: []const u8,
+
+    fn append(self: *@This(), sid: []const u8, ev: session.Event) !void {
+        if (ev.data == .prompt and std.mem.eql(u8, ev.data.prompt.text, self.missing)) return error.OutOfMemory;
+        try self.inner.append(sid, ev);
+    }
+    fn replay(self: *@This(), sid: []const u8) !*session.Reader {
+        return self.inner.replay(sid);
+    }
+    fn deinit(_: *@This()) void {}
+};
+
+test "Pi prompt batch retains unwritten prompts when a later append triggers compaction" {
+    for ([_][]const u8{ "first", "second" }) |missing| {
+        var probe: PromptBatchProbe = .{};
+        defer probe.deinit();
+        var opts = probe.opts(std.testing.allocator);
+        var fault: PromptWriteFault = .{ .inner = opts.store, .missing = missing };
+        opts.store = &fault.session_store;
+        opts.compactor = &probe.compactor;
+        opts.compact_every = 3;
+        _ = try run(opts);
+        try std.testing.expectEqual(@as(usize, 1), probe.write_errors);
+        try std.testing.expectEqual(@as(usize, 1), probe.compactions);
+        try (@import("ohsnap"){}).snap(@src(),
+            \\[]u8
+            \\  "before first 1
+            \\sink first 1
+            \\sink second 0
+            \\sink third 0
+            \\request
+            \\user first image/png aGVsbG8=
+            \\user second
+            \\user third
+            \\settled
+            \\"
+        ).expectEqual(probe.log.written());
+        const reader = try opts.store.replay(opts.sid);
+        defer reader.deinit();
+        const kept = if (std.mem.eql(u8, missing, "first")) "second" else "first";
+        try std.testing.expectEqualStrings(kept, (try reader.next()).?.data.prompt.text);
+        try std.testing.expectEqualStrings("third", (try reader.next()).?.data.prompt.text);
+    }
+}
+
+test "Pi prompt batch skips auto-compaction after write failure through tools and overflow" {
+    var probe: PromptBatchProbe = .{ .scripts = &.{
+        &.{
+            .{ .tool_call = .{ .id = "call1", .name = "absent", .args = "{}" } },
+            .{ .stop = .{ .reason = .tool } },
+        },
+        &.{
+            .{ .text = "partial" },
+            .{ .err = "prompt is too long" },
+            .{ .stop = .{ .reason = .err } },
+        },
+    } };
+    defer probe.deinit();
+    var opts = probe.opts(std.testing.allocator);
+    var fault: PromptWriteFault = .{ .inner = opts.store, .missing = "second" };
+    opts.store = &fault.session_store;
+    // The image alone exceeds this threshold on the tool continuation.
+    opts.pi_compaction = .{ .settings = .{ .reserve_tokens = 64 }, .context_window = 512, .max_tokens = 128, .runner = &probe.compact_runner };
+    var ctx = try LoopCtx.init(opts);
+    defer ctx.deinit();
+    const result = try ctx.spin();
+    try std.testing.expectEqual(@as(usize, 1), probe.write_errors);
+    try std.testing.expectEqual(@as(usize, 0), probe.compactions);
+    try std.testing.expectEqual(@as(u32, 1), result.tool_calls);
+    try std.testing.expect(!ctx.overflow_attempted);
+    const last = ctx.hist.items.items[ctx.hist.items.items.len - 1];
+    try std.testing.expect(last == .item and last.item.role == .assistant and last.item.part == .text);
+    try std.testing.expectEqualStrings("partial", last.item.part.text);
+    try (@import("ohsnap"){}).snap(@src(),
+        \\[]u8
+        \\  "before first 1
+        \\sink first 1
+        \\sink second 0
+        \\sink third 0
+        \\request
+        \\user first image/png aGVsbG8=
+        \\user second
+        \\user third
+        \\request
+        \\user first image/png aGVsbG8=
+        \\user second
+        \\user third
+        \\assistant call call1
+        \\tool result call1
+        \\error prompt is too long
+        \\settled
+        \\"
+    ).expectEqual(probe.log.written());
+}
+
+test "Pi prompt batch rejects empty tails and custom starts before any side effect" {
+    var probe: PromptBatchProbe = .{};
+    defer probe.deinit();
+    var opts = probe.opts(std.testing.allocator);
+    opts.additional_prompts = &.{ "valid", "" };
+    try std.testing.expectError(error.EmptyPrompt, run(opts));
+    opts.additional_prompts = &.{"extra"};
+    opts.start = .{ .custom = .{ .custom_type = "notice", .text = "custom" } };
+    try std.testing.expectError(error.InvalidPromptBatch, run(opts));
+    try std.testing.expectEqual(@as(usize, 0), probe.log.written().len);
+    try std.testing.expectError(error.FileNotFound, opts.store.replay(opts.sid));
+}
+
+test "Pi prompt batch releases partial history on every allocation failure" {
+    const Check = struct {
+        fn init(alloc: std.mem.Allocator) !void {
+            var probe: PromptBatchProbe = .{};
+            defer probe.deinit();
+            var ctx = try LoopCtx.init(probe.opts(alloc));
+            defer ctx.deinit();
+            try std.testing.expectEqual(@as(usize, 3), ctx.hist.items.items.len);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.init, .{});
 }
 
 test "loop smoke finishes single turn with no tools" {

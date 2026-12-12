@@ -11,7 +11,7 @@ const cmds = @import("subagents_cmds.zig");
 const wd = @import("subagent_watchdog.zig");
 
 pub const Bridge = struct {
-    pub const Mode = enum { one_at_a_time, all };
+    pub const Mode = @import("pi_queue_modes.zig").Mode;
     pub const Notifier = struct { context: ?*anyopaque, notify_fn: *const fn (?*anyopaque) void };
     pub const Claim = struct { id: u64, message: loop.QueuedMessage };
     notifier: ?Notifier = null,
@@ -72,11 +72,11 @@ pub const Bridge = struct {
 
     /// Pi agent.js:141-142 defaults both queues to one-at-a-time. The
     /// runtime may apply the profile's validated modes before installing the sink.
-    pub fn setModes(self: *Bridge, steering: Mode, follow_up: Mode) void {
+    pub fn setModes(self: *Bridge, steering: ?Mode, follow_up: ?Mode) void {
         self.mutex.lockUncancelable(iog.get());
         defer self.mutex.unlock(iog.get());
-        self.steering_mode = steering;
-        self.follow_up_mode = follow_up;
+        if (steering) |mode| self.steering_mode = mode;
+        if (follow_up) |mode| self.follow_up_mode = mode;
     }
 
     /// Swap under the queue mutex; callbacks may only signal a wake source.

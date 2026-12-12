@@ -13,14 +13,8 @@
 //! block it acts on. A key pz's list does not have - one of pi 1.4.0's newer
 //! keys - is not acted on, and the row says why.
 //!
-//! A few rows are marked `save_only`: pi reads the key back into its own
-//! renderer, pz does not yet, but the value is still pi's to show and to
-//! write. `UX-39` is those rows: `images.autoResize`, `editorPaddingX`,
-//! `outputPad` and `terminal.showTerminalProgress` show the value pi would
-//! show, cycle pi's choices, and are written to pi's key in the profile's
-//! settings.json - the same file and the same key pi writes.
-//! (`images.blockImages` was one of them until R-18: the request of a
-//! Pi-profile run follows it now, so its row is acted on like any other.)
+//! Only `editorPaddingX` and `terminal.showTerminalProgress` are save-only.
+//! These rows cycle Pi's choices and persist them for Pi's renderer.
 //!
 //! The file that is written is always the settings file of the selected
 //! profile (`Profile.settings_path`). A run without a profile has no
@@ -30,6 +24,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 const iog = @import("iog");
+pub const QueueMode = @import("pi_queue_modes.zig").Mode;
 
 /// The text a read-only row shows in the value column.
 pub const unsupported_value = "(not supported in pz)";
@@ -91,6 +86,7 @@ pub const Read = enum {
     /// pi's `outputPad` getter: `0` stays `0`, every other value reads as
     /// pi's default `1` (`core/settings-manager.js:1105-1107`).
     output_pad,
+    queue_mode,
     scrollbar,
     wheel_lines,
 };
@@ -226,6 +222,7 @@ pub const rows = [_]Row{
         .label = "Steering mode",
         .description = "Enter while streaming queues steering messages. 'one-at-a-time': deliver one, wait for response. 'all': deliver all at once.",
         .key = "steeringMode",
+        .read = .queue_mode,
         .values = &.{ "one-at-a-time", "all" },
         .fallback = "one-at-a-time",
         .json = .text,
@@ -235,6 +232,7 @@ pub const rows = [_]Row{
         .label = "Follow-up mode",
         .description = "Alt+Enter queues follow-up messages until agent stops. 'one-at-a-time': deliver one, wait for response. 'all': deliver all at once.",
         .key = "followUpMode",
+        .read = .queue_mode,
         .values = &.{ "one-at-a-time", "all" },
         .fallback = "one-at-a-time",
         .json = .text,
@@ -531,6 +529,7 @@ pub fn valueText(alloc: std.mem.Allocator, settings: ?std.json.Value, row: Row) 
             u8,
             if (value == .integer and value.integer == 0) "0" else row.fallback,
         ),
+        .queue_mode => return alloc.dupe(u8, QueueMode.fromJson(value).label()),
         .scrollbar => return alloc.dupe(u8, scrollbarText(value)),
         .wheel_lines => {
             if (wheelLines(value)) |n| return std.fmt.allocPrint(alloc, "{d}", .{n});
@@ -775,7 +774,8 @@ test "UX11: the settings pz acts on are the keys of pz's own list" {
     try std.testing.expectEqualStrings(
         "Auto-compact, Auto-resize images, Block images, Skill commands, Show hardware cursor, " ++
             "Editor padding, Output padding, Autocomplete max items, Clear on shrink, " ++
-            "Terminal progress, Session share destination, HTTP idle timeout, Quiet startup, TUI mode, " ++
+            "Terminal progress, Steering mode, Follow-up mode, Session share destination, " ++
+            "HTTP idle timeout, Quiet startup, TUI mode, " ++
             "Fullscreen scrollbar, Fullscreen wheel scrolling, Theme",
         summary,
     );
@@ -829,6 +829,45 @@ test "UX11: the value of a row is written the way pi writes it" {
     }
     try std.testing.expectEqual(@as(i64, 300_000), jsonValue(idle, "5 min").integer);
     try std.testing.expectEqualStrings("disabled", jsonValue(idle, "disabled").string);
+}
+
+test "Pi queue modes: the selector edits and saves the two queues independently" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(root);
+    const path = try std.fs.path.join(alloc, &.{ root, "settings.json" });
+    defer alloc.free(path);
+    const steering = rowById("steering-mode").?;
+    const follow_up = rowById("follow-up-mode").?;
+    for ([_]Row{ steering, follow_up }) |row| {
+        try std.testing.expect(editable(row));
+        try std.testing.expect(!row.save_only);
+        const initial = try valueText(alloc, null, row);
+        defer alloc.free(initial);
+        try std.testing.expectEqualStrings("one-at-a-time", initial);
+        try writeSetting(alloc, path, row.key.?, jsonValue(row, "all"));
+    }
+    try writeSetting(alloc, path, steering.key.?, jsonValue(steering, "one-at-a-time"));
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const saved = try readSettings(arena.allocator(), path);
+    try std.testing.expectEqualStrings("one-at-a-time", readValue(saved, "steeringMode").?);
+    try std.testing.expectEqualStrings("all", readValue(saved, "followUpMode").?);
+}
+
+test "Pi queue modes: the selector shows the effective mode for invalid values" {
+    const alloc = std.testing.allocator;
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc,
+        \\{"steeringMode":"ALL","followUpMode":true}
+    , .{});
+    defer parsed.deinit();
+    for ([_][]const u8{ "steering-mode", "follow-up-mode" }) |id| {
+        const text = try valueText(alloc, parsed.value, rowById(id).?);
+        defer alloc.free(text);
+        try std.testing.expectEqualStrings("one-at-a-time", text);
+    }
 }
 
 test "UX11: a changed value is written to the profile's settings.json" {
@@ -1177,7 +1216,7 @@ test "UXR2-39 /settings shows pi's values in pi's rows" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const settings = try std.json.parseFromSliceLeaky(std.json.Value, arena,
-        \\{"theme":"dark","tuiMode":"fullscreen","enableSkillCommands":true}
+        \\{"theme":"dark","tuiMode":"fullscreen","enableSkillCommands":true,"steeringMode":"all"}
     , .{});
 
     const ui_rows = try alloc.alloc(overlay_mod.SettingRow, rows.len);
@@ -1206,21 +1245,31 @@ test "UXR2-39 /settings shows pi's values in pi's rows" {
 
     var frm = try frame_mod.Frame.init(alloc, 120, 40);
     defer frm.deinit(alloc);
-    try ov.render(&frm);
 
-    // The text of the frame, row by row.
+    // Pi shows ten rows at a time. Search for the queue rows just beyond
+    // the initial viewport and keep both frames for the checks below.
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(alloc);
     var buf: [120]u8 = undefined;
-    var y: usize = 0;
-    while (y < frm.h) : (y += 1) {
-        var x: usize = 0;
-        while (x < frm.w) : (x += 1) {
-            const cp = (try frm.cell(x, y)).cp;
-            buf[x] = if (cp <= 0x7f) @intCast(cp) else '?';
+    for ([_][]const u8{ "", "mode" }) |query| {
+        if (query.len != 0) try ov.settingsSearchAppend(alloc, query);
+        frm.clear();
+        try ov.render(&frm);
+        for (0..frm.h) |y| {
+            for (0..frm.w) |x| {
+                const cp = (try frm.cell(x, y)).cp;
+                buf[x] = if (cp <= 0x7f) @intCast(cp) else '?';
+            }
+            try text.appendSlice(alloc, buf[0..frm.w]);
+            try text.append(alloc, '\n');
         }
-        try text.appendSlice(alloc, buf[0..frm.w]);
-        try text.append(alloc, '\n');
+    }
+
+    // Both queue rows are visible, with independent values.
+    for ([_][]const u8{ "Steering mode", "Follow-up mode" }, [_][]const u8{ "all", "one-at-a-time" }) |label, value| {
+        const at = std.mem.indexOf(u8, text.items, label) orelse return error.TestUnexpectedResult;
+        const rest = std.mem.trimStart(u8, text.items[at + label.len ..], " ");
+        try std.testing.expect(std.mem.startsWith(u8, rest, value));
     }
 
     // The seven rows of UX-39, each with the value pi's snapshot shows. Pi's

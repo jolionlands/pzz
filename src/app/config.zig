@@ -628,6 +628,7 @@ pub const SettingsKey = struct {
 ///   skills, prompts, themes        app/config.zig, applyResourcePaths
 ///   enableSkillCommands            app/config.zig, applyResourcePaths
 ///   retry                          app/pi_retry_settings.zig, resolve
+///   steeringMode, followUpMode     app/pi_queue_modes.zig, Modes.resolve
 ///   compaction                     app/pi_retry_settings.zig, resolveCompactionFor
 ///   sessionShareDestination        app/config.zig, applyPiKeys
 ///   codemode.mode, inlineBudget    app/config.zig, applyCodemode
@@ -656,13 +657,13 @@ pub const pi_settings_keys = [_]SettingsKey{
     },
     .{
         .name = "steeringMode",
-        .status = .out_of_scope,
-        .reason = "pz steers one message at a time",
+        .status = .honoured,
+        .reason = "Pi-profile runs deliver one or all pending steering messages",
     },
     .{
         .name = "followUpMode",
-        .status = .out_of_scope,
-        .reason = "pz queues the follow-up messages one at a time",
+        .status = .honoured,
+        .reason = "Pi-profile runs deliver one or all pending follow-up messages",
     },
     .{ .name = "theme", .status = .honoured },
     .{
@@ -3105,7 +3106,7 @@ test "w5s: every key of pi's schema pz does not act on is named" {
         // pi v1.4.0's keys that pz acts on, and pi's compaction and retry
         // settings, which the Pi-profile run reads (app/pi_retry_settings.zig).
         "compaction",      "retry",          "sessionShareDestination", "codemode",
-        "deviceId",        "httpIdleTimeoutMs",
+        "deviceId",        "httpIdleTimeoutMs", "steeringMode", "followUpMode",
         // pi v1.4.0's `tuiMode`: a Pi-profile run draws in the layout it names
         // (app/config.zig `piTuiModeOf`, app/runtime.zig `effectiveTuiMode`).
         "tuiMode",
@@ -3127,7 +3128,7 @@ test "w5s: every key of pi's schema pz does not act on is named" {
 
     // The keys pz has no meaning for are named, one by one.
     for ([_][]const u8{
-        "modelThinkingLevels", "transport",       "steeringMode",       "followUpMode",
+        "modelThinkingLevels", "transport",
         "branchSummary",        "hideThinkingBlock",
         "showCacheMissNotices", "shellPath",       "defaultProjectTrust", "shellCommandPrefix",
         "npmCommand",           "collapseChangelog", "enableInstallTelemetry", "enableAnalytics",

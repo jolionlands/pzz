@@ -119,6 +119,7 @@ const pi_profile = @import("pi_profile.zig");
 const pi_builtin_catalog = @import("pi_builtin_catalog.zig");
 const list_models = @import("list_models.zig");
 const pi_settings = @import("pi_settings.zig");
+const queue_modes = @import("pi_queue_modes.zig");
 // R-18: pi's `settings.images`, read again for every request.
 const pi_image_settings = @import("pi_image_settings.zig");
 const pi_mode = @import("pi_mode.zig");
@@ -2921,6 +2922,7 @@ const LiveTurn = struct {
         start: core.loop.Start = .prompt,
         watchdog_claim: ?u64 = null,
         prompt: []u8,
+        additional_prompts: []const []const u8 = &.{},
         model: []u8,
         provider_label: []u8,
         provider_opts: core.providers.Opts,
@@ -2934,6 +2936,7 @@ const LiveTurn = struct {
         fn deinit(self: *Req, alloc: std.mem.Allocator) void {
             alloc.free(self.sid);
             alloc.free(self.prompt);
+            freeAdditionalPrompts(alloc, self.additional_prompts);
             if (self.start == .custom) {
                 alloc.free(self.start.custom.text);
                 alloc.free(self.start.custom.custom_type);
@@ -3496,6 +3499,7 @@ const LiveTurn = struct {
         const run_res = ctx.tctx.run(.{
             .sid = ctx.req.sid,
             .prompt = ctx.req.prompt,
+            .additional_prompts = ctx.req.additional_prompts,
             .start = ctx.req.start,
             .watchdog_claim = ctx.req.watchdog_claim,
             .model = ctx.req.model,
@@ -3580,11 +3584,30 @@ const LiveAskCtx = struct {
     }
 };
 
+fn freeAdditionalPrompts(alloc: std.mem.Allocator, prompts: []const []const u8) void {
+    for (prompts) |prompt| alloc.free(prompt);
+    alloc.free(prompts);
+}
+
+fn dupeAdditionalPrompts(alloc: std.mem.Allocator, prompts: []const []const u8) ![]const []const u8 {
+    const owned = try alloc.alloc([]const u8, prompts.len);
+    errdefer alloc.free(owned);
+    var count: usize = 0;
+    errdefer for (owned[0..count]) |text| alloc.free(text);
+    for (prompts, owned) |text, *slot| {
+        slot.* = try alloc.dupe(u8, text);
+        count += 1;
+    }
+    return owned;
+}
+
 fn dupeReq(alloc: std.mem.Allocator, src: anytype) !LiveTurn.Req {
     const sid = try alloc.dupe(u8, src.sid);
     errdefer alloc.free(sid);
     const prompt = try alloc.dupe(u8, src.prompt);
     errdefer alloc.free(prompt);
+    const additional_prompts = try dupeAdditionalPrompts(alloc, src.additional_prompts);
+    errdefer freeAdditionalPrompts(alloc, additional_prompts);
     const start: core.loop.Start = switch (src.start) {
         .prompt => .prompt,
         .custom => |message| blk: {
@@ -3624,6 +3647,7 @@ fn dupeReq(alloc: std.mem.Allocator, src: anytype) !LiveTurn.Req {
         .start = start,
         .watchdog_claim = src.watchdog_claim,
         .prompt = prompt,
+        .additional_prompts = additional_prompts,
         .model = model,
         .provider_label = provider_label,
         .provider_opts = src.provider_opts,
@@ -5896,6 +5920,7 @@ fn execWithIoTuiHooksOwned(
     // the settings turn it on; a print run says what it found on stderr.
     var watchdog_store: subagent_watchdog_store.Store = undefined;
     if (plugin_state.subagents and run_cmd.profile != null) {
+        watchdog_owner.bridge.setModes(run_cmd.pi_queue_modes.steering, run_cmd.pi_queue_modes.follow_up);
         watchdog_owner.install(if (run_cmd.mode != .tui) &watchdogStderrSink else null);
         audit_hooks.watchdog_messages = &watchdog_owner.bridge;
         hooks.watchdog_messages = &watchdog_owner.bridge;
@@ -8238,6 +8263,7 @@ fn runTui(
             .notices = live_turn.notices(),
         };
         live_tctx.pi_retry.request_clock = &ui.request_clock;
+        live_tctx.pi_queue_modes = run_cmd.pi_queue_modes;
         ui.provider_timeout_ms = live_tctx.pi_retry.timeout_ms;
         var reader = tui_input.Reader.initWithNotify2(stdin_fd, bg_mgr.wakeFd(), live_turn.wakeFd());
         defer reader.deinit();
@@ -8283,7 +8309,7 @@ fn runTui(
         var retried_overflow = false;
         var last_cancel_ms: i64 = 0; // ctrl+c twice-to-exit window
         var stop_after_completions = tui_hooks.stop_after_completions;
-        syncPending(alloc, &ui, input_mode, &pending);
+        try syncPending(&ui, input_mode, &pending);
         const test_view: TuiTestView = .{
             .ui = &ui,
             .live = &live_turn,
@@ -8716,6 +8742,10 @@ fn runTui(
                                         try ui.draw(out);
                                         continue;
                                     }
+                                    if ((panel.kind == .tree or panel.kind == .fork) and try refuseSessionSelection(alloc, &ui, live_turn.isBusy() or pending.total() != 0)) {
+                                        try ui.draw(out);
+                                        continue;
+                                    }
                                     const picked = if (panel.selected()) |row| try alloc.dupe(u8, row.id) else null;
                                     defer if (picked) |p| alloc.free(p);
                                     const kind = panel.kind;
@@ -8839,6 +8869,11 @@ fn runTui(
                                     try treeLabelSave(alloc, &ui, session_dir_path, &tree_label);
                                     tree_label_editing = false;
                                     try refreshTreeOverlay(alloc, &ui, session_dir_path, &tree_folded, tree_show_time);
+                                    try ui.draw(out);
+                                    continue;
+                                }
+                                const pick_kind = ui.ov.?.kind;
+                                if ((pick_kind == .session or pick_kind == .branch or pick_kind == .fork) and try refuseSessionSelection(alloc, &ui, live_turn.isBusy() or pending.total() != 0)) {
                                     try ui.draw(out);
                                     continue;
                                 }
@@ -9355,7 +9390,7 @@ fn runTui(
                                 try ui.panels.setSessionName(resumed_name orelse "");
                             }
                             if (cmd == .undo) {
-                                try runUndoForTui(alloc, &ui, session_dir_path, no_session, sid.*, prompt, live_turn.isBusy(), selection_refs, &reader);
+                                try runUndoForTui(alloc, &ui, session_dir_path, no_session, sid.*, prompt, live_turn.isBusy() or pending.total() != 0, selection_refs, &reader);
                                 try ui.draw(out);
                                 continue;
                             }
@@ -9539,7 +9574,7 @@ fn runTui(
                             // the pending area; it does not abort the turn.
                             if (settings_turn.current != null or live_turn.isBusy()) {
                                 try pending.pushSteering(alloc, send_text);
-                                syncPending(alloc, &ui, input_mode, &pending);
+                                try syncPending(&ui, input_mode, &pending);
                                 // Pi queues the line without a chat block of its
                                 // own: `updatePendingMessagesDisplay` is the only
                                 // place it appears until the turn delivers it. The
@@ -9577,7 +9612,7 @@ fn runTui(
                                 // interactive-mode.js:2377-2380).
                                 live_turn.requestCancel();
                                 try pending.restoreAfterStop(alloc, &ui);
-                                syncPending(alloc, &ui, input_mode, &pending);
+                                try syncPending(&ui, input_mode, &pending);
                             }
                             try ui.draw(out);
                         },
@@ -9720,14 +9755,14 @@ fn runTui(
                                 try pending.pushFollowUp(alloc, snap2);
                                 ui.ed.clear();
                                 try ui.updatePreview();
-                                syncPending(alloc, &ui, input_mode, &pending);
+                                try syncPending(&ui, input_mode, &pending);
                             }
                             try ui.draw(out);
                         },
                         .edit_queued => {
                             if (pre) |p| alloc.free(p);
                             const restored = try pending.restoreToEditor(alloc, &ui);
-                            syncPending(alloc, &ui, input_mode, &pending);
+                            try syncPending(&ui, input_mode, &pending);
                             // Pi's `handleDequeue` status texts
                             // (interactive-mode.js:3643-3650).
                             if (restored == 0 and pending.total() != 0) {
@@ -10021,6 +10056,7 @@ fn runTui(
                                 live_turn.start(&live_tctx, .{
                                     .sid = retry_req.sid,
                                     .prompt = retry_req.prompt,
+                                    .additional_prompts = retry_req.additional_prompts,
                                     .model = retry_req.model,
                                     .provider_label = retry_req.provider_label,
                                     .provider_opts = retry_req.provider_opts,
@@ -10061,12 +10097,11 @@ fn runTui(
                             _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model);
                         }
 
-                        if (pending.popNext()) |next_turn| {
-                            defer alloc.free(next_turn.text);
-                            syncPending(alloc, &ui, input_mode, &pending);
+                        if (pending.peekBatch(live_tctx.pi_queue_modes)) |batch| {
                             live_turn.start(&live_tctx, .{
                                 .sid = sid.*,
-                                .prompt = next_turn.text,
+                                .prompt = batch.messages[0],
+                                .additional_prompts = batch.messages[1..],
                                 .model = model,
                                 .provider_label = provider_label,
                                 .provider_opts = popts,
@@ -10086,6 +10121,14 @@ fn runTui(
                                 try ui.draw(out);
                                 continue;
                             };
+                            // Pi removed the initial editor echo when it queued
+                            // the prompt. Show each submitted message once.
+                            if (ui.pi) {
+                                for (batch.messages) |text| try ui.tr.userText(text);
+                                ui.tr.scrollToBottom();
+                            }
+                            pending.consume(alloc, batch);
+                            try syncPending(&ui, input_mode, &pending);
                             retried_overflow = false;
                             ui.panels.run_state = .streaming;
                         } else {
@@ -10605,11 +10648,11 @@ const RpcInput = struct {
     }
 };
 
-/// Delivers what a turn queued: pz's steering queue, the same one the TUI drains at a turn
-/// boundary (`runtime.zig` `pending.popNext()`), one turn per message, steering before follow-ups
-/// (`pi-agent-core/dist/agent-loop.js:191-201`).
+/// RPC and the terminal share queue ordering and per-kind delivery settings.
+/// The default submits one user message per run, with steering first.
 const RpcQueueRun = struct {
     alloc: std.mem.Allocator,
+    modes: queue_modes.Modes,
     tctx: *TurnCtx,
     input: *RpcInput,
     pending: *PendingQueue,
@@ -10620,12 +10663,12 @@ const RpcQueueRun = struct {
     system_prompt: ?[]const u8,
 
     fn drain(self: RpcQueueRun) !void {
-        while (self.pending.popNext()) |next_turn| {
-            defer self.alloc.free(next_turn.text);
+        while (self.pending.peekBatch(self.modes)) |batch| {
             self.input.beginLookAhead();
             self.tctx.run(.{
                 .sid = self.sid.*,
-                .prompt = next_turn.text,
+                .prompt = batch.messages[0],
+                .additional_prompts = batch.messages[1..],
                 .model = self.model.*,
                 .provider_label = self.provider_label.*,
                 .provider_opts = self.opts.*,
@@ -10637,6 +10680,7 @@ const RpcQueueRun = struct {
                 return err;
             };
             self.input.endLookAhead();
+            self.pending.consume(self.alloc, batch);
         }
     }
 };
@@ -10737,6 +10781,7 @@ fn runRpc(
     defer pending.deinit(alloc);
     const queue_runner: RpcQueueRun = .{
         .alloc = alloc,
+        .modes = run_cmd.pi_queue_modes,
         .tctx = &tctx,
         .input = &input,
         .pending = &pending,
@@ -10846,7 +10891,7 @@ fn runRpc(
         // Accepted steering and follow-up messages belong to the current session.
         // The normal drain runs once the buffered client commands are processed.
         switch (resolved) {
-            .new, .@"resume", .fork => if (pending.total() != 0) {
+            .new, .@"resume", .fork, .navigate_tree, .undo => if (pending.total() != 0) {
                 try responder.fail(req.id, raw_cmd, "Finish the queued messages before switching sessions.");
                 continue;
             },
@@ -12268,6 +12313,10 @@ fn handleSlashCommandWithStore(
         },
         .@"resume" => {
             if (arg.len == 0) return .select_session;
+            if (resume_view) |view| if (view.new_session_busy) {
+                try out.writeAll(session_switch_busy ++ "\n");
+                return .handled;
+            };
             const argv: core.audit.Str = .{ .text = arg, .vis = .mask };
             try runtimeCtlAudit(ctl_audit, alloc, "resume", .sess, runtimeSessResName(), argv, .start, null, &.{});
             resumeSession(alloc, sid, session_dir_path, no_session, arg, resume_view, null) catch |err| {
@@ -12468,6 +12517,10 @@ fn handleSlashCommandWithStore(
         },
         .fork => {
             if (arg.len == 0) return .select_fork;
+            if (resume_view) |view| if (view.new_session_busy) {
+                try out.writeAll(session_switch_busy ++ "\n");
+                return .handled;
+            };
             const argv: core.audit.Str = .{ .text = arg, .vis = .mask };
             try runtimeCtlAudit(ctl_audit, alloc, "fork", .sess, runtimeSessResName(), argv, .start, null, &.{});
             applyForkSid(alloc, sid, session_dir_path, no_session, arg, pi_layout) catch |err| {
@@ -13535,7 +13588,7 @@ const PiRunSettings = struct {
 /// A PZ project or global configuration takes precedence over the Pi profile.
 /// The picker writes the profile, so display an overriding value as read-only.
 fn displaySettingsOverride(run_cmd: *const cli.Run, key: []const u8) ?std.json.Value {
-    const display_keys = [_][]const u8{ "showHardwareCursor", "outputPad", "fullscreenScrollbar", "fullscreenWheelScrollLines", "httpIdleTimeoutMs" };
+    const display_keys = [_][]const u8{ "showHardwareCursor", "outputPad", "fullscreenScrollbar", "fullscreenWheelScrollLines", "httpIdleTimeoutMs", "steeringMode", "followUpMode" };
     for (display_keys) |display_key| {
         if (!std.mem.eql(u8, key, display_key)) continue;
         for ([_]?std.json.Parsed(std.json.Value){ run_cmd.cfg.project_settings, run_cmd.cfg.global_settings }) |layer| {
@@ -13546,6 +13599,45 @@ fn displaySettingsOverride(run_cmd: *const cli.Run, key: []const u8) ?std.json.V
         break;
     }
     return null;
+}
+
+test "PZZ live queue modes show project overrides and update watchdog delivery" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "settings.json", .data = "{}" });
+    const path = try iog.realpathAlloc(a, tmp.dir, "settings.json");
+    defer a.free(path);
+    var profile: pi_profile.Profile = undefined;
+    profile.settings_path = path;
+    var run: cli.Run = undefined;
+    run.profile = profile;
+    run.show_hardware_cursor = false;
+    run.cfg.global_settings = null;
+    var project = try std.json.parseFromSlice(std.json.Value, a, "{\"followUpMode\":\"all\"}", .{});
+    defer project.deinit();
+    run.cfg.project_settings = project;
+    var ui = try tui_harness.Ui.init(a, 80, 24, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    ui.ov = try buildSettingsOverlay(a, &ui, &run, false, "follow-up");
+    try std.testing.expectEqualStrings("all", ui.ov.?.settingRow(0).?.value);
+    try std.testing.expectEqual(@as(usize, 0), ui.ov.?.settingRow(0).?.values.len);
+    ui.ov.?.deinit(a);
+    ui.ov = null;
+    ui.ov = try buildSettingsOverlay(a, &ui, &run, false, "steering");
+    var bridge = watchdog_messages.Bridge.init(a);
+    defer bridge.deinit();
+    var ctx: TurnCtx = undefined;
+    ctx.audit_hooks = .{ .watchdog_messages = &bridge };
+    ctx.pi_queue_modes = .{ .follow_up = .all };
+    // An externally supplied bridge may have its own follow-up policy.
+    bridge.setModes(.one_at_a_time, .one_at_a_time);
+    try changePiSetting(a, &ui, &run, &ctx);
+    try std.testing.expectEqualStrings("all", ui.ov.?.settingRow(0).?.value);
+    try std.testing.expect(ctx.pi_queue_modes.steering == .all);
+    try std.testing.expect(ctx.pi_queue_modes.follow_up == .all);
+    try std.testing.expect(bridge.steering_mode == .all and bridge.follow_up_mode == .one_at_a_time);
 }
 
 test "PZZ HTTP idle timeout changes the next request and respects project overrides" {
@@ -13720,6 +13812,16 @@ fn changePiSetting(
 /// The settings pz reads at startup have no effect on the session that is
 /// running. Display, compaction and HTTP idle changes apply to subsequent work.
 fn applyPiSetting(ui: *tui_harness.Ui, row: pi_settings.Row, value: []const u8, live_tctx: *TurnCtx) !void {
+    const steering = std.mem.eql(u8, row.id, "steering-mode");
+    if (steering or std.mem.eql(u8, row.id, "follow-up-mode")) {
+        // Only the terminal thread reads the ordinary pending queue. The
+        // watchdog has its own synchronized copy for active tool turns.
+        const modes = &live_tctx.pi_queue_modes;
+        const mode = queue_modes.Mode.parse(value);
+        if (steering) modes.steering = mode else modes.follow_up = mode;
+        if (live_tctx.audit_hooks.watchdog_messages) |bridge| bridge.setModes(if (steering) mode else null, if (steering) null else mode);
+        return;
+    }
     if (std.mem.eql(u8, row.id, "http-idle-timeout")) {
         if (live_tctx.pi_retry.live_idle_ms) |cell|
             cell.store(@intCast(pi_settings.idleTimeoutMs(value)), .release);
@@ -13797,7 +13899,7 @@ fn pollWebCurator(
         .follow_up => {
             if (live_turn.isBusy() or pending.total() > 0) {
                 try pending.pushFollowUp(alloc, event.text);
-                syncPending(alloc, ui, input_mode, pending);
+                try syncPending(ui, input_mode, pending);
             } else {
                 try ui.tr.userText(event.text);
                 ui.tr.scrollToBottom();
@@ -24011,6 +24113,16 @@ const StartupDetails = struct {
     warnings: []const []const u8 = &.{},
 };
 
+const session_switch_busy = "Finish the current turn and queued messages before switching sessions.";
+
+fn refuseSessionSelection(alloc: std.mem.Allocator, ui: *tui_harness.Ui, busy: bool) !bool {
+    if (!busy) return false;
+    if (ui.ov) |*overlay| overlay.deinit(alloc);
+    ui.ov = null;
+    try ui.tr.infoText(session_switch_busy);
+    return true;
+}
+
 fn newSessionBlock(busy: bool, jobs: *bg.Manager) !?[]const u8 {
     if (busy) return "Finish the current turn and queued messages before starting a new session.";
     if (try jobs.hasRunning()) return "A background job is running. Let it finish or start pz in another terminal.";
@@ -26715,10 +26827,9 @@ fn syncInputFooter(ui: *tui_harness.Ui, mode: tui_panels.InputMode, queued_len: 
 
 /// Footer counter plus Pi's pending-messages display ("Steering: ..." lines and
 /// the Alt+Up hint) above the editor.
-fn syncPending(alloc: std.mem.Allocator, ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *const PendingQueue) void {
-    _ = alloc;
+fn syncPending(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *const PendingQueue) !void {
+    try ui.setQueue(pending.steering.items, pending.follow_up.items);
     syncInputFooter(ui, mode, pending.total());
-    ui.setQueue(pending.steering.items, pending.follow_up.items) catch {}; // display only
 }
 
 test "ux32 queued messages show Steering lines and Alt+Up hint, not transcript placeholders" {
@@ -26730,7 +26841,7 @@ test "ux32 queued messages show Steering lines and Alt+Up hint, not transcript p
     try pending.pushSteering(alloc, "first");
     try pending.pushSteering(alloc, "second");
     try pending.pushFollowUp(alloc, "later");
-    syncPending(alloc, &ui, .steering, &pending);
+    try syncPending(&ui, .steering, &pending);
     try std.testing.expectEqualStrings(
         "Steering: first\nSteering: second\nFollow-up: later\n\u{21B3} Alt+Up to edit all queued messages",
         ui.queue_text,
@@ -26741,7 +26852,7 @@ test "ux32 queued messages show Steering lines and Alt+Up hint, not transcript p
     try std.testing.expect(std.mem.indexOf(u8, fw.buffered(), "Steering: second") != null);
     _ = try pending.restoreToEditor(alloc, &ui);
     try std.testing.expectEqualStrings("first\n\nsecond\n\nlater", ui.editorText());
-    syncPending(alloc, &ui, .steering, &pending);
+    try syncPending(&ui, .steering, &pending);
     try std.testing.expectEqual(@as(usize, 0), ui.queue_text.len);
 }
 
@@ -26750,9 +26861,9 @@ const PendingKind = enum {
     follow_up,
 };
 
-const PendingTurn = struct {
+const PendingBatch = struct {
     kind: PendingKind,
-    text: []u8,
+    messages: []const []const u8,
 };
 
 const PendingQueue = struct {
@@ -26778,20 +26889,26 @@ const PendingQueue = struct {
         try queueMessage(alloc, &self.follow_up, text);
     }
 
-    fn popNext(self: *PendingQueue) ?PendingTurn {
-        if (self.steering.items.len > 0) {
-            return .{
-                .kind = .steering,
-                .text = self.steering.orderedRemove(0),
-            };
-        }
-        if (self.follow_up.items.len > 0) {
-            return .{
-                .kind = .follow_up,
-                .text = self.follow_up.orderedRemove(0),
-            };
-        }
-        return null;
+    /// Borrow a single queue until start succeeds. A spawn or allocation
+    /// failure leaves its messages available to restore in the editor.
+    fn peekBatch(self: *const PendingQueue, modes: queue_modes.Modes) ?PendingBatch {
+        const steering = self.steering.items.len != 0;
+        const items = if (steering) self.steering.items else self.follow_up.items;
+        if (items.len == 0) return null;
+        const mode = if (steering) modes.steering else modes.follow_up;
+        return .{
+            .kind = if (steering) .steering else .follow_up,
+            .messages = if (mode == .all) items else items[0..1],
+        };
+    }
+
+    fn consume(self: *PendingQueue, alloc: std.mem.Allocator, batch: PendingBatch) void {
+        const queue = if (batch.kind == .steering) &self.steering else &self.follow_up;
+        const count = batch.messages.len;
+        const remaining = queue.items.len - count;
+        for (queue.items[0..count]) |text| alloc.free(text);
+        std.mem.copyForwards([]u8, queue.items[0..remaining], queue.items[count..]);
+        queue.items.len = remaining;
     }
 
     // On Escape the pending prompts must stop too. Never append a login
@@ -28964,6 +29081,7 @@ const TurnCtx = struct {
     pi_keep_failed: bool = false,
     /// Pi's agent-level auto-retry settings (`loop.Opts.pi_retry`).
     pi_retry: core.loop.PiRetry = .{},
+    pi_queue_modes: queue_modes.Modes = .{},
     /// Pi's `settings.compaction`.
     pi_compaction: @import("../core/session/pi_compaction.zig").Settings = .{},
     /// Pi's `settings.images.autoResize` (`getImageAutoResize`, default true):
@@ -28991,6 +29109,7 @@ const TurnCtx = struct {
         start: core.loop.Start = .prompt,
         watchdog_claim: ?u64 = null,
         prompt: []const u8 = "",
+        additional_prompts: []const []const u8 = &.{},
         model: []const u8,
         provider_label: []const u8 = "",
         provider_opts: core.providers.Opts = .{},
@@ -29189,6 +29308,7 @@ const TurnCtx = struct {
             .pi_compaction = if (self.pi_turns and self.tools_rt.pi != null and self.tools_rt.pi.?.context_window != 0) auto_compact.auto(self.tools_rt.pi.?.context_window, self.tools_rt.pi.?.max_tokens) else null,
             .cwd = turn.cwd,
             .prompt = prompt_hint orelse content.text,
+            .additional_prompts = opts.additional_prompts,
             .images = content.images,
             .model = opts.model,
             .provider_label = opts.provider_label,
@@ -31562,6 +31682,79 @@ test "shouldQueueSubmit excludes commands and includes prompts" {
     try std.testing.expect(shouldQueueSubmit("explain this bug"));
 }
 
+test "PZZ live queue modes cannot move pending messages to a different session" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeCompactionSession(a, tmp.dir, "source");
+    try writeCompactionSession(a, tmp.dir, "target");
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var pending: PendingQueue = .{};
+    defer pending.deinit(a);
+    try pending.pushFollowUp(a, "original message");
+    var ui = try tui_harness.Ui.init(a, 90, 20, "m", "p");
+    defer ui.deinit();
+    for ([_][]const u8{ "/resume target", "/fork alternate" }) |line| {
+        var ctx = try SlashTestCtx.init(a, "source");
+        defer ctx.deinit(a);
+        var thinking: args_mod.ThinkingLevel = .off;
+        var opts = thinking.toProviderOpts();
+        const refs = SelectionRefs{ .model = &ctx.model, .model_owned = &ctx.model_owned, .provider = &ctx.provider, .provider_owned = &ctx.provider_owned, .thinking = &thinking, .opts = &opts };
+        var out = std.Io.Writer.Allocating.init(a);
+        defer out.deinit();
+        const cmd = try handleSlashCommandWithStore(null, .{ .ui = &ui, .refs = refs, .new_session_busy = pending.total() > 0 }, a, line, &ctx.sid, &ctx.model, &ctx.model_owned, &ctx.provider, &ctx.provider_owned, &ctx.pol, &ctx.tools_rt, &ctx.bg_mgr, dir, false, true, null, &out.writer, .{}, &ctx.ctl_audit, null, null, null);
+        try std.testing.expectEqual(CmdRes.handled, cmd);
+        try std.testing.expectEqualStrings("source", ctx.sid);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "queued messages") != null);
+    }
+    try std.testing.expectEqualStrings("original message", pending.peekBatch(.{}).?.messages[0]);
+}
+
+test "PZZ live queue modes keep pending input on failed start and clone every overflow retry" {
+    const a = std.testing.allocator;
+    var pending: PendingQueue = .{};
+    defer pending.deinit(a);
+    try pending.pushFollowUp(a, "follow");
+    try pending.pushSteering(a, "alpha");
+    try pending.pushSteering(a, "beta");
+    try pending.pushSteering(a, "gamma");
+    const modes: queue_modes.Modes = .{ .steering = .all };
+    const batch = pending.peekBatch(modes) orelse return error.MissingMessages;
+    const input: TurnCtx.TurnOpts = .{
+        .sid = "batch",
+        .prompt = batch.messages[0],
+        .additional_prompts = batch.messages[1..],
+        .model = "m",
+    };
+    const Failing = struct {
+        fn spawn(_: std.Thread.SpawnConfig, comptime _: anytype, args: anytype) anyerror!std.Thread {
+            const req = args[0].req;
+            try std.testing.expectEqual(@as(usize, 2), req.additional_prompts.len);
+            try std.testing.expectEqualStrings("gamma", req.additional_prompts[1]);
+            return error.SystemResources;
+        }
+    };
+    var live = try LiveTurn.init(a);
+    defer live.deinit();
+    var tctx: TurnCtx = undefined;
+    try std.testing.expectError(error.SystemResources, live.startWithSpawn(&tctx, input, Failing.spawn));
+    try std.testing.expectEqual(@as(usize, 4), pending.total());
+    try std.testing.expectEqualStrings("beta", pending.peekBatch(modes).?.messages[1]);
+
+    live.last_req = try dupeReq(a, input);
+    pending.consume(a, batch);
+    try std.testing.expectEqual(@as(usize, 1), pending.total());
+    try std.testing.expectEqualStrings("follow", pending.peekBatch(modes).?.messages[0]);
+    var retry = (try live.cloneReq(a)).?;
+    defer retry.deinit(a);
+    live.last_req.?.deinit(a);
+    live.last_req = null;
+    try std.testing.expectEqualStrings("alpha", retry.prompt);
+    try std.testing.expectEqualStrings("beta", retry.additional_prompts[0]);
+    try std.testing.expectEqualStrings("gamma", retry.additional_prompts[1]);
+}
+
 test "pending queue pops steering before follow-up" {
     var pending = PendingQueue{};
     defer pending.deinit(std.testing.allocator);
@@ -31570,22 +31763,25 @@ test "pending queue pops steering before follow-up" {
     try pending.pushSteering(std.testing.allocator, "steer-1");
     try pending.pushFollowUp(std.testing.allocator, "follow-2");
 
-    const one = pending.popNext() orelse return error.TestUnexpectedResult;
-    defer std.testing.allocator.free(one.text);
+    const one = pending.peekBatch(.{}) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 1), one.messages.len);
     try std.testing.expect(one.kind == .steering);
-    try std.testing.expectEqualStrings("steer-1", one.text);
+    try std.testing.expectEqualStrings("steer-1", one.messages[0]);
+    pending.consume(std.testing.allocator, one);
 
-    const two = pending.popNext() orelse return error.TestUnexpectedResult;
-    defer std.testing.allocator.free(two.text);
+    const two = pending.peekBatch(.{}) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 1), two.messages.len);
     try std.testing.expect(two.kind == .follow_up);
-    try std.testing.expectEqualStrings("follow-1", two.text);
+    try std.testing.expectEqualStrings("follow-1", two.messages[0]);
+    pending.consume(std.testing.allocator, two);
 
-    const three = pending.popNext() orelse return error.TestUnexpectedResult;
-    defer std.testing.allocator.free(three.text);
+    const three = pending.peekBatch(.{}) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 1), three.messages.len);
     try std.testing.expect(three.kind == .follow_up);
-    try std.testing.expectEqualStrings("follow-2", three.text);
+    try std.testing.expectEqualStrings("follow-2", three.messages[0]);
+    pending.consume(std.testing.allocator, three);
 
-    try std.testing.expect(pending.popNext() == null);
+    try std.testing.expect(pending.peekBatch(.{}) == null);
 }
 
 test "PZZ history router keeps login drafts separate when editing queued prompts" {
@@ -36889,6 +37085,57 @@ test "PI140-P54-rpc-records: a Pi-profile rpc run answers with Pi 1.4.0's respon
     try std.testing.expect(std.mem.indexOf(u8, written, "rpc_error") == null);
 }
 
+test "PZZ live queue modes RPC batches steering and follow-ups independently" {
+    const a = std.testing.allocator;
+    for ([_]struct { steering: bool, follow_up: bool, count: usize }{
+        .{ .steering = true, .follow_up = false, .count = 4 },
+        .{ .steering = false, .follow_up = true, .count = 4 },
+        .{ .steering = true, .follow_up = true, .count = 3 },
+    }) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+        defer a.free(dir);
+        var run = try piTestRun(try piTestProfile(dir));
+        defer run.profile.?.deinit();
+        run.mode = .rpc;
+        run.cfg.mode = .rpc;
+        run.prompt = null;
+        run.pi_queue_modes = .{
+            .steering = if (case.steering) .all else .one_at_a_time,
+            .follow_up = if (case.follow_up) .all else .one_at_a_time,
+        };
+        try iog.makePath(tmp.dir, "sess");
+        a.free(run.cfg.session_dir);
+        run.cfg.session_dir = try iog.realpathAlloc(a, tmp.dir, "sess");
+        defer run.cfg.deinit(a);
+        run.cfg.provider_cmd = try a.dupe(u8, "cat >/dev/null; sleep 0.15; printf 'text:pong\\nstop:done\\n'");
+        var input = std.Io.Reader.fixed(
+            \\{"type":"prompt","id":"1","message":"ping"}
+            \\{"type":"follow_up","id":"2","message":"followAlpha"}
+            \\{"type":"steer","id":"3","message":"steerAlpha"}
+            \\{"type":"follow_up","id":"4","message":"followBeta"}
+            \\{"type":"prompt","id":"5","message":"steerBeta","streamingBehavior":"steer"}
+            \\
+        );
+        var output = std.Io.Writer.Allocating.init(a);
+        defer output.deinit();
+        const sid = try execWithIo(a, run, &input, &output.writer);
+        defer a.free(sid);
+        const written = output.written();
+        try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, written, "\"disposition\":\"queued\""));
+        try std.testing.expectEqual(case.count, std.mem.count(u8, written, "\"type\":\"turn_start\""));
+        var dir_handle = try tmp.dir.openDir(iog.get(), "sess", .{});
+        defer dir_handle.close(iog.get());
+        const saved = try readSessionFileBytes(a, dir_handle, sid);
+        defer a.free(saved);
+        var from: usize = 0;
+        for ([_][]const u8{ "steerAlpha", "steerBeta", "followAlpha", "followBeta" }) |word| {
+            from = (std.mem.indexOfPos(u8, saved, from, word) orelse return error.MissingPrompt) + word.len;
+        }
+    }
+}
+
 test "PI140-P52-rpc-disposition: a Pi-profile rpc session answers Pi's disposition" {
     // pi 1.4.0 `dist/modes/rpc/rpc-mode.js:300-325` answers `prompt`, `steer` and `follow_up`
     // with `success(id, command, { disposition })`, and `core/agent-session.js:1637-1693` says
@@ -41120,6 +41367,7 @@ test "ownership regression LiveTurn allocation failure does not leave a running 
             live.startWithSpawn(&tctx, .{
                 .sid = "allocation-test",
                 .prompt = "hello",
+                .additional_prompts = &.{ "queued alpha", "queued beta" },
                 .model = "test-model",
                 .provider_label = "test-provider",
                 .system_prompt = "system",

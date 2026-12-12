@@ -720,6 +720,126 @@ test "PZZ HTTP idle timeout can be changed from the keyboard before sending" {
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "HTTP idle timeout") == null);
 }
 
+test "PZZ live queue modes PTY resume cannot carry a queued draft to another session" {
+    const a = std.testing.allocator;
+    const core = @import("../core.zig");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    const folder = try core.session.pi_format.sessionDirNameAlloc(a, fx.cwd);
+    defer a.free(folder);
+    const sessions = try std.fs.path.join(a, &.{ "profile", "sessions", folder });
+    defer a.free(sessions);
+    try iog.makePath(fx.tmp.dir, sessions);
+    {
+        var dir = try fx.tmp.dir.openDir(iog.get(), sessions, .{});
+        defer dir.close(iog.get());
+        var doc = try core.session.pi_format.initSession(a, .{ .id = "target", .version = 3, .parent_session = null, .timestamp = "2026-03-01T00:00:00.000Z", .cwd = fx.cwd });
+        defer doc.deinit();
+        try core.session.document.appendEvents(&doc, &.{
+            .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "PickerTarget73" } } },
+            .{ .at_ms = 2, .data = .{ .text = .{ .text = "OldAnswer74" } } },
+        });
+        const raw = try core.session.pi_format.writeSessionAlloc(a, &doc);
+        defer a.free(raw);
+        try dir.writeFile(iog.get(), .{ .sub_path = "2026-03-01T00-00-00-000Z_target.jsonl", .data = raw });
+    }
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 100;
+        harness.conpty.screen_rows = 30;
+    } else {
+        harness.tui.initial_cols = 100;
+        harness.tui.initial_rows = 30;
+    }
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "private draft74\x11" },
+        .{ .wait_for = .{ .text = "Follow-up: private draft74", .timeout_ms = 8000 } },
+        .{ .inject = "/resume" ++ enter },
+        .{ .wait_for = .{ .text = "Resume Session", .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "PickerTarget73", .timeout_ms = 8000 } },
+        .{ .inject = enter },
+        .{ .sleep = 350 },
+        .{ .snapshot = "blocked" },
+        .{ .inject = if (is_win) "\x1bq" else "\x1b[1;3A" },
+        .{ .wait_for = .{ .text = "Restored 1 queued message", .timeout_ms = 8000 } },
+        .{ .inject = "_restored" },
+        .{ .wait_for = .{ .text = "private draft74_restored", .timeout_ms = 8000 } },
+        .{ .snapshot = "restored" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    const args = fx.argv();
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, args[0 .. args.len - 1], &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    const blocked = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, blocked, "queued messages before switching") != null);
+    try std.testing.expect(std.mem.indexOf(u8, blocked, "Follow-up: private draft74") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "PickerTarget73") == null);
+}
+
+test "PZZ live queue modes PTY steering all delivers two separate user messages in the next request" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    fx.stub.words = &.{ "QBatch", "response", "in", "progress", "done" };
+    fx.stub.serves = 2;
+    fx.stub.gap_ms = 240;
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 100;
+        harness.conpty.screen_rows = 30;
+    } else {
+        harness.tui.initial_cols = 100;
+        harness.tui.initial_rows = 30;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/settings steering" ++ enter },
+        .{ .wait_for = .{ .text = "Steering mode", .timeout_ms = 8000 } },
+        .{ .inject = enter },
+        .{ .sleep = 200 },
+        .{ .snapshot = "saved" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 250 },
+        .{ .inject = "begin" ++ enter },
+        .{ .wait_for = .{ .text = "QBatch0", .timeout_ms = 10000 } },
+        .{ .inject = "PendingApple74" ++ enter ++ "PendingPear55" ++ enter },
+        .{ .wait_for = .{ .text = "QBatch1", .timeout_ms = 12000 } },
+        .{ .sleep = 120 },
+        .{ .snapshot = "sent" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 400 },
+    };
+    var out = H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps) catch |err| {
+        fx.stub.pokeJoin(thread);
+        return err;
+    };
+    defer out.deinit(a);
+    fx.stub.pokeJoin(thread);
+    const request = fx.stub.second_request[0..fx.stub.second_len];
+    const body = (std.mem.indexOf(u8, request, "\r\n\r\n") orelse return error.NoRequest) + 4;
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, request[body..], .{});
+    defer parsed.deinit();
+    const messages = parsed.value.object.get("messages").?.array.items;
+    try std.testing.expect(messages.len >= 2);
+    for (messages[messages.len - 2 ..], [_][]const u8{ "PendingApple74", "PendingPear55" }) |msg, text| {
+        try std.testing.expectEqualStrings("user", msg.object.get("role").?.string);
+        const content = msg.object.get("content").?;
+        try std.testing.expectEqualStrings(text, if (content == .string) content.string else content.array.items[0].object.get("text").?.string);
+    }
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Steering mode") != null);
+    const grid = out.snapshots[1].grid;
+    try std.testing.expect(std.mem.indexOf(u8, grid, "PendingApple74") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "PendingPear55") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Steering: ") == null);
+}
+
 test "PZZ HTTP idle timeout yields to Escape during a paused stream" {
     try requestStall(true, true, true);
 }
