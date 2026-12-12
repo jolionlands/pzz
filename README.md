@@ -85,7 +85,7 @@ You need [Zig 0.17.0](https://ziglang.org/download/). Sign in from the TUI, or s
 ### pi-compatible
 - Reads a pi profile: settings, auth, `models.json`, providers.
 - Reads and writes sessions in pi's version 3 format.
-- Set `retry.provider.maxRetries` to retry transient HTTP statuses. Zero disables those retries. Omit it to keep the provider default. The request deadline includes backoff.
+- Set `retry.provider.maxRetries` to retry transient HTTP statuses. Zero disables those retries. Omit it to keep the provider default. The request deadline includes backoff. Explicit retries honor server delays in milliseconds, seconds or HTTP dates up to the configured delay cap.
 - Drift detection reports when the installed pi, or a pi-side file `pz` was reviewed against, changes.
 
 </td>

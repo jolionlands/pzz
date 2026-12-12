@@ -1,5 +1,12 @@
 # Lessons Learned
 
+## Live progress and retry dates
+
+- Reuse the existing dashboard index when only activity changes. Check all owner metadata before updating any row, and copy labels from temporary scans.
+- Do not rebuild saved history on every progress tick. With 2,400 saved rows, eight updates allocated 10,392,288 bytes before this change and zero after it. The measurement covers applying a stable peer scan, excluding discovery and drawing.
+- Check date hints against an injected clock and a loopback server. A past date permits an immediate retry. Keep a malformed date distinct so jitter can still apply.
+- Zig 0.17.0 on Linux passed 77 focused checks with two skips against a four-test no-match control, including peer keyboard navigation and provider policy.
+
 ## Pi profile and terminal checks
 
 - Verify retry counts against a loopback server, including zero, a server veto, a delay above the cap and cancellation during backoff. Keep token refresh separate from an explicit retry budget.
