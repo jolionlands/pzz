@@ -74,6 +74,24 @@
 - Preserve every combining mark when rewriting an unchanged cell. An ASCII-only
   gap fixture passed even when a redraw erased the accent from a neighboring cell.
 
+## Interruptible compaction and foreground commands
+
+Give each compaction a single decision between cancellation and saving,
+immediately before the atomic replacement. Keep the worker joined before
+releasing the provider or the session buffers. The ManualCompaction model
+covered 35 distinct states under TLC 2.19. Both negative controls violated
+the expected invariants.
+
+A foreground shell can ignore TERM or close both output pipes before it
+exits. Continue polling after EOF and share the tool runner's bounded process
+cleanup. In the terminal, distinguish a canceled control sequence from the
+bytes that follow it. Never consume a pasted Escape as a stop request.
+
+The focused Zig 0.17.0 run on Linux passed 275 checks with 55 skips. It
+included real terminal sessions for manual cancellation, timeout, preserved
+drafts, ignored TERM and early pipe closure. The 8 MiB queue ceiling applies
+to retained input. A native console may also allocate temporary event records.
+
 ## S1: the Linux suite hang (2026-10-31)
 
 ### Do More

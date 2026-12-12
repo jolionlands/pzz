@@ -71,7 +71,9 @@ fn parseNum(buf: []const u8, pos: *usize) ?usize {
     if (i >= buf.len or buf[i] < '0' or buf[i] > '9') return null;
     var val: usize = 0;
     while (i < buf.len and buf[i] >= '0' and buf[i] <= '9') {
-        val = val * 10 + @as(usize, buf[i] - '0');
+        const digit: usize = buf[i] - '0';
+        if (val > (std.math.maxInt(usize) - digit) / 10) return null;
+        val = val * 10 + digit;
         i += 1;
     }
     pos.* = i;
@@ -81,6 +83,14 @@ fn parseNum(buf: []const u8, pos: *usize) ?usize {
 // ============================================================
 // Tests
 // ============================================================
+
+test "PZZ cancel polling malformed SGR values cannot overflow the mouse parser" {
+    const huge = "9999999999999999999999999999999";
+    try std.testing.expect(parse("\x1b[<" ++ huge ++ ";1;1M") == null);
+    try std.testing.expect(parse("\x1b[<1;" ++ huge ++ ";1M") == null);
+    try std.testing.expect(parse("\x1b[<1;1;" ++ huge ++ "m") == null);
+    try std.testing.expect(parse("\x1b[<1;100;40M") != null);
+}
 
 test "parse snapshots are stable" {
     const OhSnap = @import("ohsnap");

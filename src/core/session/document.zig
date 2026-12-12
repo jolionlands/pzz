@@ -61,7 +61,7 @@ pub fn nextId(session: *pi.Session, seed: u64) ![]const u8 {
 pub fn createEmpty(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !void {
     var doc = try init(alloc, sid);
     defer doc.deinit();
-    try publish(alloc, dir, sid, &doc, .start);
+    try publish(alloc, dir, sid, &doc, .start, null);
 }
 
 /// Make an existing selection durable without rewriting its transcript.
@@ -79,14 +79,18 @@ pub fn ensureStarted(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8)
 }
 
 pub fn save(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: *const pi.Session) !void {
-    try publish(alloc, dir, sid, session, .update);
+    try publish(alloc, dir, sid, session, .update, null);
+}
+
+pub fn saveGuarded(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: *const pi.Session, guard: secure.BeforeReplace) !void {
+    try publish(alloc, dir, sid, session, .update, guard);
 }
 
 pub fn saveExclusive(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: *const pi.Session) !void {
-    try publish(alloc, dir, sid, session, .exclusive);
+    try publish(alloc, dir, sid, session, .exclusive, null);
 }
 
-fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: *const pi.Session, mode: enum { update, exclusive, start }) !void {
+fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: *const pi.Session, mode: enum { update, exclusive, start }, guard: ?secure.BeforeReplace) !void {
     if (session.replay_only) return error.ReadOnlySession;
     const exclusive = mode != .update;
     try pi.validate(session);
@@ -132,7 +136,7 @@ fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: 
         file.close(iog.get());
         open = false;
         try dir.renamePreserve(tmp, dir, name, iog.get());
-    } else try secure.atomicWriteAt(dir, name, bytes);
+    } else try secure.atomicWriteAtGuarded(dir, name, bytes, guard);
     session.revision.hash = digest(bytes);
 }
 

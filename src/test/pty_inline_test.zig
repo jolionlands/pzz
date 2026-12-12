@@ -783,6 +783,161 @@ fn requestStall(body: bool, interrupt: bool, idle: bool) !void {
     try std.testing.expectEqual(@as(usize, if (interrupt) 1 else 0), std.mem.count(u8, done, "Operation aborted"));
 }
 
+test "PZZ cancel polling PTY stops the shell promptly and preserves the next draft" {
+    try shellCancellation(.ordinary);
+}
+
+test "PZZ cancel polling PTY stops the shell when TERM is ignored" {
+    if (comptime is_win) return error.SkipZigTest;
+    try shellCancellation(.ignore_term);
+}
+
+test "PZZ cancel polling PTY stops the shell after the output pipes close" {
+    if (comptime is_win) return error.SkipZigTest;
+    try shellCancellation(.closed_pipes);
+}
+
+fn shellCancellation(kind: enum { ordinary, ignore_term, closed_pipes }) !void {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 100;
+        harness.conpty.screen_rows = 30;
+    } else {
+        harness.tui.initial_cols = 100;
+        harness.tui.initial_rows = 30;
+    }
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = switch (kind) {
+            .ordinary => "!!sleep 8" ++ enter,
+            .ignore_term => "!!trap '' TERM; printf '1\\n2\\n' > started.jsonl; exec sleep 8" ++ enter,
+            .closed_pipes => "!!exec 1>&- 2>&-; printf '1\\n2\\n' > started.jsonl; exec sleep 8" ++ enter,
+        } },
+        .{ .wait_for = .{ .text = "to cancel)", .timeout_ms = 8000 } },
+        // The marker has two lines so the harness can wait for it without
+        // guessing how long the test shell takes to start.
+        if (is_win or kind == .ordinary) .{ .sleep = 120 } else .{ .wait_for_session_file = .{ .dir = fx.cwd, .timeout_ms = 5000 } },
+        .{ .sleep = 100 },
+        .{ .inject = "next draft74" },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "(cancelled)", .timeout_ms = 4500 } },
+        .{ .wait_for = .{ .text = "next draft74", .timeout_ms = 5000 } },
+        .{ .snapshot = "cancelled" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "(cancelled)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "next draft74") != null);
+}
+
+test "PZZ manual compaction PTY Escape stops a pending summary and restores input" {
+    try manualCompactionStall(.escape);
+}
+
+test "PZZ manual compaction PTY idle countdown ends in one actionable error" {
+    try manualCompactionStall(.timeout);
+}
+
+test "PZZ manual compaction PTY initial command accepts Ctrl+C and keeps buffered keys" {
+    try manualCompactionStall(.startup);
+}
+
+test "PZZ manual compaction PTY Escape behind a long paste preserves the queued draft" {
+    try manualCompactionStall(.paste);
+}
+
+fn manualCompactionStall(scenario: enum { escape, timeout, startup, paste }) !void {
+    const interrupt = scenario != .timeout;
+    const startup = scenario == .startup;
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, &.{"LATE_SUMMARY_SHOULD_NEVER_APPEAR"});
+    defer fx.deinit();
+    try fx.settings(if (interrupt)
+        "{\"compaction\":{\"keepRecentTokens\":50},\"httpIdleTimeoutMs\":6000,\"retry\":{\"enabled\":false}}"
+    else
+        "{\"compaction\":{\"keepRecentTokens\":50},\"httpIdleTimeoutMs\":1200,\"retry\":{\"enabled\":false}}");
+    const io = iog.get();
+    {
+        const writer = @import("../core/session/writer.zig");
+        var w = try writer.Writer.init(alloc, fx.tmp.dir, .{});
+        defer w.deinit();
+        const text: [400]u8 = @splat('x');
+        var i: i64 = 0;
+        while (i < 6) : (i += 1) {
+            try w.append("s1", .{ .at_ms = i * 10 + 1, .data = .{ .prompt = .{ .text = &text } } });
+            try w.append("s1", .{ .at_ms = i * 10 + 2, .data = .{ .text = .{ .text = if (i == 5) "ready for summary" else &text } } });
+            try w.append("s1", .{ .at_ms = i * 10 + 3, .data = .{ .stop = .{ .reason = .done } } });
+            try w.append("s1", .{ .at_ms = i * 10 + 4, .data = .{ .usage = .{ .in_tok = 100, .out_tok = 100, .tot_tok = 200 } } });
+        }
+    }
+    const path = try iog.realpathAlloc(alloc, fx.tmp.dir, "s1.jsonl");
+    defer alloc.free(path);
+    const before = try fx.tmp.dir.readFileAlloc(io, "s1.jsonl", alloc, .limited(1 << 20));
+    defer alloc.free(before);
+    fx.stub.header_delay_ms = 2500;
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 96;
+        harness.conpty.screen_rows = 28;
+    } else {
+        harness.tui.initial_cols = 96;
+        harness.tui.initial_rows = 28;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const outcome = if (interrupt) "Compaction cancelled" else "HTTP idle timeout";
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "ready for summary", .timeout_ms = 16000 } },
+        .{ .inject = "/compact" ++ enter },
+        .{ .wait_for = .{ .text = "s left", .timeout_ms = if (startup) 16000 else 4500 } },
+        .{ .sleep = 120 },
+        .{ .snapshot = "active" },
+        if (scenario == .paste)
+            .{ .inject = "\x1b[200~paste start " ++ @as([402]u8, @splat('x')) ++ " draftend \x1b[201~" }
+        else
+            .{ .sleep = 10 },
+        if (startup) .{ .inject = "\x03next " } else if (interrupt) .{ .inject = "\x1b" } else .{ .sleep = 30 },
+        .{ .wait_for = .{ .text = outcome, .timeout_ms = 4500 } },
+        .{ .inject = if (startup) "draft" else "next draft" },
+        .{ .wait_for = .{ .text = "next draft", .timeout_ms = 3000 } },
+        .{ .sleep = 180 },
+        .{ .snapshot = "restored" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 300 },
+    };
+    const args = [_][]const u8{
+        "--pi-profile", fx.profile, "--tui-mode", if (interrupt) "regular" else "fullscreen",
+        "--provider",   "acme",     "--model",    "m",
+        "--session",    path,       "/compact",
+    };
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, if (startup) &args else args[0 .. args.len - 1], if (startup) steps[2..] else &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    const active = out.snapshots[0].grid;
+    const done = out.snapshots[1].grid;
+    try std.testing.expect(std.mem.indexOf(u8, active, "Compacting") != null);
+    try std.testing.expect(std.mem.indexOf(u8, active, "Esc to stop") != null);
+    try std.testing.expect(std.mem.indexOf(u8, active, "idle ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, done, "next draft") != null);
+    if (scenario == .paste) {
+        try std.testing.expect(std.mem.indexOf(u8, done, "draftend next draft") != null);
+    }
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, done, outcome));
+    try std.testing.expect(std.mem.indexOf(u8, done, "s left") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "LATE_SUMMARY_SHOULD_NEVER_APPEAR") == null);
+    const after = try fx.tmp.dir.readFileAlloc(io, "s1.jsonl", alloc, .limited(1 << 20));
+    defer alloc.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
 test "PZZ peer dashboard opens from the keyboard with a short live label" {
     const presence = @import("../app/center_presence.zig");
     const alloc = std.testing.allocator;

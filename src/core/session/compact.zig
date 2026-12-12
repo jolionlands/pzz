@@ -1123,7 +1123,35 @@ pub fn compactWithSummary(
 
 /// `retryAssistantCall`'s policy and the run's cancel, for the summarization requests
 /// (`completeSummarization`, compaction.js:454-466; pi-ai `utils/retry.js:114-157`).
+/// Exactly one terminal decision wins. Cancellation is possible throughout
+/// validation, serialization and file sync. After beginSave wins, the only
+/// remaining operation on disk is the atomic rename.
+pub const SummaryPublication = struct {
+    pub const State = enum(u8) { preparing, canceled, saving };
+    state: std.atomic.Value(State) = .init(.preparing),
+
+    pub fn cancel(self: *SummaryPublication) bool {
+        return self.state.cmpxchgStrong(.preparing, .canceled, .acq_rel, .acquire) == null;
+    }
+
+    fn beginSave(self: *SummaryPublication) error{SummaryCanceled}!void {
+        if (self.state.cmpxchgStrong(.preparing, .saving, .acq_rel, .acquire) != null)
+            return error.SummaryCanceled;
+    }
+};
+
+test "PZZ compaction publication honors the first decision through rename" {
+    var canceled: SummaryPublication = .{};
+    try std.testing.expect(canceled.cancel());
+    try std.testing.expectError(error.SummaryCanceled, canceled.beginSave());
+    var saved: SummaryPublication = .{};
+    try saved.beginSave();
+    try std.testing.expect(!saved.cancel());
+    try std.testing.expect(saved.state.load(.acquire) == .saving);
+}
+
 pub const SummaryControl = struct {
+    publication: ?*SummaryPublication = null,
     interrupt: prov_api.StartInterrupt = .{ .slot = null, .cancel = null },
     idle_ms: u64 = 0,
     request_clock: ?*timing.RequestClock = null,
@@ -1139,6 +1167,12 @@ pub const SummaryControl = struct {
     sleep: ?*const fn (context: ?*anyopaque, ms: u64) bool = null,
     /// True once the user canceled the run: a request that then fails is a cancel, not a failure.
     is_canceled: ?*const fn (context: ?*anyopaque) bool = null,
+
+    fn beforeReplace(raw: *const anyopaque) anyerror!void {
+        const self: *const SummaryControl = @ptrCast(@alignCast(raw));
+        try self.checkCanceled();
+        if (self.publication) |publication| try publication.beginSave();
+    }
 
     fn checkCanceled(self: SummaryControl) error{SummaryCanceled}!void {
         if (self.interrupt.cancel) |cancel| if (cancel.isCanceled()) return error.SummaryCanceled;
@@ -1473,7 +1507,10 @@ pub fn compactPi(
     // Stream teardown and rebuilding context can both outlast the last
     // provider read. Honor a cancellation up to the publication boundary.
     try opts.control.checkCanceled();
-    try document.save(alloc, dir, sid, &session);
+    try document.saveGuarded(alloc, dir, sid, &session, .{
+        .context = &opts.control,
+        .check = SummaryControl.beforeReplace,
+    });
     return .{ .compacted = .{
         .tokens_before = prep.tokens_before,
         .tokens_after = tokens_after,

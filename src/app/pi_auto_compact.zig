@@ -166,6 +166,12 @@ pub fn compactionEndNote(aborted: bool, error_message: ?[]const u8) ?[]const u8 
     return if (aborted) pc.cancelText(.auto_compaction) else null;
 }
 
+pub const ManualControl = struct {
+    cancel: ?*loop.CancelSrc = null,
+    slot: ?*providers.AbortSlot = null,
+    publication: ?*compact.SummaryPublication = null,
+};
+
 pub fn manual(
     alloc: std.mem.Allocator,
     dir: std.Io.Dir,
@@ -179,12 +185,13 @@ pub fn manual(
     thinking: SummaryThinking,
     retry: loop.PiRetry,
     sleeper: *loop.Sleeper,
-    cancel: ?*loop.CancelSrc,
-    abort_slot: ?*providers.AbortSlot,
+    controls: ManualControl,
 ) !Manual {
-    var runner: Runner = .{ .alloc = alloc, .provider = provider, .model = model, .model_max_tokens = model_max_tokens, .settings = settings, .session_dir = null, .retry = retry, .sleeper = sleeper, .cancel = cancel, .abort_slot = abort_slot };
+    var runner: Runner = .{ .alloc = alloc, .provider = provider, .model = model, .model_max_tokens = model_max_tokens, .settings = settings, .session_dir = null, .retry = retry, .sleeper = sleeper, .cancel = controls.cancel, .abort_slot = controls.slot };
+    var control = runner.control();
+    control.publication = controls.publication;
     const result = compact.compactPi(alloc, dir, sid, now_ms, .{
-        .control = runner.control(),
+        .control = control,
         .clock = .{ .now_ms = Runner.clockNow },
         .provider = provider,
         .model = model,
@@ -224,7 +231,7 @@ test "C06 /compact on a session too small says what Pi says" {
     // The provider is never reached: preparation finds nothing to summarize.
     var unused: providers.Provider = undefined;
     var unused_sleeper: loop.PollSleeper = .{};
-    const got = try manual(alloc, tmp.dir, "s1", 0, &unused, "m", 4096, .{}, null, .{}, .{}, &unused_sleeper.sleeper, null, null);
+    const got = try manual(alloc, tmp.dir, "s1", 0, &unused, "m", 4096, .{}, null, .{}, .{}, &unused_sleeper.sleeper, .{});
     defer switch (got) {
         .failed => |text| alloc.free(text),
         .compacted => {},
@@ -256,7 +263,7 @@ const CanceledRun = struct {
     }
 };
 
-fn summaryFixture(alloc: std.mem.Allocator, dir: std.Io.Dir) !void {
+pub fn summaryFixture(alloc: std.mem.Allocator, dir: std.Io.Dir) !void {
     const writer = @import("../core/session/writer.zig");
     var w = try writer.Writer.init(alloc, dir, .{});
     defer w.deinit();
@@ -363,7 +370,7 @@ test "PZZ compaction rejects late provider output and preserves the original ses
                 .abort_slot = &slot,
             };
             break :blk try runner.compact_runner.run("s1", 1);
-        } else try manual(alloc, tmp.dir, "s1", 1, &slow.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, retry, &sleeper.sleeper, &slow.cancel_src, &slot);
+        } else try manual(alloc, tmp.dir, "s1", 1, &slow.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, retry, &sleeper.sleeper, .{ .cancel = &slow.cancel_src, .slot = &slot });
         defer if (got == .failed) alloc.free(got.failed);
         try std.testing.expect(got == .failed);
         const expected = if (phase == .idle) "httpIdleTimeoutMs" else if (phase == .cancel) "Compaction cancelled" else "retry.provider.timeoutMs";
@@ -385,7 +392,7 @@ test "PI140-P06-cancel-texts-manual-compact" {
     try summaryFixture(alloc, tmp.dir);
     var run: CanceledRun = .{};
     var sleeper: loop.PollSleeper = .{};
-    const got = try manual(alloc, tmp.dir, "s1", 1, &run.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, .{}, &sleeper.sleeper, &run.cancel_src, null);
+    const got = try manual(alloc, tmp.dir, "s1", 1, &run.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, .{}, &sleeper.sleeper, .{ .cancel = &run.cancel_src });
     defer switch (got) {
         .failed => |msg| alloc.free(msg),
         .compacted => {},

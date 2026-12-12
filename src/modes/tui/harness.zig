@@ -98,6 +98,7 @@ pub const Ui = struct {
     pi_retry_len: usize = 0,
     pi_retry_secs: u64 = 0,
     request_clock: core.loop.RequestClock = .{},
+    manual_compaction: enum { off, running, canceling, saving } = .off,
     peer_timeout: bool = false,
     peer_aborted: bool = false,
     provider_timeout_ms: ?u64 = null,
@@ -1270,7 +1271,7 @@ pub const Ui = struct {
 
     fn requestStatus(self: *Ui, stamp: i64, now: i64) []const u8 {
         const tool = stamp == 0;
-        const label: []const u8 = if (tool) "Tool" else if (stamp < 0) "Streaming" else "Waiting";
+        const label: []const u8 = if (self.manual_compaction == .running) "Compacting" else if (tool) "Tool" else if (stamp < 0) "Streaming" else "Waiting";
         const since = if (tool) self.tool_since_ms else @as(i64, @intCast(@abs(stamp)));
         const elapsed: u64 = @intCast(@max(0, now - since));
         var buf: [48]u8 = undefined;
@@ -1285,7 +1286,7 @@ pub const Ui = struct {
             const seconds = ms / 1000 + @as(u64, @intFromBool(ms % 1000 != 0));
             break :blk std.fmt.bufPrint(&buf, separator ++ "{s}{d}s left", .{ if (show_idle) "idle " else "", seconds }) catch unreachable;
         };
-        const key = self.tr.retry_stop_key;
+        const key = if (self.manual_compaction == .running) "Esc" else self.tr.retry_stop_key;
         const seconds = elapsed / 1000;
         if (key.len != 0) {
             const full = std.fmt.bufPrint(&self.wait_buf, "{s} {d}s{s} | {s} to stop", .{ label, seconds, left, key }) catch "";
@@ -1313,6 +1314,16 @@ pub const Ui = struct {
     /// countdown wins over the Working loader, as in Pi.
     fn piStatusLine(self: *Ui, compact_on: bool) ?PiStatusLine {
         const t = theme.get();
+        switch (self.manual_compaction) {
+            .off => {},
+            .canceling => return .{ .message = "Canceling compaction", .spinner_fg = t.warn },
+            .saving => return .{ .message = "Saving compaction", .spinner_fg = t.accent },
+            .running => {
+                const stamp = self.request_clock.read();
+                const message = if (stamp != 0) self.requestStatus(stamp, core.loop.RequestClock.now()) else "Compacting | Esc to stop";
+                return .{ .message = message, .spinner_fg = t.accent };
+            },
+        }
         if (self.pi_retry != null) {
             return .{ .message = self.pi_retry_buf[0..self.pi_retry_len], .spinner_fg = t.warn };
         }
@@ -5089,6 +5100,37 @@ test "regular command center keeps streaming out of the dashboard and preserves 
     defer a.free(doc);
     try std.testing.expect(std.mem.indexOf(u8, doc, "shell marker") != null);
     try std.testing.expect(std.mem.indexOf(u8, doc, "Agent command center") == null);
+}
+
+test "PZZ manual compaction announces the pending request, countdown and cancellation" {
+    var ui = try Ui.init(std.testing.allocator, 88, 16, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    ui.panels.run_state = .streaming;
+    ui.manual_compaction = .running;
+    var raw: [65536]u8 = undefined;
+    var out = TestBuf.init(raw[0..]);
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Compacting | Esc to stop") != null);
+    const now = core.loop.RequestClock.now();
+    ui.request_clock.stamp.store(now, .release);
+    ui.request_clock.idle_until.store(now + 30_000, .release);
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Compacting ") != null);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "idle ") != null);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Esc to stop") != null);
+    ui.manual_compaction = .canceling;
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Canceling compaction") != null);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "s left") == null);
+    ui.manual_compaction = .saving;
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Saving compaction") != null);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Esc to stop") == null);
+    ui.manual_compaction = .off;
+    ui.panels.run_state = .idle;
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "compaction") == null);
 }
 
 test "PZZ HTTP idle deadline keeps a countdown on narrow screens" {

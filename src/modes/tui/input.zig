@@ -37,7 +37,11 @@ pub const Event = union(enum) {
 
 pub const Reader = struct {
     fd: std.posix.fd_t,
-    buf: [256]u8 = undefined,
+    buf: [key_window]u8 = undefined,
+    /// During a blocking operation the editor cannot drain ordinary input.
+    /// Keep the raw bytes in order until next() can decode them normally.
+    typeahead: []u8 = &.{},
+    cancel_scan: ?Cursor = null,
     len: usize = 0,
     pos: usize = 0,
     console_text: if (builtin.os.tag == .windows) ConsoleText else void = if (builtin.os.tag == .windows) .{} else {},
@@ -86,7 +90,35 @@ pub const Reader = struct {
     }
 
     pub fn deinit(self: *Reader) void {
+        std.heap.page_allocator.free(self.typeahead);
         self.paste_overflow.deinit(std.heap.page_allocator);
+    }
+
+    fn buffer(self: *Reader) []u8 {
+        return if (self.typeahead.len == 0) &self.buf else self.typeahead;
+    }
+
+    // Typeahead can grow without changing the decoder's limit for a
+    // single terminal sequence.
+    const key_window = 256;
+
+    const Cursor = struct {
+        pos: usize,
+        in_paste: bool,
+        discard_csi: bool,
+        /// An interrupted token must not reattach to the following key if
+        /// the interrupt turns out to be a cancel and is removed.
+        abandoned: ?usize = null,
+
+        fn abandon(self: *Cursor, count: usize) Event {
+            self.abandoned = self.pos;
+            self.pos += count;
+            return .none;
+        }
+    };
+
+    fn cursor(self: *const Reader) Cursor {
+        return .{ .pos = self.pos, .in_paste = self.in_paste, .discard_csi = self.discard_csi };
     }
 
     fn pasteStorage(self: *Reader, size: usize) ![]u8 {
@@ -105,74 +137,110 @@ pub const Reader = struct {
     /// Inject bytes into the read buffer (e.g. from InputWatcher stash).
     pub fn inject(self: *Reader, data: []const u8) void {
         self.compact();
-        const avail = self.buf.len - self.len;
-        const n = @min(data.len, avail);
-        @memcpy(self.buf[self.len..][0..n], data[0..n]);
+        const dest = self.buffer()[self.len..];
+        const n = @min(data.len, dest.len);
+        @memcpy(dest[0..n], data[0..n]);
         self.len += n;
     }
 
     /// Poll cancellation without consuming editor keys or escape sequences.
-    /// Undo runs on the UI thread; no watcher thread owns stdin during this call.
+    /// Bound the work per poll even when stdin stays readable.
     pub fn pollCancel(self: *Reader) !bool {
         self.compact();
-        if (self.cancelBuffered(false)) return true;
-        if (self.in_paste or self.len == self.buf.len) return false;
-        _ = try self.readCancelReady(0);
-        if (self.cancelBuffered(false)) return true;
-        if (self.len == 0 or self.len == self.buf.len or self.buf[self.len - 1] != 0x1b) return false;
-        // ESC also starts terminal sequences. First collect already queued
-        // continuation bytes, then allow one short ambiguity window.
-        if (try self.readCancelReady(20)) return self.cancelBuffered(false);
-        return self.cancelBuffered(true);
+        var budget: usize = 16 * 1024;
+        while (true) {
+            if (self.cancelBuffered(false)) return true;
+            if (budget == 0) return false;
+            const scan = self.cancel_scan.?;
+            // Wait briefly for a terminal sequence only at a bare Escape.
+            // A partial paste terminator also starts with ESC.
+            const lone = !scan.in_paste and self.len - scan.pos == 1 and self.buffer()[scan.pos] == 0x1b;
+            const count = try self.readCancelReady(if (lone) 20 else 0, budget);
+            if (count == 0) return lone and self.cancelBuffered(true);
+            self.len += count;
+            budget -|= count;
+        }
     }
 
-    fn readCancelReady(self: *Reader, timeout_ms: u32) !bool {
-        if (self.len == self.buf.len) return false;
+    // Reserve space before taking bytes from the terminal. At the limit,
+    // leave all further input queued there for the editor.
+    const max_typeahead = 8 * 1024 * 1024;
+
+    fn cancelSpace(self: *Reader) ![]u8 {
+        const capacity = self.buffer().len;
+        const reserve = if (builtin.os.tag == .windows) "\x1b[27u".len else 1;
+        if (capacity - self.len < reserve) {
+            if (capacity >= max_typeahead) return error.TypeaheadFull;
+            const inline_buf = self.typeahead.len == 0;
+            self.typeahead = try std.heap.page_allocator.realloc(self.typeahead, capacity * 2);
+            if (inline_buf) @memcpy(self.typeahead[0..self.len], self.buf[0..self.len]);
+        }
+        return self.buffer()[self.len..];
+    }
+
+    fn readCancelReady(self: *Reader, timeout_ms: u32, budget: usize) !usize {
         if (builtin.os.tag == .windows) {
-            const pending = self.console_text.drain(self.buf[self.len..]);
-            self.len += pending;
-            if (pending != 0) return true;
+            if (self.console_text.pos < self.console_text.len) return self.console_text.drain(try self.cancelSpace());
             const started = GetTickCount64();
             while (true) {
                 if (try self.consoleInputReady()) {
+                    _ = try self.cancelSpace();
                     const count = self.readConsoleWindows() catch |err| switch (err) {
                         error.WouldBlock => 0,
                         else => return err,
                     };
-                    self.len += count;
-                    if (count != 0) return true;
+                    if (count != 0) return count;
                 }
-                if (GetTickCount64() -% started >= timeout_ms) return false;
+                if (GetTickCount64() -% started >= timeout_ms) return 0;
                 Sleep(1);
             }
         }
         var fds = [_]std.posix.pollfd{.{ .fd = self.fd, .events = std.posix.POLL.IN, .revents = 0 }};
-        if (try std.posix.poll(&fds, @intCast(timeout_ms)) == 0 or (fds[0].revents & std.posix.POLL.IN) == 0) return false;
-        const count = try std.posix.read(self.fd, self.buf[self.len..]);
-        self.len += count;
-        return count != 0;
+        if (try std.posix.poll(&fds, @intCast(timeout_ms)) == 0 or (fds[0].revents & std.posix.POLL.IN) == 0) return 0;
+        const dest = try self.cancelSpace();
+        return std.posix.read(self.fd, dest[0..@min(dest.len, budget)]);
     }
 
     fn cancelBuffered(self: *Reader, allow_lone_esc: bool) bool {
-        if (self.in_paste) return false;
-        var scan = Reader.init(self.fd);
-        @memcpy(scan.buf[0..self.len], self.buf[0..self.len]);
-        scan.len = self.len;
-        while (scan.pos < scan.len) {
+        const bytes = self.buffer()[0..self.len];
+        var scan = self.cancel_scan orelse self.cursor();
+        defer self.cancel_scan = scan;
+        while (scan.pos < bytes.len) {
+            if (scan.in_paste) {
+                const chunk = pasteChunk(bytes[scan.pos..]);
+                scan.pos += chunk.len;
+                if (!chunk.done) return false;
+                scan.pos += paste_end.len;
+                scan.in_paste = false;
+                continue;
+            }
+            skipDiscardedCsi(&scan, bytes);
             const start = scan.pos;
-            // parseOne enters the streaming paste reader. Cancellation scans
-            // only buffered events, so leave every paste byte for the editor.
-            if (std.mem.startsWith(u8, scan.buf[start..scan.len], "\x1b[200~")) return false;
-            const ev = scan.parseOne() orelse blk: {
-                if (!allow_lone_esc or scan.len - start != 1 or scan.buf[start] != 0x1b) return false;
+            const remove_from = scan.abandoned;
+            scan.abandoned = null;
+            const ev = parseKey(&scan, bytes[start..]) orelse blk: {
+                if (scan.in_paste) continue;
+                if (!allow_lone_esc or bytes.len - start != 1 or bytes[start] != 0x1b) {
+                    scan.abandoned = remove_from;
+                    return false;
+                }
                 scan.pos += 1;
                 break :blk Event{ .key = .esc };
             };
-            if (scan.in_paste) return false;
+            if (scan.abandoned != null) {
+                // Several partial controls may be interrupted in succession.
+                scan.abandoned = remove_from orelse start;
+                continue;
+            }
             if (ev == .key and (ev.key == .esc or ev.key == .ctrl_c)) {
-                const size = scan.pos - start;
-                std.mem.copyForwards(u8, self.buf[start .. self.len - size], self.buf[scan.pos..self.len]);
+                const first = remove_from orelse start;
+                const size = scan.pos - first;
+                std.mem.copyForwards(u8, bytes[first .. self.len - size], bytes[scan.pos..]);
                 self.len -= size;
+                scan.pos = first;
+                if (first == 0) self.discard_csi = false;
+                self.esc_since_ns = null;
+                self.console_escape_pending = false;
                 return true;
             }
         }
@@ -209,6 +277,7 @@ pub const Reader = struct {
     }
 
     fn nextWithRead(self: *Reader, comptime read_ready: anytype) Event {
+        self.cancel_scan = null;
         if (self.input_closed) return .err;
         if (!self.in_paste) {
             if (self.takeLoneEscape()) |ev| return ev;
@@ -274,7 +343,7 @@ pub const Reader = struct {
     /// wake socket returns from every poll before one can happen, so the first
     /// Esc of a running turn was swallowed (UX-38).
     fn takeLoneEscape(self: *Reader) ?Event {
-        const lone = self.pos < self.len and self.len - self.pos == 1 and self.buf[self.pos] == 0x1b;
+        const lone = self.pos < self.len and self.len - self.pos == 1 and self.buffer()[self.pos] == 0x1b;
         if (!lone) {
             self.esc_since_ns = null;
             return null;
@@ -653,7 +722,16 @@ pub const Reader = struct {
     }
 
     fn awaitsConsoleRelease(self: *Reader) bool {
-        return self.console_escape_pending and self.len - self.pos == 1 and self.buf[self.pos] == 0x1b;
+        const at = self.cancel_scan orelse self.cursor();
+        return self.console_escape_pending and !at.in_paste and self.len - at.pos == 1 and self.buffer()[at.pos] == 0x1b;
+    }
+
+    fn canEncodeConsoleEscape(self: *const Reader) bool {
+        if (builtin.os.tag == .windows and self.console_text.high != null) return false;
+        // During cancellation polling a physical Escape can interrupt an
+        // unfinished control. Inside a paste it must remain a literal byte.
+        if (self.cancel_scan) |scan| return !scan.in_paste;
+        return self.len == 0 and !self.in_paste and !self.discard_csi;
     }
 
     // ReadConsoleW removes keyboard metadata. Stop at a possible physical
@@ -679,7 +757,7 @@ pub const Reader = struct {
             {
                 const released = i + 1 < records.len and escapeRelease(records[i + 1]);
                 if (released or i + 1 == records.len) {
-                    self.released_console_escape = released and prefix == 0 and !uncertain;
+                    self.released_console_escape = released and prefix == 0 and !uncertain and self.canEncodeConsoleEscape();
                     break;
                 }
                 // The next record is already queued ahead of any matching
@@ -938,6 +1016,7 @@ pub const Reader = struct {
     fn readConsoleWindows(self: *Reader) !usize {
         var units: [ConsoleText.batch]u16 = undefined;
         var count: u32 = 0;
+        const dest = self.buffer()[self.len..];
         if (self.pending_console_release) {
             // The key-down was returned by an earlier ReadConsoleW. Complete
             // its CSI-u encoding while the matching key-up is still observable,
@@ -945,26 +1024,25 @@ pub const Reader = struct {
             var record: [1]ConsoleInputRecord = undefined;
             if (ReadConsoleInputW(self.fd, &record, 1, &count) == 0 or count != 1) return error.ReadFailed;
             const suffix = "[27u";
-            @memcpy(self.buf[self.len..][0..suffix.len], suffix);
+            @memcpy(dest[0..suffix.len], suffix);
             self.console_escape_pending = false;
             self.esc_since_ns = null;
             return suffix.len;
         }
-        const explicit_escape = self.released_console_escape and self.len == 0 and self.console_text.high == null and !self.in_paste and !self.discard_csi;
+        const explicit_escape = self.released_console_escape;
         const want: u32 = if (explicit_escape or self.console_text.high != null) 1 else self.console_read_units;
         if (ReadConsoleW(self.fd, &units, want, &count, null) == 0) return error.ReadFailed;
         traceInput("in: ReadConsoleW completed units={d}", .{count});
-        self.console_escape_pending = self.len == 0 and self.console_text.high == null and !self.in_paste and !self.discard_csi and
-            count == 1 and units[0] == 0x1b and !explicit_escape;
+        self.console_escape_pending = count == 1 and units[0] == 0x1b and !explicit_escape and self.canEncodeConsoleEscape();
         if (explicit_escape and count == 1 and units[0] == 0x1b) {
             // Use the same explicit Escape encoding understood by both the
             // editor and cancellation scanner. Keep later characters queued.
             const encoded = "\x1b[27u";
-            @memcpy(self.buf[0..encoded.len], encoded);
+            @memcpy(dest[0..encoded.len], encoded);
             return encoded.len;
         }
         self.console_text.decode(units[0..count]);
-        const n = self.console_text.drain(self.buf[self.len..]);
+        const n = self.console_text.drain(dest);
         // A split surrogate alone consumed input but produced no bytes. Zero
         // is reserved for EOF in nextWithRead.
         if (n == 0 and count != 0) return error.WouldBlock;
@@ -992,58 +1070,92 @@ pub const Reader = struct {
         self.paste_len = storage.len;
     }
 
-    /// Consume only buffered text. An incomplete marker stays in the input
-    /// buffer while nextWithRead waits for more bytes, a resize, or a turn update.
+    const paste_end = "\x1b[201~";
+
+    /// Both the editor and the cancellation scan must leave a partial
+    /// terminator in the buffer for the next read.
+    fn pasteChunk(data: []const u8) struct { len: usize, done: bool } {
+        if (std.mem.indexOf(u8, data, paste_end)) |end| return .{ .len = end, .done = true };
+        var keep = @min(data.len, paste_end.len - 1);
+        while (keep > 0 and !std.mem.endsWith(u8, data, paste_end[0..keep])) keep -= 1;
+        return .{ .len = data.len - keep, .done = false };
+    }
+
     fn accumulatePaste(self: *Reader) ?Event {
-        const end_marker = "\x1b[201~";
-        const data = self.buf[self.pos..self.len];
-        if (std.mem.indexOf(u8, data, end_marker)) |end| {
-            self.appendPaste(data[0..end]) catch return .err;
-            self.pos += end + end_marker.len;
-            self.in_paste = false;
-            return .{ .paste = self.pasteText() };
-        }
-        var keep = @min(data.len, end_marker.len - 1);
-        while (keep > 0 and !std.mem.endsWith(u8, data, end_marker[0..keep])) keep -= 1;
-        const count = data.len - keep;
-        self.appendPaste(data[0..count]) catch return .err;
-        self.pos += count;
-        return null;
+        const data = self.buffer()[self.pos..self.len];
+        const chunk = pasteChunk(data);
+        self.appendPaste(data[0..chunk.len]) catch return .err;
+        self.pos += chunk.len;
+        if (!chunk.done) return null;
+        self.pos += paste_end.len;
+        self.in_paste = false;
+        return .{ .paste = self.pasteText() };
     }
 
     fn compact(self: *Reader) void {
-        if (self.pos == 0) return;
         const rem = self.len - self.pos;
-        if (rem > 0) {
-            std.mem.copyForwards(u8, self.buf[0..rem], self.buf[self.pos..self.len]);
+        if (self.typeahead.len != 0 and rem <= self.buf.len) {
+            @memcpy(self.buf[0..rem], self.typeahead[self.pos..self.len]);
+            std.heap.page_allocator.free(self.typeahead);
+            self.typeahead = &.{};
+        } else if (self.pos != 0 and rem != 0) {
+            const bytes = self.buffer();
+            std.mem.copyForwards(u8, bytes[0..rem], bytes[self.pos..self.len]);
         }
+        if (self.pos != 0) self.cancel_scan = null;
         self.len = rem;
         self.pos = 0;
     }
 
     fn parseOne(self: *Reader) ?Event {
-        if (self.in_paste) return self.accumulatePaste();
+        if (!self.in_paste) {
+            const bytes = self.buffer()[0..self.len];
+            var at = self.cursor();
+            skipDiscardedCsi(&at, bytes);
+            const event = parseKey(&at, bytes[at.pos..]);
+            self.pos = at.pos;
+            self.discard_csi = at.discard_csi;
+            if (!at.in_paste) return event;
+            self.in_paste = true;
+            self.paste_len = 0;
+        }
+        return self.accumulatePaste();
+    }
+
+    fn skipDiscardedCsi(self: *Cursor, bytes: []const u8) void {
         // An overlong CSI is still one control sequence. Discard its parameters
         // through the final byte, or let a new escape/control interrupt it.
-        while (self.discard_csi and self.pos < self.len) {
-            const byte = self.buf[self.pos];
+        if (self.discard_csi and self.abandoned == null) self.abandoned = self.pos;
+        while (self.discard_csi and self.pos < bytes.len) {
+            const byte = bytes[self.pos];
             if (byte >= 0x20 and byte <= 0x3f) {
                 self.pos += 1;
                 continue;
             }
             if (byte >= 0x40 and byte <= 0x7e) self.pos += 1;
+            if (!interruptsKey(byte)) self.abandoned = null;
             self.discard_csi = false;
         }
-        const data = self.buf[self.pos..self.len];
+    }
+
+    fn interruptsKey(byte: u8) bool {
+        return byte == 0x1b or byte == 0x03;
+    }
+
+    fn parseKey(self: *Cursor, data: []const u8) ?Event {
         if (data.len == 0) return null;
 
         return sw: switch (data[0]) {
             0x1b => {
                 // ESC sequences
                 if (data.len < 2) break :sw null; // incomplete
+                // Leave an interrupt for the next token. An Escape can
+                // also introduce another key or a bracketed paste.
+                if (data.len > 2 and (data[1] == '[' or data[1] == 'O') and interruptsKey(data[2]))
+                    break :sw self.abandon(2);
                 switch (data[1]) {
-                    '[' => break :sw self.parseCsi(data),
-                    'O' => break :sw self.parseSS3(data),
+                    '[' => break :sw parseCsi(self, data[0..@min(data.len, key_window)]),
+                    'O' => break :sw parseSS3(self, data),
                     0x10 => {
                         self.pos += 2;
                         break :sw .{ .key = .ctrl_alt_p };
@@ -1171,7 +1283,7 @@ pub const Reader = struct {
                 // state tells them apart. It is only read when this byte is the
                 // only one pending, so the console key record it answers for is
                 // this very key.
-                if (self.len - self.pos == 0 and native_modifiers.shiftHeld(native_modifiers.read())) {
+                if (data.len == 1 and native_modifiers.shiftHeld(native_modifiers.read())) {
                     break :sw .model_prev;
                 }
                 break :sw .model_next;
@@ -1270,6 +1382,13 @@ pub const Reader = struct {
                     self.pos += 1;
                     break :sw @as(?Event, .none);
                 };
+                for (data[1..@min(data.len, seq_len)], 1..) |byte, i| {
+                    if (interruptsKey(byte)) break :sw self.abandon(i);
+                    if (byte & 0xc0 != 0x80) {
+                        self.pos += i;
+                        break :sw @as(?Event, .none);
+                    }
+                }
                 if (data.len < seq_len) break :sw null; // incomplete
                 const cp = std.unicode.utf8Decode(data[0..seq_len]) catch {
                     self.pos += 1;
@@ -1281,18 +1400,27 @@ pub const Reader = struct {
         };
     }
 
-    fn parseCsi(self: *Reader, data: []const u8) ?Event {
+    fn parseCsi(self: *Cursor, data: []const u8) ?Event {
         if (data.len < 3) return null; // need at least ESC [ X
 
         return sw: switch (data[2]) {
             '<' => {
-                // SGR mouse: ESC [ < ...
-                if (mouse.parse(data)) |r| {
+                // SGR mouse reports can split anywhere in the numeric fields.
+                var i: usize = 3;
+                while (i < data.len and (std.ascii.isDigit(data[i]) or data[i] == ';')) i += 1;
+                if (i == data.len) {
+                    if (data.len < key_window) break :sw null;
+                    self.discard_csi = true;
+                    break :sw self.abandon(data.len);
+                }
+                if (interruptsKey(data[i])) break :sw self.abandon(i);
+                if (mouse.parse(data[0 .. i + 1])) |r| {
                     self.pos += r.len;
                     break :sw .{ .mouse = r.ev };
                 }
-                if (data.len < 9) break :sw null; // incomplete
-                self.pos += 2;
+                // A complete but invalid SGR report is one discarded event.
+                // Do not leak its coordinates into the next editor draft.
+                self.pos += if (data[i] == 'M' or data[i] == 'm') i + 1 else 2;
                 break :sw @as(?Event, .none); // malformed
             },
             'A' => {
@@ -1329,11 +1457,11 @@ pub const Reader = struct {
                 if (data[2] == '2' and data.len >= 6 and std.mem.eql(u8, data[3..6], "00~")) {
                     self.pos += 6;
                     self.in_paste = true;
-                    self.paste_len = 0;
-                    break :sw self.accumulatePaste();
+                    break :sw null;
                 }
                 var i: usize = 2;
                 while (i < data.len) : (i += 1) {
+                    if (interruptsKey(data[i])) break :sw self.abandon(i);
                     if (data[i] >= 0x40 and data[i] <= 0x7e) {
                         i += 1;
                         const seq = data[2..i];
@@ -1342,10 +1470,9 @@ pub const Reader = struct {
                         break :sw ev;
                     }
                 }
-                if (data.len == self.buf.len) {
-                    self.pos += data.len;
+                if (data.len == key_window) {
                     self.discard_csi = true;
-                    break :sw @as(?Event, .none);
+                    break :sw self.abandon(data.len);
                 }
                 break :sw null; // incomplete
             },
@@ -1357,7 +1484,7 @@ pub const Reader = struct {
         };
     }
 
-    fn parseSS3(self: *Reader, data: []const u8) ?Event {
+    fn parseSS3(self: *Cursor, data: []const u8) ?Event {
         if (data.len < 3) return null;
         const ev: Event = switch (data[2]) {
             'A' => .{ .key = .up },
@@ -1603,6 +1730,269 @@ test "session-undo: partial paste and embedded cancel bytes remain buffered" {
         \\[]u8
         \\  "partial=false paste=false unchanged=true"
     ).expectEqual(summary);
+}
+
+test "PZZ cancel polling skips complete pastes and consumes one outside cancel at a time" {
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    const body = "a\x03\x1b[27u\x1b[200~\x1b";
+    reader.inject("x\x1b[200~" ++ body ++ "\x1b[201~\x1b[27uy\x1b[200~b\x03\x1b[201~\x03z");
+    try std.testing.expect(try reader.pollCancel());
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'x' });
+    try std.testing.expect(try reader.pollCancel());
+    try std.testing.expect(!try reader.pollCancel());
+    const first = reader.nextWithRead(TestRead.timeout);
+    try std.testing.expect(first == .paste);
+    try std.testing.expectEqualStrings(body, first.paste);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'y' });
+    const second = reader.nextWithRead(TestRead.timeout);
+    try std.testing.expect(second == .paste);
+    try std.testing.expectEqualStrings("b\x03", second.paste);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'z' });
+    try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+}
+
+test "PZZ cancel polling continues a full input buffer through split keys and a lone Escape" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const pipe = try testPipe();
+    defer _ = std.c.close(pipe[0]);
+    defer _ = std.c.close(pipe[1]);
+    var reader = Reader.init(pipe[0]);
+    defer reader.deinit();
+    const prefix: [255]u8 = @splat('x');
+    reader.inject(&prefix);
+    reader.inject("\x1b");
+    try testWrite(pipe[1], "[A\xe7");
+    try std.testing.expect(!try reader.pollCancel());
+    try testWrite(pipe[1], "\x95\x8c\x1bO");
+    try std.testing.expect(!try reader.pollCancel());
+    try testWrite(pipe[1], "Dy\x1b");
+    try std.testing.expect(try reader.pollCancel());
+    for (prefix) |_| try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'x' });
+    try expectKey(reader.nextWithRead(TestRead.timeout), .up);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = '界' });
+    try expectKey(reader.nextWithRead(TestRead.timeout), .left);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'y' });
+    try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+}
+
+test "PZZ cancel polling resumes a streaming paste and ignores split terminator lookalikes" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const pipe = try testPipe();
+    defer _ = std.c.close(pipe[0]);
+    defer _ = std.c.close(pipe[1]);
+    var reader = Reader.init(pipe[0]);
+    defer reader.deinit();
+    reader.inject("\x1b[200~start\x1b[20");
+    try std.testing.expect(reader.nextWithRead(TestRead.notify) == .notify);
+    const chunk: [768]u8 = @splat('q');
+    try testWrite(pipe[1], "1X\x03\x1b[27u");
+    try testWrite(pipe[1], &chunk);
+    try testWrite(pipe[1], "\x1b[201");
+    try std.testing.expect(!try reader.pollCancel());
+    try testWrite(pipe[1], "~\x1b[2");
+    try std.testing.expect(!try reader.pollCancel());
+    try testWrite(pipe[1], "7uz");
+    try std.testing.expect(try reader.pollCancel());
+    const paste = reader.nextWithRead(TestRead.timeout);
+    try std.testing.expect(paste == .paste);
+    const prefix = "start\x1b[201X\x03\x1b[27u";
+    try std.testing.expectEqual(prefix.len + chunk.len, paste.paste.len);
+    try std.testing.expectEqualStrings(prefix, paste.paste[0..prefix.len]);
+    try std.testing.expectEqualStrings(&chunk, paste.paste[prefix.len..]);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'z' });
+    try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+}
+
+test "PZZ cancel polling reads queued Windows characters after a full paste fragment" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    reader.inject("\x1b[200~");
+    const chunk: [250]u8 = @splat('q');
+    reader.inject(&chunk);
+    reader.console_text.decode(&.{ 3, 27, '[', '2', '0', '1', '~', 3, '界' });
+    try std.testing.expect(try reader.pollCancel());
+    const paste = reader.nextWithRead(TestRead.timeout);
+    try std.testing.expect(paste == .paste);
+    try std.testing.expectEqual(chunk.len + 1, paste.paste.len);
+    try std.testing.expectEqualStrings(&chunk, paste.paste[0..chunk.len]);
+    try std.testing.expectEqual(@as(u8, 3), paste.paste[chunk.len]);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = '界' });
+}
+
+test "PZZ cancel polling preserves model shortcuts ahead of a real cancel" {
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    reader.inject("a\x10\x1b[112;6u\x03z");
+    try std.testing.expect(try reader.pollCancel());
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'a' });
+    try expectModelEvent(reader.nextWithRead(TestRead.timeout), .next);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .shift_ctrl_p);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'z' });
+}
+
+test "PZZ cancel polling keeps a paste that interrupts an unfinished terminal sequence" {
+    for ([_][]const u8{ "\x1b[", "\x1b[1;", "\x1bO" }) |fragment| {
+        var reader = Reader.init(invalid_test_fd);
+        defer reader.deinit();
+        reader.inject(fragment);
+        try std.testing.expect(!try reader.pollCancel());
+        reader.inject("\x1b[200~a\x03\x1b[27u\x1b[201~");
+        try std.testing.expect(!try reader.pollCancel());
+        reader.inject("\x03z");
+        try std.testing.expect(try reader.pollCancel());
+        try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+        const paste = reader.nextWithRead(TestRead.timeout);
+        try std.testing.expect(paste == .paste);
+        try std.testing.expectEqualStrings("a\x03\x1b[27u", paste.paste);
+        try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'z' });
+    }
+}
+
+test "PZZ interrupted input ignores overflowing SGR records before a cancel" {
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    reader.inject("a\x1b[<1;999999999999999999999999;2M\x03b");
+    try std.testing.expect(try reader.pollCancel());
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'a' });
+    try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'b' });
+}
+
+test "PZZ interrupted input recognizes Ctrl+C immediately after incomplete key bytes" {
+    for ([_][]const u8{ "\x1b[", "\x1bO", "\x1b[1;", "\x1b[<", "\x1b[<64;2", "\xe7", "\xf0\x9f" }) |fragment| {
+        var reader = Reader.init(invalid_test_fd);
+        defer reader.deinit();
+        reader.inject("x");
+        reader.inject(fragment);
+        try std.testing.expect(!try reader.pollCancel());
+        reader.inject("\x03");
+        try std.testing.expect(try reader.pollCancel());
+        reader.inject("f");
+        try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'x' });
+        try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'f' });
+        try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+    }
+}
+
+test "PZZ interrupted input never joins an abandoned control to text after cancellation" {
+    for ([_][]const u8{ "\x1b[1;\x1b[27uf", "\x1bO\x1b[27uA", "\x1b[<0;\x03f", "\xe7\x03f" }, 0..) |bytes, i| {
+        var reader = Reader.init(invalid_test_fd);
+        defer reader.deinit();
+        reader.inject("x\x1b[D");
+        reader.inject(bytes);
+        try std.testing.expect(try reader.pollCancel());
+        try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'x' });
+        try expectKey(reader.nextWithRead(TestRead.timeout), .left);
+        try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = if (i == 1) 'A' else 'f' });
+        try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+    }
+}
+
+test "PZZ interrupted input recognizes lone and split physical Escape after a fragment" {
+    var release = repeatedConsoleKey(27, 1);
+    release.event.key.key_down = 0;
+    release.event.key.virtual_key_code = 27;
+    for ([_][]const u8{ "\xf0", "\x1b[<", "\x1b[1;", "\x1bO" }) |fragment| {
+        var reader = Reader.init(invalid_test_fd);
+        defer reader.deinit();
+        reader.inject(fragment);
+        reader.inject("\x1b");
+        try std.testing.expect(try reader.pollCancel());
+        reader.inject(fragment);
+        reader.inject("\x1b");
+        reader.console_escape_pending = true;
+        try std.testing.expect(!reader.cancelBuffered(false));
+        try std.testing.expect(reader.planConsoleRead(&.{release}, 0));
+        try std.testing.expect(reader.pending_console_release);
+        reader.inject("[27uA");
+        try std.testing.expect(try reader.pollCancel());
+        try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'A' });
+    }
+}
+
+test "PZZ interrupted input keeps paste content opaque even after an incomplete mouse sequence" {
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    const body = "\x1b[\x03\x1bO\x03\x1b[<\x03\xf0\x1b[27u";
+    reader.inject("\x1b[<12;\x1b[200~" ++ body ++ "\x1b[201~");
+    try std.testing.expect(!try reader.pollCancel());
+    reader.inject("\x1b[1;\x03f");
+    try std.testing.expect(try reader.pollCancel());
+    try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+    const paste = reader.nextWithRead(TestRead.timeout);
+    try std.testing.expect(paste == .paste);
+    try std.testing.expectEqualStrings(body, paste.paste);
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'f' });
+}
+
+test "PZZ interrupted input ends a discarded overlong CSI before the next letter" {
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    @memcpy(reader.buf[0..2], "\x1b[");
+    @memset(reader.buf[2..], '9');
+    reader.len = reader.buf.len;
+    try std.testing.expect(reader.nextWithRead(TestRead.timeout) == .none);
+    reader.inject(";99\x03f");
+    try std.testing.expect(try reader.pollCancel());
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'f' });
+}
+
+test "PZZ cancel polling leaves the next terminal bytes unread at the typeahead limit" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const pipe = try testPipe();
+    defer _ = std.c.close(pipe[0]);
+    defer _ = std.c.close(pipe[1]);
+    var reader = Reader.init(pipe[0]);
+    defer reader.deinit();
+    const opener = "\x1b[200~";
+    reader.typeahead = try std.heap.page_allocator.alloc(u8, Reader.max_typeahead);
+    @memcpy(reader.typeahead[0..opener.len], opener);
+    @memset(reader.typeahead[opener.len..], 'q');
+    reader.len = reader.typeahead.len;
+    try testWrite(pipe[1], "\x1b[201~\x03z");
+    try std.testing.expectError(error.TypeaheadFull, reader.pollCancel());
+    const paste = reader.next();
+    try std.testing.expect(paste == .paste);
+    try std.testing.expectEqual(Reader.max_typeahead - opener.len, paste.paste.len);
+    try std.testing.expect(std.mem.allEqual(u8, paste.paste, 'q'));
+    try std.testing.expect(try reader.pollCancel());
+    try expectKey(reader.nextWithRead(TestRead.timeout), .{ .char = 'z' });
+}
+
+test "PZZ cancel polling recognizes a split Windows Escape release behind queued text" {
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    reader.inject("queued\x1b");
+    reader.console_escape_pending = true;
+    try std.testing.expect(!reader.cancelBuffered(false));
+    var release = repeatedConsoleKey(27, 1);
+    release.event.key.key_down = 0;
+    release.event.key.virtual_key_code = 27;
+    try std.testing.expect(reader.planConsoleRead(&.{release}, 0));
+    try std.testing.expect(reader.pending_console_release);
+}
+
+test "PZZ cancel polling distinguishes a Windows Escape after a partial control from pasted Escape" {
+    const escape = repeatedConsoleKey(27, 1);
+    var release = escape;
+    release.event.key.key_down = 0;
+    release.event.key.virtual_key_code = 27;
+    const next = repeatedConsoleKey('f', 1);
+    for ([_]struct { []const u8, bool }{
+        .{ "queued\x1b[1;", true },
+        .{ "\x1b[200~text", false },
+        .{ "\x1b[200~text\x1b[201", false },
+        .{ "\x1b[200~text\x1b[201~", true },
+    }) |case| {
+        var reader = Reader.init(invalid_test_fd);
+        defer reader.deinit();
+        reader.inject(case[0]);
+        try std.testing.expect(!reader.cancelBuffered(false));
+        try std.testing.expect(reader.planConsoleRead(&.{ escape, release, next }, 0));
+        try std.testing.expectEqual(case[1], reader.released_console_escape);
+    }
 }
 
 test "ux08 windows paste: a console record burst the size of a paste is one paste" {
