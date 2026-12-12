@@ -107,7 +107,7 @@ pub fn loadFile(alloc: Allocator, file: std.Io.File, opts: Options, st: *Stats) 
     }
     try copyRange(alloc, file, from, idx.size, &out);
     var diagnostic: pi.Diagnostic = .{};
-    return pi.parseReplay(alloc, out.items, &diagnostic);
+    return try pi.parseReplay(alloc, out.items, &diagnostic);
 }
 
 fn isBig(line: index.Line, opts: Options) bool {
