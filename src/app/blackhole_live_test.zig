@@ -553,9 +553,25 @@ test "PZZ idle setting distinguishes inherited, zero and explicit timeouts" {
 }
 
 test "PZZ idle interrupts startup without a socket and disposes a late stream" {
+    const previous = api.start_interrupt;
+    const previous_progress = net.read_progress;
+    const previous_idle = net.read_idle_ms;
+    defer {
+        api.start_interrupt = previous;
+        net.read_progress = previous_progress;
+        net.read_idle_ms = previous_idle;
+    }
+    var outer: api.AbortSlot = .{};
+    var progress = std.atomic.Value(i64).init(42);
+    api.start_interrupt.slot = &outer;
+    net.read_progress = &progress;
+    net.read_idle_ms = 9000;
+
     var late = Stall{ .poll_start = true };
     const turn = try adapterTurn(std.testing.allocator, &late, 60, null);
     try std.testing.expect(turn == .fail and late.closed and !late.sent);
+    try std.testing.expect(api.start_interrupt.slot == &outer and api.start_interrupt.cancel == null);
+    try std.testing.expect(net.read_progress == &progress and net.read_idle_ms == 9000);
 }
 
 const IdlePeer = struct {
@@ -653,7 +669,8 @@ const IdlePeer = struct {
                 try std.testing.expectEqualStrings("ok", turn.text);
             },
         }
-        try std.testing.expect(net.read_progress == null and api.start_interrupt.slot == null and api.start_interrupt.cancel == null);
+        try std.testing.expect(net.read_progress == null and net.read_idle_ms == 0);
+        try std.testing.expect(api.start_interrupt.slot == null and api.start_interrupt.cancel == null);
     }
 };
 

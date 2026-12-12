@@ -127,36 +127,51 @@ pub const ProviderAdapter = struct {
         // native level table `core/loop.zig` `thinkingLevelOpts`.
         const level = model.stageThinkingLevel(req.config, req.stage, mdl_provider, mdl_id);
         const opts = core_loop.thinkingLevelOpts(.{ .max_out = @intCast(@min(req.max_tokens, std.math.maxInt(u32))) }, level);
-        const stream = self.provider.start(.{
+        // Startup can block in receiveHead, or pause in a retry with no
+        // live socket. Keep a single idle budget across startup and the SSE
+        // reader, including partial headers and partial event lines.
+        var watch = Watch{ .adapter = self, .last = .init(net.awakeMs()) };
+        const previous = net.read_progress;
+        const previous_idle = net.read_idle_ms;
+        net.read_progress = if (self.idle_timeout_ms != 0) &watch.last else null;
+        net.read_idle_ms = self.idle_timeout_ms;
+        defer {
+            net.read_progress = previous;
+            net.read_idle_ms = previous_idle;
+        }
+        const watching = self.idle_timeout_ms != 0 or self.cancel != null;
+        const watcher = if (watching) try std.Thread.spawn(.{}, Watch.run, .{&watch}) else null;
+        defer if (watcher) |thread| {
+            watch.done.set(iog.get());
+            thread.join();
+        };
+        const stream = self.provider.startInterruptibly(.{
             .model = mdl_id,
             .provider = mdl_provider,
             .msgs = self.msgs.items,
             .tools = &self.tool,
             .opts = opts,
-        }) catch |e| return failTurn(a, e);
-        defer stream.deinit();
-        var watch = Watch{ .adapter = self, .stream = stream, .last = .init(net.awakeMs()) };
-        const previous = net.read_progress;
-        if (self.idle_timeout_ms != 0) net.read_progress = &watch.last;
-        defer net.read_progress = previous;
-        const watcher = if (stream.aborter() != null and (self.idle_timeout_ms != 0 or self.cancel != null))
-            try std.Thread.spawn(.{}, Watch.run, .{&watch})
-        else
-            null;
-        defer if (watcher) |thread| {
-            watch.done.store(true, .release);
-            thread.join();
+        }, .{
+            .slot = if (watching) &watch.slot else null,
+            .cancel = if (watching) &watch.cancel_src else null,
+            .provider_retry = api.start_interrupt.provider_retry,
+        }) catch |e| {
+            if (watch.outcome()) |turn| return turn;
+            return failTurn(a, e);
         };
+        defer stream.deinit();
+        // AbortSlot holds its lock through abort(). Withdraw the stream
+        // before freeing it, even when interruption wins the handoff.
+        if (watching) watch.slot.set(stream.aborter());
+        defer if (watching) watch.slot.set(null);
         self.turns += 1;
         var text: std.ArrayList(u8) = .empty;
         var calls: std.ArrayList(api.ToolCall) = .empty;
         while (true) {
-            if (self.canceled()) return .cancel;
+            if (watch.outcome()) |turn| return turn;
             const read = stream.next();
             // A shutdown can appear as an error, a canceled stop, or EOF.
-            if (self.canceled() or watch.interrupted.load(.acquire) == .cancel) return .cancel;
-            if (watch.interrupted.load(.acquire) == .timeout or watch.expired())
-                return .{ .fail = "provider idle timeout" };
+            if (watch.outcome()) |turn| return turn;
             const ev = (read catch |e| return failTurn(a, e)) orelse break;
             switch (ev) {
                 .text => |t| try text.appendSlice(a, t),
@@ -211,27 +226,51 @@ pub const ProviderAdapter = struct {
 
 const Watch = struct {
     adapter: *const ProviderAdapter,
-    stream: *api.Stream,
+    slot: api.AbortSlot = .{},
+    cancel_src: api.CancelSrc = .{ .vt = &api.CancelSrc.Bind(Watch, canceled).vt },
     last: std.atomic.Value(i64),
-    done: std.atomic.Value(bool) = .init(false),
-    interrupted: std.atomic.Value(enum(u8) { none, timeout, cancel }) = .init(.none),
+    done: std.Io.Event = .unset,
+    interrupted: std.atomic.Value(Reason) = .init(.none),
 
-    fn expired(self: *const Watch) bool {
+    const Reason = enum(u8) { none, timeout, cancel };
+
+    fn remaining(self: *const Watch) u64 {
         const ms = self.adapter.idle_timeout_ms;
-        if (ms == 0) return false;
+        if (ms == 0) return std.math.maxInt(u64);
         const elapsed = net.awakeMs() -| self.last.load(.acquire);
-        return elapsed >= 0 and @as(u64, @intCast(elapsed)) >= ms;
+        return ms -| @as(u64, @intCast(@max(0, elapsed)));
+    }
+
+    fn outcome(self: *const Watch) ?model.Turn {
+        const reason = self.interrupted.load(.acquire);
+        if (reason == .cancel or self.adapter.canceled()) return .cancel;
+        if (reason == .timeout or self.remaining() == 0) return .{ .fail = "provider idle timeout" };
+        return null;
+    }
+
+    fn canceled(self: *Watch) bool {
+        return self.outcome() != null;
+    }
+
+    fn interrupt(self: *Watch, reason: Reason) void {
+        self.interrupted.store(reason, .release);
+        self.slot.abort();
     }
 
     fn run(self: *Watch) void {
-        while (!self.done.load(.acquire)) {
-            const cancel = self.adapter.canceled();
-            if (cancel or self.expired()) {
-                self.interrupted.store(if (cancel) .cancel else .timeout, .release);
-                self.stream.aborter().?.abort();
-                return;
-            }
-            iog.sleepNs(5 * std.time.ns_per_ms) catch return;
+        // Only a cancel hook needs regular polling. Completion wakes the
+        // watcher immediately, including on a fast startup failure.
+        const max_wait: u64 = if (self.adapter.cancel != null) 5 else std.time.ms_per_s;
+        while (!self.done.isSet()) {
+            if (self.adapter.canceled()) return self.interrupt(.cancel);
+            const left = self.remaining();
+            if (left == 0) return self.interrupt(.timeout);
+            const ms: i64 = @intCast(@min(left, max_wait));
+            self.done.waitTimeout(iog.get(), .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } }) catch |err| switch (err) {
+                error.Timeout => continue,
+                error.Canceled => return self.interrupt(.cancel),
+            };
+            return;
         }
     }
 };
