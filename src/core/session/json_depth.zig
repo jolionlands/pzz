@@ -147,7 +147,7 @@ const Counter = struct {
         // scanning. The current session scalar writer escapes separate units;
         // either spelling preserves their UTF-16 identity. This lower bound caps
         // validation work at 3/2 of the remaining budget. Number lexemes never
-        // shrink; exact escapes/quotes are still charged by the scalar writer.
+        // shrink; exact escapes/quotes are still charged by the string preflight.
         const minimum = if (@TypeOf(value) == []const u8) value.len - value.len / 3 else switch (value) {
             .string => |text| text.len - text.len / 3,
             .number_string => |text| text.len,
@@ -156,11 +156,22 @@ const Counter = struct {
         if (minimum > self.remaining) return error.SessionTooLarge;
         if (@TypeOf(value) == []const u8) {
             if (canonical_key) @import("../pi_stream_json.zig").validateKey(value) catch return error.InvalidSessionJson;
-        }
+            return self.string(value);
+        } else if (value == .string) return self.string(value.string);
         pi_json.scalar(&self.writer, value) catch |err| switch (err) {
             error.WriteFailed, error.SessionTooLarge => return error.SessionTooLarge,
             error.InvalidUtf8, error.InvalidNumber, error.Depth => return error.InvalidSessionJson,
         };
+    }
+
+    // The emitter already needs the exact size before writing. Reuse that
+    // measurement instead of sending the string to an unbuffered sink.
+    fn string(self: *Counter, text: []const u8) Error!void {
+        const size = pi_json.stringSize(text) catch |err| switch (err) {
+            error.InvalidUtf8 => return error.InvalidSessionJson,
+            error.SessionTooLarge => return error.SessionTooLarge,
+        };
+        try self.take(size);
     }
 
     fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {

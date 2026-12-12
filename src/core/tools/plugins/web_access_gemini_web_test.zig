@@ -490,7 +490,11 @@ test "P23-GEMINI-WEB unsupported model failure owns its message across allocator
     try std.testing.checkAllAllocationFailures(a, allocatedUnsupported, .{});
 }
 
-fn allocatedSearch(alloc: std.mem.Allocator, fixture: *@import("web_access_browser_session_test.zig").Fixture, config: *const std.json.Value) !void {
+fn allocatedSearch(failing: std.mem.Allocator, fixture: *@import("web_access_browser_session_test.zig").Fixture, config: *const std.json.Value) !void {
+    // The failure sweep requires the same allocation points on every pass.
+    // Decline optional in-place growth while keeping the failing allocator.
+    var no_grow = @import("../../no_grow.zig").NoGrow.init(failing);
+    const alloc = no_grow.allocator();
     var net = Net.init(&.{ .{ .body = "\"SNlM0e\":\"owned-token\"" }, .{ .body = answer_body } });
     defer net.deinit();
     var ctx = fixture.context(alloc);

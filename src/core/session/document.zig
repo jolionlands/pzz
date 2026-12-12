@@ -87,6 +87,7 @@ pub fn saveExclusive(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8,
 }
 
 fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: *const pi.Session, mode: enum { update, exclusive, start }) !void {
+    if (session.replay_only) return error.ReadOnlySession;
     const exclusive = mode != .update;
     try pi.validate(session);
     const name = try path.sidJsonlAlloc(alloc, sid);
@@ -102,16 +103,12 @@ fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: 
         dir.deleteFile(iog.get(), lock_name) catch {}; // Cleanup cannot replace the publication error.
     }
 
-    const current: ?[]u8 = read(alloc, dir, name) catch |err| switch (err) {
+    const current: ?u64 = currentRevision(dir, name) catch |err| switch (err) {
         error.FileNotFound => null,
         else => return err,
     };
-    defer if (current) |bytes| alloc.free(bytes);
     if (exclusive and current != null) return error.PathAlreadyExists;
-    if (!exclusive) {
-        const actual: ?u64 = if (current) |bytes| digest(bytes) else null;
-        if (actual != session.revision.hash) return error.SessionChanged;
-    }
+    if (!exclusive and current != session.revision.hash) return error.SessionChanged;
     if (mode != .start and current == null and !pi.hasAssistant(session)) return error.NoAssistantOutput;
 
     const bytes = try pi.writeSessionAlloc(alloc, session);
@@ -147,6 +144,31 @@ fn read(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) ![]u8 {
 
 fn digest(bytes: []const u8) u64 {
     return std.hash.Wyhash.hash(0, bytes);
+}
+
+// While holding the publish lock, check the complete file on one handle.
+// Only the hash is needed here. Keep the same reader and size limit as load.
+fn currentRevision(dir: std.Io.Dir, name: []const u8) !u64 {
+    const file = try secure.openConfined(dir, name, .{ .mode = .read_only });
+    defer file.close(iog.get());
+    var reader = file.reader(iog.get(), &.{});
+    return digestReader(&reader.interface, pi.max_session_bytes);
+}
+
+fn digestReader(reader: *std.Io.Reader, limit: usize) !u64 {
+    var hash = std.hash.Wyhash.init(0);
+    var buffer: [8192]u8 = undefined;
+    var remaining = limit;
+    while (true) {
+        // Probe one byte past the limit to distinguish an exact fit from
+        // a longer stream, including files that grow during the read.
+        const chunk = buffer[0..@min(buffer.len, remaining +| 1)];
+        const n = try reader.readSliceShort(chunk);
+        if (n > remaining) return error.StreamTooLong;
+        hash.update(chunk[0..n]);
+        if (n < chunk.len) return hash.final();
+        remaining -= n;
+    }
 }
 
 /// Append only newly emitted events. Existing raw entries never pass through
@@ -401,6 +423,21 @@ test "canonical document appends without flattening unknown fields or branches" 
     try std.testing.expectEqualStrings("new", events[1].data.prompt.text);
     try std.testing.expectEqualStrings("reply", events[2].data.text.text);
     try std.testing.expectEqual(@as(i64, 3), events[2].at_ms);
+}
+
+test "B6-F4 revision digest matches the loader at hash and read boundaries and propagates read failures" {
+    var bytes: [3 * 8192 + 64]u8 = undefined;
+    for (&bytes, 0..) |*byte, i| byte.* = @truncate(i ^ (i >> 8));
+    for ([_]usize{ 0, 1, 15, 16, 17, 47, 48, 49, 8191, 8192, 8193, 24576, 24577, 24591, 24624, 24625 }) |len| {
+        var exact = std.Io.Reader.fixed(bytes[0..len]);
+        try std.testing.expectEqual(digest(bytes[0..len]), try digestReader(&exact, len));
+        var over = std.Io.Reader.fixed(bytes[0 .. len + 1]);
+        try std.testing.expectError(error.StreamTooLong, digestReader(&over, len));
+    }
+    var failed = std.Io.Reader.failing;
+    failed.buffer = bytes[0..8192];
+    failed.end = failed.buffer.len;
+    try std.testing.expectError(error.ReadFailed, digestReader(&failed, bytes.len));
 }
 
 test "canonical publication rejects stale writers without replacing source" {

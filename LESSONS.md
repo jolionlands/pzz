@@ -23,6 +23,14 @@
 - Preserve document-wide title changes across branch selection without replaying messages from other branches.
 
 
+## Large-session replay
+
+- Measure startup through the first real HTTP request. Check the selected branch, summary and outgoing byte count as well as timing and peak memory. The benchmark and limitations are in docs/sessions.md.
+- Keep reader allocations out of the run arena. Prove that replay events live past reader teardown and that display-only documents cannot be published.
+- Do not use normalized JSON as an unconditional substitute for source rows. Check exact bytes, trailing whitespace, migrated files and later in-place edits.
+- The Zig 0.17.0 integration run passed 267 checks, including the fixed-memory, mixed-row, revision and display cases. Wider branch, fork and session-depth checks also passed. The reader still validates all rows.
+- Point allocation-failure fixtures at the reader's work allocator. Disable optional in-place growth in deterministic allocation sweeps. Both failures reproduced on Zig 0.17.0 before the test repairs. All 53 focused tests passed afterward and the six-test subset passed four more uncached runs.
+
 ## The subagent tool resolves names in the parent (2026-12-08)
 
 ### Do More

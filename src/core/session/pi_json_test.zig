@@ -8,6 +8,137 @@ comptime {
     _ = @import("pi_json_diag.zig");
 }
 
+test "B6-F4 session JSON writes long text in runs with exact Pi escaping" {
+    const Sink = struct {
+        writer: std.Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
+        output: std.Io.Writer,
+        calls: usize = 0,
+
+        fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *@This() = @fieldParentPtr("writer", writer);
+            self.calls += 1;
+            const start = self.output.end;
+            for (data[0 .. data.len - 1]) |part| try self.output.writeAll(part);
+            for (0..splat) |_| try self.output.writeAll(data[data.len - 1]);
+            return self.output.end - start;
+        }
+    };
+    var text: [8192]u8 = @splat('x');
+    const special = "\"\\\x00\x08\t\n\x0c\r\x1f\xed\xa0\x80é🌙";
+    @memcpy(text[4095..][0..special.len], special);
+    const expected = try std.mem.concat(a, u8, &.{
+        "\"", text[0..4095], "\\\"\\\\\\u0000\\b\\t\\n\\f\\r\\u001f\\ud800é🌙", text[4095 + special.len ..], "\"",
+    });
+    defer a.free(expected);
+    var actual: [8448]u8 = undefined;
+    var sink = Sink{ .output = std.Io.Writer.fixed(&actual) };
+    try @import("pi_json.zig").scalar(&sink.writer, std.json.Value{ .string = &text });
+    try std.testing.expectEqualStrings(expected, sink.output.buffered());
+    try std.testing.expectEqual(expected.len, try depth.valueSize(.{ .string = &text }, 0, expected.len));
+    try std.testing.expectError(error.SessionTooLarge, depth.valueSize(.{ .string = &text }, 0, expected.len - 1));
+    try std.testing.expect(sink.calls < 64);
+}
+
+test "B6-F4 session JSON preserves escape boundaries and rejects malformed strings before output" {
+    const codec = @import("pi_json.zig");
+    const Case = struct { input: []const u8, expected: []const u8 };
+    const cases = [_]Case{
+        .{ .input = "", .expected = "\"\"" },
+        .{ .input = "x\\", .expected = "\"x\\\\\"" },
+        .{ .input = "\"x\"", .expected = "\"\\\"x\\\"\"" },
+        .{ .input = "한글\xed\xbf\xbf", .expected = "\"한글\\udfff\"" },
+        .{ .input = "\xed\xa0\x80\xed\xb0\x80", .expected = "\"\\ud800\\udc00\"" },
+        .{ .input = "\x00\x07\x0b\x0e\x1f", .expected = "\"\\u0000\\u0007\\u000b\\u000e\\u001f\"" },
+    };
+    var buf: [64]u8 = undefined;
+    for (cases) |case| {
+        var writer = std.Io.Writer.fixed(&buf);
+        const value: std.json.Value = .{ .string = case.input };
+        try codec.scalar(&writer, value);
+        try std.testing.expectEqualStrings(case.expected, writer.buffered());
+        try std.testing.expectEqual(case.expected.len, try depth.valueSize(value, 0, case.expected.len));
+    }
+    for ([_][]const u8{ "left\xed", "left\xed\xa0", "left\xed\xa0\x7f", "left\xff" }) |bad| {
+        var writer = std.Io.Writer.fixed(&buf);
+        const value: std.json.Value = .{ .string = bad };
+        try std.testing.expectError(error.InvalidUtf8, codec.scalar(&writer, value));
+        try std.testing.expectEqual(@as(usize, 0), writer.end);
+        try std.testing.expectError(error.InvalidSessionJson, depth.valueSize(value, 0, buf.len));
+    }
+}
+
+test "B6-F4 replay owns the same Pi and native history as the editable document" {
+    const interop = @import("pi_interop.zig");
+    const schema = @import("schema.zig");
+    const edited =
+        \\{"type":"session","version":3,"id":"s","parentSession":"parent.jsonl"}
+        \\{"type":"future","id":"a","parentId":null,"extra":{"n":2.3400e-05,"nested":["\ud800"]}}
+        \\{"type":"message","id":"b","parentId":"a","message":{"role":"user","content":"original"}}
+        \\{"type":"session_info","id":"side","parentId":"a","name":"title"}
+        \\{"type":"context_edit","id":"c","parentId":"b","targetId":"b","replacement":{"content":[{"type":"text","text":"edited"},{"type":"image","mimeType":"image/png","data":"AA=="}]}}
+        \\{"type":"message","id":"d","parentId":"c","message":{"role":"toolResult","toolCallId":"t","content":"ordinary"}}
+        \\{"type":"custom","id":"e","parentId":"d","customType":"pz.events","data":{"version":1,"entryIds":["d"],"events":[{"version":1,"at_ms":7,"data":{"tool_result":{"id":"t","output":"native","is_err":false}}}]}}
+        \\
+    ;
+    const migrated =
+        \\{"type":"session","id":"legacy"}
+        \\{"type":"message","message":{"role":"hookMessage","text":"before migration"}}
+        \\
+    ;
+    for ([_][]const u8{ @embedFile("fixtures/pi_session_v3.jsonl"), edited, migrated }) |source| {
+        var doc = try pi.parseSession(a, source);
+        defer doc.deinit();
+        var diagnostic: pi.Diagnostic = .{};
+        const scratch = try a.dupe(u8, source);
+        defer a.free(scratch);
+        var replay = try pi.parseReplay(a, scratch, &diagnostic);
+        defer replay.deinit();
+        @memset(scratch, '?');
+        try std.testing.expectError(error.ReadOnlySession, pi.writeSessionAlloc(a, &replay));
+        for ([_]bool{ false, true }) |carriers| {
+            const options = interop.ImportOptions{ .pi_carriers = carriers };
+            const expected = try interop.importEventsOpts(a, &doc, options);
+            defer interop.freeEvents(a, expected);
+            const actual = try interop.importEventsOpts(a, &replay, options);
+            defer interop.freeEvents(a, actual);
+            try std.testing.expectEqual(expected.len, actual.len);
+            for (expected, actual) |left, right| {
+                const x = try schema.encodeAlloc(a, left);
+                defer a.free(x);
+                const y = try schema.encodeAlloc(a, right);
+                defer a.free(y);
+                try std.testing.expectEqualStrings(x, y);
+                try std.testing.expectEqual(left.pi_assistant != null, right.pi_assistant != null);
+                if (left.pi_assistant) |assistant| {
+                    try std.testing.expectEqualStrings(assistant.model, right.pi_assistant.?.model);
+                    try std.testing.expectEqual(assistant.content.len, right.pi_assistant.?.content.len);
+                }
+            }
+        }
+    }
+}
+
+test "B6-F4 replay rejects invalid hidden rows at their original physical lines" {
+    const Case = struct { row: []const u8, err: anyerror, line: usize = 4 };
+    const cases = [_]Case{
+        .{ .row = "{\"type\":\"future\",\"id\":\"x\",\"parentId\":null,\"opaque\":[,]}", .err = error.MalformedSessionLine },
+        .{ .row = "{\"type\":\"future\",\"id\":\"x\",\"parentId\":\"lost\"}", .err = error.MissingParent },
+        .{ .row = "{\"type\":\"future\",\"id\":\"x\",\"parentId\":\"x\"}", .err = error.CyclicParentGraph },
+        .{ .row = "{\"type\":\"future\",\"id\":\"last\",\"parentId\":null}", .err = error.DuplicateEntryId, .line = 5 },
+    };
+    for (cases) |case| {
+        const raw = try std.mem.concat(a, u8, &.{
+            "\r\n{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\r\n\t\r\n",
+            case.row,
+            "\r\n{\"type\":\"message\",\"id\":\"last\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"ok\"}}\n",
+        });
+        defer a.free(raw);
+        var diagnostic: pi.Diagnostic = .{};
+        try std.testing.expectError(case.err, pi.parseReplay(a, raw, &diagnostic));
+        try std.testing.expectEqual(case.line, diagnostic.line);
+    }
+}
+
 test "H0c R2 scalar quotes count toward the public output ceiling" {
     const text = try a.alloc(u8, depth.max_bytes);
     defer a.free(text);
