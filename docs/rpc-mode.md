@@ -67,6 +67,7 @@ or appear in a queue response.
 | `resume` | `switch_session` | Resume a session. |
 | `session` | `get_state` | Get the native session record. With a Pi profile, `get_state` returns a Pi state response. |
 | `abort` | - | With a Pi profile, interrupt the active prompt and acknowledge once its worker has stopped. |
+| `abort_retry` | - | With a Pi profile, cancel the current agent retry delay. Acknowledge without changing anything if no retry is waiting. |
 | `clear_queue` | - | With a Pi profile, return and remove the pending `steering` and `followUp` arrays. |
 | `set_steering_mode` | - | Save the Pi steering queue mode and apply it to this session. |
 | `set_follow_up_mode` | - | Save the Pi follow-up queue mode independently. |
@@ -129,7 +130,11 @@ metadata. A saved session's `messageCount` reflects the selected context in
 the last published file. It may lag a prompt still buffered in memory.
 Private sessions read in-memory history and omit `sessionFile`.
 
-Queue controls, `get_state` and `abort` can run while a prompt is active.
+Queue controls, `get_state`, `abort_retry` and `abort` can run while a prompt is active.
+The Pi state field `isRetrying` is true during an agent retry delay.
+`abort_retry` interrupts this delay and emits one failed `auto_retry_end`
+with `finalError` set to `Retry cancelled`. It leaves the provider's HTTP
+retries, the queue and later prompts alone.
 Other commands wait for the worker. Switching sessions requires an empty
 queue. Abort leaves queued messages available for delivery. Send
 `clear_queue` before `abort` to discard them. A request to quit also waits

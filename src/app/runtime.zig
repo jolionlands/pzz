@@ -4038,12 +4038,18 @@ const JsonSink = struct {
 
     rpc_mutex: ?*std.Io.Mutex = null,
     rpc_compacting: std.atomic.Value(bool) = .init(false),
+    rpc_input: ?*RpcInput = null,
 
     fn push(self: *JsonSink, ev: core.loop.ModeEv) !void {
         if (self.pi) |writer| {
             if (self.rpc_mutex) |mu| mu.lockUncancelable(iog.get());
             defer if (self.rpc_mutex) |mu| mu.unlock(iog.get());
             if (ev == .compaction) self.rpc_compacting.store(ev.compaction == .start, .release);
+            // The client can send its next prompt as soon as it sees agent_end.
+            // Close the active-input window before making that event visible.
+            if (ev == .agent_settled) {
+                if (self.rpc_input) |input| input.endLookAhead();
+            }
             return writer.push(ev);
         }
         switch (ev) {
@@ -10946,6 +10952,7 @@ const HistoryCmd = enum { get_entries, get_tree, get_messages, get_fork_messages
 fn allowsRpc(pol: *const RuntimePolicy, cmd: []const u8, pi: bool) bool {
     if (!pol.allowsCmd(normalizeRpcCmd(cmd, pi))) return false;
     if (!pi) return true;
+    if (std.mem.eql(u8, cmd, "abort_retry")) return pol.allowsCmd("abort");
     if (std.mem.eql(u8, cmd, "model")) return pol.allowsCmd("provider");
     if (std.meta.stringToEnum(RpcSetting, cmd)) |kind| {
         if (!pol.allowsCmd(cmd)) return false;
@@ -11515,6 +11522,7 @@ fn runRpc(
     defer bg_mgr.deinit();
     // The commands that arrive while a turn runs, and the messages they queue.
     var input: RpcInput = .{ .alloc = alloc, .in = in };
+    sink_impl.rpc_input = &input;
     try input.start();
     defer input.deinit();
     if (audit_hooks.watchdog_messages) |bridge| {
@@ -11526,6 +11534,8 @@ fn runRpc(
     var pending: PendingQueue = .{};
     defer pending.deinit(alloc);
     pending.bind(alloc, &tctx, null);
+    var retry_wait: core.loop.RetryWait = .{};
+    if (run_cmd.profile != null) tctx.pi_retry.retry_wait = &retry_wait;
     var turn = RpcTurn{ .input = &input, .tctx = &tctx, .events = sink_impl.pi, .catalog = rpc_catalog, .run_config = &run_cmd };
     defer turn.deinit();
     // A late file probe cannot distinguish a fresh selection from a
@@ -11617,13 +11627,14 @@ fn runRpc(
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
 
-        const RpcCmd = enum { history, settings, prompt, steer, follow_up, abort, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
+        const RpcCmd = enum { history, settings, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
             .{ "prompt", .prompt },
             // Pi's own commands (`rpc-mode.js:317-325`). A native run normalizes both to `prompt`
             // before this lookup; a Pi-profile run keeps them apart and answers with Pi's record.
             .{ "steer", .steer },
             .{ "abort", .abort },
+            .{ "abort_retry", .abort_retry },
             .{ "clear_queue", .clear_queue },
             .{ "follow_up", .follow_up },
             .{ "set_steering_mode", .set_steering_mode },
@@ -11687,7 +11698,7 @@ fn runRpc(
         // run concurrently. Preserve the other lines for the next idle pass.
         if (busy) {
             const control = switch (resolved) {
-                .abort, .clear_queue, .steer, .follow_up, .set_steering_mode, .set_follow_up_mode => true,
+                .abort, .abort_retry, .clear_queue, .steer, .follow_up, .set_steering_mode, .set_follow_up_mode => true,
                 .session => std.mem.eql(u8, raw_cmd, "get_state"),
                 .prompt => streaming_prompt,
                 else => false,
@@ -11708,12 +11719,15 @@ fn runRpc(
         }
 
         switch (resolved) {
-            .abort, .clear_queue => {
+            .abort, .abort_retry, .clear_queue => {
                 if (run_cmd.profile == null) {
                     try responder.fail(req.id, raw_cmd, "This command requires a Pi profile.");
                     continue;
                 }
-                if (resolved == .abort) {
+                if (resolved == .abort_retry) {
+                    _ = retry_wait.request();
+                    try responder.ok(req.id, raw_cmd, .{});
+                } else if (resolved == .abort) {
                     turn.requestStop();
                     if (turn.active()) fresh_document = false;
                     try turn.join();
@@ -12123,6 +12137,7 @@ fn runRpc(
                         .thinkingLevel = thinkingLabel(thinking),
                         .isStreaming = busy and !turn.done.load(.acquire),
                         .isCompacting = busy and sink_impl.rpc_compacting.load(.acquire),
+                        .isRetrying = retry_wait.waiting(),
                         .steeringMode = tctx.pi_queue_modes.steering.label(),
                         .followUpMode = tctx.pi_queue_modes.follow_up.label(),
                         .sessionFile = file,
@@ -12359,7 +12374,7 @@ fn runRpc(
             },
             .help, .commands => {
                 const shared = [_][]const u8{ "prompt", "model", "provider", "tools", "bg", "login", "logout", "upgrade", "new", "resume", "session", "tree", "fork", "compact", "undo", "navigate_tree", "plan", "plan_status", "help", "commands", "quit" };
-                const pi_controls = [_][]const u8{ "get_state", "abort", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
+                const pi_controls = [_][]const u8{ "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
                 const names = comptime blk: {
                     const history = std.meta.fieldNames(HistoryCmd);
                     const settings = std.meta.fieldNames(RpcSetting);
@@ -30746,7 +30761,7 @@ const TurnCtx = struct {
             .seq = &tool_audit_seq,
         };
 
-        var poll_sleeper: core.loop.PollSleeper = .{ .cancel = cancel };
+        var poll_sleeper: core.loop.PollSleeper = .{ .cancel = cancel, .retry_wait = self.pi_retry.retry_wait };
         // CM-9: the session a `codemode` script's `store()`/`load()` state lives in.
         var codemode_session: ?core.codemode_session.Session = null;
         defer if (codemode_session) |*held| held.deinit();
@@ -38818,7 +38833,7 @@ test "PZZ RPC controls advertise active commands in both Pi help formats" {
     const names = commands.value.object.get("commands").?.array.items;
     for (names) |name| try std.testing.expectEqualStrings(name.string, csv.next() orelse return error.MissingHelpEntry);
     try std.testing.expect(csv.next() == null);
-    for ([_][]const u8{ "get_state", "abort", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" }) |name| {
+    for ([_][]const u8{ "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" }) |name| {
         var count: usize = 0;
         for (names) |entry| if (std.mem.eql(u8, entry.string, name)) {
             count += 1;
@@ -39152,6 +39167,19 @@ test "PZZ RPC settings reject a failed profile write before changing the live sw
     const saved = try tmp.dir.readFileAlloc(iog.get(), "settings.json", a, .limited(4096));
     defer a.free(saved);
     try std.testing.expectEqualStrings(malformed, saved);
+}
+
+test "PZZ abort_retry needs its own permission and the parent abort permission" {
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    for ([_][]const u8{ "runtime/cmd/abort", "runtime/cmd/abort_retry" }) |denied| {
+        pol.resolved.doc.rules = &.{
+            .{ .pattern = denied, .effect = .deny },
+            .{ .pattern = "runtime/cmd/*", .effect = .allow },
+        };
+        try std.testing.expect(!allowsRpc(&pol, "abort_retry", true));
+        try std.testing.expect(allowsRpc(&pol, "get_state", true));
+    }
 }
 
 test "PZZ RPC settings policy checks exact commands and affected controls" {

@@ -371,6 +371,7 @@ pub const PiCompaction = struct {
 /// (`settings-manager.js:694-701`): enabled, maxRetries, baseDelayMs, maxAgentDelayMs.
 /// The delay stays a binary64 like the JS number, so `retryDelayMs` is exact.
 pub const PiRetry = struct {
+    retry_wait: ?*RetryWait = null,
     provider_retry: @import("providers/pi_retry.zig").ProviderRetry = .{},
     timeout_ms: ?u64 = null,
     /// Maximum time waiting for a response read, zero disables the idle limit.
@@ -422,7 +423,46 @@ pub const Sleeper = struct {
 };
 
 /// The production sleeper: waits in short slices and ends early when the run is canceled.
+/// An RPC abort_retry applies only to an announced agent retry delay.
+/// The worker owns begin/finish. The input thread can cancel a waiting
+/// delay without latching an abort for a request or a subsequent turn.
+pub const RetryWait = struct {
+    const State = enum(u8) { idle, waiting, canceled };
+    state: std.atomic.Value(State) = .init(.idle),
+
+    fn begin(self: *RetryWait) void {
+        std.debug.assert(self.state.load(.acquire) == .idle);
+        self.state.store(.waiting, .release);
+    }
+
+    pub fn request(self: *RetryWait) bool {
+        return self.state.cmpxchgStrong(.waiting, .canceled, .acq_rel, .acquire) == null;
+    }
+
+    pub fn waiting(self: *const RetryWait) bool {
+        return self.state.load(.acquire) == .waiting;
+    }
+
+    fn finish(self: *RetryWait) bool {
+        return self.state.swap(.idle, .acq_rel) == .canceled;
+    }
+};
+
+test "PZZ abort_retry cancels only an armed poll and a late request never latches" {
+    var gate: RetryWait = .{};
+    var poll: PollSleeper = .{ .retry_wait = &gate };
+    try std.testing.expect(!gate.request());
+    gate.begin();
+    try std.testing.expect(gate.waiting() and gate.request() and !gate.request());
+    try std.testing.expectEqual(Sleeper.End.canceled, poll.sleeper.sleep(0));
+    try std.testing.expect(gate.finish() and !gate.request());
+    gate.begin();
+    try std.testing.expectEqual(Sleeper.End.elapsed, poll.sleeper.sleep(0));
+    try std.testing.expect(!gate.finish() and !gate.request());
+}
+
 pub const PollSleeper = struct {
+    retry_wait: ?*const RetryWait = null,
     sleeper: Sleeper = .{ .vt = &Sleeper.Bind(@This(), wait).vt },
     cancel: ?*CancelSrc = null,
 
@@ -432,6 +472,7 @@ pub const PollSleeper = struct {
         var left = ms;
         while (true) {
             if (self.cancel) |c| if (c.isCanceled()) return .canceled;
+            if (self.retry_wait) |gate| if (gate.state.load(.acquire) == .canceled) return .canceled;
             if (left == 0) return .elapsed;
             const step: u64 = @min(left, slice_ms);
             iog.sleepNs(step * std.time.ns_per_ms) catch return .canceled;
@@ -2131,6 +2172,22 @@ pub const LoopCtx = struct {
 
     /// `_isRetryableError` + `_prepareRetry` + the final-failure branch of `_handlePostAgentRun`
     /// (`agent-session.js:787-805`, `:2248-2331`) for the response that just ended in error.
+    fn waitForRetry(self: *LoopCtx, delay: f64, text: []const u8) !bool {
+        const cfg = self.opts.pi_retry;
+        if (cfg.retry_wait) |gate| gate.begin();
+        errdefer if (cfg.retry_wait) |gate| {
+            _ = gate.finish();
+        };
+        const shown: u64 = if (std.math.isNan(delay) or delay < 0) 0 else if (delay >= 18446744073709551615.0) std.math.maxInt(u64) else @intFromFloat(delay);
+        try self.pushRetry(.{ .start = .{ .attempt = self.retry_attempt, .max_attempts = cfg.max_retries, .delay_ms = shown, .error_message = text } });
+        self.hist.dropFailedTail(self.response_turn);
+        const sleeper = self.opts.sleeper orelse return error.MissingSleeper;
+        const result = sleeper.sleep(nodeTimerMs(delay));
+        // A request after the last poll but before disarming still wins.
+        const retry_canceled = if (cfg.retry_wait) |gate| gate.finish() else false;
+        return retry_canceled or result == .canceled;
+    }
+
     fn retryAfterError(self: *LoopCtx) !RetryNext {
         const cfg = self.opts.pi_retry;
         const text: []const u8 = self.resp_err_text orelse "";
@@ -2145,12 +2202,7 @@ pub const LoopCtx = struct {
                     .base_delay_ms = cfg.base_delay_ms,
                     .max_agent_delay_ms = cfg.max_agent_delay_ms,
                 }, self.retry_attempt);
-                const shown: u64 = if (std.math.isNan(delay) or delay < 0) 0 else if (delay >= 18446744073709551615.0) std.math.maxInt(u64) else @intFromFloat(delay);
-                try self.pushRetry(.{ .start = .{ .attempt = self.retry_attempt, .max_attempts = cfg.max_retries, .delay_ms = shown, .error_message = text } });
-                // The errored message leaves the request context (agent state), not the session file.
-                self.hist.dropFailedTail(self.response_turn);
-                const sleeper = self.opts.sleeper orelse return error.MissingSleeper;
-                if (sleeper.sleep(nodeTimerMs(delay)) == .canceled) {
+                if (try self.waitForRetry(delay, text)) {
                     self.abort_requested = true;
                     const attempt = self.retry_attempt;
                     self.retry_attempt = 0;

@@ -38,6 +38,8 @@ const Rig = struct {
     arena: std.heap.ArenaAllocator,
     scripts: []const []const p.Event,
     cancel_first_sleep: bool = false,
+    cancel_on_start: ?*loop.RetryWait = null,
+    fail_start: bool = false,
     settled_aborted: ?bool = null,
     events: std.ArrayListUnmanaged(session.Event) = .empty,
     read_idx: usize = 0,
@@ -114,7 +116,11 @@ const Rig = struct {
         switch (ev) {
             .agent_settled => |settled| self.settled_aborted = settled.aborted,
             .retry => |r| switch (r) {
-                .start => |s| try self.note(w, "start {d}/{d} {d} {s}\n", .{ s.attempt, s.max_attempts, s.delay_ms, s.error_message }),
+                .start => |s| {
+                    if (self.cancel_on_start) |gate| try std.testing.expect(gate.request());
+                    if (self.fail_start) return error.RetryOutputFailed;
+                    try self.note(w, "start {d}/{d} {d} {s}\n", .{ s.attempt, s.max_attempts, s.delay_ms, s.error_message });
+                },
                 .end => |e| if (e.success)
                     try self.note(w, "end ok {d}\n", .{e.attempt})
                 else
@@ -366,6 +372,42 @@ test "C06 a retried request carries the same context as the failed one" {
     _ = try ctx.spin();
     try std.testing.expectEqual(@as(usize, 3), rig.starts);
     try std.testing.expectEqualSlices(usize, &.{ rig.msg_counts.items[0], rig.msg_counts.items[0], rig.msg_counts.items[0] }, rig.msg_counts.items);
+}
+
+test "PZZ abort_retry accepts the first observable retry event and clears every exit" {
+    const a = std.testing.allocator;
+    const scripts = [_][]const p.Event{
+        &.{ .{ .err = "503 busy" }, .{ .stop = .{ .reason = .err } } },
+        &.{ .{ .text = "ok" }, .{ .stop = .{ .reason = .done } } },
+    };
+    const Path = enum { canceled, elapsed, output_error, missing_sleeper };
+    var gate: loop.RetryWait = .{};
+    for ([_]Path{ .canceled, .output_error, .missing_sleeper, .elapsed }) |path| {
+        try std.testing.expect(!gate.request());
+        var rig: Rig = .{
+            .arena = std.heap.ArenaAllocator.init(a),
+            .scripts = &scripts,
+            .cancel_on_start = if (path != .elapsed) &gate else null,
+            .fail_start = path == .output_error,
+        };
+        defer rig.arena.deinit();
+        var opts = rig.opts(a, .{ .retry_wait = &gate }, true);
+        if (path == .missing_sleeper) opts.sleeper = null;
+        var ctx = try loop.LoopCtx.init(opts);
+        defer ctx.deinit();
+        switch (path) {
+            .output_error => try std.testing.expectError(error.RetryOutputFailed, ctx.spin()),
+            .missing_sleeper => try std.testing.expectError(error.MissingSleeper, ctx.spin()),
+            .canceled, .elapsed => {
+                _ = try ctx.spin();
+                try std.testing.expectEqual(path == .canceled, rig.settled_aborted.?);
+                try std.testing.expectEqual(@as(usize, if (path == .canceled) 1 else 2), rig.starts);
+                const tail = if (path == .canceled) "end fail 1 Retry cancelled\n" else "end ok 1\n";
+                try std.testing.expect(std.mem.endsWith(u8, rig.notes.items, tail));
+            },
+        }
+        try std.testing.expect(!gate.waiting() and !gate.request());
+    }
 }
 
 test "C06 non-retryable and overflow errors never sleep" {

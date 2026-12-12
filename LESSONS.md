@@ -1,5 +1,21 @@
 # Lessons Learned
 
+## Retry cancellation and the end of an RPC turn
+
+Expose a retry only while the backoff is interruptible. Claim cancellation
+once and clear the wait on every exit. Stop classifying input as queued
+before publishing the terminal event. A client can send its next prompt
+as soon as it receives that event, even while the old worker is exiting.
+
+The RetryWait and RpcHandoff models reached 18 and 12 states respectively.
+Three deliberately broken variants of each produced counterexamples.
+
+In 30 consecutive prompt pairs each second turn began after the first
+ended. Three of twelve pairs had failed before the handoff fix. A client
+that cancelled a 1,200 ms backoff saw the turn close in 7.97 ms with one
+provider request. The following turn retried normally. Zig 0.17.0 on
+Linux passed 224 focused tests with six skips.
+
 ## Selecting Pi models and saving runtime settings
 
 Resolve an authenticated model by provider and literal ID before
