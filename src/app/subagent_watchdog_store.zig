@@ -75,8 +75,13 @@ pub const Store = struct {
     /// What the event means to the watchdog.
     fn watch(self: *Store, event: core.session.Event) !void {
         const rt = runtime() orelse return;
+        try self.watchWithRuntime(rt, event);
+    }
+
+    fn watchWithRuntime(self: *Store, rt: *wd.Runtime, event: core.session.Event) !void {
         switch (event.data) {
             .prompt => |prompt| {
+                if (event.steering_prompt) return;
                 self.clearTurn();
                 try rt.beforeAgentStart(prompt.text, self.cwd);
             },
@@ -158,6 +163,36 @@ pub const Store = struct {
         self.clearTurn();
     }
 };
+
+test "PZZ tool steering keeps watchdog cadence and tool observations in the same run" {
+    const iog = @import("iog");
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(cwd);
+    const Probe = struct {
+        fn review(_: ?*anyopaque, _: *wd.Runtime, _: wd.ReviewRequest) wd.ReviewResult {
+            return .{ .failed = "unexpected review" };
+        }
+    };
+    const rt = try wd.Runtime.init(alloc, cwd, cwd, .{ .review = Probe.review });
+    defer rt.deinit();
+    const dir = try tmp.dir.openDir(iog.get(), ".", .{});
+    var fs = try core.session.FsStore.init(.{ .alloc = alloc, .dir = dir });
+    defer fs.deinit();
+    var store = Store.init(alloc, fs.sessionStore(), cwd);
+    defer store.text.deinit(alloc);
+    try store.watchWithRuntime(rt, .{ .data = .{ .prompt = .{ .text = "initial" } } });
+    rt.tool_results_this_run = 1;
+    try store.watchWithRuntime(rt, .{ .data = .{ .text = .{ .text = "in progress" } } });
+    try store.watchWithRuntime(rt, .{ .steering_prompt = true, .data = .{ .prompt = .{ .text = "redirect" } } });
+    try std.testing.expectEqual(@as(u64, 1), rt.tool_results_this_run);
+    try std.testing.expectEqualStrings("in progress", store.text.items);
+    try store.watchWithRuntime(rt, .{ .data = .{ .prompt = .{ .text = "new run" } } });
+    try std.testing.expectEqual(@as(u64, 0), rt.tool_results_this_run);
+    try std.testing.expectEqual(@as(usize, 0), store.text.items.len);
+}
 
 test "WRAPPED-VIEW a store in front of the session store still replays a view, not the whole session" {
     const iog = @import("iog");

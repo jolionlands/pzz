@@ -121,11 +121,16 @@ keeps queued text for editing until you restore it. A later background
 turn cannot send the drafts. Check the session location before retrying.
 The latest answer may be missing from saved history.
 
-When the current turn ends, pz sends steering messages before follow-ups.
-Within each queue, older messages go first. In a Pi profile, use
-`/settings steering` and `/settings follow` to choose between one message
-per turn and all waiting messages of that kind. Each message keeps its own
-user entry. Messages added after a batch starts wait for the next turn.
+In a Pi profile, steering can change the current turn. After all tools in a
+batch finish, pz saves steering messages and includes them after the tool
+results in the next model request. Follow-ups wait until the turn ends.
+If there are no more tools, remaining steering goes before follow-ups.
+
+Use `/settings steering` and `/settings follow` to send one or all waiting
+messages of each kind at a time. Each message keeps its own user entry.
+Older messages go first. New arrivals wait for the next batch. Restore
+only takes messages still waiting. A steering message already being saved
+returns to the queue if that save fails.
 
 ## The overlays
 

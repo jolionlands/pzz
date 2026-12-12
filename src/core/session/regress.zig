@@ -97,6 +97,7 @@ test "session persistence regression covers compacted replay and retry restore" 
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\    null
         \\  .pi_response_pending: bool = false
+        \\  .steering_prompt: bool = false
     ).expectEqual(ev1);
     try std.testing.expect((try rdr.next()) == null);
 

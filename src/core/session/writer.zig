@@ -100,7 +100,7 @@ pub const Writer = struct {
     }
 
     pub fn append(self: *Writer, sid: []const u8, ev: Event) !void {
-        if (ev.custom != null) return self.appendCustom(sid, ev);
+        if (ev.custom != null or ev.steering_prompt) return self.appendImmediately(sid, ev);
         try self.queue(sid, ev);
         try self.flushSid(sid);
     }
@@ -108,7 +108,7 @@ pub const Writer = struct {
     /// Streaming stores batch deltas until a tool/message boundary. One flush
     /// reads and publishes the document once, instead of once per character.
     pub fn appendBuffered(self: *Writer, sid: []const u8, ev: Event) !void {
-        if (ev.custom != null) return self.appendCustom(sid, ev);
+        if (ev.custom != null or ev.steering_prompt) return self.appendImmediately(sid, ev);
         if (ev.data == .prompt) try self.flushSid(sid);
         try self.queue(sid, ev);
         const item = self.sessions.get(sid).?;
@@ -125,9 +125,9 @@ pub const Writer = struct {
         if (boundary or item.events.items.len >= limit) try self.flushSid(sid);
     }
 
-    /// Control callers publish their in-memory state only after this returns.
-    /// A rejected control record must not survive in the retry queue.
-    fn appendCustom(self: *Writer, sid: []const u8, ev: Event) !void {
+    /// A caller commits a control change or retires a steering prompt only
+    /// after this returns. Remove a rejected entry from the retry buffer.
+    fn appendImmediately(self: *Writer, sid: []const u8, ev: Event) !void {
         const prior_len = if (self.sessions.get(sid)) |pending| pending.events.items.len else 0;
         try self.queue(sid, ev);
         self.flushSid(sid) catch |err| {
@@ -171,7 +171,13 @@ pub const Writer = struct {
 
     fn publish(self: *Writer, sid: []const u8, item: *Pending, work: std.mem.Allocator) !void {
         var session = document.load(work, self.dir, sid) catch |err| switch (err) {
-            error.FileNotFound => try document.init(work, sid),
+            error.FileNotFound => blk: {
+                // Steering follows an already published tool result. Never
+                // recreate a missing conversation with just the correction.
+                const events = item.events.items;
+                if (events[events.len - 1].steering_prompt) return error.SessionChanged;
+                break :blk try document.init(work, sid);
+            },
             else => return err,
         };
         defer session.deinit();
@@ -223,6 +229,47 @@ test "plan publication failure cannot persist a rejected queued transition later
             try std.testing.expect(!std.mem.eql(u8, entry.customType() orelse "", "pi-plan"));
         }
     }
+}
+
+test "PZZ tool steering publishes before requesting the next response and rolls back failed prompts" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var wr = try Writer.init(alloc, tmp.dir, .{});
+    defer wr.deinit();
+    try wr.appendBuffered("turn", .{ .data = .{ .text = .{ .text = "answer" } } });
+    try wr.appendBuffered("turn", .{ .data = .{ .stop = .{ .reason = .done } } });
+    try wr.appendBuffered("turn", .{ .steering_prompt = true, .data = .{ .prompt = .{ .text = "redirect" } } });
+    {
+        var reader = try @import("reader.zig").ReplayReader.init(alloc, tmp.dir, "turn", .{});
+        defer reader.deinit();
+        _ = try reader.next();
+        _ = try reader.next();
+        const saved = try reader.next() orelse return error.MissingSteeringPrompt;
+        try std.testing.expectEqualStrings("redirect", saved.data.prompt.text);
+        try std.testing.expect(!saved.steering_prompt);
+    }
+    try tmp.dir.rename("turn.jsonl", tmp.dir, "kept.jsonl", iog.get());
+    const missing: Event = .{ .steering_prompt = true, .data = .{ .prompt = .{ .text = "missing" } } };
+    try std.testing.expectError(error.SessionChanged, wr.appendBuffered("turn", missing));
+    try std.testing.expectError(error.SessionChanged, wr.append("turn", missing));
+    try std.testing.expectEqual(@as(usize, 0), wr.sessions.get("turn").?.events.items.len);
+    try tmp.dir.createDir(iog.get(), "turn.jsonl", .default_dir);
+    const rejected = wr.appendBuffered("turn", .{ .steering_prompt = true, .data = .{ .prompt = .{ .text = "rejected" } } });
+    if (rejected) |_| return error.ExpectedPublicationFailure else |_| {
+        try std.testing.expectEqual(@as(usize, 0), wr.sessions.get("turn").?.events.items.len);
+    }
+    try tmp.dir.deleteDir(iog.get(), "turn.jsonl");
+    try tmp.dir.rename("kept.jsonl", tmp.dir, "turn.jsonl", iog.get());
+    try wr.flushAll();
+    var reader = try @import("reader.zig").ReplayReader.init(alloc, tmp.dir, "turn", .{});
+    defer reader.deinit();
+    var prompts: usize = 0;
+    while (try reader.next()) |event| if (event.data == .prompt) {
+        try std.testing.expectEqualStrings("redirect", event.data.prompt.text);
+        prompts += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), prompts);
 }
 
 test "canonical writer withholds unanswered prompts and batches streamed deltas" {
@@ -451,6 +498,7 @@ test "jsonl append preserves event order" {
         \\    .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\      null
         \\    .pi_response_pending: bool = false
+        \\    .steering_prompt: bool = false
         \\  [1]: core.session.schema.Event
         \\    .version: u16 = 1
         \\    .at_ms: i64 = 2
@@ -473,6 +521,7 @@ test "jsonl append preserves event order" {
         \\    .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\      null
         \\    .pi_response_pending: bool = false
+        \\    .steering_prompt: bool = false
         \\  [2]: core.session.schema.Event
         \\    .version: u16 = 1
         \\    .at_ms: i64 = 3
@@ -495,6 +544,7 @@ test "jsonl append preserves event order" {
         \\    .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\      null
         \\    .pi_response_pending: bool = false
+        \\    .steering_prompt: bool = false
     ).expectEqual(rows.items);
     if (@import("builtin").os.tag != .windows) {
         const st = try tmp.dir.statFile(iog.get(), "s1.jsonl", .{});

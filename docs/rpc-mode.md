@@ -86,6 +86,16 @@ launched. A failed launch leaves the next prompt eligible to run.
 `queued` confirms that the message is pending. The client may send several
 commands while the provider is still working.
 
+In a Pi session, a completed tool batch is a chance to steer the current
+turn. The next model request includes the tool results, then the oldest
+waiting steering message (or all waiting steering messages in `all` mode).
+Each steering message is saved before that request. Follow-ups wait for
+the end of the turn. If the turn ends without another tool batch, remaining
+steering takes priority over follow-ups. `clear_queue` and
+`pendingMessageCount` exclude a message while it is being saved. If that
+save fails, pz reports the error and ends the RPC run before the next
+model request. Clients should retain their own copy of queued messages.
+
 ```jsonl
 {"type":"prompt","id":"1","message":"Review the changes"}
 {"type":"prompt","id":"2","message":"Focus on tests","streamingBehavior":"steer"}

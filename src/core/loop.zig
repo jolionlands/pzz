@@ -996,6 +996,20 @@ pub const MessageConsumer = struct {
         return self.put_fn(self.context, message, committed);
     }
 };
+/// Typed user prompts remain distinct from extension messages. The source
+/// owns the text until put_fn returns. A committed prompt must never be
+/// sent again, even if a subsequent UI or compaction callback fails.
+pub const SteeringConsumer = struct {
+    context: *anyopaque,
+    cancel: ?*CancelSrc = null,
+    put_fn: *const fn (*anyopaque, []const u8, *bool) anyerror!void,
+};
+
+pub const SteeringSource = struct {
+    context: *anyopaque,
+    drain_fn: *const fn (*anyopaque, SteeringConsumer) anyerror!void,
+};
+
 pub const MessageDrain = struct { count: usize = 0 };
 pub const MessageSource = struct {
     context: ?*anyopaque,
@@ -1021,6 +1035,7 @@ pub const Opts = struct {
     /// `before_agent_start`). Unset, the run is Pi's with no extensions loaded.
     hooks: AgentHooks = .{},
     messages: ?MessageSource = null,
+    steering: ?SteeringSource = null,
     /// A Pi profile run: send raw user/tool text without the prompt guard, skip approvals,
     /// and record missing stop events (the Pi request writer groups by response).
     pi_turns: bool = false,
@@ -1932,12 +1947,12 @@ pub const LoopCtx = struct {
                 try emitPrompt(opts, &append_ct, &hist, start_at, .{
                     .text = opts.prompt,
                     .images = if (opts.images.len > 0) opts.images else null,
-                });
+                }, null);
                 // Each append may reload history after compaction. Install the
                 // next user message only once the preceding append has finished.
                 for (opts.additional_prompts) |text| {
                     hist.pushPromptDup(text, &.{}) catch |err| return failWithReport(opts, .store_append, err);
-                    try emitPrompt(opts, &append_ct, &hist, nowMs(opts), .{ .text = text });
+                    try emitPrompt(opts, &append_ct, &hist, nowMs(opts), .{ .text = text }, null);
                 }
             },
             .custom => {
@@ -2237,6 +2252,13 @@ pub const LoopCtx = struct {
         try self.opts.mode.push(.{ .session = ev });
     }
 
+    fn putSteeringPrompt(ctx: *anyopaque, text: []const u8, committed: *bool) anyerror!void {
+        const self: *LoopCtx = @ptrCast(@alignCast(ctx));
+        if (text.len == 0) return error.EmptyPrompt;
+        try self.hist.pushPromptDup(text, &.{});
+        try emitPrompt(self.opts, &self.append_ct, &self.hist, nowMs(self.opts), .{ .text = text }, committed);
+    }
+
     fn putPreparedMessage(ctx: ?*anyopaque, message: QueuedMessage, committed: *bool) anyerror!void {
         const self: *LoopCtx = @ptrCast(@alignCast(ctx.?));
         // The source still owns this selected, uncommitted message. Prepare the
@@ -2468,6 +2490,9 @@ pub const LoopCtx = struct {
                 // preceding boundary supplied messages: one-at-a-time must
                 // remain one message per request, including callback enqueues.
                 if (self.opts.messages) |source| try source.check();
+                // A custom message may itself trigger preparation and clear
+                // after_tools. Remember the boundary before either source runs.
+                const after_batch = self.opts.pi_turns and self.after_tools;
                 var messages_ready = self.queued_messages_ready;
                 if (messages_ready) {
                     self.queued_messages_ready = false;
@@ -2478,6 +2503,14 @@ pub const LoopCtx = struct {
                     // and never polls again for this request (Pi :114-116).
                     if (!messages_ready) _ = try self.drainMessages(.steering);
                 }
+                if (after_batch) if (self.opts.steering) |source| {
+                    try source.drain_fn(source.context, .{
+                        .context = self,
+                        .cancel = self.opts.cancel,
+                        .put_fn = putSteeringPrompt,
+                    });
+                    if (self.canceled()) continue :state .idle;
+                };
                 self.clearHeld();
                 self.releaseStream();
                 self.clearRequest();
@@ -2911,16 +2944,23 @@ fn isCanceled(opts: Opts) bool {
     return false;
 }
 
-fn emitPrompt(opts: Opts, append_ct: *u64, hist: *Hist, at_ms: i64, prompt: session.Event.Text) !void {
+fn emitPrompt(opts: Opts, append_ct: *u64, hist: *Hist, at_ms: i64, prompt: session.Event.Text, receipt: ?*bool) !void {
     const ev: session.Event = .{
         .at_ms = at_ms,
         .state = .{ .provider = opts.provider_label orelse "", .model = opts.model, .thinking = sessionThinking(opts.provider_opts) },
         .data = .{ .prompt = prompt },
+        .steering_prompt = receipt != null,
     };
     opts.store.append(opts.sid, ev) catch |err| {
         hist.unwritten_prompt = true;
+        if (receipt != null) {
+            // Leave the unsaved steering prompt available for restoration.
+            reportWriteFailure(opts.mode, err, true);
+            return err;
+        }
         try opts.mode.push(.{ .session_write_err = @errorName(err) });
     };
+    if (receipt) |committed| committed.* = true;
     onSessionAppend(opts, append_ct, hist, true) catch |err| return failWithReport(opts, .compact, err);
     opts.mode.push(.{ .session = ev }) catch |err| return failWithReport(opts, .mode_push, err);
 }
