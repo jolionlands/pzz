@@ -44,7 +44,7 @@ fn rebuildUnsupported(_: *auth_mod.Result, _: std.mem.Allocator) anyerror!std.Ar
     return error.UnexpectedAuthRefresh;
 }
 
-const Cancellation = enum { none, before_request, during_sleep };
+const Cancellation = enum { none, before_request, during_sleep, delay_exceeded };
 
 fn exercise(
     status: []const u8,
@@ -116,7 +116,7 @@ fn exerciseHeaders(
     } else |err| {
         // The loop owns cleanup on errors: deliberately do NOT deinit req.
         try testing.expect(cancellation != .none);
-        try testing.expectEqual(error.Canceled, err);
+        try testing.expectEqual(if (cancellation == .delay_exceeded) @as(anyerror, error.ProviderRetryDelayExceeded) else error.Canceled, err);
     }
 
     // Set this first: join always joins even when reporting mock failure.
@@ -187,6 +187,7 @@ test "PZZ retries respect the explicit Pi budget and server directions" {
     try exerciseHeaders("500 Busy", 3, 1, &.{}, .none, &.{"X-Should-Retry: false"});
     try exerciseHeaders("200 OK", 0, 1, &.{}, .none, &.{"X-Should-Retry: true"});
     try exerciseHeaders("503 Busy", 0, 1, &.{23}, .during_sleep, &.{"Retry-After-Ms: 23"});
+    try exerciseHeaders("429 Busy", 0, 1, &.{}, .delay_exceeded, &.{"Retry-After: 61"});
     providers.start_interrupt.provider_retry.max_retries = 0;
     try exercise("429 Busy", 3, 1, &.{}, .none);
 }

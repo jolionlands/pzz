@@ -424,7 +424,7 @@ pub fn retryLoopWithPolicy(
     // u32 retry budget is exhausted. Widen rather than wrap or clamp it.
     var attempt: u64 = 0;
     var did_refresh = false;
-    while (true) : (attempt += 1) {
+    while (true) {
         try checkCanceled(cancel);
 
         var options: std.http.Client.RequestOptions = .{
@@ -496,6 +496,8 @@ pub fn retryLoopWithPolicy(
                 stream.req.deinit();
                 release_req = false;
                 hdrs.* = try rebuildHdrs(auth, ar);
+                // A token refresh does not consume an explicit Pi retry.
+                if (providers.start_interrupt.provider_retry.max_retries == null) attempt += 1;
                 continue;
             } else |_| {
                 return error.RefreshFailed;
@@ -511,6 +513,7 @@ pub fn retryLoopWithPolicy(
         stream.req.deinit();
         release_req = false;
 
+        attempt += 1;
         try checkCanceled(cancel);
         // A deadline can expire while there is no socket for the watchdog
         // to interrupt. Bound each sleep when startup has a cancellation poll.
