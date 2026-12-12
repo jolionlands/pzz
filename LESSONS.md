@@ -23,6 +23,12 @@
 - Preserve document-wide title changes across branch selection without replaying messages from other branches.
 
 
+## Displaying tool output
+
+- Use the index for byte ranges. Inspect the actual role and payload of oversized records, including duplicate and escaped names. Validate the omitted suffix before clipping. Keep unrelated user and native metadata intact.
+- With Zig 0.17.0 on Linux, all 70 applicable display, revision and replay checks passed with one skip. A combined run with prompt history, Blackhole replay and manual compaction passed 167 checks.
+- In a debug build, four opens of an 8 MiB user-only session averaged 605.5 ms before and 612.8 ms after the final hint correction for a single record. With 32 records the averages were 603.5 ms and 619.3 ms. These small synthetic samples measure the cost of structure checks. They do not establish a speedup.
+
 ## Large-session replay
 
 - Measure startup through the first real HTTP request. Check the selected branch, summary and outgoing byte count as well as timing and peak memory. The benchmark and limitations are in docs/sessions.md.

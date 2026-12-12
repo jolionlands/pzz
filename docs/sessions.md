@@ -131,15 +131,15 @@ in memory that goes back when the picker closes.
 
 ## Resuming a large session
 
-Resuming draws the transcript from the session file. A tool result longer
-than 64 KiB is drawn from its first 8 KiB of text and a line that says how many
-bytes of it stay in the file; the file itself is never changed, and the model
-reads the whole conversation from the file when the next turn starts. A
-session with no such result is read whole, as before. The file is indexed
-first (`core.session.index`: the offset, length and kind of every line, 24
-bytes a line however long the line is), so what a resume holds does not grow
-with the size of its tool results. pz's own event records (`pz.events`), which
-repeat the tool outputs, are cut the same way.
+The transcript can show an excerpt for tool results in records over 64 KiB.
+It shows up to 8 KiB of the first text block and reports how much stays in
+the session file. The cut respects complete characters and JSON escapes.
+The same rule applies to tool outputs in native `pz.events` records.
+
+The file index supplies offsets and lengths. Large rows are checked against
+their actual JSON structure, even if an early field looks like a user message.
+Ordinary messages, images and unrelated metadata stay intact. An invalid
+suffix still causes a load error. The display copy never replaces the file.
 
 On the first prompt after a resume, pz reads and validates the entire session
 graph, including inactive branches. It sends the selected branch with any

@@ -21,6 +21,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const iog = @import("iog");
 const pi = @import("pi_format.zig");
+const json_depth = @import("json_depth.zig");
 const path = @import("path.zig");
 const document = @import("document.zig");
 const index = @import("index.zig");
@@ -80,41 +81,56 @@ pub fn loadFile(alloc: Allocator, file: std.Io.File, opts: Options, st: *Stats) 
         }
     }
     if (!any) return null;
+    if (idx.lines[idx.lines.len - 1].torn) return error.TornSessionLine;
 
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(alloc);
-    var line_buf: std.ArrayList(u8) = .empty;
-    defer line_buf.deinit(alloc);
     var cut: std.ArrayList(u8) = .empty;
     defer cut.deinit(alloc);
-    // The file's bytes from `from` on are copied as they are until a line is
-    // cut.
+    // Read candidate rows into the view itself. An ordinary large prompt
+    // stays there without a second read or a separate whole-line buffer.
     var from: u64 = 0;
     for (idx.lines) |line| {
         if (!isBig(line, opts)) continue;
-        try index.readLine(alloc, file, line, &line_buf);
-        cut.clearRetainingCapacity();
-        const cut_ok = if (line.kind == .native_events)
-            try elideOutputs(alloc, line_buf.items, opts.excerpt, &cut)
-        else
-            try elide(alloc, line_buf.items, opts.excerpt, &cut);
-        if (!cut_ok) continue;
         try copyRange(alloc, file, from, line.off, &out);
-        try out.appendSlice(alloc, cut.items);
+        const start = out.items.len;
+        const raw = try out.addManyAsSlice(alloc, @intCast(line.len));
+        if (try file.readPositionalAll(iog.get(), raw, line.off) != raw.len) return error.ShortRead;
         from = line.off + line.len;
+        if (line.kind != .tool_result and line.kind != .native_events and !mayHaveOutput(raw)) continue;
+        cut.clearRetainingCapacity();
+        if (!try elide(alloc, raw, opts.excerpt, &cut)) continue;
+        out.shrinkRetainingCapacity(start);
+        try out.appendSlice(alloc, cut.items);
         st.elided += 1;
         st.elided_bytes += line.len;
     }
+    cut.clearAndFree(alloc);
     try copyRange(alloc, file, from, idx.size, &out);
     var diagnostic: pi.Diagnostic = .{};
     return try pi.parseReplay(alloc, out.items, &diagnostic);
 }
 
 fn isBig(line: index.Line, opts: Options) bool {
-    return (line.kind == .tool_result or line.kind == .native_events) and line.len > opts.cap and line.len <= opts.max_line;
+    // A prefix alone cannot distinguish metadata fields from the real role.
+    return line.len > opts.cap and line.len <= @min(opts.max_line, pi.max_session_bytes);
+}
+
+/// Only a complete string token can supply a Pi tool role or native tag.
+/// Even unclassified rows are checked for both names, including escapes.
+/// A negative result leaves the entire original line for normal validation.
+fn mayHaveOutput(line: []const u8) bool {
+    var at: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, line, at, '"')) |start| {
+        at = skipString(line, start) orelse return false;
+        const token = line[start..at];
+        if (named(token, "toolResult") or named(token, "pz.events")) return true;
+    }
+    return false;
 }
 
 fn copyRange(alloc: Allocator, file: std.Io.File, from: u64, to: u64, out: *std.ArrayList(u8)) !void {
+    if (out.items.len > pi.max_session_bytes or to - from > pi.max_session_bytes - out.items.len) return error.StreamTooLong;
     var at = from;
     while (at < to) {
         const n: usize = @intCast(@min(to - at, 1024 * 1024));
@@ -125,15 +141,27 @@ fn copyRange(alloc: Allocator, file: std.Io.File, from: u64, to: u64, out: *std.
     }
 }
 
-/// `line` with its message's `content` replaced by one text block: the start
-/// of the output and a note. False when the line has no content to cut.
+/// Validate even the hidden suffix before extracting spans. Index hints and
+/// nested metadata do not establish a message role or an output's location.
 fn elide(alloc: Allocator, line: []const u8, excerpt: usize, out: *std.ArrayList(u8)) !bool {
-    const key = "\"content\":";
-    const k = std.mem.indexOf(u8, line, key) orelse return false;
-    var v = k + key.len;
-    while (v < line.len and line[v] == ' ') v += 1;
-    const end = skipValue(line, v) orelse return false;
-    const text = firstText(line[v..end]);
+    const raw = std.mem.trim(u8, line, " \t\r");
+    json_depth.checkPiRaw(raw, 0) catch |err| switch (err) {
+        error.InvalidSessionJson => return error.MalformedSessionLine,
+        else => return err,
+    };
+    const kind, const message, const custom, const data = fields(raw, &.{ "type", "message", "customType", "data" });
+    if (named(kind, "custom") and named(custom, "pz.events")) {
+        const events = fields(data, &.{"events"})[0] orelse return false;
+        return elideOutputs(alloc, line, events, excerpt, out);
+    }
+    if (!named(kind, "message")) return false;
+    const role, const content = fields(message, &.{ "role", "content" });
+    if (!named(role, "toolResult")) return false;
+    const body = content orelse return false;
+    if (body[0] != '"' and body[0] != '[') return false;
+    const v = @intFromPtr(body.ptr) - @intFromPtr(line.ptr);
+    const end = v + body.len;
+    const text = firstText(body);
     const keep = safeCut(text, excerpt);
     try out.appendSlice(alloc, line[0..v]);
     try out.appendSlice(alloc, "[{\"type\":\"text\",\"text\":\"");
@@ -146,29 +174,26 @@ fn elide(alloc: Allocator, line: []const u8, excerpt: usize, out: *std.ArrayList
     return true;
 }
 
-/// `line` (pz's native event record) with the text of every `output` that is
-/// longer than `excerpt` cut to its start and a note. False when no output
-/// was cut, or the line does not scan.
-fn elideOutputs(alloc: Allocator, line: []const u8, excerpt: usize, out: *std.ArrayList(u8)) !bool {
-    const key = "\"output\":\"";
+/// Native events use a tagged union. Also accept flat tool_result records.
+fn elideOutputs(alloc: Allocator, line: []const u8, events: []const u8, excerpt: usize, out: *std.ArrayList(u8)) !bool {
+    if (events[0] != '[') return false;
+    var items = events[1 .. events.len - 1];
     var copied: usize = 0;
-    var search: usize = 0;
-    var changed = false;
-    while (std.mem.indexOfPos(u8, line, search, key)) |k| {
-        const quote = k + key.len - 1;
-        const end = skipString(line, quote) orelse return false;
-        const text = line[quote + 1 .. end - 1];
-        search = end;
+    while (takeValue(&items)) |event| {
+        const data = fields(event, &.{"data"})[0];
+        const tag, const result, const direct = fields(data, &.{ "type", "tool_result", "output" });
+        const output = if (tag == null) fields(result, &.{"output"})[0] else if (named(tag, "tool_result")) direct else null;
+        const text = stringBody(output) orelse continue;
         if (text.len <= excerpt) continue;
+        const start = @intFromPtr(text.ptr) - @intFromPtr(line.ptr);
         const keep = safeCut(text, excerpt);
-        try out.appendSlice(alloc, line[copied .. quote + 1]);
+        try out.appendSlice(alloc, line[copied..start]);
         try out.appendSlice(alloc, text[0..keep]);
         var note: [96]u8 = undefined;
         try out.appendSlice(alloc, try std.fmt.bufPrint(&note, "\\n[... {d} bytes of this output stay in the session file]", .{text.len}));
-        copied = end - 1;
-        changed = true;
+        copied = start + text.len;
     }
-    if (!changed) return false;
+    if (copied == 0) return false;
     try out.appendSlice(alloc, line[copied..]);
     return true;
 }
@@ -176,14 +201,18 @@ fn elideOutputs(alloc: Allocator, line: []const u8, excerpt: usize, out: *std.Ar
 /// The end (exclusive) of the string that starts at `buf[i]`, a quote.
 fn skipString(buf: []const u8, i: usize) ?usize {
     var j = i + 1;
-    while (std.mem.indexOfAnyPos(u8, buf, j, "\\\"")) |at| {
-        if (buf[at] == '"') return at + 1;
-        j = at + 2;
+    // Search long output spans with the vectorized single-byte scan.
+    // A quote is escaped exactly when an odd run of backslashes precedes it.
+    while (std.mem.indexOfScalarPos(u8, buf, j, '"')) |at| {
+        var start = at;
+        while (start > j and buf[start - 1] == '\\') start -= 1;
+        if ((at - start) % 2 == 0) return at + 1;
+        j = at + 1;
     }
     return null;
 }
 
-/// The end (exclusive) of the string, array or object that starts at `buf[i]`.
+/// The end of a value in already validated Pi JSON.
 fn skipValue(buf: []const u8, i: usize) ?usize {
     if (i >= buf.len) return null;
     switch (buf[i]) {
@@ -207,23 +236,73 @@ fn skipValue(buf: []const u8, i: usize) ?usize {
             }
             return null;
         },
-        else => return null,
+        else => return std.mem.indexOfAnyPos(u8, buf, i, " \t\r\n,]}") orelse buf.len,
     }
+}
+
+/// Walk only immediate children. The raw Pi validator above checks punctuation,
+/// nesting and strings, so the cursor needs no allocations or recursive stack.
+fn takeValue(rest: *[]const u8) ?[]const u8 {
+    const raw = std.mem.trimStart(u8, rest.*, " \t\r\n,:");
+    const end = skipValue(raw, 0) orelse return null;
+    if (end == 0) return null;
+    rest.* = raw[end..];
+    return raw[0..end];
+}
+
+/// Retain the last occurrence of each requested field, as Pi's decoder does.
+fn fields(token: ?[]const u8, comptime names: []const []const u8) [names.len]?[]const u8 {
+    var result: [names.len]?[]const u8 = @splat(null);
+    const object = token orelse return result;
+    if (object[0] != '{') return result;
+    var rest = object[1 .. object.len - 1];
+    while (takeValue(&rest)) |key| {
+        const value = takeValue(&rest) orelse break;
+        inline for (names, 0..) |name, i| {
+            if (named(key, name)) result[i] = value;
+        }
+    }
+    return result;
+}
+
+fn stringBody(token: ?[]const u8) ?[]const u8 {
+    const value = token orelse return null;
+    if (value[0] != '"') return null;
+    return value[1 .. value.len - 1];
+}
+
+/// All names and tags used here are ASCII. Only a Unicode escape can
+/// spell one of their bytes differently in valid JSON.
+fn named(token: ?[]const u8, expected: []const u8) bool {
+    const raw = stringBody(token) orelse return false;
+    if (raw.len == expected.len) return std.mem.eql(u8, raw, expected);
+    var i: usize = 0;
+    for (expected) |byte| {
+        if (i >= raw.len) return false;
+        if (raw[i] == '\\') {
+            if (raw.len - i < 6 or raw[i + 1] != 'u') return false;
+            const code = std.fmt.parseInt(u16, raw[i + 2 .. i + 6], 16) catch return false;
+            if (code != byte) return false;
+            i += 6;
+        } else {
+            if (raw[i] != byte) return false;
+            i += 1;
+        }
+    }
+    return i == raw.len;
 }
 
 /// The escaped text of the first text in `value` (a content string, or an
 /// array of blocks): the bytes between the quotes of its string.
 fn firstText(value: []const u8) []const u8 {
-    if (value.len == 0) return "";
-    if (value[0] == '"') {
-        const end = skipString(value, 0) orelse return "";
-        return value[1 .. end - 1];
+    if (stringBody(value)) |text| return text;
+    var blocks = value[1 .. value.len - 1];
+    while (takeValue(&blocks)) |block| {
+        const kind, const text = fields(block, &.{ "type", "text" });
+        if (!named(kind, "text")) continue;
+        if (stringBody(text)) |body| return body;
     }
-    const key = "\"text\":\"";
-    const at = std.mem.indexOf(u8, value, key) orelse return "";
-    const start = at + key.len - 1;
-    const end = skipString(value, start) orelse return "";
-    return value[start + 1 .. end - 1];
+    return "";
 }
 
 /// How many of the bytes of `raw` (the inside of a JSON string) to keep so
@@ -370,6 +449,142 @@ test "DISPLAY a big tool result keeps its start and says what stays in the file;
     try testing.expectEqual(@as(usize, 1), cut);
 }
 
+test "DISPLAY-STRUCT spaced Pi text blocks keep the first real text with bounded scratch" {
+    const alloc = testing.allocator;
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(alloc);
+    try line.appendSlice(alloc, "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"content\": [" ++
+        "{\"type\": \"text\", \"text\": \"start");
+    try line.appendNTimes(alloc, 'x', 256 * 1024);
+    try line.appendSlice(alloc, "\"}]}}");
+    var space: [1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&space);
+    var cut: std.ArrayList(u8) = .empty;
+    try testing.expect(try elide(fixed.allocator(), line.items, 5, &cut));
+    try testing.expect(std.mem.indexOf(u8, cut.items, "\"text\":\"start\\n[... ") != null);
+}
+
+test "DISPLAY-STRUCT Pi excerpts resolve actual paths, last keys and escaped names" {
+    const alloc = testing.allocator;
+    const raw = header ++
+        "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"meta\":{\"content\":\"other\"}," ++
+        "\"message\":{\"role\":\"toolResult\",\"content\":\"old\",\"cont\\u0065nt\" \t: [" ++
+        "{\"type\":\"image\",\"text\":\"image\"},{\"type\":\"t\\u0065xt\",\"nested\":{\"text\":\"wrong\"}," ++
+        "\"text\":\"early\",\"te\\u0078t\" : \"right side\"},{\"type\":\"text\",\"text\":\"later\"}]}}\r\n" ++
+        "{\"t\\u0079pe\" : \"message\",\"id\":\"b\",\"parentId\":\"a\",\"m\\u0065ssage\":{" ++
+        "\"role\" : \"toolResult\", \"content\" : \"third line\"}}\n" ++
+        "{\"type\":\"message\",\"id\":\"c\",\"parentId\":\"b\",\"meta\":{\"role\":\"toolResult\"}," ++
+        "\"message\":{\"role\":\"user\",\"content\":\"unchanged\"}}\n";
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFile(&tmp, raw);
+    var stats: Stats = .{};
+    var doc = try load(alloc, tmp.dir, "s", .{ .cap = 1, .excerpt = 5 }, &stats);
+    defer doc.deinit();
+    const a = doc.findEntry("a").?;
+    const meta = a.obj.get("meta").?.object.get("content").?;
+    try testing.expect(meta == .string);
+    try testing.expectEqualStrings("other", meta.string);
+    const first = a.messageContent().?.items[0].object.get("text").?.string;
+    try testing.expect(std.mem.startsWith(u8, first, "right\n[... "));
+    const second = doc.findEntry("b").?.messageContent().?.items[0].object.get("text").?.string;
+    try testing.expect(std.mem.startsWith(u8, second, "third\n[... "));
+    try testing.expectEqualStrings("unchanged", doc.findEntry("c").?.messageObject().?.get("content").?.string);
+    try testing.expectEqual(@as(usize, 2), stats.elided);
+}
+
+test "DISPLAY-HINT user metadata, a nested session tag and a blank prefix cannot hide a tool result" {
+    const alloc = testing.allocator;
+    const padding: [index.head_len + 1]u8 = @splat(' ');
+    const raw = header ++
+        "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"metadata\":{\"role\":\"user\",\"content\":\"shadow\"}," ++
+        "\"message\":{\"role\":\"toolResult\",\"content\":\"first answer\"}}\n" ++
+        "{\"metadata\":{\"type\":\"session\"},\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\"," ++
+        "\"message\":{\"role\":\"toolResult\",\"content\":\"other answer\"}}\n" ++ &padding ++
+        "{\"type\" : \"message\", \"id\" : \"c\", \"parentId\" : \"b\"," ++
+        "\"message\" : { \"role\" : \"tool\\u0052esult\", \"content\" : \"third answer\" }}\n" ++
+        "{\"type\":\"message\",\"id\":\"u\",\"parentId\":\"c\",\"message\":{\"role\":\"user\",\"content\":\"toolResult \\u0061\"}}\n";
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFile(&tmp, raw);
+    var stats: Stats = .{};
+    var doc = try load(alloc, tmp.dir, "s", .{ .cap = 64, .excerpt = 5 }, &stats);
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 3), stats.elided);
+    for ([_][]const u8{ "a", "b", "c" }, [_][]const u8{ "first", "other", "third" }) |id, expected| {
+        const body = doc.findEntry(id).?.messageContent().?.items[0].object.get("text").?.string;
+        try testing.expectEqualStrings(expected, body[0..5]);
+        try testing.expect(std.mem.startsWith(u8, body[5..], "\n[... "));
+    }
+    try testing.expectEqualStrings("toolResult a", doc.findEntry("u").?.messageObject().?.get("content").?.string);
+    var whole = try load(alloc, tmp.dir, "s", .{ .cap = 64, .max_line = 65 }, &stats);
+    defer whole.deinit();
+    try testing.expectEqual(@as(usize, 0), stats.elided);
+    try testing.expectEqualStrings("third answer", whole.findEntry("c").?.messageObject().?.get("content").?.string);
+}
+
+test "DISPLAY-STRUCT a malformed or too deep hidden suffix cannot be clipped into valid Pi" {
+    const prefix = header ++ "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"message\":{" ++
+        "\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"visible";
+    const suffix = "\"}]}}\n";
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const opts: Options = .{ .cap = 1, .excerpt = 3 };
+    for ([_][]const u8{ prefix ++ "\\uZZZZ" ++ suffix, prefix ++ "\xff" ++ suffix, prefix ++ "\"},]}}\n" }) |raw| {
+        try writeFile(&tmp, raw);
+        if (load(testing.allocator, tmp.dir, "s", opts, null)) |shown| {
+            var doc = shown;
+            doc.deinit();
+            return error.TestExpectedError;
+        } else |err| try testing.expectEqual(error.MalformedSessionLine, err);
+    }
+    const opens: [65]u8 = @splat('[');
+    const closes: [65]u8 = @splat(']');
+    try writeFile(&tmp, prefix ++ "\"}," ++ &opens ++ "0" ++ &closes ++ "]}}\n");
+    try testing.expectError(error.SessionJsonDepthExceeded, load(testing.allocator, tmp.dir, "s", opts, null));
+    try writeFile(&tmp, prefix ++ "\\uZZZZ\"}]}}");
+    try testing.expectError(error.TornSessionLine, load(testing.allocator, tmp.dir, "s", opts, null));
+}
+
+test "DISPLAY-STRUCT native excerpts leave unrelated output fields alone" {
+    const alloc = testing.allocator;
+    const raw = "{\"type\":\"custom\",\"customType\":\"pz.events\",\"metadata\":{\"output\":\"unchanged\"}," ++
+        "\"data\":{\"events\":[{\"data\":{\"tool_result\":{\"output\" : \"result body\"}}}," ++
+        "{\"data\":{\"type\":\"text\",\"output\":\"unrelated\"}}]}}";
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    try testing.expect(try elide(alloc, raw, 6, &out));
+    try testing.expect(std.mem.indexOf(u8, out.items, "\"output\":\"unchanged\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out.items, "\"output\":\"unrelated\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out.items, "\"result\\n[... 11 bytes") != null);
+}
+
+test "DISPLAY-STRUCT escaped delimiters survive the cut and allocation errors propagate" {
+    const Case = struct {
+        fn run(alloc: Allocator) !void {
+            const visible =
+                \\A\\\"B\u00e9
+            ;
+            const message =
+                \\{"type":"message","extra":[null,true,-2.5e-4,{"text":"} [ \" \\"}],"message":{"role":"toolResult","content":[{"type":"text","text":"A\\\"B\u00e9hidden"}]}}
+            ;
+            const native =
+                \\{"type":"custom","customType":"pz.events","data":{"events":[{"data":{"tool_result":{"id":"x","output":"A\\\"B\u00e9hidden","is_err":false}}}]}}
+            ;
+            for ([_][]const u8{ message, native }) |line| {
+                var cut: std.ArrayList(u8) = .empty;
+                defer cut.deinit(alloc);
+                try testing.expect(try elide(alloc, line, visible.len, &cut));
+                try testing.expect(std.mem.indexOf(u8, cut.items, visible ++ "\\n[... ") != null);
+                try testing.expect(std.mem.indexOf(u8, cut.items, "hidden") == null);
+                try json_depth.checkPiRaw(cut.items, 0);
+            }
+        }
+    };
+    var stable = testing.FailingAllocator.init(testing.allocator, .{ .resize_fail_index = 0 });
+    try testing.checkAllAllocationFailures(stable.allocator(), Case.run, .{});
+}
+
 test "DISPLAY the cut never splits an escape, a character or a surrogate pair" {
     const alloc = testing.allocator;
     const seeds = [_][]const u8{
@@ -491,7 +706,7 @@ test "DISPLAY-NATIVE a native event record keeps its small outputs and shortens 
     try line.appendSlice(alloc, "\"}},{\"data\":{\"type\":\"text\",\"text\":\"said \\\"output\\\":\\\"not one\"}}]}}");
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(alloc);
-    try testing.expect(try elideOutputs(alloc, line.items, 1024, &out));
+    try testing.expect(try elide(alloc, line.items, 1024, &out));
     try testing.expect(out.items.len < 3000);
     const parsed = try std.json.parseFromSlice(std.json.Value, alloc, out.items, .{});
     defer parsed.deinit();
@@ -501,7 +716,7 @@ test "DISPLAY-NATIVE a native event record keeps its small outputs and shortens 
     try testing.expect(std.mem.indexOf(u8, cut, "50000 bytes of this output stay in the session file]") != null);
     // A record with nothing to cut is left alone.
     out.clearRetainingCapacity();
-    try testing.expect(!try elideOutputs(alloc, "{\"output\":\"short\"}", 1024, &out));
+    try testing.expect(!try elide(alloc, "{\"output\":\"short\"}", 1024, &out));
 }
 
 test "DISPLAY-CUT an escaped backslash before u... is text, not a surrogate escape" {
