@@ -368,6 +368,9 @@ test "e2e text + thinking + text" {
 
     try ui.onProvider(.{ .text = "Let me think..." });
     try ui.onProvider(.{ .thinking = "analyzing the problem" });
+    // Always include the elapsed-time label in the collapsed preview.
+    const block = &ui.tr.blocks.items[1];
+    block.thinking_started_ms = block.thinking_started_ms.? - 1000;
     try ui.onProvider(.{ .text = "Here is my answer." });
 
     var vs = try VScreen.init(std.testing.allocator, 40, 10);
@@ -380,6 +383,22 @@ test "e2e text + thinking + text" {
         defer std.testing.allocator.free(row);
         try std.testing.expect(std.mem.indexOf(u8, row, "Let me think") != null);
     }
+    {
+        const row = try vs.rowText(std.testing.allocator, 2);
+        defer std.testing.allocator.free(row);
+        try std.testing.expect(std.mem.indexOf(u8, row, "Thought for ") != null);
+        try std.testing.expect(std.mem.indexOf(u8, row, "analyzing") != null);
+    }
+    {
+        const row = try vs.rowText(std.testing.allocator, 4);
+        defer std.testing.allocator.free(row);
+        try std.testing.expect(std.mem.indexOf(u8, row, "Here is my answer") != null);
+    }
+    // At 40 columns the duration and the preview share a clipped row.
+    // Widening must reveal the remaining text in the same position.
+    try ui.resize(64, 10);
+    try vs.resize(64, 10);
+    try renderToVs(&ui, &vs);
     {
         const row = try vs.rowText(std.testing.allocator, 2);
         defer std.testing.allocator.free(row);

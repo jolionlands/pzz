@@ -2835,14 +2835,27 @@ test "bash handler cancels running child and reaps TERM-resistant process" {
         .sink = &sink_impl.sink,
     };
 
+    defer if (ctx.res) |res| handler.deinitResult(res);
     const thr = try std.Thread.spawn(.{}, RunCtx.run, .{&ctx});
-    try iog.sleepNs(20 * std.time.ns_per_ms);
-    cancel_impl.canceled.store(true, .release);
-    thr.join();
+    {
+        defer {
+            cancel_impl.canceled.store(true, .release);
+            thr.join();
+        }
+        // The first output is the child's PID. Cancel only once the child is
+        // running, even when the runner takes longer to spawn the shell.
+        const until = monotonicNs() +| 5 * std.time.ns_per_s;
+        while (monotonicNs() < until) {
+            sink_impl.mu.lockUncancelable(iog.get());
+            const ready = sink_impl.saw_out or sink_impl.done;
+            sink_impl.mu.unlock(iog.get());
+            if (ready) break;
+            try iog.sleepNs(2 * std.time.ns_per_ms);
+        }
+    }
 
     if (ctx.err) |run_err| return run_err;
     const res = ctx.res orelse return error.TestUnexpectedResult;
-    defer handler.deinitResult(res);
 
     sink_impl.mu.lockUncancelable(iog.get());
     const saw_out = sink_impl.saw_out;
@@ -2851,8 +2864,17 @@ test "bash handler cancels running child and reaps TERM-resistant process" {
 
     try std.testing.expectEqual(@as(usize, 1), res.out.len);
     const bg_pid = try std.fmt.parseInt(std.posix.pid_t, res.out[0].chunk, 10);
-    defer std.posix.kill(bg_pid, std.posix.SIG.KILL) catch {}; // test: error irrelevant
-    try WaitGone.run(bg_pid);
+    try std.testing.expect(bg_pid > 1);
+    WaitGone.run(bg_pid) catch |err| {
+        // Never signal the PID after the child has been confirmed gone.
+        if (err == error.TestUnexpectedResult) {
+            std.posix.kill(bg_pid, std.posix.SIG.KILL) catch |kill_err| switch (kill_err) {
+                error.ProcessNotFound => {},
+                else => return kill_err,
+            };
+        }
+        return err;
+    };
     try oh.snap(@src(),
         \\core.tools.bash.test.bash handler cancels running child and reaps TERM-resistant process.Snap
         \\  .stream: core.tools.Output.Stream
