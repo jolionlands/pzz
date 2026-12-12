@@ -100,7 +100,7 @@ fn objectInt(value: ?Value, key: []const u8) ?i64 {
     const number = numberValue(objectValue(value, key)) orelse return null;
     if (!std.math.isFinite(number)) return null;
     // `Number.isInteger`: 2.0 is an integer, 2.5 is not.
-    if (number != @floor(number)) return null;
+    if (number != @floor(number) or number < -0x1p63 or number >= 0x1p63) return null;
     return @intFromFloat(number);
 }
 
@@ -196,7 +196,7 @@ fn coverageOf(details: Value) ?Coverage {
         .first_covered_entry_id = first,
         .last_covered_entry_id = last,
         .first_kept_entry_id = kept,
-        .source_message_count = @intCast(count),
+        .source_message_count = std.math.cast(u32, count) orelse return null,
         .includes_legacy_summary = objectBool(coverage, "includesLegacySummary") orelse false,
         .rebased_from_compaction_id = objectString(coverage, "rebasedFromCompactionId"),
     };
@@ -210,7 +210,7 @@ fn segmentOf(details: Value) ?Segment {
     const tokens_before = objectNumber(segment, "tokensBefore") orelse return null;
     const coverage = coverageOf(details) orelse return null;
     return .{
-        .sequence = @intCast(sequence),
+        .sequence = std.math.cast(u32, sequence) orelse return null,
         .summary = summary,
         .coverage = coverage,
         .tokens_before = tokens_before,
@@ -221,15 +221,12 @@ fn segmentOf(details: Value) ?Segment {
 /// marker every segment summary carries.
 pub fn renderSegmentCoverageMarker(alloc: Allocator, sequence: u32, coverage: Coverage) ![]u8 {
     const first_kept = if (coverage.first_kept_entry_id.len == 0) "<compact-all>" else coverage.first_kept_entry_id;
-    var legacy: []const u8 = "";
-    if (coverage.includes_legacy_summary) {
-        if (coverage.rebased_from_compaction_id) |rebased| {
-            legacy = try std.fmt.allocPrint(alloc, "; legacySummary=true; rebasedFrom={s}", .{rebased});
-        } else {
-            legacy = "; legacySummary=true";
-        }
-    }
-    defer if (legacy.len != 0) alloc.free(legacy);
+    const owned = if (coverage.includes_legacy_summary and coverage.rebased_from_compaction_id != null)
+        try std.fmt.allocPrint(alloc, "; legacySummary=true; rebasedFrom={s}", .{coverage.rebased_from_compaction_id.?})
+    else
+        null;
+    defer if (owned) |suffix| alloc.free(suffix);
+    const legacy: []const u8 = owned orelse if (coverage.includes_legacy_summary) "; legacySummary=true" else "";
     return std.fmt.allocPrint(alloc,
         "[Blackhole Append Segment {d}]\n" ++
             "Coverage: {s}..{s}; firstKept={s}; sourceMessages={d}{s}\n" ++
@@ -280,7 +277,8 @@ pub fn collectActiveSegments(alloc: Allocator, entries: []const pi.Entry) !Chain
     var expected_sequence = latest_segment.sequence;
 
     var reversed: std.ArrayList(Segment) = .empty;
-    errdefer reversed.deinit(alloc);
+    // A broken chain returns a union value. Release partial segments on all exits.
+    defer reversed.deinit(alloc);
     var i = entries.len;
     while (i > 0) {
         i -= 1;
@@ -417,6 +415,11 @@ pub fn isRetainedProjection(value: ?Value) bool {
         const number = numberValue(version) orelse return false;
         if (number != 1) return false;
     } else return false;
+    inline for (.{ "retainedTokens", "omittedTokens", "pendingCount" }) |key| {
+        const count = objectNumber(value, key) orelse return false;
+        if (!std.math.isFinite(count) or count < 0) return false;
+        if (std.mem.eql(u8, key, "pendingCount") and count != @floor(count)) return false;
+    }
     const omissions = obj.get("omissions") orelse return false;
     const items = switch (omissions) {
         .array => |array| array.items,
@@ -449,7 +452,11 @@ pub fn isRetainedProjection(value: ?Value) bool {
 /// the marker that replaces the tool output of an entry, when the compaction
 /// dropped it.
 pub fn omissionFor(projection: RetainedProjection, entry_id: []const u8) ?[]const u8 {
-    for (projection.omissions) |omission| {
+    // The hook applies persisted replacements in order, including duplicates.
+    var i = projection.omissions.len;
+    while (i > 0) {
+        i -= 1;
+        const omission = projection.omissions[i];
         if (!std.mem.eql(u8, omission.entry_id, entry_id)) continue;
         return omission.marker;
     }
@@ -459,36 +466,18 @@ pub fn omissionFor(projection: RetainedProjection, entry_id: []const u8) ?[]cons
 /// The retained tool output projection a compaction's details carry
 /// (`retainedToolOutputProjection`, `src/details.ts:44-55`). The omissions
 /// borrow the details' strings; the slice is owned by the caller.
-pub fn retainedProjectionOf(alloc: Allocator, details: ?Value) ?RetainedProjection {
+pub fn retainedProjectionOf(alloc: Allocator, details: ?Value) !?RetainedProjection {
     const value = objectValue(details, "retainedToolOutputProjection") orelse return null;
     if (!isRetainedProjection(value)) return null;
-    const obj = switch (value) {
-        .object => |o| o,
-        else => return null,
-    };
-    const omissions = obj.get("omissions") orelse return null;
-    const items = switch (omissions) {
-        .array => |array| array.items,
-        else => return null,
-    };
-    var out: std.ArrayList(RetainedProjection.Omission) = .empty;
-    errdefer out.deinit(alloc);
-    for (items) |item| {
-        const omission = switch (item) {
-            .object => |o| o,
-            else => continue,
+    // The validator above checked every field. Propagate allocation errors so
+    // a failed projection cannot silently put omitted text back in a request.
+    const items = value.object.get("omissions").?.array.items;
+    const out = try alloc.alloc(RetainedProjection.Omission, items.len);
+    for (out, items) |*saved, item| {
+        saved.* = .{
+            .entry_id = item.object.get("entryId").?.string,
+            .marker = item.object.get("marker").?.string,
         };
-        const entry_id = omission.get("entryId") orelse continue;
-        const marker = omission.get("marker") orelse continue;
-        const entry_text = switch (entry_id) {
-            .string => |text| text,
-            else => continue,
-        };
-        const marker_text = switch (marker) {
-            .string => |text| text,
-            else => continue,
-        };
-        out.append(alloc, .{ .entry_id = entry_text, .marker = marker_text }) catch return null;
     }
-    return .{ .omissions = out.items };
+    return .{ .omissions = out };
 }

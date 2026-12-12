@@ -75,6 +75,23 @@ pi's settings file has more keys than pz's own. pz acts on these of them:
 pi puts its resource keys at the top level of the file; pz has them in a
 `resources` block. The paths of the two places are one list.
 
+### Summary requests and Blackhole
+
+Pi's manual and automatic summaries use the profile's HTTP idle limit and
+provider timeout. A cancelled or expired summary leaves the session unchanged.
+A retry starts a fresh request budget.
+
+Open `/blackhole settings`, choose Global, Project local or Session, and find
+**Provider idle timeout**. Enter a whole number of milliseconds and save.
+Zero shows **Disabled**. Clear the field to return to **Inherit**. A session
+override wins over the project, then the global override and finally the Pi
+profile. Saving another field preserves inherited values.
+
+When replaying append summaries, pz keeps the original messages if the selected
+branch has a broken chain or the fallback summary is missing or ambiguous.
+Persisted tool omissions are applied to matching results. A later edit that
+changes the text keeps the replacement visible.
+
 ## The keys of pi's settings that pz does not act on
 
 The rest of pi's schema has no pz equivalent: pz has no branch summary, no

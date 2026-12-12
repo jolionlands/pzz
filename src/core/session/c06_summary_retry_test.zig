@@ -22,6 +22,7 @@ const Fake = struct {
     sleeps: [4]u64 = undefined,
     sleep_n: usize = 0,
     canceled: bool = false,
+    cancel_on_close: bool = false,
     clock_ms: i64 = 0,
 
     fn start(self: *Fake, _: providers.Request) !*providers.Stream {
@@ -48,7 +49,9 @@ const Fake = struct {
             .start_fail => return null,
         }
     }
-    fn streamDeinit(_: *Fake) void {}
+    fn streamDeinit(self: *Fake) void {
+        if (self.cancel_on_close) self.canceled = true;
+    }
 
     fn sleepFn(ctx: ?*anyopaque, ms: u64) bool {
         const self: *Fake = @ptrCast(@alignCast(ctx.?));
@@ -63,6 +66,11 @@ const Fake = struct {
     fn nowFn(ctx: ?*anyopaque) i64 {
         const self: *Fake = @ptrCast(@alignCast(ctx.?));
         return self.clock_ms;
+    }
+    fn cancelAtStamp(ctx: ?*anyopaque) i64 {
+        const self: *Fake = @ptrCast(@alignCast(ctx.?));
+        self.canceled = true;
+        return 5_000_000;
     }
     fn control(self: *Fake, enabled: bool) compact.SummaryControl {
         return .{ .enabled = enabled, .context = self, .sleep = sleepFn, .is_canceled = canceledFn };
@@ -140,6 +148,30 @@ test "C06 a request that cannot start fails with Pi's transport text and a cance
     try std.testing.expectEqualStrings("Summarization failed: Connection error.", run.failed);
     var canceled: Fake = .{ .steps = &[_]Step{.{ .start_fail = error.ConnectionRefused }}, .canceled = true };
     try std.testing.expectError(error.SummaryCanceled, compact.compactPi(alloc, tmp.dir, "s1", 1, options(&canceled, false)));
+}
+
+test "PZZ compaction checks cancellation after stream cleanup before publishing" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeSession(alloc, tmp.dir);
+    const io = @import("iog").get();
+    const before = try tmp.dir.readFileAlloc(io, "s1.jsonl", alloc, .limited(1 << 20));
+    defer alloc.free(before);
+    for ([_]bool{ true, false }) |on_close| {
+        var fake: Fake = .{ .steps = &[_]Step{.ok}, .cancel_on_close = on_close };
+        var opts = options(&fake, false);
+        if (!on_close) opts.clock = .{ .context = &fake, .now_ms = Fake.cancelAtStamp };
+        if (compact.compactPi(alloc, tmp.dir, "s1", 1, opts)) |run| {
+            defer run.deinit(alloc);
+            return error.PublishedAfterCancel;
+        } else |err| try std.testing.expectEqual(error.SummaryCanceled, err);
+        try std.testing.expect(fake.canceled and fake.starts > 0);
+        if (on_close) try std.testing.expectEqual(@as(usize, 1), fake.starts);
+    }
+    const after = try tmp.dir.readFileAlloc(io, "s1.jsonl", alloc, .limited(1 << 20));
+    defer alloc.free(after);
+    try std.testing.expectEqualStrings(before, after);
 }
 
 test "C06 the compaction entry is stamped after the summaries, from the clock" {

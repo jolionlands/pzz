@@ -32,6 +32,7 @@ pub const Runner = struct {
     retry: loop.PiRetry = .{},
     sleeper: ?*loop.Sleeper = null,
     cancel: ?*loop.CancelSrc = null,
+    abort_slot: ?*providers.AbortSlot = null,
     /// P17: the `pi-blackhole` package owns this run's compaction. Its
     /// `session_before_compact` hook hands Pi a deterministic summary and the
     /// ledger snapshot instead of asking the model
@@ -44,24 +45,23 @@ pub const Runner = struct {
         return self.sleeper.?.sleep(ms) == .canceled;
     }
 
-    fn ctlCanceled(ctx: ?*anyopaque) bool {
-        const self: *Runner = @ptrCast(@alignCast(ctx.?));
-        return if (self.cancel) |c| c.isCanceled() else false;
-    }
-
     fn clockNow(_: ?*anyopaque) i64 {
         return iog.unixMilli();
     }
 
     fn control(self: *Runner) compact.SummaryControl {
+        var policy = self.retry.provider_retry;
+        if (self.retry.timeout_ms) |ms| policy.timeout_ms = ms;
         return .{
+            .interrupt = .{ .slot = self.abort_slot, .cancel = self.cancel, .provider_retry = policy },
+            .idle_ms = self.retry.httpIdleMs(),
+            .request_clock = self.retry.request_clock,
             .enabled = self.retry.enabled,
             .max_retries = self.retry.max_retries,
             .base_delay_ms = self.retry.base_delay_ms,
             .max_agent_delay_ms = self.retry.max_agent_delay_ms,
             .context = self,
             .sleep = if (self.sleeper != null) ctlSleep else null,
-            .is_canceled = ctlCanceled,
         };
     }
 
@@ -180,8 +180,9 @@ pub fn manual(
     retry: loop.PiRetry,
     sleeper: *loop.Sleeper,
     cancel: ?*loop.CancelSrc,
+    abort_slot: ?*providers.AbortSlot,
 ) !Manual {
-    var runner: Runner = .{ .alloc = alloc, .provider = provider, .model = model, .model_max_tokens = model_max_tokens, .settings = settings, .session_dir = null, .retry = retry, .sleeper = sleeper, .cancel = cancel };
+    var runner: Runner = .{ .alloc = alloc, .provider = provider, .model = model, .model_max_tokens = model_max_tokens, .settings = settings, .session_dir = null, .retry = retry, .sleeper = sleeper, .cancel = cancel, .abort_slot = abort_slot };
     const result = compact.compactPi(alloc, dir, sid, now_ms, .{
         .control = runner.control(),
         .clock = .{ .now_ms = Runner.clockNow },
@@ -223,7 +224,7 @@ test "C06 /compact on a session too small says what Pi says" {
     // The provider is never reached: preparation finds nothing to summarize.
     var unused: providers.Provider = undefined;
     var unused_sleeper: loop.PollSleeper = .{};
-    const got = try manual(alloc, tmp.dir, "s1", 0, &unused, "m", 4096, .{}, null, .{}, .{}, &unused_sleeper.sleeper, null);
+    const got = try manual(alloc, tmp.dir, "s1", 0, &unused, "m", 4096, .{}, null, .{}, .{}, &unused_sleeper.sleeper, null, null);
     defer switch (got) {
         .failed => |text| alloc.free(text),
         .compacted => {},
@@ -255,12 +256,9 @@ const CanceledRun = struct {
     }
 };
 
-test "PI140-P06-cancel-texts-manual-compact" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
+fn summaryFixture(alloc: std.mem.Allocator, dir: std.Io.Dir) !void {
     const writer = @import("../core/session/writer.zig");
-    var w = try writer.Writer.init(alloc, tmp.dir, .{});
+    var w = try writer.Writer.init(alloc, dir, .{});
     defer w.deinit();
     var text: [400]u8 = undefined;
     @memset(&text, 'x');
@@ -271,9 +269,123 @@ test "PI140-P06-cancel-texts-manual-compact" {
         try w.append("s1", .{ .at_ms = i * 10 + 3, .data = .{ .stop = .{ .reason = .done } } });
         try w.append("s1", .{ .at_ms = i * 10 + 4, .data = .{ .usage = .{ .in_tok = 100, .out_tok = 100, .tot_tok = 200 } } });
     }
+}
+
+test "PZZ compaction rejects late provider output and preserves the original session" {
+    const Slow = struct {
+        const Binding = providers.Stream.BindAbortable(@This(), next, deinit, abort);
+        provider: providers.Provider = .{ .vt = &providers.Provider.Bind(@This(), start).vt },
+        stream: providers.Stream = .{ .vt = &Binding.vt },
+        aborter: providers.Aborter = .{ .vt = &Binding.aborter_vt },
+        phase: enum { start, next, idle, cancel, zero, automatic },
+        clock: *loop.RequestClock,
+        slot: *providers.AbortSlot,
+        retired: bool = false,
+        was_canceled: bool = false,
+        cancel_src: loop.CancelSrc = .{ .vt = &loop.CancelSrc.Bind(@This(), canceled).vt },
+        index: usize = 0,
+        released: usize = 0,
+
+        fn start(self: *@This(), _: providers.Request) !*providers.Stream {
+            const interrupt = @import("../core/providers/api.zig").start_interrupt;
+            try std.testing.expectEqual(@as(?u32, 2), interrupt.provider_retry.max_retries);
+            try std.testing.expect(interrupt.slot == self.slot and interrupt.cancel != null);
+            try std.testing.expect(self.clock.read() > 0);
+            self.index = 0;
+            if (self.phase == .start) try iog.sleepNs(140 * std.time.ns_per_ms);
+            return &self.stream;
+        }
+        fn next(self: *@This()) !?providers.Event {
+            defer self.index += 1;
+            try std.testing.expect(self.slot.cur == &self.aborter);
+            if (self.index == 1 and self.phase == .automatic) {
+                try std.testing.expect(self.clock.read() < 0);
+                try iog.sleepNs(140 * std.time.ns_per_ms);
+            }
+            if (self.index == 0) switch (self.phase) {
+                .start, .zero => return error.LateRead,
+                .automatic => {},
+                .next => try iog.sleepNs(140 * std.time.ns_per_ms),
+                .idle => {
+                    const deadline = @import("../core/providers/deadline.zig").reader orelse return error.NoIdleLimit;
+                    try deadline.enterRead();
+                    defer deadline.leaveRead();
+                    try iog.sleepNs(140 * std.time.ns_per_ms);
+                },
+                .cancel => self.was_canceled = true,
+            };
+            return switch (self.index) {
+                0 => .{ .text = "LATE_SUMMARY" },
+                1 => .{ .stop = .{ .reason = .done } },
+                else => null,
+            };
+        }
+        fn canceled(self: *@This()) bool {
+            return self.was_canceled;
+        }
+        fn abort(_: *@This()) void {}
+        fn deinit(self: *@This()) void {
+            self.retired = self.slot.cur == null and self.clock.read() == 0;
+            self.released += 1;
+        }
+    };
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try summaryFixture(alloc, tmp.dir);
+    const before = try tmp.dir.readFileAlloc(iog.get(), "s1.jsonl", alloc, .limited(1 << 20));
+    defer alloc.free(before);
+    const dir_path = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(dir_path);
+    inline for (.{ .start, .next, .idle, .cancel, .zero, .automatic }) |phase| {
+        var sleeper: loop.PollSleeper = .{};
+        var clock: loop.RequestClock = .{};
+        var slot: providers.AbortSlot = .{};
+        var slow = Slow{ .phase = phase, .slot = &slot, .clock = &clock };
+        const retry: loop.PiRetry = .{
+            .enabled = false,
+            .provider_retry = .{ .max_retries = 2 },
+            .timeout_ms = if (phase == .idle or phase == .cancel) null else if (phase == .zero) 0 else 60,
+            .http_idle_timeout_ms = if (phase == .idle) 60 else 0,
+            .request_clock = &clock,
+        };
+        const got = if (phase == .automatic) blk: {
+            var runner: Runner = .{
+                .alloc = alloc,
+                .provider = &slow.provider,
+                .model = "m",
+                .model_max_tokens = 4096,
+                .settings = .{ .keep_recent_tokens = 50 },
+                .session_dir = dir_path,
+                .retry = retry,
+                .sleeper = &sleeper.sleeper,
+                .cancel = &slow.cancel_src,
+                .abort_slot = &slot,
+            };
+            break :blk try runner.compact_runner.run("s1", 1);
+        } else try manual(alloc, tmp.dir, "s1", 1, &slow.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, retry, &sleeper.sleeper, &slow.cancel_src, &slot);
+        defer if (got == .failed) alloc.free(got.failed);
+        try std.testing.expect(got == .failed);
+        const expected = if (phase == .idle) "httpIdleTimeoutMs" else if (phase == .cancel) "Compaction cancelled" else "retry.provider.timeoutMs";
+        try std.testing.expect(std.mem.indexOf(u8, got.failed, expected) != null);
+        try std.testing.expectEqual(@as(usize, if (phase == .zero) 0 else 1), slow.released);
+        try std.testing.expect(phase == .zero or slow.retired);
+        try std.testing.expectEqual(@as(i64, 0), clock.read());
+        try std.testing.expect(slot.cur == null);
+        const after = try tmp.dir.readFileAlloc(iog.get(), "s1.jsonl", alloc, .limited(1 << 20));
+        defer alloc.free(after);
+        try std.testing.expectEqualStrings(before, after);
+    }
+}
+
+test "PI140-P06-cancel-texts-manual-compact" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try summaryFixture(alloc, tmp.dir);
     var run: CanceledRun = .{};
     var sleeper: loop.PollSleeper = .{};
-    const got = try manual(alloc, tmp.dir, "s1", 1, &run.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, .{}, &sleeper.sleeper, &run.cancel_src);
+    const got = try manual(alloc, tmp.dir, "s1", 1, &run.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, .{}, &sleeper.sleeper, &run.cancel_src, null);
     defer switch (got) {
         .failed => |msg| alloc.free(msg),
         .compacted => {},

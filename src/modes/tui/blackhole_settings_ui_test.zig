@@ -230,6 +230,99 @@ test "P17-D settings flow: a space on a boolean toggles it and lands in the sear
     try std.testing.expect(try f.has("[ ] off"));
 }
 
+test "PZZ Blackhole idle picker distinguishes inherited, disabled and a value" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    _ = try f.key(.{ .char = '2' });
+    try f.type_("provideridletimeoutms");
+    try std.testing.expect(try f.has("Inherit"));
+    _ = try f.key(.enter);
+    _ = try f.key(.enter);
+    try std.testing.expect(try f.has("Inherit"));
+    _ = try f.key(.right);
+    try std.testing.expect(try f.has("1000"));
+    _ = try f.key(.left);
+    try std.testing.expect(try f.has("Disabled"));
+    _ = try f.key(.enter);
+    _ = try f.key(.ctrl_u);
+    _ = try f.key(.enter);
+    try std.testing.expect(try f.has("Inherit"));
+    try std.testing.expect(!(try f.has("Unsaved")));
+}
+
+test "PZZ Blackhole reset and resave keeps the project idle timeout inherited" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const global = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"providerIdleTimeoutMs\":250}", .{});
+    const project = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"providerIdleTimeoutMs\":0}", .{});
+    try st.writeConfig(a, f.global_dir, global.object);
+    try st.writeConfig(a, f.project_dir, project.object);
+    _ = try f.key(.{ .char = '3' });
+    _ = try f.key(.ctrl_r);
+    _ = try f.key(.{ .char = 'y' });
+    _ = try f.key(.enter);
+    _ = try f.key(.ctrl_s);
+    try std.testing.expect(try f.key(.{ .char = 'y' }) == .close);
+    const saved = (try st.readConfig(a, f.project_dir)).?;
+    try std.testing.expect(!saved.contains(st.idle_key));
+    const effective = try st.layerValues(a, f.flow.paths, f.flow.env, .project);
+    try std.testing.expectEqual(@as(i64, 250), effective.get(st.idle_key).?.integer);
+}
+
+test "PZZ Blackhole idle picker saves custom milliseconds and clears only its own override" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const keep = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"future\":\"keep\"}", .{});
+    try st.writeConfig(a, f.global_dir, keep.object);
+    _ = try f.key(.{ .char = '2' });
+    try f.type_("provideridletimeoutms");
+    _ = try f.key(.enter);
+    _ = try f.key(.ctrl_u);
+    try f.type_("1.5");
+    _ = try f.key(.enter);
+    try std.testing.expect(try f.has("Expected an integer"));
+    _ = try f.key(.ctrl_u);
+    try f.type_("250");
+    _ = try f.key(.enter);
+    _ = try f.key(.ctrl_s);
+    try std.testing.expect(try f.key(.{ .char = 'y' }) == .close);
+    const first = (try st.readConfig(a, f.global_dir)).?;
+    try std.testing.expectEqual(@as(i64, 250), (first.get("providerIdleTimeoutMs") orelse return error.MissingIdle).integer);
+
+    f.flow = try ui.Flow.init(a, f.flow.paths, f.flow.env);
+    _ = try f.key(.{ .char = '3' });
+    _ = try f.key(.enter);
+    _ = try f.key(.ctrl_s);
+    try std.testing.expect(try f.key(.{ .char = 'y' }) == .close);
+    const project = (try st.readConfig(a, f.project_dir)).?;
+    try std.testing.expect(!project.contains("providerIdleTimeoutMs"));
+
+    f.flow = try ui.Flow.init(a, f.flow.paths, f.flow.env);
+    _ = try f.key(.{ .char = '2' });
+    try f.type_("provideridletimeoutms");
+    try std.testing.expect(try f.has("250"));
+    _ = try f.key(.enter);
+    _ = try f.key(.ctrl_u);
+    _ = try f.key(.enter);
+    _ = try f.key(.ctrl_s);
+    try std.testing.expect(try f.key(.{ .char = 'y' }) == .close);
+    const last = (try st.readConfig(a, f.global_dir)).?;
+    try std.testing.expect(!last.contains("providerIdleTimeoutMs"));
+    try std.testing.expectEqualStrings("keep", last.get("future").?.string);
+
+    // Reset removes this optional key without claiming a default value.
+    try st.writeConfig(a, f.global_dir, first);
+    try st.resetScope(a, f.flow.paths, .global);
+    const reset = (try st.readConfig(a, f.global_dir)).?;
+    try std.testing.expect(!reset.contains("providerIdleTimeoutMs"));
+    try std.testing.expectEqualStrings("keep", reset.get("future").?.string);
+}
+
 test "P17-D settings flow: Save asks, writes the package's file and closes; a project save says where" {
     var f: Fixture = undefined;
     try f.init(std.testing.allocator);
@@ -440,6 +533,12 @@ test "P17 session settings: keyboard selects and saves the live session scope" {
     defer f.deinit();
     f.flow.paths.session = .{ .context = &memory, .available_fn = Memory.available, .read_fn = Memory.read, .save_fn = Memory.save };
     _ = try f.key(.{ .char = '4' });
+    try std.testing.expectEqual(st.Scope.session, f.flow.scope);
+    f.flow = try ui.Flow.init(f.arena.allocator(), f.flow.paths, f.flow.env);
+    _ = try f.key(.{ .char = '1' });
+    for (0..3) |_| _ = try f.key(.tab);
+    _ = try f.key(.right);
+    _ = try f.key(.enter);
     try std.testing.expectEqual(st.Scope.session, f.flow.scope);
     try std.testing.expect(try f.has("Session"));
     _ = try f.key(.enter);

@@ -5,12 +5,6 @@ const iog = @import("iog");
 const policy = @import("policy.zig");
 const providers = @import("providers.zig");
 const Deadline = @import("providers/deadline.zig").Deadline;
-fn deadlineMessage(deadline: *const Deadline) []const u8 {
-    return if (deadline.idleExpired())
-        "HTTP idle timeout. Retry or increase httpIdleTimeoutMs."
-    else
-        "Request timed out. Retry or increase retry.provider.timeoutMs.";
-}
 pub const RequestClock = @import("providers/deadline.zig").RequestClock;
 const prov_api = @import("providers/api.zig");
 const session = @import("session.zig");
@@ -2435,7 +2429,7 @@ pub const LoopCtx = struct {
                     .provider_retry = retry.provider_retry,
                 }) catch |cause| {
                     const timed_out = self.deadline.expired();
-                    const deadline_message = deadlineMessage(&self.deadline);
+                    const deadline_message = self.deadline.message();
                     const start_err = if (timed_out) error.Timeout else cause;
                     self.deadline.end();
                     if (self.canceled()) {
@@ -2490,7 +2484,7 @@ pub const LoopCtx = struct {
                 // A socket shutdown can look like EOF, cancellation or an I/O error.
                 // Classify it before accepting any late event or running held tools.
                 if (self.deadline.expired() and !self.canceled()) {
-                    const deadline_message = deadlineMessage(&self.deadline);
+                    const deadline_message = self.deadline.message();
                     self.deadline.end();
                     if (try self.transportFailure(deadline_message) == .retry) continue :state .idle;
                     self.turns +|= 1;

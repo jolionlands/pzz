@@ -68,6 +68,7 @@ pub const Deadline = struct {
     }
 
     pub fn open(self: *Deadline, provider: *api.Provider, req: api.Request, interrupt: api.StartInterrupt) !*api.Stream {
+        if (self.expired()) return error.Timeout;
         const previous = reader;
         reader = if (self.idle_ms != 0) self else null;
         defer reader = previous;
@@ -139,6 +140,13 @@ pub const Deadline = struct {
 
     pub fn idleExpired(self: *const Deadline) bool {
         return self.state.load(.acquire) == .idle;
+    }
+
+    pub fn message(self: *const Deadline) []const u8 {
+        return if (self.idleExpired())
+            "HTTP idle timeout. Retry or increase httpIdleTimeoutMs."
+        else
+            "Request timed out. Retry or increase retry.provider.timeoutMs.";
     }
 
     fn expiry(self: *const Deadline) State {

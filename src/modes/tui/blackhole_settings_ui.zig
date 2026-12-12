@@ -205,7 +205,7 @@ pub const Flow = struct {
 
     fn openEdit(self: *Flow, scope: st.Scope) anyerror!void {
         // Never start an editable draft from fallback defaults.
-        self.values = st.layerValues(self.a, self.paths, self.env, layerFor(scope)) catch |err| {
+        self.values = st.editValues(self.a, self.paths, self.env, layerFor(scope)) catch |err| {
             self.message = st.problem(err) orelse return err;
             return;
         };
@@ -522,7 +522,7 @@ pub const Flow = struct {
                 switch (key) {
                     .enter => {
                         var edit: Inline = .{};
-                        const text = st.jsNum(scratch, n);
+                        const text = if (isIdle(field) and current == null) "" else st.jsNum(scratch, n);
                         try edit.buffer.appendSlice(self.a, text);
                         edit.cursor = edit.buffer.items.len;
                         self.editing = edit;
@@ -563,6 +563,10 @@ pub const Flow = struct {
 
     // ---- the inline number editor -------------------------------------------
 
+    fn isIdle(field: *const st.Field) bool {
+        return std.mem.eql(u8, field.key, st.idle_key);
+    }
+
     fn handleEditing(self: *Flow, scratch: Allocator, key: Key) anyerror!Outcome {
         const visible = try self.visibleFields(scratch);
         const field = &st.fields[visible[@min(self.selected, visible.len -| 1)]];
@@ -570,6 +574,12 @@ pub const Flow = struct {
         switch (key) {
             .esc => self.editing = null,
             .enter => {
+                if (isIdle(field) and std.mem.trim(u8, edit.buffer.items, " \t\r\n").len == 0) {
+                    try self.touched.put(self.a, field.key, {});
+                    _ = self.values.orderedRemove(field.key);
+                    self.editing = null;
+                    return .keep;
+                }
                 const parsed = parseNumber(scratch, field, edit.buffer.items) catch |err| {
                     self.message = switch (err) {
                         error.Empty => "Expected a number",
@@ -636,7 +646,7 @@ pub const Flow = struct {
         if (trimmed.len == 0) return error.Empty;
         const n = st.jsNumber(trimmed) orelse return error.NotANumber;
         if (!std.math.isFinite(n)) return error.NotANumber;
-        if (field.integer and @floor(n) != n) return error.NotAnInteger;
+        if ((field.integer or isIdle(field)) and @floor(n) != n) return error.NotAnInteger;
         if (field.min) |min| if (n < min) return error.TooSmall;
         if (field.max) |max| if (n > max) return error.TooLarge;
         return n;
@@ -650,6 +660,7 @@ pub const Flow = struct {
             const layer = self.tabs()[self.tab_index].layer;
             const scope: st.Scope = switch (layer) {
                 .project => .project,
+                .session => .session,
                 else => .global,
             };
             // An Env or Defaults tab asks for a scope; the global one stands in.
@@ -712,7 +723,15 @@ pub const Flow = struct {
             } else {
                 st.deleteScope(scratch, self.paths, self.scope) catch |err| return self.failed(err);
             }
-            self.values = try self.displayLayer(self.a, layerFor(self.scope));
+            // Refresh an editable draft, never the merged display values. A
+            // failed reload must leave neither a stale override nor defaults
+            // available for a subsequent Save.
+            self.values = st.editValues(self.a, self.paths, self.env, layerFor(self.scope)) catch |err| {
+                self.screen = .selector;
+                self.touched = .empty;
+                self.resetCursor();
+                return self.failed(err);
+            };
             self.initial = try st.cloneObject(self.a, self.values);
             self.touched = .empty;
         }
@@ -839,6 +858,10 @@ pub const Flow = struct {
                     try spans.append(scratch, .{ .text = rest[cut..], .tone = .accent });
                     return;
                 }
+                if (isIdle(field) and (value == null or st.numberOf(value) == 0)) {
+                    try spans.append(scratch, .{ .text = if (value == null) "Inherit" else "Disabled", .tone = if (selected) .accent else .muted });
+                    return;
+                }
                 const text = if (value) |v| (if (st.numberOf(v)) |n| st.jsNum(scratch, n) else try jsValueText(scratch, v)) else "undefined";
                 try spans.append(scratch, .{ .text = text, .tone = if (selected) .text else .muted });
             },
@@ -869,7 +892,12 @@ pub const Flow = struct {
     }
 
     fn descriptionRows(self: *Flow, scratch: Allocator, field: *const st.Field, value: ?Value, width: usize, out: *std.ArrayList(box.Row)) anyerror!void {
-        var desc: []const u8 = field.description;
+        // The imported table preserves the package catalogue. Explain what
+        // this worker actually does, including the distinction from zero.
+        var desc: []const u8 = if (isIdle(field))
+            "Limit waits for headers and response data. Enter 0 to disable. Clear the field to inherit."
+        else
+            field.description;
         if (field.kind == .number) {
             var parts: std.ArrayList([]const u8) = .empty;
             if (field.min != null and field.max != null) {
@@ -879,7 +907,7 @@ pub const Flow = struct {
             } else if (field.max) |max| {
                 try parts.append(scratch, try std.fmt.allocPrint(scratch, "max: {s}", .{st.jsNum(scratch, max)}));
             }
-            if (field.integer) try parts.append(scratch, "integer only");
+            if (field.integer or isIdle(field)) try parts.append(scratch, "integer only");
             if (parts.items.len > 0) {
                 const suffix = try std.fmt.allocPrint(scratch, "({s})", .{try std.mem.join(scratch, ", ", parts.items)});
                 desc = if (desc.len > 0) try std.fmt.allocPrint(scratch, "{s} {s}", .{ desc, suffix }) else suffix;
@@ -913,7 +941,7 @@ pub const Flow = struct {
             },
             .choice => try hints.appendSlice(a, &.{ .{ "enter/space", "cycle" }, .{ "←/→", "prev/next" } }),
             .number => if (field.step != null) {
-                try hints.appendSlice(a, &.{ .{ "enter/space", "edit" }, .{ "←/→", "step" } });
+                try hints.appendSlice(a, &.{ .{ "enter", "edit" }, .{ "←/→", "step" } });
             } else {
                 try hints.append(a, .{ "enter", "edit" });
             },
