@@ -174,6 +174,42 @@ test "PZZ compaction checks cancellation after stream cleanup before publishing"
     try std.testing.expectEqualStrings(before, after);
 }
 
+test "PZZ compaction checks cancellation again after syncing temporary bytes" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeSession(a, tmp.dir);
+    const io = @import("iog").get();
+    const before = try tmp.dir.readFileAlloc(io, "s1.jsonl", a, .limited(1 << 20));
+    defer a.free(before);
+
+    // This signal becomes visible only once the replacement file exists.
+    const Probe = struct {
+        dir: std.Io.Dir,
+        observed: bool = false,
+        fn cancel(raw: ?*anyopaque) bool {
+            const self: *@This() = @ptrCast(@alignCast(raw.?));
+            self.dir.access(@import("iog").get(), ".s1.jsonl.tmp", .{}) catch return false;
+            self.observed = true;
+            return true;
+        }
+    };
+    var probe: Probe = .{ .dir = tmp.dir };
+    var fake = Fake{ .steps = &[_]Step{.ok} };
+    var opts = options(&fake, false);
+    opts.control = .{ .context = &probe, .is_canceled = Probe.cancel };
+    if (compact.compactPi(a, tmp.dir, "s1", 1, opts)) |run| {
+        defer run.deinit(a);
+        return error.PublishedAfterCancel;
+    } else |err| try std.testing.expectEqual(error.SummaryCanceled, err);
+    try std.testing.expect(probe.observed);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".s1.jsonl.tmp", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "s1.jsonl.lock", .{}));
+    const after = try tmp.dir.readFileAlloc(io, "s1.jsonl", a, .limited(1 << 20));
+    defer a.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
 test "C06 the compaction entry is stamped after the summaries, from the clock" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

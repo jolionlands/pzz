@@ -7749,11 +7749,12 @@ fn runTui(
         .out = out,
         .pause = &watcher.pause_ctl,
     };
-    var prompt_reader = tui_input.Reader.init(stdin_fd);
-    defer prompt_reader.deinit();
+    // Keep input read ahead during a startup prompt for the live editor.
+    var reader = tui_input.Reader.init(stdin_fd);
+    defer reader.deinit();
     var prompt_ask_ctx = PromptAskCtx{
         .ask_ui = &ask_ui_ctx,
-        .reader = &prompt_reader,
+        .reader = &reader,
         .presence = &presence,
     };
     // P14: a plugin tool's `ctx.ui.confirm` (`ssh_run`'s `confirm`) asks through
@@ -8026,7 +8027,21 @@ fn runTui(
         if (init_startup) try runStartupCmd(alloc, &ui, pol.allowsCmd("startup"), home, contextOpts(&run_cmd), resource_cmds.skills, startup_details);
         const cmd: CmdRes = if (init_refusal != null or init_startup) .handled else if (init_expanded != null) .unhandled else try handleSlashCommandWithStore(
             store,
-            .{ .ui = &ui, .refs = selection_refs, .interactive = is_tty, .keys_panel = &keys_panel, .files = &files_tracker, .settings_path = piSettingsPath(&run_cmd) },
+            .{
+                .ui = &ui,
+                .refs = selection_refs,
+                .interactive = is_tty,
+                .keys_panel = &keys_panel,
+                .files = &files_tracker,
+                .settings_path = piSettingsPath(&run_cmd),
+                .compact_surface = if (raw_on) .{
+                    .reader = &reader,
+                    .out = out,
+                    .ui = &ui,
+                    .presence = &presence,
+                    .native_route = native_rt,
+                } else null,
+            },
             alloc,
             prompt,
             sid,
@@ -8122,7 +8137,7 @@ fn runTui(
                 .pi_layout = run_cmd.profile != null,
             });
         }
-        if (cmd == .compacted) {
+        if (cmd == .compacted and !ui.pi) {
             ui.panels.noteCompaction();
         }
         if (cmd == .scoped_models) try runScopedModels(alloc, prompt, &scope_owned, &models_list, picker_models, &init_cmd_out.writer);
@@ -8239,8 +8254,8 @@ fn runTui(
         };
         live_tctx.pi_retry.request_clock = &ui.request_clock;
         ui.provider_timeout_ms = live_tctx.pi_retry.timeout_ms;
-        var reader = tui_input.Reader.initWithNotify2(stdin_fd, bg_mgr.wakeFd(), live_turn.wakeFd());
-        defer reader.deinit();
+        reader.notify_fd_a = bg_mgr.wakeFd();
+        reader.notify_fd_b = live_turn.wakeFd();
         var live_ask_ctx = LiveAskCtx{
             .live = &live_turn,
         };
@@ -9252,7 +9267,21 @@ fn runTui(
                             if (cmd_refusal) |m| try writeTextLine(alloc, &cmd_out.writer, "{s}\n", .{m});
                             const cmd: CmdRes = if (cmd_refusal != null) .handled else if (expanded != null) .unhandled else try handleSlashCommandWithStore(
                                 store,
-                                .{ .ui = &ui, .refs = selection_refs, .keys_panel = &keys_panel, .files = &files_tracker, .settings_path = piSettingsPath(&run_cmd), .new_session_busy = live_turn.isBusy() or settings_turn.current != null or pending.total() != 0 },
+                                .{
+                                    .ui = &ui,
+                                    .refs = selection_refs,
+                                    .keys_panel = &keys_panel,
+                                    .files = &files_tracker,
+                                    .settings_path = piSettingsPath(&run_cmd),
+                                    .new_session_busy = live_turn.isBusy() or settings_turn.current != null or pending.total() != 0,
+                                    .compact_surface = if (raw_on) .{
+                                        .reader = &reader,
+                                        .out = out,
+                                        .ui = &ui,
+                                        .presence = &presence,
+                                        .native_route = native_rt,
+                                    } else null,
+                                },
                                 alloc,
                                 prompt,
                                 sid,
@@ -9475,7 +9504,7 @@ fn runTui(
                                 continue;
                             }
                             if (cmd == .handled or cmd == .document or cmd == .compacted or cmd == .resumed or cmd == .scoped_models) {
-                                if (cmd == .compacted) ui.panels.noteCompaction();
+                                if (cmd == .compacted and !ui.pi) ui.panels.noteCompaction();
                                 // pi re-sets the title and the footer on
                                 // `session_info_changed`; both follow the panel.
                                 try setTerminalTitle(alloc, out, run_cmd.profile != null, ui.panels.session_name, safe_cwd.text, &title_name);
@@ -10348,7 +10377,7 @@ fn runTui(
             }
             if (cmd == .handled or cmd == .document or cmd == .compacted or cmd == .resumed or cmd == .undo or cmd == .scoped_models) {
                 try setTerminalTitle(alloc, out, run_cmd.profile != null, ui.panels.session_name, safe_cwd.text, &title_name);
-                if (cmd == .compacted) ui.panels.noteCompaction();
+                if (cmd == .compacted and !ui.pi) ui.panels.noteCompaction();
                 try syncBgFooter(alloc, &ui, &bg_mgr);
                 try ui.setModel(model);
                 try ui.setProvider(provider_label);
@@ -11268,7 +11297,7 @@ fn runRpc(
                 defer dir.close(iog.get());
                 if (tools_rt.pi) |pi_mode_state| {
                     var manual_sleeper: core.loop.PollSleeper = .{ .cancel = audit_hooks.run_hooks.cancel };
-                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, model, pi_mode_state.max_tokens, pi_mode_state.compaction, if (req.arg) |a| (if (a.len > 0) a else null) else null, pi_auto_compact.summaryThinking(pi_mode_state.reasoning, popts), pi_mode_state.retry, &manual_sleeper.sleeper, audit_hooks.run_hooks.cancel, audit_hooks.run_hooks.abort_slot) catch |err| {
+                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, model, pi_mode_state.max_tokens, pi_mode_state.compaction, if (req.arg) |a| (if (a.len > 0) a else null) else null, pi_auto_compact.summaryThinking(pi_mode_state.reasoning, popts), pi_mode_state.retry, &manual_sleeper.sleeper, .{ .cancel = audit_hooks.run_hooks.cancel, .slot = audit_hooks.run_hooks.abort_slot }) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const err_msg = try report.rpc(alloc, "compact session", err);
                         defer alloc.free(err_msg);
@@ -12506,8 +12535,22 @@ fn handleSlashCommandWithStore(
             };
             if (tools_rt.pi) |pi_mode_state| {
                 // Pi profile: Pi's compaction (`AgentSession.compact`), its texts and its settings.
-                var manual_sleeper: core.loop.PollSleeper = .{ .cancel = audit_hooks.run_hooks.cancel };
-                const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), prov, model.*, pi_mode_state.max_tokens, pi_mode_state.compaction, if (arg.len > 0) arg else null, pi_auto_compact.summaryThinking(pi_mode_state.reasoning, (if (thinking) |t| t.* else args_mod.ThinkingLevel.off).toProviderOpts()), pi_mode_state.retry, &manual_sleeper.sleeper, audit_hooks.run_hooks.cancel, audit_hooks.run_hooks.abort_slot) catch |err| {
+                var job = ManualJob{
+                    .alloc = alloc,
+                    .dir = dir,
+                    .sid = sid.*,
+                    .now_ms = audit_hooks.now_ms(),
+                    .provider = prov,
+                    .model = model.*,
+                    .max_tokens = pi_mode_state.max_tokens,
+                    .settings = pi_mode_state.compaction,
+                    .instructions = if (arg.len > 0) arg else null,
+                    .thinking = pi_auto_compact.summaryThinking(pi_mode_state.reasoning, (if (thinking) |t| t.* else args_mod.ThinkingLevel.off).toProviderOpts()),
+                    .retry = pi_mode_state.retry,
+                    .parent = audit_hooks.run_hooks.cancel,
+                    .slot = audit_hooks.run_hooks.abort_slot,
+                };
+                const result = job.execute(if (resume_view) |view| view.compact_surface else null) catch |err| {
                     try runtimeCtlAudit(ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                     const em = try report.cli(alloc, "compact session", err);
                     defer alloc.free(em);
@@ -14968,7 +15011,135 @@ fn openLocalImage(alloc: std.mem.Allocator, ui: *tui_harness.Ui, pol: *const Run
     return true;
 }
 
+/// Only the terminal thread owns these handles. The worker borrows the job
+/// until join and publishes progress through the existing atomic request clock.
+const ManualSurface = struct {
+    ui: *tui_harness.Ui,
+    reader: ?*tui_input.Reader,
+    out: *std.Io.Writer,
+    presence: *SessionPresence,
+    native_route: ?*NativeRoute = null,
+
+    fn update(self: ManualSurface) !void {
+        if (self.presence.lease) |*lease| {
+            const stamp = self.ui.request_clock.read();
+            const phase: ?center_presence.Phase = if (stamp > 0) .waiting else if (stamp < 0) .streaming else null;
+            try lease.progress(.working, phase, @abs(stamp), 0, null, iog.unixMilli());
+        }
+        try self.ui.draw(self.out);
+    }
+};
+
+const ManualJob = struct {
+    alloc: std.mem.Allocator,
+    dir: std.Io.Dir,
+    sid: []const u8,
+    now_ms: i64,
+    provider: *core.providers.Provider,
+    model: []const u8,
+    max_tokens: u64,
+    settings: @import("../core/session/pi_compaction.zig").Settings,
+    instructions: ?[]const u8,
+    thinking: pi_auto_compact.SummaryThinking,
+    retry: core.loop.PiRetry,
+    parent: ?*core.loop.CancelSrc,
+    slot: ?*core.providers.AbortSlot,
+    local_slot: core.providers.AbortSlot = .{},
+    publication: core.session.compact.SummaryPublication = .{},
+    cancel_src: core.loop.CancelSrc = .{ .vt = &core.loop.CancelSrc.Bind(@This(), isCanceled).vt },
+    done: std.atomic.Value(bool) = .init(false),
+    result: anyerror!pi_auto_compact.Manual = undefined,
+
+    fn isCanceled(self: *ManualJob) bool {
+        return self.publication.state.load(.acquire) == .canceled or (if (self.parent) |p| p.isCanceled() else false);
+    }
+
+    fn summarize(self: *ManualJob, cancel: ?*core.loop.CancelSrc) !pi_auto_compact.Manual {
+        var sleeper: core.loop.PollSleeper = .{ .cancel = cancel };
+        return pi_auto_compact.manual(self.alloc, self.dir, self.sid, self.now_ms, self.provider, self.model, self.max_tokens, self.settings, self.instructions, self.thinking, self.retry, &sleeper.sleeper, .{
+            .cancel = cancel,
+            .slot = self.slot,
+            .publication = &self.publication,
+        });
+    }
+
+    fn work(self: *ManualJob) void {
+        self.result = self.summarize(&self.cancel_src);
+        self.done.store(true, .release);
+    }
+
+    fn requestStop(self: *ManualJob) void {
+        if (self.publication.cancel()) self.slot.?.abort();
+    }
+
+    fn waitForResult(self: *ManualJob, surface: ManualSurface) !void {
+        var redraw_at: i64 = 0;
+        while (!self.done.load(.acquire)) {
+            if (surface.reader) |reader| {
+                if (self.publication.state.load(.acquire) == .preparing and try reader.pollCancel()) self.requestStop();
+            }
+            const previous = surface.ui.manual_compaction;
+            surface.ui.manual_compaction = switch (self.publication.state.load(.acquire)) {
+                .preparing => .running,
+                .canceled => .canceling,
+                .saving => .saving,
+            };
+            if (surface.ui.manual_compaction != previous) redraw_at = 0;
+            const now = core.loop.RequestClock.now();
+            if (now >= redraw_at) {
+                try surface.update();
+                redraw_at = now + 100;
+            }
+            try iog.sleepNs(25 * std.time.ns_per_ms);
+        }
+    }
+
+    fn execute(self: *ManualJob, terminal: ?ManualSurface) !pi_auto_compact.Manual {
+        const surface = terminal orelse return self.summarize(self.parent);
+        const ui = surface.ui;
+        const previous = ui.panels.run_state;
+        const previous_timeout = ui.provider_timeout_ms;
+        ui.panels.run_state = .streaming;
+        ui.panels.compaction_until_ms = 0;
+        ui.provider_timeout_ms = self.retry.timeout_ms;
+        ui.manual_compaction = .running;
+        defer {
+            ui.manual_compaction = .off;
+            ui.panels.run_state = previous;
+            ui.provider_timeout_ms = previous_timeout;
+        }
+        self.retry.request_clock = &ui.request_clock;
+        if (self.slot == null) self.slot = &self.local_slot;
+        // A canceled chat turn leaves its own poll set until the next turn.
+        // Manual summaries have their own lifetime, including the native client.
+        var poll = RunHookCancelPoll{ .source = &self.cancel_src };
+        poll.install(surface.native_route);
+        defer poll.deinit();
+        const thread = try std.Thread.spawn(.{}, work, .{self});
+        self.waitForResult(surface) catch |err| {
+            // Terminal failures must not leave a worker using borrowed state.
+            self.requestStop();
+            thread.join();
+            // The terminal error came first. The joined worker may itself
+            // have failed in response to the stop request.
+            const abandoned = self.result catch return err;
+            if (abandoned == .failed) self.alloc.free(abandoned.failed);
+            return err;
+        };
+        thread.join();
+        const result = try self.result;
+        if (result == .failed) {
+            const text = result.failed;
+            if (std.mem.eql(u8, text, "Compaction cancelled")) ui.peer_aborted = true;
+            if (std.mem.indexOf(u8, text, "HTTP idle timeout.") != null or
+                std.mem.indexOf(u8, text, "Request timed out.") != null) ui.peer_timeout = true;
+        }
+        return result;
+    }
+};
+
 const ResumeView = struct {
+    compact_surface: ?ManualSurface = null,
     new_session_busy: bool = false,
     keys_panel: ?*tui_keys.Panel = null,
     ui: *tui_harness.Ui,
@@ -27881,16 +28052,19 @@ fn runBashMode(
             alloc.free(shell_argv.argv);
             if (shell_argv.path) |p| alloc.free(p);
         }
-        const spawn_opts: std.process.SpawnOptions = .{
+        var spawn_opts: std.process.SpawnOptions = .{
             .argv = shell_argv.argv,
             .stdin = .ignore,
             .stdout = .pipe,
             .stderr = .pipe,
         };
+        if (builtin.os.tag != .windows and builtin.os.tag != .wasi) spawn_opts.pgid = 0;
         var child = std.process.spawn(iog.get(), spawn_opts) catch |err| {
             run_failed = err;
             break :blk;
         };
+        // Until the pipes change hands, the child owns their cleanup too.
+        defer if (child.stdout != null or child.stderr != null) child.kill(iog.get());
         const stdout_file = child.stdout orelse {
             run_failed = error.Io;
             break :blk;
@@ -27901,23 +28075,38 @@ fn runBashMode(
         };
         child.stdout = null;
         child.stderr = null;
+        defer stdout_file.close(iog.get());
+        defer stderr_file.close(iog.get());
         const cap: usize = 256 * 1024;
         // UX-47d: Pi's Loader steps its braille frame every 80 ms while the command runs
         // (`loader.js` `DEFAULT_INTERVAL_MS = 80`), so the wait loop repaints on that clock too.
         var bash_loader: BashLoader = .{ .ui = ui, .out = out, .last_ms = iog.unixMilli() };
         pumped = pumpBashPipes(alloc, stdout_file, stderr_file, &out_buf, &err_buf, cap, reader, &bash_loader, if (spill) |*acc| acc else null);
-        cancelled = pumped.cancelled;
-        if (cancelled) {
-            // The user pressed escape: stop the shell the way Pi's bash
-            // execution abort does.
-            if (builtin.os.tag != .windows) if (child.id) |pid| std.posix.kill(pid, std.posix.SIG.TERM) catch {};
+        if (reader == null) {
+            run_term = child.wait(iog.get()) catch |err| blk_wait: {
+                run_failed = err;
+                break :blk_wait null;
+            };
+        } else {
+            while (!pumped.cancelled) {
+                run_term = core.tools.bash.pollInteractiveShell(&child) catch |err| {
+                    run_failed = err;
+                    break;
+                };
+                if (run_term != null or pumped.shouldStop(reader)) break;
+                bash_loader.tick(iog.unixMilli());
+                iog.sleepNs(25 * std.time.ns_per_ms) catch |err| {
+                    run_failed = err;
+                    break;
+                };
+            }
         }
-        run_term = child.wait(iog.get()) catch |err| {
-            run_failed = err;
-            break :blk;
-        };
-        stdout_file.close(iog.get());
-        stderr_file.close(iog.get());
+        cancelled = pumped.cancelled;
+        if (run_term == null) {
+            core.tools.bash.cancelInteractiveShell(&child) catch |err| {
+                run_failed = err;
+            };
+        }
     }
     if (run_failed) |err| {
         const detail = try report.inlineMsg(alloc, err);
@@ -27939,20 +28128,17 @@ fn runBashMode(
     // The transcript copies the output into its own blocks and the session
     // store serializes it, so this copy is ours to free.
     defer alloc.free(output);
-    const is_err = switch (run_term.?) {
-        .exited => |code| code != 0,
-        else => true,
-    };
+    const is_err = cancelled or !run_term.?.success();
 
     // Pi shows nothing for a command with no output, so the empty string is
     // the result; `(cancelled)` comes from the cancelled status below.
     if (ui.pi) {
         // `setComplete(exitCode, cancelled, …)` (`bash-execution.js:88-103`): a non-zero exit
         // prints `(exit N)` and a cancelled command `(cancelled)`; a clean exit prints neither.
-        const code: ?i32 = switch (run_term.?) {
+        const code: ?i32 = if (run_term) |term| switch (term) {
             .exited => |c| @intCast(c),
             else => null,
-        };
+        } else null;
         // UX-47c: Pi's executor keeps only a tail of the output for the row and spills the whole
         // output to a temp file, which `setComplete(..., truncationResult, fullOutputPath)` names
         // (`Output truncated. Full output: <path>`, `bash-execution.js:180-186`).
@@ -27973,6 +28159,16 @@ fn runBashMode(
     }
 
     // Save to session if include mode
+    if (pumped.input_error) |err| {
+        if (err == error.TypeaheadFull) {
+            try ui.tr.append(.{ .err = "Command cancelled because the input buffer is full. Review the queued text before submitting." });
+        } else {
+            const detail = try std.fmt.allocPrint(alloc, "Command cancelled because terminal input failed ({s}).", .{@errorName(err)});
+            defer alloc.free(detail);
+            try ui.tr.append(.{ .err = detail });
+        }
+    }
+
     if (bcmd.include) {
         _ = try appendSessionOrNote(ui, sid, store, .{ .data = .{ .prompt = .{ .text = bcmd.cmd } } });
         _ = try appendSessionOrNote(ui, sid, store, .{ .data = .{ .tool_call = .{
@@ -28073,6 +28269,7 @@ fn pipeReady(file: std.Io.File) PipeReady {
 const BashPump = struct {
     /// The user pressed escape.
     cancelled: bool = false,
+    input_error: ?anyerror = null,
     /// Bytes read from stdout and from stderr that are not in the row buffer: past its cap, or
     /// an append that failed.
     out_dropped: usize = 0,
@@ -28083,6 +28280,15 @@ const BashPump = struct {
     /// A read of stdout or of stderr that failed. The stream ends there, short of its end.
     out_read_error: ?anyerror = null,
     err_read_error: ?anyerror = null,
+
+    fn shouldStop(self: *BashPump, reader: ?*tui_input.Reader) bool {
+        const input = reader orelse return false;
+        self.cancelled = input.pollCancel() catch |err| blk: {
+            self.input_error = err;
+            break :blk true;
+        };
+        return self.cancelled;
+    }
 
     /// One read of a pipe that has something for us: the bytes read, or 0 when the stream is
     /// over. The end of a stream arrives as `error.EndOfStream` on every platform (a broken or
@@ -28183,10 +28389,7 @@ fn pumpBashPipes(
         var out_open = true;
         var err_open = true;
         while (out_open or err_open) {
-            if (reader) |r| if (r.pollCancel() catch false) {
-                pump.cancelled = true;
-                return pump;
-            };
+            if (pump.shouldStop(reader)) return pump;
             if (loader) |l| l.tick(iog.unixMilli());
             var read_any = false;
             if (out_open) switch (pipeReady(out_file)) {
@@ -28227,10 +28430,7 @@ fn pumpBashPipes(
     var out_open = true;
     var err_open = true;
     while (out_open or err_open) {
-        if (reader) |r| if (r.pollCancel() catch false) {
-            pump.cancelled = true;
-            return pump;
-        };
+        if (pump.shouldStop(reader)) return pump;
         if (loader) |l| l.tick(iog.unixMilli());
         fds[0].revents = 0;
         fds[1].revents = 0;
@@ -35932,6 +36132,14 @@ test "UX22 bash mode header shows the command, not the placeholder" {
 }
 
 test "UX22 bash mode escape cancels the command and keeps typed keys" {
+    try checkBashModeInterruption(false);
+}
+
+test "PZZ cancel polling stops a shell command and reports the typeahead limit" {
+    try checkBashModeInterruption(true);
+}
+
+fn checkBashModeInterruption(full: bool) !void {
     // Pi's `Running... (esc to cancel)`: escape stops the shell and the block
     // reports `(cancelled)`; every other byte stays in the composer buffer.
     if (builtin.os.tag == .windows) return error.SkipZigTest;
@@ -35958,23 +36166,31 @@ test "UX22 bash mode escape cancels the command and keeps typed keys" {
     defer dev_null.close(iog.get());
     var reader = tui_input.Reader.init(dev_null.handle);
     defer reader.deinit();
-    reader.inject("ab\x1b");
+    if (full) {
+        reader.typeahead = try std.heap.page_allocator.alloc(u8, 8 * 1024 * 1024);
+        @memset(reader.typeahead, 'q');
+        reader.len = reader.typeahead.len;
+        reader.in_paste = true;
+    } else reader.inject("ab\x1b");
 
     var test_buf: [8192]u8 = undefined;
     var test_out = std.Io.Writer.fixed(&test_buf);
     const noop_pol = noopPolicy();
     try runBashMode(std.testing.allocator, &ui, .{
-        .cmd = "sleep 5",
+        .cmd = if (full) "exec sleep 0.3" else "exec sleep 5",
         .include = false,
     }, "sid-1", &store_impl.session_store, &noop_pol, &reader, &test_out);
 
     var saw_cancel = false;
+    var saw_limit = false;
     for (ui.tr.blocks.items) |blk| {
+        if (std.mem.indexOf(u8, blk.buf.items, "input buffer is full") != null) saw_limit = true;
         if (std.mem.indexOf(u8, blk.buf.items, "(cancelled)") != null) saw_cancel = true;
     }
     try std.testing.expect(saw_cancel);
     // "ab" typed while the command ran is still buffered for the editor.
-    try std.testing.expectEqual(@as(usize, 2), reader.len - reader.pos);
+    try std.testing.expectEqual(full, saw_limit);
+    try std.testing.expectEqual(@as(usize, if (full) 8 * 1024 * 1024 else 2), reader.len - reader.pos);
 }
 
 test "UX22 bash mode with no output adds no marker" {
@@ -47269,6 +47485,100 @@ fn readSessionFileBytes(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const 
     const file = try core.fs_secure.openConfined(dir, path, .{ .mode = .read_only });
     defer file.close(iog.get());
     return try iog.readFileAllocHandle(alloc, file, 1024 * 1024);
+}
+
+test "PZZ manual compaction isolates stale chat cancellation and joins on output failure" {
+    const a = std.testing.allocator;
+    const cfg = try models_json.parse(a,
+        \\{"providers":{"acme":{"baseUrl":"http://acme.test/v1","api":"openai-responses","models":[{"id":"m"}]}}}
+    );
+    var registry = try models_json.buildRegistry(a, .{}, cfg, null);
+    defer registry.deinit();
+    var runtime: NativeProviderRuntime = undefined;
+    var ready = false;
+    var missing: MissingProvider = .{ .alloc = a };
+    var route = try NativeRoute.init(a, &runtime, &ready, &registry, .{}, null, null, "acme", "m", &missing.provider);
+    defer route.deinit();
+    var prior = TurnCancelFlag{};
+    prior.request();
+    route.setCancel(&prior.cancel_poll);
+
+    const Probe = struct {
+        provider: core.providers.Provider = .{ .vt = &core.providers.Provider.Bind(@This(), start).vt },
+        summary: SummaryWriter = .{},
+        route: *NativeRoute,
+        wait_for_cancel: bool,
+        observed: bool = false,
+        fn start(self: *@This(), req: core.providers.Request) !*core.providers.Stream {
+            const poll = self.route.cancel orelse return error.MissingCancellation;
+            if (self.wait_for_cancel) {
+                // Keep the worker pending until the first failed frame even
+                // if it gets scheduled before the terminal thread.
+                const end_ms = core.loop.RequestClock.now() + 5000;
+                while (!poll.isCanceled()) {
+                    if (core.loop.RequestClock.now() >= end_ms) return error.MissedCancellation;
+                    try iog.sleepNs(std.time.ns_per_ms);
+                }
+            }
+            if (poll.isCanceled()) return error.Canceled;
+            self.observed = true;
+            return self.summary.start(req);
+        }
+    };
+    for ([_]bool{ true, false }) |write_error| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try pi_auto_compact.summaryFixture(a, tmp.dir);
+        var probe = Probe{ .route = &route, .wait_for_cancel = write_error };
+        var ui = try tui_harness.Ui.init(a, 80, 20, "m", "p");
+        defer ui.deinit();
+        ui.setPiMode(true);
+        ui.provider_timeout_ms = 6500;
+        const root = try iog.realpathAlloc(a, tmp.dir, ".");
+        defer a.free(root);
+        var presence: SessionPresence = .{ .alloc = a, .root = root, .dir = root, .project = root };
+        defer presence.deinit();
+        try presence.select("s1");
+        var out_storage: [65536]u8 = undefined;
+        var out = std.Io.Writer.fixed(if (write_error) out_storage[0..0] else &out_storage);
+        var slot: core.providers.AbortSlot = .{};
+        var job: ManualJob = .{
+            .alloc = a,
+            .dir = tmp.dir,
+            .sid = "s1",
+            .now_ms = 4500,
+            .provider = &probe.provider,
+            .model = "m",
+            .max_tokens = 4096,
+            .settings = .{ .keep_recent_tokens = 50 },
+            .thinking = .{},
+            .instructions = null,
+            .retry = .{ .enabled = false, .timeout_ms = 2000 },
+            .parent = null,
+            .slot = &slot,
+        };
+        const surface: ManualSurface = .{ .ui = &ui, .reader = null, .presence = &presence, .out = &out, .native_route = &route };
+        if (write_error) {
+            const before = try readSessionFileBytes(a, tmp.dir, "s1");
+            defer a.free(before);
+            try std.testing.expectError(error.WriteFailed, job.execute(surface));
+            try std.testing.expect(job.publication.state.load(.acquire) == .canceled);
+            try std.testing.expect(presence.lease.?.record.state == .working);
+            const after = try readSessionFileBytes(a, tmp.dir, "s1");
+            defer a.free(after);
+            try std.testing.expectEqualStrings(before, after);
+        } else {
+            const result = try job.execute(surface);
+            defer if (result == .failed) a.free(result.failed);
+            try std.testing.expect(probe.observed and result == .compacted);
+        }
+        try std.testing.expect(job.done.load(.acquire));
+        try std.testing.expect(route.cancel == &prior.cancel_poll and prior.isCanceled());
+        try std.testing.expect(ui.manual_compaction == .off and ui.panels.run_state == .idle);
+        try std.testing.expectEqual(@as(?u64, 6500), ui.provider_timeout_ms);
+        try std.testing.expectEqual(@as(i64, 0), ui.request_clock.read());
+        try std.testing.expect(slot.cur == null);
+    }
 }
 
 test "the next turn's provider request carries the summary and not the replaced events" {

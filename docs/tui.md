@@ -149,9 +149,22 @@ The model picker lists the models of the cycle list plus the models of the
 | `/new` | Start a new session. |
 | `/resume` | Resume a session. |
 | `/name <name>` | Name the session. |
+| `/compact [instructions]` | Summarize earlier messages in the active session. |
 | `/export [path]` | Write the session out. HTML by default; a path ending in `.jsonl` writes the log. |
 | `/share` | Share the session. |
 | `/clear` | Clear the transcript. The session file is not touched. |
+
+## Interrupting a command
+
+During `/compact`, the status line shows progress and the remaining request or
+idle time when a limit is active. Press Esc or Ctrl+C to stop the request.
+Cancellation or a timeout before saving leaves the session unchanged. Once
+**Saving compaction** appears, let the write finish.
+
+Esc or Ctrl+C also stops a foreground `!` or `!!` command. Text typed while
+the command runs stays available for editing. Pasted control characters are
+part of the paste. If the 8 MiB input buffer fills, pz stops the command so
+you can review the pending input.
 
 ## Background jobs
 

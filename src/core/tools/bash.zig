@@ -1026,6 +1026,37 @@ fn killTree(pid: TreePid) !void {
     };
 }
 
+/// A shell may close both pipes before it exits. Keep the UI responsive
+/// while waiting. On POSIX pollChild also reaps the process.
+pub fn pollInteractiveShell(child: *std.process.Child) !?std.process.Child.Term {
+    switch (try pollChild(child)) {
+        .pending => return null,
+        .status => |status| {
+            if (builtin.os.tag == .windows) return try child.wait(iog.get());
+            return std.Io.Threaded.statusToTerm(status orelse return error.WaitFailed);
+        },
+    }
+}
+
+/// The caller owns the shell and gives it its own process group on POSIX.
+/// The normal tool and the interactive prompt share the bounded tree cleanup.
+pub fn cancelInteractiveShell(child: *std.process.Child) !void {
+    const id = child.id orelse return;
+    const pid: TreePid = if (builtin.os.tag == .windows) GetProcessId(id) else id;
+    defer if (builtin.os.tag == .windows) {
+        // A bounded wait must not be followed by another, unbounded wait
+        // in Child.kill. The caller has taken ownership of the pipes.
+        win.CloseHandle(id);
+        win.CloseHandle(child.thread_handle);
+        child.id = null;
+    };
+    _ = killTreeAndReap(child, pid) catch |err| {
+        // A failure to launch the tree helper still leaves our shell alive.
+        if (err != error.ChildNotReaped) try forceTerminateAndReap(child);
+        return err;
+    };
+}
+
 fn killTreeAndReap(child: *std.process.Child, pid: TreePid) !?u32 {
     return killTreeAndReapWith(child, pid, TreeKill{}, reap_wait_ms);
 }

@@ -160,7 +160,18 @@ fn rejectBadFile(fd: posix.fd_t) !void {
 
 /// Atomically write `data` into `dir/name` via a temp file.
 /// Steps: delete stale tmp -> create exclusive -> write -> fsync -> rename.
+pub const BeforeReplace = struct {
+    context: *const anyopaque,
+    check: *const fn (*const anyopaque) anyerror!void,
+};
+
 pub fn atomicWriteAt(dir: std.Io.Dir, name: []const u8, data: []const u8) !void {
+    try atomicWriteAtGuarded(dir, name, data, null);
+}
+
+/// The guarded form keeps a cancellation decision adjacent to the atomic
+/// rename. A failed check follows the same cleanup path as a failed write.
+pub fn atomicWriteAtGuarded(dir: std.Io.Dir, name: []const u8, data: []const u8, guard: ?BeforeReplace) !void {
     try validateLeaf(name);
 
     var tmp_buf: [256]u8 = undefined;
@@ -184,6 +195,7 @@ pub fn atomicWriteAt(dir: std.Io.Dir, name: []const u8, data: []const u8) !void 
     tmp_file.close(iog.get());
     open = false;
 
+    if (guard) |g| try g.check(g.context);
     try dir.rename(tmp_name, dir, name, iog.get());
 }
 
