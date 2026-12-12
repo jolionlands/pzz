@@ -2433,7 +2433,12 @@ pub const LoopCtx = struct {
                     // Pi: a request that cannot be made is an assistant error message with the
                     // transport text, and the retry machine reads it like any other (lazy.js:36-45).
                     if (self.opts.pi_turns and !isCanceled(self.opts)) if (pi_http_error.transportText(start_err, .request)) |text| {
-                        const named = if (timed_out) deadline_message else try namedTransportText(self.opts.provider, text, turn_alloc);
+                        const named = if (timed_out)
+                            deadline_message
+                        else if (start_err == error.ProviderRetryDelayExceeded)
+                            text
+                        else
+                            try namedTransportText(self.opts.provider, text, turn_alloc);
                         if (try self.transportFailure(named) == .retry) continue :state .idle;
                         self.turns +|= 1;
                         continue :state .done;
