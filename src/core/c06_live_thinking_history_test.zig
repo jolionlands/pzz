@@ -176,9 +176,13 @@ const Mode = struct {
 
 const Dispatch = struct {
     dispatch: tools.Dispatch = .{ .vt = &tools.Dispatch.Bind(@This(), run).vt },
-    effects: usize = 0,
+    // Both read calls may reach this fixture concurrently.
+    effects: std.atomic.Value(usize) = .init(0),
+    seen: std.atomic.Value(u8) = .init(0),
     fn run(self: *@This(), call: tools.Call, _: *tools.Sink) !tools.Result {
-        self.effects += 1;
+        _ = self.effects.fetchAdd(1, .monotonic);
+        const bit: u8 = if (std.mem.eql(u8, call.id, "call0")) 1 else if (std.mem.eql(u8, call.id, "call1")) 2 else 4;
+        _ = self.seen.fetchOr(bit, .monotonic);
         return .{ .call_id = call.id, .started_at_ms = 0, .ended_at_ms = 0, .out = &.{}, .final = .{ .ok = .{} } };
     }
     fn entries(self: *@This()) [1]tools.Entry {
@@ -275,7 +279,8 @@ test "thinking history live two-turn request owns ordered content and persists c
     defer if (alive) ctx.deinit();
     _ = try ctx.spin();
     try assistantBody(p.body.?);
-    try std.testing.expectEqual(@as(usize, 2), d.effects);
+    try std.testing.expectEqual(@as(usize, 2), d.effects.load(.monotonic));
+    try std.testing.expectEqual(@as(u8, 3), d.seen.load(.monotonic));
     try std.testing.expectEqual(@as(usize, 2), p.copies);
     try std.testing.expectEqualStrings("thtccsrrts", m.order.items);
     ctx.deinit();
@@ -315,7 +320,8 @@ test "thinking history live FsStore teardown reload reaches next request without
         var ctx = try loop.LoopCtx.init(opts);
         defer ctx.deinit();
         _ = try ctx.spin();
-        try std.testing.expectEqual(@as(usize, 2), d.effects);
+        try std.testing.expectEqual(@as(usize, 2), d.effects.load(.monotonic));
+        try std.testing.expectEqual(@as(u8, 3), d.seen.load(.monotonic));
     }
     var store = try fs.Store.init(.{ .alloc = a, .dir = try tmp.dir.openDir(iog.get(), ".", .{}), .replay = .{ .pi_carriers = true } });
     defer store.deinit();
@@ -332,7 +338,7 @@ test "thinking history live FsStore teardown reload reaches next request without
     defer ctx.deinit();
     _ = try ctx.spin();
     try assistantBody(p.body.?);
-    try std.testing.expectEqual(@as(usize, 0), d.effects);
+    try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
 }
 
 test "thinking history live failed canceled read-error and stopless turns retain one failed assistant" {
@@ -358,7 +364,7 @@ test "thinking history live failed canceled read-error and stopless turns retain
         }
         ctx.deinit();
         alive = false;
-        try std.testing.expectEqual(@as(usize, 0), d.effects);
+        try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
         try std.testing.expectEqual(@as(usize, 1), p.copies);
         var assistants: usize = 0;
         var thoughts: usize = 0;
@@ -429,7 +435,7 @@ test "thinking history live details-only boundaries persist one owned invisible 
         } else _ = try ctx.spin();
         ctx.deinit();
         alive = false;
-        try std.testing.expectEqual(@as(usize, 0), d.effects);
+        try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
         try std.testing.expectEqual(@as(usize, 1), p.copies);
         var assistants: usize = 0;
         var carriers: usize = 0;
@@ -476,7 +482,7 @@ test "thinking history live capture OOM cannot dispatch or publish a successful 
     var ctx = try loop.LoopCtx.init(options(&p, &m, &entries, &store.session_store));
     defer ctx.deinit();
     try std.testing.expectError(error.OutOfMemory, ctx.spin());
-    try std.testing.expectEqual(@as(usize, 0), d.effects);
+    try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
     for (store.events.items) |ev| if (ev.data == .stop) {
         try std.testing.expect(ev.data.stop.reason == .err);
     };
@@ -496,7 +502,7 @@ test "thinking history A1 terminal append failure refuses held tools and false s
     var ctx = try loop.LoopCtx.init(options(&p, &m, &entries, &store.session_store));
     defer ctx.deinit();
     try std.testing.expectError(error.TerminalNotDurable, ctx.spin());
-    try std.testing.expectEqual(@as(usize, 0), d.effects);
+    try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
     try std.testing.expectEqual(@as(usize, 0), m.terminal_sessions);
     // Reusing exactly this context must not resend the successful partial call.
     _ = try ctx.spin();
@@ -546,7 +552,7 @@ fn postCallOom(list_failure: bool) !void {
         try std.testing.expectError(error.OutOfMemory, ctx.spin());
         try std.testing.expect(failing.has_induced_failure);
         try std.testing.expectEqual(@as(usize, 1), p.copies);
-        try std.testing.expectEqual(@as(usize, 0), d.effects);
+        try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
         var failed_carriers: usize = 0;
         for (store.events.items) |event| if (event.pi_assistant) |snapshot| {
             try std.testing.expect(snapshot.stop_reason == .err);
@@ -622,7 +628,7 @@ fn postTerminalFault(fault: TerminalFault) !void {
             .reload => error.FixtureReloadFailure,
             .mode => error.FixtureModeFailure,
         }, ctx.spin());
-        try std.testing.expectEqual(@as(usize, 0), d.effects);
+        try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
         var results: usize = 0;
         for (store.events.items) |event| if (event.data == .tool_result) {
             try std.testing.expect(event.data.tool_result.is_err);
@@ -643,7 +649,7 @@ fn postTerminalFault(fault: TerminalFault) !void {
             if (msg.object.get("tool_calls")) |value| calls += value.array.items.len;
             if (std.mem.eql(u8, "tool", msg.object.get("role").?.string)) replies += 1;
         }
-        try summary.writer.print("effects={d},calls={d},results={d}", .{ d.effects, calls, replies });
+        try summary.writer.print("effects={d},calls={d},results={d}", .{ d.effects.load(.monotonic), calls, replies });
     }
     try (@import("ohsnap"){}).snap(@src(),
         \\[]u8
@@ -673,7 +679,7 @@ test "thinking history F3 held-call recovery store failure preserves the origina
     // blocked resolving the held calls is observable as a write error.
     try std.testing.expectError(error.FixtureCompactionFailure, ctx.spin());
     try std.testing.expectEqualStrings("FixtureStoreFailure", m.write_err orelse return error.StoreFailureLost);
-    try std.testing.expectEqual(@as(usize, 0), d.effects);
+    try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
 }
 
 test "thinking history A5 propagated read error preserves parent public event sequence" {
@@ -757,7 +763,7 @@ test "thinking history live a stopless turn is retried after Pi's 2000 ms and th
     try std.testing.expectEqual(@as(usize, 1), fake.n);
     try std.testing.expectEqual(@as(u64, 2000), fake.delays[0]);
     try std.testing.expectEqual(@as(usize, 2), p.starts);
-    try std.testing.expectEqual(@as(usize, 0), d.effects);
+    try std.testing.expectEqual(@as(usize, 0), d.effects.load(.monotonic));
     var failed: usize = 0;
     for (store.events.items) |ev| if (ev.pi_assistant) |snapshot| {
         if (snapshot.stop_reason == api.StopReason.err) failed += 1;

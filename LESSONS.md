@@ -78,6 +78,12 @@ distinct user messages in the next provider request. A separate mock forced
 allocation failure while replacing the queue display. Steering at this stage
 runs between turns. Delivery during a tool batch needs a separate boundary.
 
+Parallel read fixtures need atomic counters. Windows ARM reported one effect
+where the replay test required two. Count both dispatches and check each
+call ID before reload. Keep the existing zero-dispatch assertion after
+reload. Zig 0.17.0 on Linux passed 38 focused checks and four runs of the
+36-test binary, including the failing Windows seed.
+
 ## Interactive shutdown and redraws (2026-11-22)
 
 - Send the quit command through a real terminal after the mock MCP server receives
