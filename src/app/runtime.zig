@@ -193,6 +193,7 @@ const json_event = @import("../modes/json_event.zig");
 const run_usage_mod = @import("run_usage.zig");
 /// Pi 1.4.0's rpc `{"type":"response",…}` records (CLI-12).
 const rpc_record = @import("../modes/rpc_record.zig");
+const pi_rpc_summary = @import("pi_rpc_summary.zig");
 const pi_auto_compact = @import("pi_auto_compact.zig");
 
 const PiLimits = struct { window: u64, max_tokens: u64, reasoning: bool = false };
@@ -2933,6 +2934,23 @@ const LiveTurn = struct {
         settings_operation: ?*SettingsOperation = null,
         captured_input: bool = false,
 
+        fn turnOpts(self: *const Req) TurnCtx.TurnOpts {
+            return .{
+                .sid = self.sid,
+                .prompt = self.prompt,
+                .additional_prompts = self.additional_prompts,
+                .start = self.start,
+                .watchdog_claim = self.watchdog_claim,
+                .model = self.model,
+                .provider_label = self.provider_label,
+                .provider_opts = self.provider_opts,
+                .system_prompt = self.system_prompt,
+                .image = self.image,
+                .settings_operation = self.settings_operation,
+                .captured_input = self.captured_input,
+            };
+        }
+
         fn deinit(self: *Req, alloc: std.mem.Allocator) void {
             alloc.free(self.sid);
             alloc.free(self.prompt);
@@ -3496,20 +3514,7 @@ const LiveTurn = struct {
             ctx.live.alloc.destroy(ctx);
         }
 
-        const run_res = ctx.tctx.run(.{
-            .sid = ctx.req.sid,
-            .prompt = ctx.req.prompt,
-            .additional_prompts = ctx.req.additional_prompts,
-            .start = ctx.req.start,
-            .watchdog_claim = ctx.req.watchdog_claim,
-            .model = ctx.req.model,
-            .provider_label = ctx.req.provider_label,
-            .provider_opts = ctx.req.provider_opts,
-            .system_prompt = ctx.req.system_prompt,
-            .image = ctx.req.image,
-            .settings_operation = ctx.req.settings_operation,
-            .captured_input = ctx.req.captured_input,
-        });
+        const run_res = ctx.tctx.run(ctx.req.turnOpts());
 
         if (ctx.live.watchdog) |bridge| bridge.source().setActive(false);
 
@@ -3790,8 +3795,16 @@ const JsonSink = struct {
     pi: ?*json_event.Writer = null,
     pricing: json_event.Info = .{},
 
+    rpc_mutex: ?*std.Io.Mutex = null,
+    rpc_compacting: std.atomic.Value(bool) = .init(false),
+
     fn push(self: *JsonSink, ev: core.loop.ModeEv) !void {
-        if (self.pi) |writer| return writer.push(ev);
+        if (self.pi) |writer| {
+            if (self.rpc_mutex) |mu| mu.lockUncancelable(iog.get());
+            defer if (self.rpc_mutex) |mu| mu.unlock(iog.get());
+            if (ev == .compaction) self.rpc_compacting.store(ev.compaction == .start, .release);
+            return writer.push(ev);
+        }
         switch (ev) {
             .replay => |payload| try self.emit("replay", payload),
             .custom_start => try self.emit("agent_start", .{}),
@@ -3854,6 +3867,7 @@ const RpcReq = struct {
     /// `prompt`'s `streamingBehavior` (`docs/rpc.md`): `steer` or `followUp`, the queue a
     /// prompt joins when it arrives while the agent runs (`agent-session.js:1665-1677`).
     streamingBehavior: ?[]const u8 = null,
+    mode: ?std.json.Value = null,
     arg: ?[]const u8 = null,
     tools: ?[]const u8 = null,
     provider: ?[]const u8 = null,
@@ -6253,7 +6267,7 @@ fn execWithIoTuiHooksOwned(
     // The CLI `--name` persists the session name the same way `/name` does:
     // as a session event, so it survives a restart.
     if (run_cmd.session_name) |sname| {
-        if (session_dir_path != null) {
+        if (session_dir_path != null or (run_cmd.mode == .rpc and run_cmd.profile != null)) {
             var event = core_session_schema.nameEvent(sname);
             event.at_ms = iog.unixMilli();
             try store.?.append(sid, event);
@@ -10480,14 +10494,6 @@ fn runTui(
     }
 }
 
-/// The rpc stdin reader (`dist/modes/rpc/rpc-mode.js:290-330`). Pi's command loop is async: it
-/// keeps reading commands while a prompt runs, which is why a `steer`, a `follow_up` or a
-/// `prompt` with a `streamingBehavior` is answered *while* the agent streams.
-///
-/// pz's loop handles one command at a time, so the reading happens on its own thread: the loop
-/// takes one line at a time while it is idle, and asks for a look-ahead only while a turn is in
-/// flight. Every line carries whether a turn was running when it arrived, which is what decides
-/// `started` from `queued`.
 const IdleWatchdogConsumer = struct {
     alloc: std.mem.Allocator,
     sid: []const u8,
@@ -10519,198 +10525,181 @@ fn startIdleWatchdog(live: *LiveTurn, turn: *TurnCtx, idle_mode: *core.loop.Mode
     return true;
 }
 
-const RpcInput = struct {
-    alloc: std.mem.Allocator,
-    in: *std.Io.Reader,
-    mu: std.Io.Mutex = .init,
-    cv: std.Io.Condition = .init,
-    /// Lines the loop has not taken yet, in arrival order.
-    queue: std.ArrayListUnmanaged(Line) = .empty,
-    head: usize = 0,
-    /// The idle loop is waiting for a line: read exactly one.
-    want: bool = false,
-    notified: bool = false,
-    /// A turn is in flight: keep reading, every line is a command that arrived while it ran.
-    looking: bool = false,
-    /// The input is at its end (or failed): the loop ends once the queue is drained.
-    closed: bool = false,
-    /// The read failure to report to the loop, if the input failed.
-    err: ?anyerror = null,
-    reading: bool = false,
-    thr: ?std.Thread = null,
+const RpcInput = @import("rpc_input.zig").RpcInput;
 
-    const Line = struct {
-        /// The line without its terminator; null at the end of the input. The caller owns it.
-        text: ?[]u8,
-        while_running: bool,
-        notified: bool = false,
-    };
+/// Public model metadata for the Pi RPC protocol. A provider's headers,
+/// keys and endpoint can contain credentials and stay inside the runtime.
+const PiRpcModel = struct {
+    id: []const u8,
+    name: []const u8,
+    provider: []const u8,
+    api: ?[]const u8 = null,
+    contextWindow: ?u32 = null,
+    maxTokens: ?u32 = null,
+    reasoning: ?bool = null,
+    input: ?[]const []const u8 = null,
+    cost: ?struct { input: f64, output: f64, cacheRead: f64, cacheWrite: f64 } = null,
 
-    fn watchdogNotifier(self: *RpcInput) watchdog_messages.Bridge.Notifier {
-        return .{ .context = self, .notify_fn = notifyWatchdog };
-    }
-
-    fn notifyWatchdog(ctx: ?*anyopaque) void {
-        const self: *RpcInput = @ptrCast(@alignCast(ctx.?));
-        self.mu.lockUncancelable(iog.get());
-        defer self.mu.unlock(iog.get());
-        self.notified = true;
-        self.cv.signal(iog.get());
-    }
-
-    fn start(self: *RpcInput) !void {
-        self.thr = try std.Thread.spawn(.{}, readerLoop, .{self});
-    }
-
-    /// End the thread. A thread blocked in a read of a live stdin cannot be joined; the loop only
-    /// gets here on `quit` or at the end of the input, and the process is on its way out, so that
-    /// thread is detached rather than kept.
-    fn deinit(self: *RpcInput) void {
-        const io = iog.get();
-        self.mu.lockUncancelable(io);
-        self.closed = true;
-        self.want = false;
-        self.looking = false;
-        self.cv.signal(io);
-        const blocked = self.reading;
-        self.mu.unlock(io);
-        if (self.thr) |thr| {
-            if (blocked) thr.detach() else thr.join();
-            self.thr = null;
-        }
-        for (self.queue.items) |line| if (line.text) |text| self.alloc.free(text);
-        self.queue.deinit(self.alloc);
-        self.* = undefined;
-    }
-
-    /// The next line, in arrival order; `text == null` at the end of the input. A line the loop
-    /// asked for while idle waits for its arrival.
-    fn next(self: *RpcInput) !Line {
-        const io = iog.get();
-        self.mu.lockUncancelable(io);
-        defer self.mu.unlock(io);
-        while (true) {
-            if (self.head < self.queue.items.len) {
-                const line = self.queue.items[self.head];
-                self.head += 1;
-                if (self.head == self.queue.items.len) {
-                    self.queue.clearRetainingCapacity();
-                    self.head = 0;
-                }
-                return line;
+    fn init(registry: ?*const models_json.Registry, selected_provider: []const u8, selected_model: []const u8) PiRpcModel {
+        const to = core.providers.model_id.target(if (registry) |reg| reg.models else &.{}, selected_provider, selected_model);
+        const provider = to.provider orelse selected_provider;
+        const model = to.id;
+        var result = PiRpcModel{ .id = model, .name = model, .provider = provider };
+        const native = nativeModelInfo(provider, model);
+        if (native.api.len > 0) result.api = native.api;
+        if (core.providers.models.findModel(model)) |info| {
+            if (std.mem.eql(u8, @tagName(info.provider), provider)) {
+                result.contextWindow = info.ctx_win;
+                result.reasoning = info.thinking;
             }
-            if (self.notified) {
-                self.notified = false;
-                return .{ .text = null, .while_running = false, .notified = true };
-            }
-            if (self.err) |err| return err;
-            if (self.closed) return .{ .text = null, .while_running = false };
-            self.want = true;
-            self.cv.signal(io);
-            self.cv.wait(io, &self.mu) catch {};
         }
-    }
-
-    /// Whether a line is waiting to be taken: while one is, the loop answers it before it
-    /// delivers what the run queued.
-    fn hasLine(self: *RpcInput) bool {
-        const io = iog.get();
-        self.mu.lockUncancelable(io);
-        defer self.mu.unlock(io);
-        return self.head < self.queue.items.len;
-    }
-
-    fn beginLookAhead(self: *RpcInput) void {
-        const io = iog.get();
-        self.mu.lockUncancelable(io);
-        self.looking = true;
-        self.cv.signal(io);
-        self.mu.unlock(io);
-    }
-
-    fn endLookAhead(self: *RpcInput) void {
-        const io = iog.get();
-        self.mu.lockUncancelable(io);
-        self.looking = false;
-        self.mu.unlock(io);
-    }
-
-    fn readerLoop(self: *RpcInput) void {
-        const io = iog.get();
-        while (true) {
-            self.mu.lockUncancelable(io);
-            while (!(self.want or self.looking) and !self.closed) self.cv.wait(io, &self.mu) catch {};
-            if (self.closed) {
-                self.mu.unlock(io);
-                return;
-            }
-            const looking_at_start = self.looking;
-            self.want = false;
-            self.reading = true;
-            self.mu.unlock(io);
-
-            var read_err: ?anyerror = null;
-            const read = readLineAlloc(self.in, self.alloc, '\n', 128 * 1024) catch |err| blk: {
-                read_err = err;
-                break :blk @as(?[]u8, null);
-            };
-
-            self.mu.lockUncancelable(io);
-            self.reading = false;
-            // A line is a command that arrived while a turn ran only when a turn was still
-            // running when it arrived: a look-ahead read that outlives its run (it blocks until
-            // the client sends something) must not turn a later prompt into a queued one.
-            const while_running = looking_at_start and self.looking;
-            if (read_err) |err| {
-                self.err = err;
-                self.closed = true;
-            } else if (read) |text| {
-                self.queue.append(self.alloc, .{ .text = text, .while_running = while_running }) catch |err| {
-                    self.alloc.free(text);
-                    self.err = err;
-                    self.closed = true;
-                };
-            } else self.closed = true;
-            self.cv.signal(io);
-            self.mu.unlock(io);
+        const catalog = registry orelse return result;
+        const entry = catalog.providerEntry(provider) orelse return result;
+        const row = models_json.findProviderModel(entry, model) orelse return result;
+        if (row.name.len != 0) result.name = row.name;
+        if (row.api_name) |api| {
+            result.api = api;
+        } else if (row.api) |api| {
+            result.api = api.dialectId();
+        } else if (entry.api_name) |api| {
+            result.api = api;
+        } else if (entry.api) |api| {
+            result.api = api.dialectId();
         }
+        // Pi's custom provider composer supplies these when the catalog
+        // leaves the limits, supported inputs or prices unspecified.
+        result.contextWindow = if (row.context_window == 0) 128000 else row.context_window;
+        result.maxTokens = if (row.max_tokens == 0) 16384 else row.max_tokens;
+        result.reasoning = row.reasoning;
+        result.input = if (row.input.len == 0) &.{"text"} else row.input;
+        const rates = if (row.cost) |cost| cost.rates else models_json.CostRates{};
+        result.cost = .{
+            .input = rates.input,
+            .output = rates.output,
+            .cacheRead = rates.cache_read,
+            .cacheWrite = rates.cache_write,
+        };
+        return result;
     }
 };
 
-/// RPC and the terminal share queue ordering and per-kind delivery settings.
-/// The default submits one user message per run, with steering first.
-const RpcQueueRun = struct {
-    alloc: std.mem.Allocator,
-    modes: queue_modes.Modes,
-    tctx: *TurnCtx,
-    input: *RpcInput,
-    pending: *PendingQueue,
-    sid: *const []u8,
-    model: *const []const u8,
-    provider_label: *const []const u8,
-    opts: *const core.providers.Opts,
-    system_prompt: ?[]const u8,
+fn rpcSessionId(key: []const u8, private: bool, explicit_id: ?[]const u8) []const u8 {
+    if (private) if (explicit_id) |id| {
+        if (std.mem.eql(u8, key, id)) return id;
+    };
+    return core.session.path.sessionIdOf(key);
+}
 
-    fn drain(self: RpcQueueRun) !void {
-        while (self.pending.peekBatch(self.modes)) |batch| {
-            self.input.beginLookAhead();
-            self.tctx.run(.{
-                .sid = self.sid.*,
-                .prompt = batch.messages[0],
-                .additional_prompts = batch.messages[1..],
-                .model = self.model.*,
-                .provider_label = self.provider_label.*,
-                .provider_opts = self.opts.*,
-                .system_prompt = self.system_prompt,
-                .settings_operation = null,
-                .captured_input = false,
-            }) catch |err| {
-                self.input.endLookAhead();
-                return err;
-            };
-            self.input.endLookAhead();
-            self.pending.consume(self.alloc, batch);
+const RpcTurn = struct {
+    input: *RpcInput,
+    tctx: *TurnCtx,
+    thread: ?std.Thread = null,
+    done: std.atomic.Value(bool) = .init(false),
+    stop: std.atomic.Value(bool) = .init(false),
+    cancel_src: core.loop.CancelSrc = .{ .vt = &core.loop.CancelSrc.Bind(@This(), canceled).vt },
+    parent: ?*core.loop.CancelSrc = null,
+    slot: core.providers.AbortSlot = .{},
+    active_slot: *core.providers.AbortSlot = undefined,
+    request: LiveTurn.Req = undefined,
+    failure: ?anyerror = null,
+    // A command that mutates the model or session must run on the owner
+    // after the worker releases its references.
+    deferred: std.ArrayListUnmanaged(RpcInput.Line) = .empty,
+    head: usize = 0,
+
+    fn active(self: *const RpcTurn) bool {
+        return self.thread != null;
+    }
+
+    fn canceled(self: *RpcTurn) bool {
+        if (self.stop.load(.acquire)) return true;
+        return if (self.parent) |parent| parent.isCanceled() else false;
+    }
+
+    fn accept(self: *RpcTurn, opts: TurnCtx.TurnOpts, responder: rpc_record.Responder, id: ?[]const u8, command: []const u8, comptime spawn: anytype) !void {
+        // Reserve the next output record while launching the worker. Its
+        // first event can only be written after the preflight reply.
+        if (responder.mutex) |mu| mu.lockUncancelable(iog.get());
+        defer if (responder.mutex) |mu| mu.unlock(iog.get());
+        var reply = responder;
+        reply.mutex = null;
+        self.startWithSpawn(opts, spawn) catch |err| {
+            const message = try report.rpc(self.tctx.alloc, "start prompt", err);
+            defer self.tctx.alloc.free(message);
+            return reply.fail(id, command, message);
+        };
+        try reply.ok(id, command, .{ .disposition = rpc_record.Disposition.started.text() });
+    }
+
+    fn start(self: *RpcTurn, opts: TurnCtx.TurnOpts) !void {
+        try self.startWithSpawn(opts, std.Thread.spawn);
+    }
+
+    fn startWithSpawn(self: *RpcTurn, opts: TurnCtx.TurnOpts, comptime spawn: anytype) !void {
+        std.debug.assert(!self.active());
+        self.request = try dupeReq(self.tctx.alloc, opts);
+        errdefer self.request.deinit(self.tctx.alloc);
+        self.stop.store(false, .release);
+        self.done.store(false, .release);
+        self.failure = null;
+        self.parent = self.tctx.audit_hooks.run_hooks.cancel orelse self.tctx.cancel;
+        self.active_slot = self.tctx.audit_hooks.run_hooks.abort_slot orelse self.tctx.abort_slot orelse &self.slot;
+        self.thread = try self.input.spawnTurn(spawn, work, .{self});
+    }
+
+    fn work(self: *RpcTurn) void {
+        defer self.input.finishTurn(&self.done);
+        const hooks = &self.tctx.audit_hooks.run_hooks;
+        const old_cancel = hooks.cancel;
+        const old_slot = hooks.abort_slot;
+        hooks.cancel = &self.cancel_src;
+        hooks.abort_slot = self.active_slot;
+        defer {
+            hooks.cancel = old_cancel;
+            hooks.abort_slot = old_slot;
         }
+        self.tctx.run(self.request.turnOpts()) catch |err| {
+            self.failure = err;
+        };
+    }
+
+    fn requestStop(self: *RpcTurn) void {
+        if (!self.active() or self.done.load(.acquire)) return;
+        self.stop.store(true, .release);
+        self.active_slot.abort();
+    }
+
+    fn join(self: *RpcTurn) !void {
+        const thread = self.thread orelse return;
+        thread.join();
+        self.thread = null;
+        self.request.deinit(self.tctx.alloc);
+        if (self.failure) |err| return err;
+    }
+
+    fn deinit(self: *RpcTurn) void {
+        if (self.thread) |thread| {
+            self.requestStop();
+            thread.join();
+            self.request.deinit(self.tctx.alloc);
+        }
+        for (self.deferred.items[self.head..]) |line| if (line.text) |text| self.tctx.alloc.free(text);
+        self.deferred.deinit(self.tctx.alloc);
+    }
+
+    fn hold(self: *RpcTurn, line: RpcInput.Line) !void {
+        try self.deferred.append(self.tctx.alloc, line);
+    }
+
+    fn next(self: *RpcTurn) !RpcInput.Line {
+        if (self.head == self.deferred.items.len) return self.input.next();
+        const line = self.deferred.items[self.head];
+        self.head += 1;
+        if (self.head == self.deferred.items.len) {
+            self.deferred.clearRetainingCapacity();
+            self.head = 0;
+        }
+        return line;
     }
 };
 
@@ -10745,7 +10734,9 @@ fn runRpc(
     // (`docs/json.md`: "RPC mode does not emit this record").
     var pi_events: ?json_event.Writer = if (run_cmd.profile != null) json_event.Writer.init(alloc, out, pi_info) else null;
     defer if (pi_events) |*writer| writer.deinit();
+    var output_mutex: std.Io.Mutex = .init;
     var sink_impl = JsonSink{
+        .rpc_mutex = &output_mutex,
         .alloc = alloc,
         .out = out,
         .pi = if (pi_events) |*writer| writer else null,
@@ -10753,7 +10744,14 @@ fn runRpc(
     };
     // Pi's `success(id, command, data)` / `error(id, command, message)` records
     // (`rpc-mode.js:31-37`); native runs keep pz's `rpc_ack` / `rpc_error`.
-    const responder: rpc_record.Responder = .{ .alloc = alloc, .out = out, .pi = run_cmd.profile != null };
+    const responder: rpc_record.Responder = .{ .alloc = alloc, .out = out, .mutex = &output_mutex, .pi = run_cmd.profile != null };
+    // The session writer holds a new session's name until the first assistant
+    // message. Associate that fallback only with the original session.
+    const named_key = if (run_cmd.session_name != null and run_cmd.profile != null and !no_session)
+        try alloc.dupe(u8, sid.*)
+    else
+        null;
+    defer if (named_key) |key| alloc.free(key);
 
     var thinking = run_cmd.thinking;
     var popts = thinking.toProviderOpts();
@@ -10769,6 +10767,7 @@ fn runRpc(
         .pi_turns = run_cmd.profile != null,
         .pi_keep_failed = run_cmd.profile != null and if (native_route) |route| route.piKeepsFailed() else false,
         .pi_retry = run_cmd.pi_retry,
+        .pi_queue_modes = run_cmd.pi_queue_modes,
         .pi_compaction = run_cmd.pi_compaction,
         .pi_image_auto_resize = run_cmd.pi_image_auto_resize,
         .pi_image_block_files = piImageBlockFiles(&run_cmd),
@@ -10808,53 +10807,76 @@ fn runRpc(
     };
     var pending: PendingQueue = .{};
     defer pending.deinit(alloc);
-    const queue_runner: RpcQueueRun = .{
-        .alloc = alloc,
-        .modes = run_cmd.pi_queue_modes,
-        .tctx = &tctx,
-        .input = &input,
-        .pending = &pending,
-        .sid = sid,
-        .model = &model,
-        .provider_label = &provider_label,
-        .opts = &popts,
-        .system_prompt = sys_prompt,
-    };
+    var turn = RpcTurn{ .input = &input, .tctx = &tctx };
+    defer turn.deinit();
 
     while (true) {
-        // The turn boundary (`agent-loop.js:191-201`): a message a turn queued is delivered once
-        // the commands that arrived with it are answered, steering before follow-ups.
-        if (run_cmd.profile != null and !input.hasLine()) try queue_runner.drain();
-        if (audit_hooks.watchdog_messages) |bridge| {
-            if (try claimIdleWatchdog(bridge, alloc, sid.*, store, &sink_impl.mode_sink)) |claim| {
-                input.beginLookAhead();
-                defer input.endLookAhead();
-                try tctx.run(.{ .sid = sid.*, .start = .{ .custom = claim.message }, .watchdog_claim = claim.id, .model = model, .provider_label = provider_label, .provider_opts = popts, .system_prompt = sys_prompt });
+        const busy = turn.active();
+        const next_line = if (busy)
+            (try input.nextDuringTurn(&turn.done)) orelse {
+                try turn.join();
                 continue;
             }
-        }
-        const next_line = try input.next();
+        else idle: {
+            if (turn.deferred.items.len == 0) {
+                if (run_cmd.profile != null and !input.hasLine()) {
+                    if (pending.peekBatch(tctx.pi_queue_modes)) |batch| {
+                        try turn.start(.{
+                            .sid = sid.*,
+                            .prompt = batch.messages[0],
+                            .additional_prompts = batch.messages[1..],
+                            .model = model,
+                            .provider_label = provider_label,
+                            .provider_opts = popts,
+                            .system_prompt = sys_prompt,
+                        });
+                        pending.consume(alloc, batch);
+                        continue;
+                    }
+                }
+                if (audit_hooks.watchdog_messages) |bridge| {
+                    if (try claimIdleWatchdog(bridge, alloc, sid.*, store, &sink_impl.mode_sink)) |claim| {
+                        const opts = TurnCtx.TurnOpts{ .sid = sid.*, .start = .{ .custom = claim.message }, .watchdog_claim = claim.id, .model = model, .provider_label = provider_label, .provider_opts = popts, .system_prompt = sys_prompt };
+                        if (run_cmd.profile != null) {
+                            turn.start(opts) catch |err| {
+                                try bridge.finishStart(claim.id, false);
+                                return err;
+                            };
+                        } else {
+                            input.beginLookAhead();
+                            defer input.endLookAhead();
+                            try tctx.run(opts);
+                        }
+                        continue;
+                    }
+                }
+            }
+            break :idle try turn.next();
+        };
         if (next_line.notified) continue;
         const raw_line = next_line.text orelse break;
-        defer alloc.free(raw_line);
+        var transferred = false;
+        defer if (!transferred) alloc.free(raw_line);
 
-        const bg_done = try bg_mgr.drainDone(alloc);
-        defer bg.deinitViews(alloc, bg_done);
-        for (bg_done) |job| {
-            try writeJsonLine(alloc, out, .{
-                .type = "rpc_bg_done",
-                .bg_id = job.id,
-                .state = bg.stateName(job.state),
-                .code = job.code,
-                .log = job.log_path,
-                .cmdline = job.cmd,
-            });
+        if (!busy) {
+            const bg_done = try bg_mgr.drainDone(alloc);
+            defer bg.deinitViews(alloc, bg_done);
+            for (bg_done) |job| {
+                try writeJsonLine(alloc, out, .{
+                    .type = "rpc_bg_done",
+                    .bg_id = job.id,
+                    .state = bg.stateName(job.state),
+                    .code = job.code,
+                    .log = job.log_path,
+                    .cmdline = job.cmd,
+                });
+            }
         }
 
         const line = std.mem.trim(u8, raw_line, " \t\r");
         if (line.len == 0) continue;
 
-        try web_access_cmds.syncSession(sid.*, iog.unixMilli());
+        if (!busy) try web_access_cmds.syncSession(sid.*, iog.unixMilli());
         const parsed = std.json.parseFromSlice(RpcReq, alloc, line, .{
             .allocate = .alloc_always,
             .ignore_unknown_fields = true,
@@ -10871,13 +10893,17 @@ fn runRpc(
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
 
-        const RpcCmd = enum { prompt, steer, follow_up, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
+        const RpcCmd = enum { prompt, steer, follow_up, abort, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
             .{ "prompt", .prompt },
             // Pi's own commands (`rpc-mode.js:317-325`). A native run normalizes both to `prompt`
             // before this lookup; a Pi-profile run keeps them apart and answers with Pi's record.
             .{ "steer", .steer },
+            .{ "abort", .abort },
+            .{ "clear_queue", .clear_queue },
             .{ "follow_up", .follow_up },
+            .{ "set_steering_mode", .set_steering_mode },
+            .{ "set_follow_up_mode", .set_follow_up_mode },
             .{ "plan", .plan },
             .{ "plan_status", .plan_status },
             .{ "plan:status", .plan_status },
@@ -10917,8 +10943,36 @@ fn runRpc(
             continue;
         }
 
-        // Accepted steering and follow-up messages belong to the current session.
-        // The normal drain runs once the buffered client commands are processed.
+        // Match the aliases in dispatch order before a prompt can be deferred,
+        // queued, echoed by clear_queue, or sent to a provider.
+        const prompt_text = switch (resolved) {
+            .prompt => req.text orelse req.message orelse req.arg orelse "",
+            .steer, .follow_up => req.message orelse req.text orelse req.arg orelse "",
+            else => "",
+        };
+        if (tui_editor.isLoginCommand(prompt_text)) {
+            try responder.fail(req.id, raw_cmd, "Use the login command to authenticate.");
+            continue;
+        }
+        // A line split across turns normally waits for idle. An explicit queue
+        // choice still applies when the command completes during a later turn.
+        const streaming_prompt = next_line.while_running or (busy and req.streamingBehavior != null);
+        // The worker owns the current request. Only control commands can
+        // run concurrently. Preserve the other lines for the next idle pass.
+        if (busy) {
+            const control = switch (resolved) {
+                .abort, .clear_queue, .steer, .follow_up, .set_steering_mode, .set_follow_up_mode => true,
+                .session => std.mem.eql(u8, raw_cmd, "get_state"),
+                .prompt => streaming_prompt,
+                else => false,
+            };
+            if (!control) {
+                try turn.hold(next_line);
+                transferred = true;
+                continue;
+            }
+        }
+
         switch (resolved) {
             .new, .@"resume", .fork, .navigate_tree, .undo => if (pending.total() != 0) {
                 try responder.fail(req.id, raw_cmd, "Finish the queued messages before switching sessions.");
@@ -10928,6 +10982,21 @@ fn runRpc(
         }
 
         switch (resolved) {
+            .abort, .clear_queue => {
+                if (run_cmd.profile == null) {
+                    try responder.fail(req.id, raw_cmd, "This command requires a Pi profile.");
+                    continue;
+                }
+                if (resolved == .abort) {
+                    turn.requestStop();
+                    try turn.join();
+                    try responder.ok(req.id, raw_cmd, .{});
+                } else {
+                    try responder.ok(req.id, raw_cmd, .{ .steering = pending.steering.items, .followUp = pending.follow_up.items });
+                    clearQueueSlice(alloc, &pending.steering);
+                    clearQueueSlice(alloc, &pending.follow_up);
+                }
+            },
             .plan, .plan_status => {
                 const arg = req.arg orelse "";
                 if (resolved == .plan and !std.mem.eql(u8, arg, "status") and !std.mem.eql(u8, arg, "stay")) {
@@ -10946,12 +11015,12 @@ fn runRpc(
             .prompt => {
                 // pi's `prompt` command carries the text in `message`; pz's
                 // own protocol calls it `text`. Both are read.
-                const prompt = req.text orelse req.message orelse req.arg orelse "";
+                const prompt = prompt_text;
                 if (prompt.len == 0) {
                     try responder.fail(req.id, raw_cmd, "missing prompt text");
                     continue;
                 }
-                if (run_cmd.profile != null and next_line.while_running) {
+                if (run_cmd.profile != null and streaming_prompt) {
                     // `agent-session.js:1665-1677`: a prompt that arrives while the agent runs is
                     // queued with the `streamingBehavior` it names (`followUp` to the follow-up
                     // queue, anything else to the steering one), and refused without one.
@@ -10965,33 +11034,50 @@ fn runRpc(
                     try responder.ok(req.id, raw_cmd, .{ .disposition = rpc_record.Disposition.queued.text() });
                     continue;
                 }
-                // Pi answers a prompt at preflight, before the run's first event
-                // (`rpc-mode.js:307-325`); pz's own protocol answers once the turn is done.
-                if (run_cmd.profile != null) {
-                    try responder.ok(req.id, raw_cmd, .{ .disposition = rpc_record.Disposition.started.text() });
-                }
-                input.beginLookAhead();
-                tctx.run(.{
+                const opts = TurnCtx.TurnOpts{
                     .sid = sid.*,
                     .prompt = prompt,
                     .model = model,
                     .provider_label = provider_label,
                     .provider_opts = popts,
                     .system_prompt = sys_prompt,
-                    .settings_operation = null,
-                    .captured_input = false,
-                }) catch |err| {
-                    input.endLookAhead();
-                    return err;
                 };
-                input.endLookAhead();
-                if (run_cmd.profile == null) try responder.ok(req.id, raw_cmd, .{});
+                if (run_cmd.profile != null) {
+                    try turn.accept(opts, responder, req.id, raw_cmd, std.Thread.spawn);
+                } else {
+                    input.beginLookAhead();
+                    defer input.endLookAhead();
+                    try tctx.run(opts);
+                    try responder.ok(req.id, raw_cmd, .{});
+                }
+            },
+            .set_steering_mode, .set_follow_up_mode => {
+                const path = piSettingsPath(&run_cmd) orelse {
+                    try responder.fail(req.id, raw_cmd, "Queue modes require a Pi profile.");
+                    continue;
+                };
+                const steering = resolved == .set_steering_mode;
+                const requested = req.mode orelse std.json.Value.null;
+                const mode = queue_modes.Mode.fromJson(requested);
+                if (requested != .string or !std.mem.eql(u8, requested.string, mode.label())) {
+                    try responder.fail(req.id, raw_cmd, "Expected mode to be one-at-a-time or all.");
+                    continue;
+                }
+                const key = if (steering) "steeringMode" else "followUpMode";
+                pi_settings.writeSetting(alloc, path, key, .{ .string = mode.label() }) catch |err| {
+                    const message = try report.rpc(alloc, "save queue mode", err);
+                    defer alloc.free(message);
+                    try responder.fail(req.id, raw_cmd, message);
+                    continue;
+                };
+                setPiQueueMode(&tctx, steering, mode);
+                try responder.ok(req.id, raw_cmd, .{});
             },
             .steer, .follow_up => {
                 // `agent-session.js:1778-1814`: `steer` and `followUp` queue the message and
                 // report `queued`. Like Pi, they do not need a running agent: what an idle run
                 // queues is delivered at the next turn boundary too.
-                const message = req.message orelse req.text orelse req.arg orelse "";
+                const message = prompt_text;
                 if (message.len == 0) {
                     try responder.fail(req.id, raw_cmd, "missing message text");
                     continue;
@@ -11254,10 +11340,45 @@ fn runRpc(
                 try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
             },
             .session => {
+                if (run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "get_state")) {
+                    var summary = pi_rpc_summary.load(alloc, store, session_dir_path, sid.*, no_session) catch |err| {
+                        const message = try report.rpc(alloc, "read session state", err);
+                        defer alloc.free(message);
+                        try responder.fail(req.id, raw_cmd, message);
+                        continue;
+                    };
+                    defer summary.deinit(alloc);
+                    if (summary.id == null and summary.name == null and named_key != null and std.mem.eql(u8, sid.*, named_key.?)) {
+                        const title = core.jstext.trim(run_cmd.session_name.?);
+                        if (title.len != 0) summary.name = try alloc.dupe(u8, title);
+                    }
+                    const file = if (!no_session and session_dir_path != null) blk: {
+                        const rel = try core.session.path.sidJsonlAlloc(alloc, sid.*);
+                        defer alloc.free(rel);
+                        break :blk try std.fs.path.join(alloc, &.{ session_dir_path.?, rel });
+                    } else null;
+                    defer if (file) |path| alloc.free(path);
+                    try responder.ok(req.id, raw_cmd, .{
+                        .model = PiRpcModel.init(selection_refs.models, provider_label, model),
+                        .thinkingLevel = thinkingLabel(thinking),
+                        .isStreaming = busy and !turn.done.load(.acquire),
+                        .isCompacting = busy and sink_impl.rpc_compacting.load(.acquire),
+                        .steeringMode = tctx.pi_queue_modes.steering.label(),
+                        .followUpMode = tctx.pi_queue_modes.follow_up.label(),
+                        .sessionFile = file,
+                        .sessionId = summary.id orelse rpcSessionId(sid.*, no_session, run_cmd.session_id),
+                        .sessionName = summary.name,
+                        .autoCompactionEnabled = tctx.pi_compaction.enabled,
+                        .messageCount = summary.message_count,
+                        .pendingMessageCount = pending.total(),
+                    });
+                    continue;
+                }
                 const tool_csv = try toolMaskCsvAlloc(alloc, tools_rt.tool_mask);
                 defer alloc.free(tool_csv);
                 const stats = try sessionStats(alloc, session_dir_path, sid.*, no_session);
                 defer if (stats.path_owned) |path| alloc.free(path);
+                defer if (stats.name) |name| alloc.free(name);
                 try writeJsonLine(alloc, out, .{
                     .type = "rpc_session",
                     .id = req.id,
@@ -11456,22 +11577,25 @@ fn runRpc(
                     .out_bytes = ck.out_bytes,
                 });
             },
-            .help => {
-                try writeJsonLine(alloc, out, .{
-                    .type = "rpc_help",
-                    .id = req.id,
-                    .commands = "prompt,model,provider,tools,bg,login,logout,upgrade,new,resume,session,tree,fork,compact,quit",
-                });
-            },
-            .commands => {
-                const commands = [_][]const u8{
-                    "prompt", "model", "provider", "tools", "bg", "login", "logout", "upgrade", "new", "resume", "session", "tree", "fork", "compact", "help", "quit",
-                };
-                try writeJsonLine(alloc, out, .{
-                    .type = "rpc_commands",
-                    .id = req.id,
-                    .commands = commands[0..],
-                });
+            .help, .commands => {
+                const shared = [_][]const u8{ "prompt", "model", "provider", "tools", "bg", "login", "logout", "upgrade", "new", "resume", "session", "tree", "fork", "compact", "undo", "navigate_tree", "plan", "plan_status", "help", "commands", "quit" };
+                const pi_controls = [_][]const u8{ "get_state", "abort", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
+                const names = shared ++ pi_controls;
+                const supported = if (run_cmd.profile != null) names.len else shared.len;
+                var allowed: [names.len][]const u8 = undefined;
+                var count: usize = 0;
+                for (names[0..supported]) |name| {
+                    if (!pol.allowsCmd(normalizeRpcCmd(name, run_cmd.profile != null))) continue;
+                    allowed[count] = name;
+                    count += 1;
+                }
+                if (resolved == .help) {
+                    const csv = try std.mem.join(alloc, ",", allowed[0..count]);
+                    defer alloc.free(csv);
+                    try writeJsonLine(alloc, out, .{ .type = "rpc_help", .id = req.id, .commands = csv });
+                } else {
+                    try writeJsonLine(alloc, out, .{ .type = "rpc_commands", .id = req.id, .commands = allowed[0..count] });
+                }
             },
             .quit, .exit => {
                 try responder.ok(req.id, raw_cmd, .{});
@@ -13854,15 +13978,20 @@ fn changePiSetting(
 ///
 /// The settings pz reads at startup have no effect on the session that is
 /// running. Display, compaction and HTTP idle changes apply to subsequent work.
+fn setPiQueueMode(tctx: *TurnCtx, steering: bool, mode: queue_modes.Mode) void {
+    const modes = &tctx.pi_queue_modes;
+    if (steering) modes.steering = mode else modes.follow_up = mode;
+    if (tctx.audit_hooks.watchdog_messages) |bridge| {
+        bridge.setModes(if (steering) mode else null, if (steering) null else mode);
+    }
+}
+
 fn applyPiSetting(ui: *tui_harness.Ui, row: pi_settings.Row, value: []const u8, live_tctx: *TurnCtx) !void {
     const steering = std.mem.eql(u8, row.id, "steering-mode");
     if (steering or std.mem.eql(u8, row.id, "follow-up-mode")) {
         // Only the terminal thread reads the ordinary pending queue. The
         // watchdog has its own synchronized copy for active tool turns.
-        const modes = &live_tctx.pi_queue_modes;
-        const mode = queue_modes.Mode.parse(value);
-        if (steering) modes.steering = mode else modes.follow_up = mode;
-        if (live_tctx.audit_hooks.watchdog_messages) |bridge| bridge.setModes(if (steering) mode else null, if (steering) null else mode);
+        setPiQueueMode(live_tctx, steering, queue_modes.Mode.parse(value));
         return;
     }
     if (std.mem.eql(u8, row.id, "http-idle-timeout")) {
@@ -37299,6 +37428,378 @@ test "PI140-P54-rpc-records: a Pi-profile rpc run answers with Pi 1.4.0's respon
     // pz's own record names are gone from a Pi-profile run.
     try std.testing.expect(std.mem.indexOf(u8, written, "rpc_ack") == null);
     try std.testing.expect(std.mem.indexOf(u8, written, "rpc_error") == null);
+}
+
+test "PZZ RPC controls only acknowledge a prompt after a successful launch" {
+    const Failing = struct {
+        fn spawn(_: std.Thread.SpawnConfig, comptime _: anytype, _: anytype) std.Thread.SpawnError!std.Thread {
+            return error.SystemResources;
+        }
+    };
+    const a = std.testing.allocator;
+    var ctx = TurnCtx{
+        .alloc = a,
+        .provider = undefined,
+        .store = undefined,
+        .pol = undefined,
+        .tools_rt = undefined,
+        .mode = undefined,
+    };
+    const second = "{\"type\":\"prompt\",\"message\":\"retry\"}\n";
+    var reader = std.Io.Reader.fixed(second);
+    var input = RpcInput{ .alloc = a, .in = &reader };
+    try input.start();
+    defer input.deinit();
+    var turn = RpcTurn{ .tctx = &ctx, .input = &input };
+    defer turn.deinit();
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    var mu: std.Io.Mutex = .init;
+    const responder = rpc_record.Responder{ .alloc = a, .out = &output.writer, .pi = true, .mutex = &mu };
+    try turn.accept(.{ .sid = "s", .prompt = "go", .model = "m", .provider_label = "p", .provider_opts = .{}, .system_prompt = null }, responder, "id", "prompt", Failing.spawn);
+    try std.testing.expect(!turn.active());
+    // A failed launch must not publish even a transient turn. Otherwise
+    // a pipelined retry could be permanently tagged as a busy prompt.
+    try std.testing.expectEqual(@as(u64, 0), input.turn);
+    try std.testing.expect(!input.looking);
+    const retry = try input.next();
+    defer a.free(retry.text.?);
+    try std.testing.expectEqualStrings(second, retry.text.?);
+    try std.testing.expect(!retry.while_running);
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, output.written(), .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectEqualStrings("id", obj.get("id").?.string);
+    try std.testing.expect(!obj.get("success").?.bool);
+    try std.testing.expect(obj.get("data") == null);
+}
+
+test "PZZ RPC controls advertise active commands in both Pi help formats" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.no_session = true;
+    run.prompt = null;
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    var input = std.Io.Reader.fixed(
+        \\{"type":"get_commands","id":"1"}
+        \\{"type":"help","id":"2"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var commands = try std.json.parseFromSlice(std.json.Value, a, lines.next().?, .{});
+    defer commands.deinit();
+    var help = try std.json.parseFromSlice(std.json.Value, a, lines.next().?, .{});
+    defer help.deinit();
+    var csv = std.mem.splitScalar(u8, help.value.object.get("commands").?.string, ',');
+    const names = commands.value.object.get("commands").?.array.items;
+    for (names) |name| try std.testing.expectEqualStrings(name.string, csv.next() orelse return error.MissingHelpEntry);
+    try std.testing.expect(csv.next() == null);
+    for ([_][]const u8{ "get_state", "abort", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" }) |name| {
+        var count: usize = 0;
+        for (names) |entry| if (std.mem.eql(u8, entry.string, name)) {
+            count += 1;
+        };
+        try std.testing.expectEqual(@as(usize, 1), count);
+    }
+}
+
+test "PZZ RPC active controls acknowledge queued work, clear it and cancel the current prompt" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.no_session = true;
+    run.prompt = null;
+    run.cfg.provider_cmd = try a.dupe(u8, "cat >/dev/null; sleep 0.7; printf 'text:staleResponse86\\nstop:done\\n'");
+    var input = std.Io.Reader.fixed(
+        \\{"type":"prompt","id":"1","message":"begin"}
+        \\{"type":"steer","id":"2","message":"first"}
+        \\{"type":"prompt","id":"3","message":"later","streamingBehavior":"followUp"}
+        \\{"type":"get_state","id":"4"}
+        \\{"type":"clear_queue","id":"5"}
+        \\{"type":"get_state","id":"6"}
+        \\{"type":"abort","id":"7"}
+        \\{"type":"quit","id":"8"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    try std.testing.expect(std.mem.startsWith(u8, output.written(), "{\"id\":\"1\",\"type\":\"response\",\"command\":\"prompt\",\"success\":true,"));
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var seen: usize = 0;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        if (!std.mem.eql(u8, obj.get("type").?.string, "response")) continue;
+        const id = obj.get("id").?.string[0];
+        try std.testing.expectEqual(@as(u8, '1') + @as(u8, @intCast(seen)), id);
+        seen += 1;
+        try std.testing.expect(obj.get("success").?.bool);
+        switch (id) {
+            '2', '3' => try std.testing.expectEqualStrings("queued", obj.get("data").?.object.get("disposition").?.string),
+            '4', '6' => {
+                const data = obj.get("data").?.object;
+                try std.testing.expect(data.get("isStreaming").?.bool);
+                try std.testing.expectEqual(@as(i64, if (id == '4') 2 else 0), data.get("pendingMessageCount").?.integer);
+            },
+            '5' => {
+                const data = obj.get("data").?.object;
+                try std.testing.expectEqualStrings("first", data.get("steering").?.array.items[0].string);
+                try std.testing.expectEqualStrings("later", data.get("followUp").?.array.items[0].string);
+            },
+            else => {},
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 8), seen);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "staleResponse86") == null);
+}
+
+test "PZZ RPC active controls reject login commands before delivery, queueing or echo" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.no_session = true;
+    run.prompt = null;
+    run.cfg.provider_cmd = try a.dupe(u8, "cat >/dev/null; sleep 0.4; printf 'text:ok\\nstop:done\\n'");
+    var input = std.Io.Reader.fixed(
+        \\{"type":"prompt","id":"0","text":"  /login test secretMarker19","message":"safe"}
+        \\{"type":"prompt","id":"1","message":"ordinary"}
+        \\{"type":"prompt","id":"2","message":"  /login test secretMarker19","streamingBehavior":"steer"}
+        \\{"type":"steer","id":"3","text":"\t/login test secretMarker19"}
+        \\{"type":"follow_up","id":"4","arg":"  /login test secretMarker19"}
+        \\{"type":"steer","id":"5","message":"/login test secretMarker19","text":"safe"}
+        \\{"type":"follow_up","id":"6","message":" /login test secretMarker19"}
+        \\{"type":"prompt","id":"7","arg":"  /login test secretMarker19","streamingBehavior":"followUp"}
+        \\{"type":"clear_queue","id":"8"}
+        \\{"type":"abort","id":"9"}
+        \\{"type":"quit","id":"A"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "secretMarker19") == null);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var seen: usize = 0;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        if (!std.mem.eql(u8, obj.get("type").?.string, "response")) continue;
+        try std.testing.expect(seen < 11);
+        const id = obj.get("id").?.string[0];
+        try std.testing.expectEqual("0123456789A"[seen], id);
+        seen += 1;
+        if (id == '0' or (id >= '2' and id <= '7')) {
+            try std.testing.expect(!obj.get("success").?.bool);
+            try std.testing.expect(std.mem.indexOf(u8, obj.get("error").?.string, "login") != null);
+        } else try std.testing.expect(obj.get("success").?.bool);
+        if (id == '8') {
+            const queues = obj.get("data").?.object;
+            try std.testing.expectEqual(@as(usize, 0), queues.get("steering").?.array.items.len);
+            try std.testing.expectEqual(@as(usize, 0), queues.get("followUp").?.array.items.len);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 11), seen);
+}
+
+test "PZZ RPC controls report Pi defaults for minimal custom models" {
+    var reg = try testRegistry(std.testing.allocator,
+        \\{"providers":{"local":{"baseUrl":"https://example.invalid/v1","api":"openai-completions","models":[{"id":"tiny"}]}}}
+    );
+    defer reg.deinit();
+    const state = PiRpcModel.init(&reg, "local", "tiny");
+    try std.testing.expectEqual(@as(?u32, 128000), state.contextWindow);
+    try std.testing.expectEqual(@as(?u32, 16384), state.maxTokens);
+    try std.testing.expectEqualStrings("text", state.input.?[0]);
+    try std.testing.expectEqual(@as(f64, 0), state.cost.?.input);
+}
+
+test "PZZ RPC controls resolve the selected model without exposing transport settings" {
+    const a = std.testing.allocator;
+    var reg = try testRegistry(a,
+        \\{"providers":{"acme":{"baseUrl":"https://example.invalid/private-endpoint","apiKey":"private-sentinel","headers":{"Authorization":"private-sentinel"},"api":"openai-completions","models":[{"id":"group/m","name":"Run model","reasoning":true,"contextWindow":12345,"maxTokens":4500}]}}}
+    );
+    defer reg.deinit();
+    for ([_][]const u8{ "group/m", "acme/group/m" }) |value| {
+        const state = PiRpcModel.init(&reg, "acme", value);
+        try std.testing.expectEqualStrings("group/m", state.id);
+        try std.testing.expectEqualStrings("Run model", state.name);
+        try std.testing.expectEqualStrings("acme", state.provider);
+        try std.testing.expectEqual(@as(?u32, 12345), state.contextWindow);
+        try std.testing.expectEqual(@as(?u32, 4500), state.maxTokens);
+        const json = try std.json.Stringify.valueAlloc(a, state, .{});
+        defer a.free(json);
+        try std.testing.expect(std.mem.indexOf(u8, json, "private-") == null);
+    }
+}
+
+test "PZZ RPC controls keep the Pi session ID distinct from its timestamped path" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.session_id = "chosen-42";
+    run.session_name = "Notebook";
+    a.free(run.cfg.session_dir);
+    run.cfg.session_dir = try a.dupe(u8, dir);
+    run.cfg.provider_cmd = try a.dupe(u8, "cat >/dev/null; printf 'stop:done\\n'");
+    var input = std.Io.Reader.fixed(
+        \\{"type":"get_state","id":"read"}
+        \\{"type":"session","id":"native"}
+        \\{"type":"quit","id":"exit"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const key = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(key);
+    try std.testing.expect(!std.mem.eql(u8, key, run.session_id.?));
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var count: usize = 0;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        const id = obj.get("id") orelse continue;
+        if (std.mem.eql(u8, id.string, "read")) {
+            const data = obj.get("data").?.object;
+            try std.testing.expectEqualStrings("chosen-42", data.get("sessionId").?.string);
+            try std.testing.expectEqualStrings("Notebook", (data.get("sessionName") orelse return error.MissingSessionName).string);
+            const expected = try core.session.path.sidJsonlAlloc(a, key);
+            defer a.free(expected);
+            try std.testing.expectEqualStrings(expected, std.fs.path.basename(data.get("sessionFile").?.string));
+            count += 1;
+        } else if (std.mem.eql(u8, id.string, "native")) {
+            try std.testing.expectEqualStrings("rpc_session", obj.get("type").?.string);
+            try std.testing.expectEqualStrings(key, obj.get("sid").?.string);
+            count += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
+}
+
+test "PZZ RPC controls report queue policy and save independent modes without discarding other settings" {
+    try exerciseRpcQueueControls(false);
+}
+
+test "PZZ RPC controls leave active queue policy intact on a failed save" {
+    try exerciseRpcQueueControls(true);
+}
+
+fn exerciseRpcQueueControls(bad_file: bool) !void {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.no_session = true;
+    run.session_name = "Queue workspace";
+    if (bad_file) run.session_id = "2026-01-01T00-00-00-000Z_work";
+    run.cfg.provider_cmd = try a.dupe(u8, "cat >/dev/null; printf 'text:pong\\nstop:done\\n'");
+    const initial = if (bad_file) "{malformed" else "{\"theme\":\"light\",\"unrelated\":17}";
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "settings.json", .data = initial });
+    var input = std.Io.Reader.fixed(
+        \\{"type":"get_state","id":"a"}
+        \\{"type":"set_steering_mode","mode":"all","id":"b"}
+        \\{"type":"get_state","id":"c"}
+        \\{"type":"set_follow_up_mode","mode":"all","id":"d"}
+        \\{"type":"set_steering_mode","mode":"ALL","id":"e"}
+        \\{"type":"set_follow_up_mode","id":"f"}
+        \\{"type":"get_state","id":"g"}
+        \\{"type":"quit","id":"h"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var seen: usize = 0;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        const id = obj.get("id") orelse continue;
+        if (id != .string or id.string.len != 1) continue;
+        try std.testing.expectEqualStrings("response", obj.get("type").?.string);
+        const k = id.string[0];
+        try std.testing.expectEqual(@as(u8, 'a') + @as(u8, @intCast(seen)), k);
+        seen += 1;
+        const want_success = switch (k) {
+            'b', 'd' => !bad_file,
+            'e', 'f' => false,
+            else => true,
+        };
+        try std.testing.expectEqual(want_success, obj.get("success").?.bool);
+        if (!want_success) try std.testing.expect(obj.get("error").?.string.len > 0);
+        if (k != 'a' and k != 'c' and k != 'g') continue;
+        try std.testing.expectEqualStrings("get_state", obj.get("command").?.string);
+        const data = obj.get("data").?.object;
+        try std.testing.expectEqualStrings(run.session_id orelse core.session.path.sessionIdOf(sid), data.get("sessionId").?.string);
+        try std.testing.expectEqualStrings("Queue workspace", data.get("sessionName").?.string);
+        try std.testing.expectEqualStrings("m", data.get("model").?.object.get("id").?.string);
+        try std.testing.expectEqualStrings("p", data.get("model").?.object.get("provider").?.string);
+        try std.testing.expect(!data.get("isStreaming").?.bool and !data.get("isCompacting").?.bool);
+        try std.testing.expect(data.get("sessionFile") == null or data.get("sessionFile").? == .null);
+        try std.testing.expectEqual(@as(i64, 0), data.get("pendingMessageCount").?.integer);
+        try std.testing.expectEqual(@as(i64, 0), data.get("messageCount").?.integer);
+        try std.testing.expectEqualStrings(if (k == 'a' or bad_file) "one-at-a-time" else "all", data.get("steeringMode").?.string);
+        try std.testing.expectEqualStrings(if (k == 'g' and !bad_file) "all" else "one-at-a-time", data.get("followUpMode").?.string);
+    }
+    try std.testing.expectEqual(@as(usize, 8), seen);
+    const saved = try tmp.dir.readFileAlloc(iog.get(), "settings.json", a, .limited(65536));
+    defer a.free(saved);
+    if (bad_file) return std.testing.expectEqualStrings(initial, saved);
+    var settings = try std.json.parseFromSlice(std.json.Value, a, saved, .{});
+    defer settings.deinit();
+    for ([_][]const u8{ "steeringMode", "followUpMode" }) |key| {
+        try std.testing.expectEqualStrings("all", settings.value.object.get(key).?.string);
+    }
+    try std.testing.expectEqualStrings("light", settings.value.object.get("theme").?.string);
+    try std.testing.expectEqual(@as(i64, 17), settings.value.object.get("unrelated").?.integer);
 }
 
 test "PZZ live queue modes RPC batches steering and follow-ups independently" {

@@ -17,6 +17,7 @@
 //! Three commands answer with a payload of their own: `prompt`, `steer` and `follow_up` report
 //! `data.disposition` (`core/agent-session.js:1637-1693`), the value in `Disposition` below.
 const std = @import("std");
+const iog = @import("iog");
 
 /// The disposition a `prompt`, `steer` or `follow_up` reports, `data.disposition` of its
 /// response (`core/agent-session.js:1637-1693`, `dist/modes/rpc/rpc-mode.js:300-325`):
@@ -47,13 +48,16 @@ pub const Responder = struct {
     out: *std.Io.Writer,
     /// A Pi-profile run answers in Pi's record shape; a native run keeps pz's.
     pi: bool,
+    mutex: ?*std.Io.Mutex = null,
 
     /// `success(id, command, data)`. `data` is a struct literal (flattened for pz's record,
     /// nested under `data` for Pi's); `{}` means the command has no payload.
     pub fn ok(self: Responder, id: ?[]const u8, command: []const u8, data: anytype) !void {
+        if (self.mutex) |mu| mu.lockUncancelable(iog.get());
+        defer if (self.mutex) |mu| mu.unlock(iog.get());
         _ = self.alloc;
         const fields = @typeInfo(@TypeOf(data)).@"struct".field_names;
-        var js: std.json.Stringify = .{ .writer = self.out, .options = .{} };
+        var js: std.json.Stringify = .{ .writer = self.out, .options = .{ .emit_null_optional_fields = !self.pi } };
         try js.beginObject();
         if (self.pi) {
             // `rpc-mode.js:31-37`: {id, type, command, success, data}.
@@ -92,6 +96,8 @@ pub const Responder = struct {
     /// `error(id, command, message)`. A record whose command is unknown passes null: pz's record
     /// then omits `cmd`, and Pi's names the `parse` command (`rpc-mode.js:510-517`).
     pub fn fail(self: Responder, id: ?[]const u8, command: ?[]const u8, message: []const u8) !void {
+        if (self.mutex) |mu| mu.lockUncancelable(iog.get());
+        defer if (self.mutex) |mu| mu.unlock(iog.get());
         var js: std.json.Stringify = .{ .writer = self.out, .options = .{} };
         try js.beginObject();
         if (self.pi) {

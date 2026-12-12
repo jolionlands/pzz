@@ -1713,6 +1713,7 @@ pub const LoopCtx = struct {
     resp_err: bool = false,
     response_ended: bool = false,
     capture_active: bool = false,
+    capture_source: AssistantSource = .decoder,
     capture_stage: Stage = .stream_next,
     response_turn: u32 = 0,
     committed_reason: ?providers.StopReason = null,
@@ -2236,6 +2237,23 @@ pub const LoopCtx = struct {
     /// Capture on the reader thread, while the stream is alive. Stage both
     /// owners before adopting either: Hist may be reloaded by compaction while
     /// the queue/session still consumes its independent complete response.
+    const AssistantSource = enum { decoder, delivered };
+
+    fn finishCanceledStream(self: *LoopCtx, source: AssistantSource) !void {
+        self.deadline.end();
+        if (self.opts.abort_slot) |slot| slot.set(null);
+        if (self.opts.pi_turns) {
+            // Failure recovery must also ignore a speculative decoder snapshot.
+            self.capture_source = source;
+            try self.finishPiResponse(.canceled, null);
+            self.capture_active = false;
+            try self.retrySucceeded();
+        } else emitCanceled(self.opts, &self.append_ct, &self.hist) catch |cancel_err| {
+            return failWithReport(self.opts, .mode_push, cancel_err);
+        };
+        _ = try self.finishTurn(.canceled);
+    }
+
     fn finishPiResponse(self: *LoopCtx, requested: providers.StopReason, failure: ?ResponseFailure) !void {
         const turn = self.response_turn;
         const public_terminal = failure == null;
@@ -2247,7 +2265,7 @@ pub const LoopCtx = struct {
         }
         const stream = self.stream.?;
         if (requested == .canceled) if (stream.aborter()) |aborter| aborter.abort();
-        var captured = try stream.copyPiAssistant(self.opts.alloc);
+        var captured = if (self.capture_source == .decoder) try stream.copyPiAssistant(self.opts.alloc) else null;
         defer if (captured) |*owner| owner.deinit();
         // Old/manual streams without a snapshot keep their empty-EOF behavior.
         // A details-only snapshot is a response even without any display delta.
@@ -2261,7 +2279,9 @@ pub const LoopCtx = struct {
             owner.value.stop_reason = reason;
             if (diagnostic) |text| {
                 owner.value.error_message = try owner.owner.arena.allocator().dupe(u8, text);
-            } else if (reason == .canceled and owner.value.error_message == null) {
+            } else if (reason == .canceled) {
+                // The interrupted read may have populated a decoder EOF error.
+                // The same winning cause must determine the stop and message.
                 owner.value.error_message = try owner.owner.arena.allocator().dupe(u8, "Request was aborted");
             }
         }
@@ -2285,7 +2305,9 @@ pub const LoopCtx = struct {
         self.capture_stage = .store_append;
         self.opts.store.append(self.opts.sid, terminal) catch |append_err| {
             self.assistant_persisted = false;
-            try self.opts.mode.push(.{ .session_write_err = @errorName(append_err) });
+            self.opts.mode.push(.{ .session_write_err = @errorName(append_err) }) catch |mode_err| {
+                std.log.err("assistant write error {s} could not be reported: {s}", .{ @errorName(append_err), @errorName(mode_err) });
+            };
             return append_err;
         };
         // Only a durable terminal may authorize held calls or a session event.
@@ -2339,9 +2361,15 @@ pub const LoopCtx = struct {
             return cause;
         }
         self.finishPiResponse(.err, .{ .stage = stage, .cause = cause }) catch |capture_err| {
-            // Even when copying/allocating the private snapshot is impossible,
-            // the live turn is already failed; report the explicit failure.
-            return failWithReport(self.opts, stage, capture_err);
+            // Report a secondary failure separately. A broken private recovery
+            // record must not replace the error that interrupted the live turn.
+            reportRuntimeErr(self.opts, self.capture_stage, capture_err) catch |report_err| {
+                // If every operation failed for the same reason, the caller
+                // already receives that error. Log distinct reporting failures.
+                if (capture_err != cause or report_err != cause)
+                    std.log.err("assistant recovery error {s} could not be reported: {s}", .{ @errorName(capture_err), @errorName(report_err) });
+            };
+            return cause;
         };
         return cause;
     }
@@ -2466,22 +2494,14 @@ pub const LoopCtx = struct {
                 self.assistant_text.clearRetainingCapacity();
                 self.assistant_persisted = true;
                 self.assistant_valid = true;
+                self.capture_source = .decoder;
                 self.capture_active = self.opts.pi_turns;
                 continue :state .streaming;
             },
             .streaming => {
                 self.capture_stage = .stream_next;
                 if (self.canceled()) {
-                    if (self.opts.abort_slot) |slot| slot.set(null);
-                    // The aborted response ends the run here, and `finishTurn` still sees it.
-                    if (self.opts.pi_turns) {
-                        try self.finishPiResponse(.canceled, null);
-                        self.capture_active = false;
-                        try self.retrySucceeded();
-                    } else emitCanceled(self.opts, &self.append_ct, &self.hist) catch |cancel_err| {
-                        return failWithReport(self.opts, .mode_push, cancel_err);
-                    };
-                    _ = try self.finishTurn(.canceled);
+                    try self.finishCanceledStream(.decoder);
                     continue :state .done;
                 }
 
@@ -2490,7 +2510,15 @@ pub const LoopCtx = struct {
                 const read = if (self.deadline.expired()) error.Timeout else self.deadline.next(self.stream.?);
                 // A socket shutdown can look like EOF, cancellation or an I/O error.
                 // Classify it before accepting any late event or running held tools.
-                if (self.deadline.expired() and !self.canceled()) {
+                if (self.canceled()) {
+                    // A read can return a normal event after abort. Its decoder
+                    // may already include the rejected event, so keep only the
+                    // deltas delivered before cancellation in that case.
+                    const late = if (read) |event| event != null else |_| false;
+                    try self.finishCanceledStream(if (late) .delivered else .decoder);
+                    continue :state .done;
+                }
+                if (self.deadline.expired()) {
                     const deadline_message = self.deadline.message();
                     self.deadline.end();
                     if (try self.transportFailure(deadline_message) == .retry) continue :state .idle;
@@ -2514,18 +2542,6 @@ pub const LoopCtx = struct {
                     self.deadline.end();
                     // Stream exhausted — end of turn
                     if (self.opts.abort_slot) |slot| slot.set(null);
-                    if (self.canceled()) {
-                        // The aborted response ends the run, and `finishTurn` still sees it.
-                        if (self.opts.pi_turns) {
-                            try self.finishPiResponse(.canceled, null);
-                            self.capture_active = false;
-                            try self.retrySucceeded();
-                        } else emitCanceled(self.opts, &self.append_ct, &self.hist) catch |cancel_err| {
-                            return failWithReport(self.opts, .mode_push, cancel_err);
-                        };
-                        _ = try self.finishTurn(.canceled);
-                        continue :state .done;
-                    }
                     if (self.opts.pi_turns) {
                         // EOF alone never authorizes held calls. Copy even when
                         // there were no text/call deltas (opaque details only).
@@ -5740,8 +5756,18 @@ const C06Loop = struct {
         session_store: session.SessionStore = .{ .vt = &session.SessionStore.Bind(@This(), append, replay, deinit).vt },
         rdr: Reader = .{},
         stops: usize = 0,
+        fail_canceled: bool = false,
+        fail_recovery: bool = false,
+        recoveries: usize = 0,
         fn append(self: *@This(), _: []const u8, ev: session.Event) !void {
-            if (ev.data == .stop) self.stops += 1;
+            if (ev.data == .noop and self.fail_recovery) {
+                self.recoveries += 1;
+                return error.TestRecoveryFailed;
+            }
+            if (ev.data == .stop) {
+                self.stops += 1;
+                if (ev.data.stop.reason == .canceled and self.fail_canceled) return error.TestWriteFailed;
+            }
         }
         fn replay(self: *@This(), _: []const u8) !*session.Reader {
             return &self.rdr.reader;
@@ -5771,6 +5797,128 @@ const C06Loop = struct {
         }
     };
 };
+
+test "PZZ RPC cancellation discards a non-null event returned after abort" {
+    try expectLateReadCanceled(false, false, false);
+}
+
+test "PZZ RPC cancellation settles when an interrupted read returns an error" {
+    try expectLateReadCanceled(true, false, false);
+}
+
+test "PZZ RPC cancellation never recaptures a discarded event on failure to save the stop" {
+    try expectLateReadCanceled(false, true, false);
+}
+
+test "PZZ RPC cancellation preserves the first write error if recovery also fails" {
+    try expectLateReadCanceled(false, true, true);
+}
+
+fn expectLateReadCanceled(read_error: bool, fail_save: bool, fail_recovery: bool) !void {
+    const Provider = struct {
+        provider: providers.Provider = .{ .vt = &providers.Provider.Bind(@This(), start).vt },
+        stream: providers.Stream = .{ .vt = &.{ .next = next, .deinit = deinit, .copy_pi_assistant = copy } },
+        flag: cancel_mock.Flag = .{},
+        reads: usize = 0,
+        read_error: bool,
+        copies: usize = 0,
+
+        fn start(self: *@This(), _: providers.Request) !*providers.Stream {
+            return &self.stream;
+        }
+        fn next(stream: *providers.Stream) !?providers.Event {
+            const self: *@This() = @fieldParentPtr("stream", stream);
+            self.reads += 1;
+            if (self.reads == 1) return .{ .text = "partial" };
+            self.flag.request();
+            if (self.read_error) return error.Canceled;
+            return .{ .text = "late" };
+        }
+        fn copy(stream: *providers.Stream, alloc: std.mem.Allocator) !?prov_api.OwnedPiAssistant {
+            const self: *@This() = @fieldParentPtr("stream", stream);
+            self.copies += 1;
+            // Interrupting an HTTP read can leave the decoder with a generic
+            // EOF error alongside content already delivered to the client.
+            const assistant: prov_api.PiAssistant = .{
+                .api = "openai-completions",
+                .provider = "local",
+                .model = "m",
+                .content = &.{.{ .text = "partial" }},
+                .stop_reason = .err,
+                .error_message = "Stream ended without finish_reason",
+            };
+            return try assistant.clone(alloc, .{});
+        }
+        fn deinit(_: *providers.Stream) void {}
+    };
+    const Mode = struct {
+        mode_sink: ModeSink = .{ .vt = &ModeSink.Bind(@This(), push).vt },
+        texts: usize = 0,
+        canceled: usize = 0,
+        settled: usize = 0,
+        writes_failed: usize = 0,
+
+        fn push(self: *@This(), ev: ModeEv) !void {
+            if (ev == .provider) switch (ev.provider) {
+                .text => |text| {
+                    self.texts += 1;
+                    try std.testing.expectEqualStrings("partial", text);
+                },
+                .stop => |stop| {
+                    try std.testing.expect(stop.reason == .canceled);
+                    self.canceled += 1;
+                },
+                else => {},
+            };
+            if (ev == .session and ev.session.data == .stop) if (ev.session.pi_assistant) |assistant| {
+                try std.testing.expect(assistant.stop_reason == .canceled);
+                try std.testing.expectEqualStrings("Request was aborted", assistant.error_message orelse return error.MissingAbortReason);
+                try std.testing.expectEqualStrings("partial", assistant.content[0].text);
+            };
+            if (ev == .session_write_err) self.writes_failed += 1;
+            if (ev == .agent_settled) {
+                try std.testing.expect(ev.agent_settled.aborted);
+                self.settled += 1;
+            }
+        }
+    };
+
+    for ([_]bool{ true, false }) |pi| {
+        if (fail_save and !pi) continue;
+        var store = C06Loop.Store{ .fail_canceled = fail_save, .fail_recovery = fail_recovery };
+        var provider = Provider{ .read_error = read_error };
+        var mode = Mode{};
+        var ctx = try LoopCtx.init(.{
+            .alloc = std.testing.allocator,
+            .sid = "late-read",
+            .prompt = "go",
+            .model = "m",
+            .pi_turns = pi,
+            .provider = &provider.provider,
+            .store = &store.session_store,
+            .reg = tools.Registry.init(&.{}),
+            .mode = &mode.mode_sink,
+            .cancel = &provider.flag.cancel_src,
+        });
+        defer ctx.deinit();
+        if (fail_save) {
+            try std.testing.expectError(error.TestWriteFailed, ctx.spin());
+            try std.testing.expectEqual(@as(usize, 1), store.stops);
+            try std.testing.expectEqual(@as(usize, 0), provider.copies);
+            try std.testing.expectEqual(@as(usize, @intFromBool(fail_recovery)), store.recoveries);
+            try std.testing.expectEqual(@as(usize, if (fail_recovery) 2 else 1), mode.writes_failed);
+            continue;
+        }
+        _ = try ctx.spin();
+        try std.testing.expectEqual(@as(usize, 2), provider.reads);
+        // A decoder snapshot after a late event already contains rejected data.
+        try std.testing.expectEqual(@as(usize, @intFromBool(pi and read_error)), provider.copies);
+        try std.testing.expectEqual(@as(usize, 1), store.stops);
+        try std.testing.expectEqual(@as(usize, 1), mode.texts);
+        try std.testing.expectEqual(@as(usize, 1), mode.canceled);
+        try std.testing.expectEqual(@as(usize, @intFromBool(pi)), mode.settled);
+    }
+}
 
 test "C06 loop cancellation marks live history even when the store cannot reload it" {
     var store = C06Loop.Store{};
@@ -8296,6 +8444,7 @@ test "mid-stream cancel delivers partial text then canceled stop" {
     };
 
     const ModeImpl = struct {
+        flag: *cancel_mock.Flag,
         mode_sink: ModeSink = .{ .vt = &ModeSink.Bind(@This(), @This().push).vt },
         text_ct: usize = 0,
         canceled_ct: usize = 0,
@@ -8303,7 +8452,10 @@ test "mid-stream cancel delivers partial text then canceled stop" {
         fn push(self: *@This(), ev: ModeEv) !void {
             switch (ev) {
                 .provider => |pev| switch (pev) {
-                    .text => self.text_ct += 1,
+                    .text => {
+                        self.text_ct += 1;
+                        self.flag.request();
+                    },
                     .stop => |s| {
                         if (s.reason == .canceled) self.canceled_ct += 1;
                     },
@@ -8311,22 +8463,6 @@ test "mid-stream cancel delivers partial text then canceled stop" {
                 },
                 else => {}, // .replay, .session, .tool, .session_write_err, .agent_status not tracked in this test
             }
-        }
-    };
-
-    const CancelImpl = struct {
-        cancel_src: CancelSrc = .{ .vt = &CancelSrc.Bind(@This(), @This().isCanceled).vt },
-        poll_ct: usize = 0,
-        // Cancel after the first stream event has been processed.
-        // The cancel check runs once per stream.next() iteration,
-        // so poll_ct==0 is the top-of-turn check, poll_ct==1 is
-        // after the first event.
-        fn isCanceled(self: *@This()) bool {
-            self.poll_ct += 1;
-            // First poll is top-of-turn (before stream starts).
-            // Second poll is after the first text event ("Hello").
-            // We cancel on the second poll so the first text is delivered.
-            return self.poll_ct >= 3;
         }
     };
 
@@ -8343,9 +8479,8 @@ test "mid-stream cancel delivers partial text then canceled stop" {
 
     var store_impl = StoreImpl{};
 
-    var mode_impl = ModeImpl{};
-
-    var cancel_impl = CancelImpl{};
+    var cancel_impl = cancel_mock.Flag{};
+    var mode_impl = ModeImpl{ .flag = &cancel_impl };
 
     const out = try run(.{
         .alloc = std.testing.allocator,
@@ -8445,6 +8580,7 @@ test "loop cancel append failure still returns canceled turn and reports session
     };
 
     const ModeImpl = struct {
+        flag: *cancel_mock.Flag,
         mode_sink: ModeSink = .{ .vt = &ModeSink.Bind(@This(), @This().push).vt },
         text_ct: usize = 0,
         canceled_ct: usize = 0,
@@ -8455,7 +8591,10 @@ test "loop cancel append failure still returns canceled turn and reports session
         fn push(self: *@This(), ev: ModeEv) !void {
             switch (ev) {
                 .provider => |pev| switch (pev) {
-                    .text => self.text_ct += 1,
+                    .text => {
+                        self.text_ct += 1;
+                        self.flag.request();
+                    },
                     .stop => |s| {
                         if (s.reason == .canceled) self.canceled_ct += 1;
                     },
@@ -8468,16 +8607,6 @@ test "loop cancel append failure still returns canceled turn and reports session
                 },
                 else => {}, // .replay, .tool, .agent_status not tracked in this test
             }
-        }
-    };
-
-    const CancelImpl = struct {
-        cancel_src: CancelSrc = .{ .vt = &CancelSrc.Bind(@This(), @This().isCanceled).vt },
-        poll_ct: usize = 0,
-
-        fn isCanceled(self: *@This()) bool {
-            self.poll_ct += 1;
-            return self.poll_ct >= 3;
         }
     };
 
@@ -8494,9 +8623,8 @@ test "loop cancel append failure still returns canceled turn and reports session
 
     var store_impl = StoreImpl{};
 
-    var mode_impl = ModeImpl{};
-
-    var cancel_impl = CancelImpl{};
+    var cancel_impl = cancel_mock.Flag{};
+    var mode_impl = ModeImpl{ .flag = &cancel_impl };
 
     const out = try run(.{
         .alloc = std.testing.allocator,

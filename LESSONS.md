@@ -177,6 +177,24 @@ broke the corresponding invariant.
 - Do not trust a mitigation that skips a test "because the runner hangs": the two
   `src/core/tools/test.zig` tests skipped for S1 were the reproduction, and they pass now.
 
+## RPC during a streaming prompt
+
+Keep stdin, provider work and complete response writes separate. A pipe
+reader must make progress with the writer still open. Wait for the worker
+before releasing its request, sink or session, and never hold the output
+lock while joining it. Count the selected saved context for state queries
+and omit credentials and transport options from the model record.
+
+On Linux with Zig 0.17.0, a loopback provider delayed headers for 1.75 s.
+Before the change the state reply took 1751.2 ms and abort arrived too
+late. With concurrent input the state reply took 0.2 ms, reported an active
+turn, and abort completed in 0.6 ms without a late answer. These are single
+synthetic observations with an open pipe. Commands at the 128 KiB limit
+also passed with LF and CRLF, fragmented writes and a final EOF command.
+The RPC turn model explored 72 states with TLC 2.19. Three negative
+controls violated their intended invariants. See [RPC mode](docs/rpc-mode.md)
+for the commands that still wait for the worker.
+
 ## CORE-05b review 2 fixes (2026-10-24, 2026-10-25)
 
 ### Do More

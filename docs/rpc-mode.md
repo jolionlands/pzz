@@ -1,8 +1,8 @@
 # RPC mode
 
-The rpc mode is pz's line protocol: pz reads a request per line from the
-standard input and writes a response per line to the standard output. It is
-meant for embedding pz in another program.
+Use RPC to embed pz in another program. Send one JSON request per line on
+standard input. Read complete JSON records on standard output. A single
+request can produce several events as well as its response.
 
 ```powershell
 pz --mode rpc
@@ -21,7 +21,9 @@ talk to it. This page describes the protocol pz actually speaks.
 
 ## The request
 
-One JSON object per line:
+Each request may use up to 128 KiB including its LF or CRLF terminator.
+A final nonempty request also works at EOF. For interactive control, flush
+each line and keep stdin open. An oversized line ends the input stream.
 
 ```json
 {"cmd": "prompt", "id": "1", "text": "summarize this repo"}
@@ -31,7 +33,9 @@ One JSON object per line:
 |---|---|
 | `cmd` | The command word. `type` is accepted as an alias. |
 | `id` | An optional identifier, echoed back in the response. |
-| `text` | The prompt text, for `prompt`. |
+| `text`, `message` | Prompt content. `prompt` checks `text` first. Pi steering and follow-up commands check `message` first. |
+| `streamingBehavior` | Use `steer` or `followUp` on a Pi prompt sent during a turn. |
+| `mode` | Use `one-at-a-time` or `all` when changing a queue mode. |
 | `arg` | An alternative to `text`, and the argument for `bg`, `fork` and `resume`. |
 | `model`, `model_id` | The model, for `model`. |
 | `provider` | The provider, for `model` and `provider`. |
@@ -39,16 +43,19 @@ One JSON object per line:
 | `session`, `sid` | The session id, for `resume` and `fork`. |
 | `session_path` | The session file path. |
 
-An unknown field is ignored. A line that is not valid JSON gets an
-`rpc_error` and the loop continues.
+Unknown fields are ignored. Malformed JSON produces a native `rpc_error`
+or a failed Pi `parse` response. The loop continues. Use the dedicated
+`login` command for authentication. A prompt beginning with `/login`,
+even with leading whitespace, is rejected before it can reach a provider
+or appear in a queue response.
 
 ## The commands
 
 | Command | Aliases | What it does |
 |---|---|---|
 | `prompt` | `follow_up`, `steer` | Run a prompt. With a Pi profile, a busy `prompt` needs `streamingBehavior` set to `steer` or `followUp`. The named commands choose their respective queues. Steering comes first. [Queue settings](settings.md#the-keys-of-pis-settings-that-pz-acts-on) control batching. |
-| `model` | `set_model` | Set or show the model. |
-| `provider` | - | Set or show the provider. |
+| `model` | `set_model` | Select the model by ID or name. |
+| `provider` | - | Select the provider by name. |
 | `tools` | - | Set or show the enabled tools. |
 | `bg` | - | The background jobs. |
 | `login` | - | Log in. |
@@ -56,7 +63,11 @@ An unknown field is ignored. A line that is not valid JSON gets an
 | `upgrade` | - | Self-update. |
 | `new` | `new_session` | Start a new session. |
 | `resume` | `switch_session` | Resume a session. |
-| `session` | `get_state` | The state of the session. |
+| `session` | `get_state` | Get the native session record. With a Pi profile, `get_state` returns a Pi state response. |
+| `abort` | - | With a Pi profile, interrupt the active prompt and acknowledge once its worker has stopped. |
+| `clear_queue` | - | With a Pi profile, return and remove the pending `steering` and `followUp` arrays. |
+| `set_steering_mode` | - | Save the Pi steering queue mode and apply it to this session. |
+| `set_follow_up_mode` | - | Save the Pi follow-up queue mode independently. |
 | `tree` | - | The session tree. |
 | `fork` | - | Fork a session. |
 | `compact` | - | Compact the session. |
@@ -65,7 +76,45 @@ An unknown field is ignored. A line that is not valid JSON gets an
 | `quit` | `exit` | Leave. |
 
 `commands` answers with the array. `help` answers with the same list as one
-comma-separated string.
+comma-separated string. Both lists respect the command policy.
+
+## Controlling a Pi session
+
+Use a Pi profile and give each request a distinct string ID. The prompt
+response precedes the first turn event. `started` confirms that the worker
+launched. A failed launch leaves the next prompt eligible to run.
+`queued` confirms that the message is pending. The client may send several
+commands while the provider is still working.
+
+```jsonl
+{"type":"prompt","id":"1","message":"Review the changes"}
+{"type":"prompt","id":"2","message":"Focus on tests","streamingBehavior":"steer"}
+{"type":"follow_up","id":"3","message":"Summarize the findings"}
+{"type":"get_state","id":"4"}
+{"type":"clear_queue","id":"5"}
+{"type":"abort","id":"6"}
+```
+
+If the first prompt is still running and both messages are pending, the
+corresponding responses include these records.
+
+```jsonl
+{"id":"1","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+{"id":"5","type":"response","command":"clear_queue","success":true,"data":{"steering":["Focus on tests"],"followUp":["Summarize the findings"]}}
+{"id":"6","type":"response","command":"abort","success":true}
+```
+
+`get_state` reports `isStreaming`, `isCompacting`, `pendingMessageCount`,
+both queue modes, the selected model and thinking level, and session
+metadata. A saved session's `messageCount` reflects the selected context in
+the last published file. It may lag a prompt still buffered in memory.
+Private sessions read in-memory history and omit `sessionFile`.
+
+Queue controls, `get_state` and `abort` can run while a prompt is active.
+Other commands wait for the worker. Switching sessions requires an empty
+queue. Abort leaves queued messages available for delivery. Send
+`clear_queue` before `abort` to discard them. A request to quit also waits
+for the worker, so abort first to interrupt an outstanding request.
 
 ## The responses
 
@@ -73,11 +122,12 @@ Every response is one JSON line with a `type` field.
 
 ### The events of a turn
 
-The events of a running turn come out as the json mode's events: `provider`,
-`tool`, `session`, `agent_status` and `session_write_err`. See
-[JSON mode](json.md).
+Native runs emit events such as `provider`, `tool`, `session`,
+`agent_status` and `session_write_err`. Pi runs use the Pi event stream,
+including `message_end`, `turn_end` and `agent_settled`, without an initial
+session header. See [JSON mode](json.md).
 
-### The control responses
+### Native control responses
 
 | Type | When |
 |---|---|
@@ -118,7 +168,7 @@ The `rpc_session` payload:
 ```
 
 ```json
-{"type":"rpc_commands","id":null,"commands":["prompt","model","provider","tools","bg","login","logout","upgrade","new","resume","session","tree","fork","compact","help","quit"]}
+{"type":"rpc_commands","id":null,"commands":["prompt","model","provider","tools","bg","login","logout","upgrade","new","resume","session","tree","fork","compact","undo","navigate_tree","plan","plan_status","help","commands","quit"]}
 ```
 
 Then a prompt:
@@ -132,13 +182,13 @@ an `rpc_ack`.
 
 ## The policy
 
-The signed policy can forbid a command. A command the policy denies gets an
-`rpc_error` with the policy's message.
+The signed policy can forbid a command. A denied command returns the
+policy message in a native `rpc_error` or a failed Pi response.
 
 ## Offline mode
 
-In offline mode, `login` and `upgrade` are refused with an `rpc_error`, and
-the OAuth token is not refreshed.
+Offline mode disables OAuth refresh. Requests for `login` or `upgrade`
+return a native `rpc_error` or a failed Pi response.
 
 ## The exit code
 
