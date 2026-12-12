@@ -1,5 +1,19 @@
 # Lessons Learned
 
+## Publish queue state before acknowledging its change
+
+Reserve output before editing the Pi queue. Keep ownership of its borrowed
+text through the flush, release the queue mutex for the write and restore
+failed claims. A failed launch leaves the previous snapshot intact. A started
+batch publishes one removal snapshot before its first turn event.
+
+Zig 0.17.0 passed 54 focused checks after the lock probe caught a flush
+under the queue mutex. Three live runs delivered nine ordered snapshots
+each. Three tool runs showed steering before the next provider request and
+follow-ups after the turn. The RpcQueueUpdate model explored 18 states
+and caught four deliberate faults. The model covers two writers and treats
+each successful record as atomic. A client must still drain the output pipe.
+
 ## Keep RPC attachments with the messages that own them
 
 Validate the whole message before announcing acceptance. The parser, the

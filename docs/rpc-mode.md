@@ -173,6 +173,14 @@ steering takes priority over follow-ups. `clear_queue` and
 save fails, pz reports the error and ends the RPC run before the next
 model request. Clients should retain their own copy of queued messages.
 
+Pi clients receive a `queue_update` event after each accepted enqueue
+or clear and when a waiting batch starts. The event has no request ID.
+Both arrays contain the full remaining draft text in delivery order,
+without attachment data. Replace the previous lists with the new ones.
+A tool batch can claim a steering message before the current turn ends.
+The message leaves the waiting list at that point and reappears if the
+save fails before it commits.
+
 ```jsonl
 {"type":"prompt","id":"1","message":"Review the changes"}
 {"type":"prompt","id":"2","message":"Focus on tests","streamingBehavior":"steer"}
@@ -182,11 +190,15 @@ model request. Clients should retain their own copy of queued messages.
 {"type":"abort","id":"6"}
 ```
 
-If the first prompt is still running and both messages are pending, the
-corresponding responses include these records.
+If the first prompt is still running and both messages are pending,
+the stream includes these records in order. Other turn events and
+responses are omitted here.
 
 ```jsonl
 {"id":"1","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+{"type":"queue_update","steering":["Focus on tests"],"followUp":[]}
+{"type":"queue_update","steering":["Focus on tests"],"followUp":["Summarize the findings"]}
+{"type":"queue_update","steering":[],"followUp":[]}
 {"id":"5","type":"response","command":"clear_queue","success":true,"data":{"steering":["Focus on tests"],"followUp":["Summarize the findings"]}}
 {"id":"6","type":"response","command":"abort","success":true}
 ```

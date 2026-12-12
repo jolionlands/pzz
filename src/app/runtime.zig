@@ -11893,6 +11893,7 @@ fn runRpc(
     var pending: PendingQueue = .{};
     defer pending.deinit(alloc);
     pending.bind(alloc, &tctx, null);
+    if (responder.pi) pending.updates = .{ .mu = &output_mutex, .sink = out, .alloc = alloc };
     var retry_wait: core.loop.RetryWait = .{};
     if (run_cmd.profile != null) tctx.pi_retry.retry_wait = &retry_wait;
     var turn = RpcTurn{ .input = &input, .tctx = &tctx, .events = sink_impl.pi, .catalog = rpc_catalog, .run_config = &run_cmd };
@@ -11927,8 +11928,10 @@ fn runRpc(
                     if (pending.peekBatch(tctx.pi_queue_modes)) |batch| {
                         // The new worker may reach its first tool boundary
                         // before the owner has retired this starting batch.
-                        pending.mu.lockUncancelable(iog.get());
-                        defer pending.mu.unlock(iog.get());
+                        // As in accept, reserve output before spawning. A failed
+                        // launch leaves the batch and its last snapshot intact.
+                        pending.lockEdit();
+                        defer pending.unlockEdit();
                         try turn.start(.{
                             .sid = sid.*,
                             .prompt = batch.messages[0],
@@ -11940,6 +11943,7 @@ fn runRpc(
                             .system_prompt = sys_prompt,
                         });
                         pending.consume(alloc, batch);
+                        try pending.publishLocked();
                         continue;
                     }
                 }
@@ -28831,6 +28835,29 @@ const PendingQueue = struct {
     held_for_restore: bool = false,
     steering: PromptList = .empty,
     follow_up: PromptList = .empty,
+    updates: ?struct { mu: *std.Io.Mutex, sink: *std.Io.Writer, alloc: std.mem.Allocator } = null,
+
+    // Only Pi RPC uses the output lock. Its queue writers take output before
+    // mu so they can borrow text through flush without blocking queue reads.
+    fn lockEdit(self: *PendingQueue) void {
+        if (self.updates) |output| output.mu.lockUncancelable(iog.get());
+        self.mu.lockUncancelable(iog.get());
+    }
+
+    fn unlockEdit(self: *PendingQueue) void {
+        self.mu.unlock(iog.get());
+        if (self.updates) |output| output.mu.unlock(iog.get());
+    }
+
+    fn publishLocked(self: *PendingQueue) !void {
+        const output = self.updates orelse return;
+        const writer: rpc_record.Responder = .{ .pi = true, .alloc = output.alloc, .out = output.sink };
+        const steering = self.waiting();
+        const follow_up = self.follow_up.items(.text);
+        self.mu.unlock(iog.get());
+        defer self.mu.lockUncancelable(iog.get());
+        try writer.queueUpdate(steering, follow_up);
+    }
 
     fn deinit(self: *PendingQueue, alloc: std.mem.Allocator) void {
         clearQueueSlice(alloc, &self.steering);
@@ -28871,8 +28898,8 @@ const PendingQueue = struct {
     }
 
     fn detachWaiting(self: *PendingQueue, alloc: std.mem.Allocator) !PendingQueue {
-        self.mu.lockUncancelable(iog.get());
-        defer self.mu.unlock(iog.get());
+        self.lockEdit();
+        defer self.unlockEdit();
         var out = PendingQueue{};
         if (self.claimed) {
             // Only the head belongs to the current request. The owner can
@@ -28888,41 +28915,50 @@ const PendingQueue = struct {
         self.follow_up = .empty;
         self.revision +%= 1;
         self.held_for_restore = false;
+        errdefer out.deinit(alloc);
+        try self.publishLocked();
         return out;
     }
 
     fn drain(raw: *anyopaque, consumer: core.loop.SteeringConsumer) anyerror!void {
         const self: *PendingQueue = @ptrCast(@alignCast(raw));
         const delivery = self.delivery orelse return error.MissingSteeringOwner;
-        self.mu.lockUncancelable(iog.get());
+        self.lockEdit();
         const limit = if (self.mode == .all) self.steering.len else @min(self.steering.len, 1);
         const revision = self.revision;
-        self.mu.unlock(iog.get());
+        self.unlockEdit();
 
         for (0..limit) |_| {
             if (consumer.cancel) |c| if (c.isCanceled()) return;
-            const message = blk: {
+            errdefer {
                 self.mu.lockUncancelable(iog.get());
-                defer self.mu.unlock(iog.get());
+                self.delivery_failed = true;
+                self.mu.unlock(iog.get());
+            }
+            const message = blk: {
+                self.lockEdit();
+                defer self.unlockEdit();
                 if (self.held_for_restore or self.revision != revision or self.steering.len == 0) return;
                 if (self.claimed) return error.MessageDrainAlreadyActive;
                 self.claimed = true;
+                errdefer self.claimed = false;
+                try self.publishLocked();
                 break :blk self.steering.get(0);
             };
 
             var committed = false;
             const result = consumer.put_fn(consumer.context, message.text, message.images, &committed);
-            self.mu.lockUncancelable(iog.get());
-            self.claimed = false;
-            if (committed) self.steering.orderedRemove(0);
-            self.mu.unlock(iog.get());
-
-            // The queue still owns an uncommitted head. A post-commit
-            // display failure must not put a saved prompt back in it.
-            errdefer {
-                self.mu.lockUncancelable(iog.get());
-                self.delivery_failed = true;
-                self.mu.unlock(iog.get());
+            {
+                self.lockEdit();
+                defer self.unlockEdit();
+                self.claimed = false;
+                if (committed) {
+                    self.steering.orderedRemove(0);
+                } else {
+                    // The borrowed head is waiting again, including after a
+                    // clear that withdrew every other message during the save.
+                    try self.publishLocked();
+                }
             }
             if (committed) {
                 defer message.deinit(delivery.alloc);
@@ -28947,10 +28983,12 @@ const PendingQueue = struct {
         errdefer alloc.free(owned);
         const parts = try rpc_images.dupe(alloc, images);
         errdefer rpc_images.free(alloc, parts);
-        self.mu.lockUncancelable(iog.get());
-        defer self.mu.unlock(iog.get());
+        self.lockEdit();
+        defer self.unlockEdit();
         const queue = if (kind == .steering) &self.steering else &self.follow_up;
         try queue.append(alloc, .{ .text = owned, .images = parts });
+        errdefer queue.len -= 1;
+        try self.publishLocked();
     }
 
     fn afterCompletion(self: *PendingQueue, done: LiveTurn.Completion) bool {
@@ -33924,6 +33962,107 @@ test "PZZ RPC attachments stay with mixed queue entries on transfer, retry and a
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Probe.check, .{});
+}
+
+test "PZZ RPC queue updates hide a claimed head and show it again after a failed save" {
+    const Probe = struct {
+        fn put(raw: *anyopaque, _: []const u8, _: rpc_images.Images, _: *bool) anyerror!void {
+            const pending: *PendingQueue = @ptrCast(@alignCast(raw));
+            const a = std.testing.allocator;
+            var removed = try pending.detachWaiting(a);
+            defer removed.deinit(a);
+            try std.testing.expectEqualStrings("withdraw", removed.steering.items(.text)[0]);
+            try pending.pushFollowUp(a, "during save");
+            return error.SaveFailed;
+        }
+    };
+    const a = std.testing.allocator;
+    var out = std.Io.Writer.Allocating.init(a);
+    defer out.deinit();
+    var mutex: std.Io.Mutex = .init;
+    var pending = PendingQueue{
+        .delivery = .{ .alloc = a, .live = null },
+        .updates = .{ .mu = &mutex, .sink = &out.writer, .alloc = a },
+    };
+    defer pending.deinit(a);
+    try pending.push(a, .steering, "hold\nme", &.{.{ .mime_type = "image/png", .data = "do-not-echo" }});
+    try pending.pushSteering(a, "withdraw");
+    try std.testing.expectError(error.SaveFailed, PendingQueue.drain(&pending, .{ .context = &pending, .put_fn = Probe.put }));
+    try std.testing.expectEqual(@as(usize, 2), pending.total());
+    try std.testing.expectEqualStrings(
+        \\{"type":"queue_update","steering":["hold\nme"],"followUp":[]}
+        \\{"type":"queue_update","steering":["hold\nme","withdraw"],"followUp":[]}
+        \\{"type":"queue_update","steering":["withdraw"],"followUp":[]}
+        \\{"type":"queue_update","steering":[],"followUp":[]}
+        \\{"type":"queue_update","steering":[],"followUp":["during save"]}
+        \\{"type":"queue_update","steering":["hold\nme"],"followUp":["during save"]}
+        \\
+    , out.written());
+}
+
+test "PZZ RPC queue snapshot flush reserves output and releases the queue lock" {
+    const Sink = struct {
+        writer: std.Io.Writer,
+        pending: *PendingQueue,
+        output: *std.Io.Mutex,
+        flushes: usize = 0,
+
+        fn drain(_: *std.Io.Writer, _: []const []const u8, _: usize) std.Io.Writer.Error!usize {
+            return error.WriteFailed;
+        }
+
+        fn flush(writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            const self: *@This() = @fieldParentPtr("writer", writer);
+            if (!self.pending.mu.tryLock()) return error.WriteFailed;
+            defer self.pending.mu.unlock(iog.get());
+            if (self.output.tryLock()) {
+                self.output.unlock(iog.get());
+                return error.WriteFailed;
+            }
+            self.flushes += 1;
+            writer.end = 0;
+        }
+    };
+    const a = std.testing.allocator;
+    var pending = PendingQueue{};
+    defer pending.deinit(a);
+    var mutex: std.Io.Mutex = .init;
+    var bytes: [256]u8 = undefined;
+    var sink = Sink{
+        .writer = .{ .buffer = &bytes, .vtable = &.{ .drain = Sink.drain, .flush = Sink.flush } },
+        .pending = &pending,
+        .output = &mutex,
+    };
+    pending.updates = .{ .mu = &mutex, .sink = &sink.writer, .alloc = a };
+    try pending.pushSteering(a, "first");
+    try pending.pushFollowUp(a, "second");
+    var detached = try pending.detachWaiting(a);
+    defer detached.deinit(a);
+    try std.testing.expectEqual(@as(usize, 3), sink.flushes);
+}
+
+test "PZZ RPC queue write failures unwind claims, enqueues and detached attachments" {
+    const Probe = struct {
+        fn put(_: *anyopaque, _: []const u8, _: rpc_images.Images, _: *bool) anyerror!void {
+            return error.UnexpectedDelivery;
+        }
+    };
+    const a = std.testing.allocator;
+    var pending = PendingQueue{ .delivery = .{ .alloc = a, .live = null } };
+    defer pending.deinit(a);
+    const part = core.providers.ImagePart{ .mime_type = "image/png", .data = "private" };
+    try pending.push(a, .steering, "saved", &.{part});
+    var bytes: [0]u8 = .{};
+    var sink = std.Io.Writer.fixed(&bytes);
+    var mutex: std.Io.Mutex = .init;
+    pending.updates = .{ .mu = &mutex, .sink = &sink, .alloc = a };
+    try std.testing.expectError(error.WriteFailed, pending.push(a, .follow_up, "rollback", &.{part}));
+    try std.testing.expectEqual(@as(usize, 1), pending.total());
+    try std.testing.expectError(error.WriteFailed, PendingQueue.drain(&pending, .{ .context = &pending, .put_fn = Probe.put }));
+    try std.testing.expect(!pending.claimed);
+    try std.testing.expectEqualStrings("saved", pending.waiting()[0]);
+    try std.testing.expectError(error.WriteFailed, pending.detachWaiting(a));
+    try std.testing.expectEqual(@as(usize, 0), pending.total());
 }
 
 test "PZZ RPC attachment clear detaches the tail during a claim and retains the head on failure" {
@@ -39928,10 +40067,21 @@ test "PZZ RPC active controls acknowledge queued work, clear it and cancel the c
     var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
     var seen: usize = 0;
     var blocked: usize = 0;
+    var updates: usize = 0;
     while (lines.next()) |line| {
         var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
         defer parsed.deinit();
         const obj = parsed.value.object;
+        if (std.mem.eql(u8, obj.get("type").?.string, "queue_update")) {
+            // The event for each addition or withdrawal precedes its ack.
+            const before = [_]usize{ 1, 2, 4 };
+            try std.testing.expect(updates < before.len);
+            try std.testing.expectEqual(before[updates], seen);
+            try std.testing.expectEqual(@as(usize, if (updates == 2) 0 else 1), obj.get("steering").?.array.items.len);
+            try std.testing.expectEqual(@as(usize, if (updates == 1) 1 else 0), obj.get("followUp").?.array.items.len);
+            updates += 1;
+            continue;
+        }
         if (!std.mem.eql(u8, obj.get("type").?.string, "response")) continue;
         const request_id = obj.get("id").?.string;
         if (std.mem.startsWith(u8, request_id, "busy-")) {
@@ -39961,6 +40111,7 @@ test "PZZ RPC active controls acknowledge queued work, clear it and cancel the c
             else => {},
         }
     }
+    try std.testing.expectEqual(@as(usize, 3), updates);
     try std.testing.expectEqual(@as(usize, 8), seen);
     try std.testing.expectEqual(@as(usize, 2), blocked);
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "staleResponse86") == null);
@@ -40903,6 +41054,12 @@ test "PZZ live queue modes RPC batches steering and follow-ups independently" {
         const written = output.written();
         try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, written, "\"disposition\":\"queued\""));
         try std.testing.expectEqual(case.count, std.mem.count(u8, written, "\"type\":\"turn_start\""));
+        // Four admissions, then one update per accepted batch. The last one
+        // must be visible before the last queued worker starts publishing.
+        try std.testing.expectEqual(4 + case.count - 1, std.mem.count(u8, written, "\"type\":\"queue_update\""));
+        const empty = std.mem.lastIndexOf(u8, written, "{\"type\":\"queue_update\",\"steering\":[],\"followUp\":[]}") orelse return error.MissingQueueUpdate;
+        const started = std.mem.lastIndexOf(u8, written, "\"type\":\"agent_start\"") orelse return error.MissingAgentStart;
+        try std.testing.expect(empty < started);
         var dir_handle = try tmp.dir.openDir(iog.get(), "sess", .{});
         defer dir_handle.close(iog.get());
         const saved = try readSessionFileBytes(a, dir_handle, sid);
