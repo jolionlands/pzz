@@ -30010,7 +30010,7 @@ fn runBashMode(
     if (ui.pi) {
         // `setComplete(exitCode, cancelled, …)` (`bash-execution.js:88-103`): a non-zero exit
         // prints `(exit N)` and a cancelled command `(cancelled)`; a clean exit prints neither.
-        const code: ?i32 = if (run_term) |term| switch (term) {
+        const code: ?i64 = if (run_term) |term| switch (term) {
             .exited => |c| @intCast(c),
             else => null,
         } else null;
@@ -30023,6 +30023,20 @@ fn runBashMode(
         var pi_bash = try piUserBashOutput(alloc, clean, if (pumped.spill_error != null) null else if (spill) |*acc| acc else null);
         defer pi_bash.deinit(alloc);
         try ui.tr.piBashFinish(pi_bash.display, code, cancelled, pi_bash.full_output_path);
+        if (bcmd.include) {
+            _ = try appendSessionOrNote(ui, sid, store, .{ .at_ms = iog.unixMilli(), .data = .{ .tool_result = .{
+                .id = "",
+                .output = pi_bash.display,
+                .is_err = is_err,
+                .bash = .{
+                    .command = bcmd.cmd,
+                    .exit_code = code,
+                    .cancelled = cancelled,
+                    .truncated = pi_bash.truncated or pumped.out_dropped != 0 or pumped.err_dropped != 0,
+                    .full_output_path = pi_bash.full_output_path,
+                },
+            } } });
+        }
     } else {
         try ui.tr.append(.{ .tool_result = .{
             .id = bash_mode_id,
@@ -30044,7 +30058,7 @@ fn runBashMode(
         }
     }
 
-    if (bcmd.include) {
+    if (!ui.pi and bcmd.include) {
         _ = try appendSessionOrNote(ui, sid, store, .{ .data = .{ .prompt = .{ .text = bcmd.cmd } } });
         _ = try appendSessionOrNote(ui, sid, store, .{ .data = .{ .tool_call = .{
             .id = bash_mode_id,
@@ -30071,6 +30085,7 @@ fn runBashMode(
 /// `createOutputFileStream("pi-bash", ".log")` names (`utils/output-files.js:13-32`).
 const PiUserBash = struct {
     display: []u8,
+    truncated: bool,
     full_output_path: ?[]u8 = null,
 
     fn deinit(self: *const PiUserBash, alloc: std.mem.Allocator) void {
@@ -30081,7 +30096,7 @@ const PiUserBash = struct {
 
 fn piUserBashOutput(alloc: std.mem.Allocator, text: []const u8, spill: ?*pi_exec.Accumulator) !PiUserBash {
     const trunc = pi_exec.truncateTail(text, pi_exec.default_max_lines, pi_exec.default_max_bytes);
-    var out: PiUserBash = .{ .display = try alloc.dupe(u8, trunc.content) };
+    var out: PiUserBash = .{ .display = try alloc.dupe(u8, trunc.content), .truncated = trunc.truncated };
     errdefer alloc.free(out.display);
     // Nothing was cut: `truncationResult.content` is the whole output and no file is made.
     if (!trunc.truncated) return out;
@@ -38258,6 +38273,34 @@ test "runBashMode include write failure is non-fatal for bash output" {
     }
     try std.testing.expect(saw_ok);
     try std.testing.expect(saw_write_err);
+}
+
+test "PZZ Pi shell replay the live shortcut saves one canonical result and keeps double bang local" {
+    const a = std.testing.allocator;
+    var memory = core.session.MemoryStore{ .alloc = a };
+    const store = &memory.session_store;
+    defer store.deinit();
+    var ui = try tui_harness.Ui.init(a, 80, 24, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    var drawing = std.Io.Writer.Allocating.init(a);
+    defer drawing.deinit();
+    const pol = noopPolicy();
+    const cmd = try twoLineBashCommand(a);
+    defer a.free(cmd);
+    for ([_]bool{ true, false }) |include| {
+        try runBashMode(a, &ui, .{ .cmd = cmd, .include = include }, "test", store, &pol, null, &drawing.writer);
+    }
+    const history = try store.replay("test");
+    defer history.deinit();
+    const event = (try history.next()).?;
+    try std.testing.expect(event.isBashExecution());
+    const result = event.data.tool_result;
+    try std.testing.expectEqualStrings(cmd, result.bash.?.command);
+    try std.testing.expect(!result.bash.?.exclude_from_context);
+    try std.testing.expectEqual(@as(?i64, 0), result.bash.?.exit_code);
+    try std.testing.expect(std.mem.indexOf(u8, result.output, "one\ntwo") != null);
+    try std.testing.expect(try history.next() == null);
 }
 
 test "UX22 bash mode header shows the command, not the placeholder" {

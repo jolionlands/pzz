@@ -67,6 +67,7 @@ comptime {
     _ = @import("core/ext/tools_test.zig");
     _ = @import("core/session.zig");
     _ = @import("core/session/writer.zig");
+    _ = @import("core/session/fs_store.zig");
     _ = @import("core/tools/todo.zig");
     _ = @import("core/tools/win_env.zig");
     _ = @import("core/tools/pi_args.zig");

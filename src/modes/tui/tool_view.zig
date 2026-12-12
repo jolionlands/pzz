@@ -102,7 +102,7 @@ pub const Args = struct {
     /// row is drawn dim (`bash-execution.js:35-40`).
     exclude_from_context: bool = false,
     /// Pi's `bashExecution.exitCode`: non-zero shows `(exit N)`.
-    exit_code: ?i32 = null,
+    exit_code: ?i64 = null,
     /// Pi's `fullOutputPath` (`bash-execution.js:88-103,180-186`): when the output was cut to
     /// `DEFAULT_MAX_LINES`/`DEFAULT_MAX_BYTES`, Pi writes the whole output to a temp file and the row
     /// names it — `Output truncated. Full output: <path>` in `warning`.
@@ -678,8 +678,8 @@ fn bashExecution(alloc: std.mem.Allocator, a: Args) !Render {
     } else if (a.exit_code) |code| {
         if (code != 0) {
             try bashStatusLine(&b, a.output_pad, !wrote_any);
-            var num: [24]u8 = undefined;
-            try b.put(std.fmt.bufPrint(&num, "(exit {d})", .{code}) catch "", .err);
+            var num: [32]u8 = undefined;
+            try b.put(std.fmt.bufPrint(&num, "(exit {d})", .{code}) catch unreachable, .err);
             wrote_any = true;
         }
     }
@@ -1367,6 +1367,19 @@ fn renderText(alloc: std.mem.Allocator, a: Args) ![]u8 {
     var r = try render(alloc, a);
     defer r.deinit(alloc);
     return alloc.dupe(u8, r.text);
+}
+
+test "PZZ Pi shell replay preserves the full imported exit status" {
+    const a = std.testing.allocator;
+    const rendered = try renderText(a, .{
+        .name = "bash",
+        .args_json = "imported",
+        .bash_execution = true,
+        .result = .{ .output = "" },
+        .exit_code = std.math.minInt(i64),
+    });
+    defer a.free(rendered);
+    try std.testing.expectEqualStrings("\n $ imported\n\n (exit -9223372036854775808)", rendered);
 }
 
 test "tool view: bash header and 5-line tail preview" {

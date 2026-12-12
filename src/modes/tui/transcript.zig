@@ -91,7 +91,7 @@ const PiTool = struct {
     /// `!!`: Pi's `colorKey = "dim"`; the output stays out of the model's context.
     exclude_from_context: bool = false,
     /// Pi's `bashExecution.exitCode`: a non-zero value prints `(exit N)`.
-    exit_code: ?i32 = null,
+    exit_code: ?i64 = null,
     /// Pi's `fullOutputPath` (`bash-execution.js:88-103,180-186`): where the whole output went when
     /// it was cut to `DEFAULT_MAX_LINES`/`DEFAULT_MAX_BYTES`, so the row can say
     /// `Output truncated. Full output: <path>`.
@@ -2330,22 +2330,25 @@ pub const Transcript = struct {
     /// `BashExecutionComponent` to the chat (`interactive-mode.js:5848-5876`), *not* a user
     /// message and *not* a tool row: `$ command` with the Loader under it while the shell works.
     pub fn piBashStart(self: *Transcript, command: []const u8, exclude_from_context: bool, now_ms: i64) AppendError!void {
-        const tool = try self.alloc.create(PiTool);
-        errdefer self.alloc.destroy(tool);
-        const name = try self.alloc.dupe(u8, "bash");
-        errdefer self.alloc.free(name);
-        const args = try self.alloc.dupe(u8, command);
-        errdefer self.alloc.free(args);
-        tool.* = .{
-            .name = name,
-            .args = args,
-            .started_ms = now_ms,
-            .now_ms = now_ms,
-            .user_bash = true,
-            .exclude_from_context = exclude_from_context,
+        const idx = owned: {
+            const tool = try self.alloc.create(PiTool);
+            errdefer self.alloc.destroy(tool);
+            const name = try self.alloc.dupe(u8, "bash");
+            errdefer self.alloc.free(name);
+            const args = try self.alloc.dupe(u8, command);
+            errdefer self.alloc.free(args);
+            tool.* = .{
+                .name = name,
+                .args = args,
+                .started_ms = now_ms,
+                .now_ms = now_ms,
+                .user_bash = true,
+                .exclude_from_context = exclude_from_context,
+            };
+            const slot = try self.pushBlock(self.takeSeq(), .tool, "", .{});
+            self.blocks.items[slot].pi_tool = tool;
+            break :owned slot;
         };
-        const idx = try self.pushBlock(self.takeSeq(), .tool, "", .{});
-        self.blocks.items[idx].pi_tool = tool;
         try self.renderPiTool(&self.blocks.items[idx]);
     }
 
@@ -2358,7 +2361,7 @@ pub const Transcript = struct {
     pub fn piBashFinish(
         self: *Transcript,
         output: []const u8,
-        exit_code: ?i32,
+        exit_code: ?i64,
         cancelled: bool,
         full_output_path: ?[]const u8,
     ) AppendError!void {
@@ -2369,10 +2372,12 @@ pub const Transcript = struct {
         tool.cancelled = cancelled;
         tool.exit_code = exit_code;
         tool.is_err = !cancelled and (exit_code orelse 0) != 0;
+        const clean = try self.bashDisplayText(output);
         if (tool.out.len != 0) self.alloc.free(tool.out);
-        tool.out = try self.bashDisplayText(output);
+        tool.out = clean;
         if (tool.truncated_path) |old| self.alloc.free(old);
-        tool.truncated_path = if (full_output_path) |path| try self.alloc.dupe(u8, path) else null;
+        tool.truncated_path = null;
+        if (full_output_path) |path| tool.truncated_path = try self.alloc.dupe(u8, path);
         try self.renderPiTool(b);
     }
 
@@ -4490,4 +4495,17 @@ test "CM9-live: an update snapshot redraws the codemode row while the script run
     // A snapshot for a row that has already finished changes nothing.
     try tr.updateToolDetails("call-1", "{\"calls\":[]}");
     try std.testing.expect(std.mem.indexOf(u8, tr.blocks.items[0].text(), "from the file") != null);
+}
+
+test "PZZ Pi shell replay owns the partial row after allocation failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn check(a: std.mem.Allocator) !void {
+            var tr = Transcript.init(a);
+            defer tr.deinit();
+            tr.pi = true;
+            try tr.piBashStart("echo test", true, 4);
+            try tr.piBashFinish("out", 7, false, "one.log");
+            try tr.piBashFinish("replacement", null, true, "two.log");
+        }
+    }.check, .{});
 }

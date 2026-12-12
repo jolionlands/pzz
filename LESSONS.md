@@ -1,5 +1,21 @@
 # Lessons Learned
 
+## Reopen each shell execution as a separate row
+
+Pi commands have no tool call ID. Rendering two empty IDs as ordinary tool
+results merged their output. Restore each user command as its own block
+with an exit or cancellation status, optional log path and exclusion style.
+A local ! submission now appends one typed result. A !! submission creates
+no entry. Before the first conversation message, replay takes an owned
+snapshot of pending commands without creating a session file.
+
+The terminal tests open a two-command file in regular and fullscreen mode.
+The first command exits with code 7. The second is excluded and cancelled.
+A saved and a local-only submission left one result in memory. Allocation
+failure injection checked partial rows, and a separate test checked the
+lowest signed 64-bit exit code. The combined replay and UI suite passed
+126 tests on Linux, followed by a passing exit-code boundary test.
+
 ## Backspace in a ConPTY redraw
 
 A Windows x64 history test captured a trailing space, backspace, cursor
