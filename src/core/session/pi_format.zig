@@ -232,20 +232,36 @@ pub const Entry = struct {
 };
 
 /// A pi session: the header plus the entries, in file order.
-/// Exact physical bytes are reusable only while the current lossless projection
-/// equals the pre-migration baseline. All three slices belong to Session.arena.
+/// Keep the physical position even for canonical lines so whitespace and
+/// the source endpoint survive appends and shallow prefix views.
 const OriginalLine = struct {
     before: []const u8,
     physical: []const u8,
-    baseline: []const u8,
+    baseline: ?[]const u8,
 
-    fn matches(self: OriginalLine, value: std.json.Value) !bool {
-        var compare: Compare = .{ .expected = self.baseline };
+    /// Only exact canonical JSON followed by LF can always be regenerated.
+    /// Compare the untrimmed line, including any CR. Other spellings need a
+    /// detached pre-migration snapshot to detect edits to the decoded tree.
+    fn capture(alloc: std.mem.Allocator, line: []const u8, value: std.json.Value, size: usize) !?[]const u8 {
+        if (line.len == size and try equals(line, value)) return null;
+        const bytes = try alloc.alloc(u8, size);
+        var writer = std.Io.Writer.fixed(bytes);
+        try pi_json.write(&writer, value, json_depth.max_depth);
+        return bytes;
+    }
+
+    fn reusePhysical(self: OriginalLine, value: std.json.Value) !bool {
+        const baseline = self.baseline orelse return false;
+        return equals(baseline, value);
+    }
+
+    fn equals(bytes: []const u8, value: std.json.Value) !bool {
+        var compare: Compare = .{ .expected = bytes };
         pi_json.write(&compare.writer, value, json_depth.max_depth) catch |err| switch (err) {
             error.WriteFailed => return false,
             else => return err,
         };
-        return compare.at == self.baseline.len;
+        return compare.at == bytes.len;
     }
 
     const Compare = struct {
@@ -330,13 +346,10 @@ const HeaderField = union(enum) {
                     .array, .object => return error.InvalidSessionJson,
                 };
             },
-            .tree => |bytes| blk: {
-                const original: OriginalLine = .{ .before = "", .physical = "", .baseline = bytes };
-                break :blk original.matches(value) catch |err| switch (err) {
-                    error.InvalidUtf8, error.InvalidNumber, error.InvalidSessionJson => return error.InvalidSessionJson,
-                    error.Depth => return error.SessionJsonDepthExceeded,
-                    else => |resource| return resource,
-                };
+            .tree => |bytes| OriginalLine.equals(bytes, value) catch |err| switch (err) {
+                error.InvalidUtf8, error.InvalidNumber, error.InvalidSessionJson => return error.InvalidSessionJson,
+                error.Depth => return error.SessionJsonDepthExceeded,
+                else => |resource| return resource,
             },
         };
     }
@@ -671,9 +684,7 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
         const original: ?OriginalLine = if (mode == .editable) blk: {
             const start = @intFromPtr(line.ptr) - @intFromPtr(source.ptr);
             const end = start + line.len + 1;
-            const baseline = try arena.alloc(u8, baseline_size);
-            var baseline_writer = std.Io.Writer.fixed(baseline);
-            pi_json.write(&baseline_writer, value, json_depth.max_depth) catch |err| switch (err) {
+            const baseline = OriginalLine.capture(arena, line, value, baseline_size) catch |err| switch (err) {
                 error.InvalidUtf8, error.InvalidNumber, error.InvalidSessionJson => return error.MalformedSessionLine,
                 error.Depth => return error.SessionJsonDepthExceeded,
                 else => |other| return other,
@@ -1061,7 +1072,7 @@ fn chargeBytes(remaining: *usize, size: usize) error{SessionTooLarge}!void {
 fn chargeLine(remaining: *usize, value: std.json.Value, original: ?OriginalLine) !void {
     if (original) |raw| {
         try chargeBytes(remaining, raw.before.len);
-        if (try raw.matches(value)) return chargeBytes(remaining, raw.physical.len);
+        if (try raw.reusePhysical(value)) return chargeBytes(remaining, raw.physical.len);
     }
     const size = try json_depth.valueSize(value, 0, remaining.*);
     try chargeBytes(remaining, size);
@@ -1071,7 +1082,7 @@ fn chargeLine(remaining: *usize, value: std.json.Value, original: ?OriginalLine)
 fn writeLine(w: *std.Io.Writer, value: std.json.Value, original: ?OriginalLine) !void {
     if (original) |raw| {
         try w.writeAll(raw.before);
-        if (try raw.matches(value)) return w.writeAll(raw.physical);
+        if (try raw.reusePhysical(value)) return w.writeAll(raw.physical);
     }
     try pi_json.write(w, value, json_depth.max_depth);
     try w.writeByte('\n');
