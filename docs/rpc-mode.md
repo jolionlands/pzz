@@ -61,7 +61,7 @@ or appear in a queue response.
 |---|---|---|
 | `prompt` | `follow_up`, `steer` | Run a prompt. With a Pi profile, a busy `prompt` needs `streamingBehavior` set to `steer` or `followUp`. The named commands choose their respective queues. Steering comes first. [Queue settings](settings.md#the-keys-of-pis-settings-that-pz-acts-on) control batching. |
 | `model` | `set_model` | Select the model by ID or name. |
-| `provider` | - | Select the provider by name. |
+| `provider` | - | Select the provider by name and keep the model ID. A switch that would reinterpret the ID as another model reference fails without changing either setting. |
 | `tools` | - | Set or show the enabled tools. |
 | `bg` | - | The background jobs. |
 | `login` | - | Log in. |

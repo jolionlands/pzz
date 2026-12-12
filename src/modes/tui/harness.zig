@@ -1024,7 +1024,7 @@ pub const Ui = struct {
                     // a subsequence); the other arguments keep the prefix and
                     // fuzzy order.
                     self.picker = if (std.mem.eql(u8, prefix[0..sp], "model"))
-                        cmdpicker_mod.Picker.updateModelArgs(src, arg)
+                        cmdpicker_mod.Picker.updateProviderModelArgs(src, arg, self.panels.provider.items)
                     else
                         cmdpicker_mod.Picker.updateArgs(src, arg);
                 }
@@ -2982,6 +2982,27 @@ test "updatePreview slash overrides file mode" {
     try ui.updatePreview();
     try std.testing.expect(ui.picker != null);
     try std.testing.expect(ui.path_items == null); // not file mode
+}
+
+test "PZZ model route keeps an exact ID on its provider and still permits navigation" {
+    var ui = try Ui.init(std.testing.allocator, 60, 10, "old", "acme");
+    defer ui.deinit();
+    const refs = [_][]const u8{ "other/m64", "acme/m64", "vendor/small", "acme/vendor/small" };
+    ui.arg_src = &refs;
+
+    try ui.ed.setText("/model m64");
+    try ui.updatePreview();
+    var cp = ui.picker orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("acme/m64", cp.selectedArg().?);
+    cp.down();
+    try std.testing.expectEqualStrings("other/m64", cp.selectedArg().?);
+
+    try ui.ed.setText("/model other/m64");
+    try ui.updatePreview();
+    try std.testing.expectEqualStrings("other/m64", ui.picker.?.selectedArg().?);
+    try ui.ed.setText("/model vendor/small");
+    try ui.updatePreview();
+    try std.testing.expectEqualStrings("acme/vendor/small", ui.picker.?.selectedArg().?);
 }
 
 test "updatePreview /model dropdown lists and narrows a models.json ref" {

@@ -4504,6 +4504,34 @@ fn followModelRef(
     return provider.*;
 }
 
+/// An explicit provider change carries the model ID, never a reference
+/// that could route the next prompt back to a different provider. Resolve
+/// against the old provider first to preserve literal IDs containing '/'.
+fn changeProvider(
+    alloc: std.mem.Allocator,
+    registry: ?*const models_json.Registry,
+    provider: *([]const u8),
+    provider_owned: *?[]u8,
+    model: *([]const u8),
+    model_owned: *?[]u8,
+    next: []const u8,
+) !bool {
+    const entries = if (registry) |reg| reg.models else &.{};
+    const id = core.providers.model_id.target(entries, provider.*, model.*).id;
+    const dest = core.providers.model_id.target(entries, next, id);
+    if (!std.mem.eql(u8, dest.id, id) or !std.mem.eql(u8, dest.provider.?, next)) return false;
+
+    const name = try alloc.dupe(u8, next);
+    errdefer alloc.free(name);
+    if (!std.mem.eql(u8, id, model.*)) try replaceOwnedText(alloc, model, model_owned, id);
+    if (provider_owned.*) |old| alloc.free(old);
+    provider_owned.* = name;
+    provider.* = name;
+    return true;
+}
+
+const ambiguous_model_msg = "model ID would resolve to a different target, choose a provider/model explicitly";
+
 fn replaceOwnedText(
     alloc: std.mem.Allocator,
     current: *([]const u8),
@@ -12434,7 +12462,11 @@ fn runRpc(
                     try responder.fail(req.id, raw_cmd, "missing provider value");
                     continue;
                 }
-                try replaceOwnedText(alloc, &provider_label, &provider_owned, next);
+                if (!try changeProvider(alloc, rpc_catalog, &provider_label, &provider_owned, &model, &model_owned, next)) {
+                    try runtimeCtlAudit(&ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .fail, .{ .text = ambiguous_model_msg, .vis = .mask }, &.{});
+                    try responder.fail(req.id, raw_cmd, ambiguous_model_msg);
+                    continue;
+                }
                 try runtimeCtlAudit(&ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .ok, null, &.{});
                 try responder.ok(req.id, raw_cmd, .{ .provider = provider_label });
             },
@@ -13777,7 +13809,12 @@ fn handleSlashCommandWithStore(
             }
             const argv: core.audit.Str = .{ .text = arg, .vis = .@"pub" };
             try runtimeCtlAudit(ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .start, null, &.{});
-            try replaceOwnedText(alloc, provider, provider_owned, arg);
+            const registry = if (resume_view) |view| view.refs.models orelse view.refs.catalog else null;
+            if (!try changeProvider(alloc, registry, provider, provider_owned, model, model_owned, arg)) {
+                try runtimeCtlAudit(ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .fail, .{ .text = ambiguous_model_msg, .vis = .mask }, &.{});
+                try out.writeAll(ambiguous_model_msg ++ "\n");
+                return .handled;
+            }
             if (resume_view) |view| syncModelFacts(view.ui, view.refs.catalog, provider.*, model.*);
             try runtimeCtlAudit(ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .ok, null, &.{});
             try writeTextLine(alloc, out, "provider set to {s}\n", .{provider.*});
@@ -20436,6 +20473,32 @@ test "P03 the model's resize profile comes from models.json, and a field it does
     // A model that names no limits has none: pi's defaults apply.
     try std.testing.expect(modelImageResize(&reg, "anthropic", "plain") == null);
     try std.testing.expect(modelImageResize(&reg, "anthropic", "unlisted") == null);
+}
+
+test "PZZ model route removes a stale qualifier but preserves literal slash IDs" {
+    const alloc = std.testing.allocator;
+    var reg = try testRegistry(alloc,
+        \\{"providers":{"other":{"baseUrl":"https://other.test","api":"openai-completions","apiKey":"fixture","models":[{"id":"m64"}]},
+        \\ "acme":{"baseUrl":"https://acme.test","api":"openai-completions","apiKey":"fixture","models":[{"id":"m64"},{"id":"vendor/name"}]},
+        \\ "hub":{"baseUrl":"https://hub.test","api":"openai-completions","apiKey":"fixture","models":[{"id":"vendor/name"},{"id":"other/m64"}]}}}
+    );
+    defer reg.deinit();
+    var provider: []const u8 = "other";
+    var provider_owned: ?[]u8 = null;
+    defer if (provider_owned) |p| alloc.free(p);
+    var model: []const u8 = "other/m64";
+    var model_owned: ?[]u8 = null;
+    defer if (model_owned) |m| alloc.free(m);
+    try std.testing.expect(try changeProvider(alloc, &reg, &provider, &provider_owned, &model, &model_owned, "acme"));
+    try std.testing.expectEqualStrings("acme", provider);
+    try std.testing.expectEqualStrings("m64", model);
+    try replaceOwnedText(alloc, &model, &model_owned, "vendor/name");
+    try std.testing.expect(try changeProvider(alloc, &reg, &provider, &provider_owned, &model, &model_owned, "hub"));
+    try std.testing.expectEqualStrings("vendor/name", model);
+    try replaceOwnedText(alloc, &model, &model_owned, "other/m64");
+    try std.testing.expect(!try changeProvider(alloc, &reg, &provider, &provider_owned, &model, &model_owned, "acme"));
+    try std.testing.expectEqualStrings("hub", provider);
+    try std.testing.expectEqualStrings("other/m64", model);
 }
 
 /// A registry over a models.json written the way pi writes it.

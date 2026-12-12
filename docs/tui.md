@@ -245,8 +245,13 @@ its own, and it does not enter the session log.
 The model, the provider and the thinking level are shown in the footer and
 change as you move through them.
 
-- `/model` and Ctrl+L pick a model.
-- `/provider` picks a provider.
+- `/model` and Ctrl+L pick a model. If several providers offer the same
+  ID, typing that ID in full prefers the active provider within the picker
+  scope, including after `/reload`. Use the arrow keys to pick another row.
+- `/provider` changes the provider and keeps the current model ID. It
+  removes an old provider prefix and preserves literal slashes in the ID.
+  If the ID would be reinterpreted as another model reference, the command
+  leaves the selection unchanged. Pick a model on the desired provider.
 - `/thinking` and Shift+Tab change the thinking level.
 
 ## Reloading

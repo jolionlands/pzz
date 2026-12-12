@@ -1,5 +1,21 @@
 # Lessons Learned
 
+## Keep the selected provider and the request destination together
+
+A reload can change the order of equal model IDs. Enter accepts the
+picker's first row. Prefer the current provider's exact ID within the
+existing scope, even beyond the display cap. Preserve explicit navigation.
+When changing providers, resolve the old model before changing the label.
+Keep literal slashes and decline a change if it would reinterpret the ID.
+
+Before this fix, the picker test and two Linux PTY runs selected the
+128k provider instead of the active 64k provider. A loopback request
+also reached the old endpoint after an explicit provider switch. With
+Zig 0.17.0, all 18 focused tests passed. Six live selections each in a
+saved session and in memory verified the footer, model, request path and
+credential owner after two reloads. A live RPC model change followed by a
+provider change sent the prompt to the selected endpoint with the bare ID.
+
 ## Keep summary bookkeeping out of terminal output
 
 A session can have hundreds of ordinary messages and no tool calls.

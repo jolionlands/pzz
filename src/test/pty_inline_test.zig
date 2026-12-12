@@ -1626,6 +1626,52 @@ test "PZZ local slash PTY clones the current conversation without writing a sess
         try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
 }
 
+test "PZZ model route PTY honors the active provider after reload and an explicit switch" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data =
+        \\{"providers":{
+        \\ "other":{"baseUrl":"http://127.0.0.1:1","api":"openai-completions","apiKey":"fixture","models":[{"id":"m64","contextWindow":128000}]},
+        \\ "acme":{"baseUrl":"http://127.0.0.1:2","api":"openai-completions","models":[{"id":"m"},{"id":"m64","contextWindow":64000}]}
+        \\}}
+    });
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const args = fx.argv()[0..9].* ++ [_][]const u8{ "--api-key", "fixture" };
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/reload" ++ enter },
+        .{ .sleep = 700 },
+        .{ .inject = "/model m64" ++ enter },
+        .{ .wait_for = .{ .text = "/64k", .timeout_ms = 10000 } },
+        .{ .snapshot = "exact" },
+        .{ .inject = "/provider other" ++ enter },
+        .{ .wait_for = .{ .text = "/128k", .timeout_ms = 10000 } },
+        .{ .inject = "/model other/m64" ++ enter },
+        .{ .sleep = 400 },
+        .{ .inject = "/provider acme" ++ enter },
+        .{ .sleep = 400 },
+        .{ .snapshot = "switched" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, &args, &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    for (out.snapshots) |snap| {
+        try std.testing.expect(std.mem.indexOf(u8, snap.grid, "(acme) m64") != null);
+        try std.testing.expect(std.mem.indexOf(u8, snap.grid, "/64k") != null);
+    }
+}
+
 test "PZZ session report PTY shows in-memory messages and the active model window" {
     const a = std.testing.allocator;
     var fx = try Fixture.init(a, &.{"ReplyFromMemory81"});
