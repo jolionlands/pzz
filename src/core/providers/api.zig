@@ -486,6 +486,7 @@ pub const CancelSrc = struct {
 /// Current synchronous provider startup, scoped to its worker. Inner calls to
 /// Provider.start keep the outer interrupt until the provider returns a stream.
 pub const StartInterrupt = struct {
+    provider_retry: @import("pi_retry.zig").ProviderRetry = .{},
     slot: ?*AbortSlot,
     cancel: ?*CancelSrc,
 };

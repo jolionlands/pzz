@@ -371,6 +371,7 @@ pub const PiCompaction = struct {
 /// (`settings-manager.js:694-701`): enabled, maxRetries, baseDelayMs, maxAgentDelayMs.
 /// The delay stays a binary64 like the JS number, so `retryDelayMs` is exact.
 pub const PiRetry = struct {
+    provider_retry: @import("providers/pi_retry.zig").ProviderRetry = .{},
     timeout_ms: ?u64 = null,
     request_clock: ?*RequestClock = null,
     enabled: bool = true,
@@ -2414,7 +2415,11 @@ pub const LoopCtx = struct {
                     // A Pi profile run sends pi-ai's request shape: the Pi
                     // dialect writers read this off the request.
                     .pi_profile = self.opts.pi_turns,
-                }, .{ .slot = self.deadline.slot, .cancel = self.deadline.poll() }) catch |cause| {
+                }, .{
+                    .slot = self.deadline.slot,
+                    .cancel = self.deadline.poll(),
+                    .provider_retry = retry.provider_retry,
+                }) catch |cause| {
                     const timed_out = self.deadline.expired();
                     const start_err = if (timed_out) error.Timeout else cause;
                     self.deadline.end();

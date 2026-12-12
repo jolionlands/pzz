@@ -9,7 +9,7 @@ const Rule = struct {
 
 const rule_map = std.StaticStringMap(Rule).initComptime(.{
     .{ "UnsupportedPiProviderRetries", Rule{
-        .summary = "retry.provider.maxRetries > 0 is not supported in Pi mode",
+        .summary = "retry.provider.maxRetries exceeds the 32-bit provider retry budget",
         .next = "set retry.provider.maxRetries to 0 or remove it",
     } },
     .{ "InvalidPiProviderRetrySettings", Rule{

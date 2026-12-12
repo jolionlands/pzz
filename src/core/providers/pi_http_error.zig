@@ -53,6 +53,7 @@ pub fn cancelText(phase: Phase) []const u8 {
 /// must never be turned into a retryable transport failure.
 pub fn transportText(err: anyerror, phase: Phase) ?[]const u8 {
     return switch (err) {
+        error.ProviderRetryDelayExceeded => "Server retry delay exceeds retry.provider.maxRetryDelayMs.",
         error.Timeout, error.ConnectionTimedOut => "Request timed out.",
         error.ConnectionRefused, error.ConnectionResetByPeer,
         error.ConnectionAborted, error.HostUnreachable,

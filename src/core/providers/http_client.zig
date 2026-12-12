@@ -336,6 +336,53 @@ pub fn retryLoop(
     return retryLoopWithPolicy(stream, http, uri, body, hdrs, auth, alloc, tag, ca_file, offline, ar, sleeper, rebuildHdrs, cancel, .{});
 }
 
+const pi_retry = @import("pi_retry.zig");
+
+fn delayHeader(raw: []const u8, factor: f64) ?f64 {
+    const value = (std.fmt.parseFloat(f64, raw) catch return null) * factor;
+    return if (std.math.isFinite(value) and value >= 0) value else null;
+}
+
+fn statusDelay(head: std.http.Client.Response.Head, attempt: u64, policy: RequestPolicy) !?u64 {
+    const status: u16 = @intFromEnum(head.status);
+    const settings = providers.start_interrupt.provider_retry;
+    const budget = settings.max_retries orelse {
+        if (attempt >= policy.max_retries or !(status == 429 or (status >= 500 and status < 600))) return null;
+        return retryDelayMs(attempt);
+    };
+    // Never replay successful requests, redirects or authentication exchanges.
+    if (attempt >= budget or status < 400 or status == 401) return null;
+    var failure: pi_retry.Failure = .{ .status = status, .retry_index = @intCast(attempt) };
+    var seconds: ?f64 = null;
+    var it = head.iterateHeaders();
+    while (it.next()) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "x-should-retry")) {
+            if (std.mem.eql(u8, h.value, "true")) failure.should_retry = true;
+            if (std.mem.eql(u8, h.value, "false")) failure.should_retry = false;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "retry-after-ms")) {
+            failure.server_delay_ms = delayHeader(h.value, 1);
+        } else if (std.ascii.eqlIgnoreCase(h.name, "retry-after")) {
+            seconds = delayHeader(h.value, 1000);
+        }
+    }
+    if (failure.server_delay_ms == null) failure.server_delay_ms = seconds;
+    var seed: u16 = undefined;
+    iog.randomBytes(std.mem.asBytes(&seed));
+    switch (pi_retry.step(settings, budget - @as(u32, @intCast(attempt)), failure, &.{}, @as(f64, @floatFromInt(seed)) / 65536)) {
+        .fail => return null,
+        .server_delay_exceeded => return error.ProviderRetryDelayExceeded,
+        .retry_after_ms => |delay| {
+            if (delay >= 18446744073709551616.0) return error.ProviderRetryDelayExceeded;
+            return @intFromFloat(delay);
+        },
+    }
+}
+
+fn checkCanceled(cancel: ?*providers.CancelPoll) !void {
+    if (cancel) |c| if (c.isCanceled()) return error.Canceled;
+    if (providers.start_interrupt.cancel) |c| if (c.isCanceled()) return error.Canceled;
+}
+
 pub const RequestPolicy = struct {
     /// HTTP status retry budget; zero disables 429/5xx retries.
     /// Keeps the native default and the existing OAuth refresh attempt accounting.
@@ -378,7 +425,7 @@ pub fn retryLoopWithPolicy(
     var attempt: u64 = 0;
     var did_refresh = false;
     while (true) : (attempt += 1) {
-        if (cancel) |c| if (c.isCanceled()) return error.Canceled;
+        try checkCanceled(cancel);
 
         var options: std.http.Client.RequestOptions = .{
             .extra_headers = hdrs.items,
@@ -455,21 +502,25 @@ pub fn retryLoopWithPolicy(
             }
         }
 
-        const retryable = status_int == 429 or (status_int >= 500 and status_int < 600);
-        if (!retryable or attempt >= policy.max_retries) {
+        const delay = try statusDelay(stream.response.head, attempt, policy) orelse {
             release_req = false;
             break;
-        }
+        };
 
         try drainResponse(stream, ar);
         stream.req.deinit();
         release_req = false;
 
-        // Backoff: min(base * 2^attempt, max)
-        const delay = retryDelayMs(attempt);
-        if (cancel) |c| if (c.isCanceled()) return error.Canceled;
-        sleeper.sleep(delay);
-        if (cancel) |c| if (c.isCanceled()) return error.Canceled;
+        try checkCanceled(cancel);
+        // A deadline can expire while there is no socket for the watchdog
+        // to interrupt. Bound each sleep when startup has a cancellation poll.
+        var left = delay;
+        while (left > 0) {
+            const chunk = if (providers.start_interrupt.cancel != null) @min(left, 50) else left;
+            sleeper.sleep(chunk);
+            try checkCanceled(cancel);
+            left -= chunk;
+        }
     }
 }
 
