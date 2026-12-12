@@ -76,6 +76,26 @@ duration and delayed shell startup, then passed under the same conditions.
 - Do not describe a package feature the native tool refuses. The model followed the description
   into three blocking 15-minute calls.
 
+## Queued prompts and session ownership
+
+Keep a batch in the queue until a new turn owns all of its data. Copy each
+prompt into overflow retries and retain the original order. A failed prompt
+write makes the durable prefix incomplete, so avoid reloading that prefix
+during compaction. A failed start leaves the text available for editing.
+
+On Zig 0.17.0, 166 focused tests passed on Linux. A real terminal reproduced
+the old session switch with a pending draft. The updated picker refused the
+switch and Alt+Up restored the draft. Another terminal test checked two
+distinct user messages in the next provider request. A separate mock forced
+allocation failure while replacing the queue display. Steering at this stage
+runs between turns. Delivery during a tool batch needs a separate boundary.
+
+Parallel read fixtures need atomic counters. Windows ARM reported one effect
+where the replay test required two. Count both dispatches and check each
+call ID before reload. Keep the existing zero-dispatch assertion after
+reload. Zig 0.17.0 on Linux passed 38 focused checks and four runs of the
+36-test binary, including the failing Windows seed.
+
 ## Interactive shutdown and redraws (2026-11-22)
 
 - Send the quit command through a real terminal after the mock MCP server receives

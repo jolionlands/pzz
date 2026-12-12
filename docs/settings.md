@@ -54,6 +54,8 @@ pi's settings file has more keys than pz's own. pz acts on these of them:
 | `defaultModel` | The model id of the run. |
 | `defaultThinkingLevel` | The thinking level of the run, when the command line names none. `--thinking` and the `--model provider/id:thinking` suffix win. |
 | `defaultTools` | The built-in tools of the run, when the command line names none. `--tools` and `--no-tools` win. pi's `powershell` is pz's shell tool. |
+| `steeringMode` | How many steering messages to send together. The default is `"one-at-a-time"`. Choose `"all"` to send the entire steering queue. |
+| `followUpMode` | How many follow-ups to send together. The same choices apply independently, with `"one-at-a-time"` as the default. |
 | `theme` | The theme of the run. |
 | `externalEditor` | The editor Ctrl+G opens. It wins over `EDITOR` and `VISUAL`, and it may carry arguments (`"code --wait"`). |
 | `quietStartup` | Hide the startup panel (`true`: nothing, not even the crest; `"header"`: the crest and the hints only). `--verbose` wins and prints the full lists; see [The startup screen](tui.md#the-startup-screen). |
@@ -94,10 +96,8 @@ changes the text keeps the replacement visible.
 
 ## The keys of pi's settings that pz does not act on
 
-The rest of pi's schema has no pz equivalent: pz has no branch summary, no
-fullscreen mode, no cache warming of its own, pz has no extension runtime, pz
-sends no telemetry, and so on. Those keys are kept as they were written, and
-pz **names every one of them** when the file has it set:
+pz preserves unused settings when it writes the file. For known unsupported
+keys such as `cacheWarming`, it explains which behavior is unavailable.
 
 ```
 pz: the settings key "cacheWarming" is not used by pz: pz marks cache breakpoints; it never warms a cache with a request of its own

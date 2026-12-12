@@ -114,8 +114,9 @@ pub const Ui = struct {
             for (follow_up) |m| try buf.print(self.alloc, "Follow-up: {s}\n", .{firstLine(m)});
             try buf.appendSlice(self.alloc, "\u{21B3} Alt+Up to edit all queued messages");
         }
+        const next = try buf.toOwnedSlice(self.alloc);
         if (self.queue_text.len != 0) self.alloc.free(self.queue_text);
-        self.queue_text = try buf.toOwnedSlice(self.alloc);
+        self.queue_text = next;
     }
 
     fn firstLine(m: []const u8) []const u8 {
@@ -2592,6 +2593,29 @@ test "harness resize reallocates frame and renderer" {
     out.clear();
     try ui.draw(&out);
     try std.testing.expect(out.view().len != 0);
+}
+
+test "PZZ live queue modes preserve the previous display on allocation failure" {
+    for (0..8) |offset| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        var shrink = @import("../../core/no_grow.zig").NoGrow.init(failing.allocator());
+        var ui: Ui = undefined;
+        ui.alloc = shrink.allocator();
+        ui.queue_text = try ui.alloc.dupe(u8, "old");
+        failing.fail_index = failing.alloc_index + offset;
+        var text = [_]u8{ 'n', 'e', 'w' };
+        if (ui.setQueue(&.{&text}, &.{})) {
+            defer ui.alloc.free(ui.queue_text);
+            try std.testing.expect(std.mem.startsWith(u8, ui.queue_text, "Steering: new"));
+            return;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            if (failing.freed_bytes == failing.allocated_bytes) return error.OldDisplayFreed;
+            defer ui.alloc.free(ui.queue_text);
+            try std.testing.expectEqualStrings("old", ui.queue_text);
+        }
+    }
+    return error.MissingSuccess;
 }
 
 test "session-undo: resize allocation failure retains a usable frame" {

@@ -20,6 +20,7 @@ const pi_profile = @import("pi_profile.zig");
 const pi_agent_dir = @import("pi_agent_dir.zig");
 const pi_provider_retry = @import("pi_provider_retry.zig");
 const pi_retry_settings = @import("pi_retry_settings.zig");
+const QueueModes = @import("pi_queue_modes.zig").Modes;
 const pi_image_settings = @import("pi_image_settings.zig");
 const pi_mode = @import("pi_mode.zig");
 const pi_context = @import("../core/pi_context.zig");
@@ -293,6 +294,7 @@ pub const Run = struct {
     profile: ?pi_profile.Profile = null,
     /// Pi's agent-level auto-retry settings; defaults when no profile is selected (unused then).
     pi_retry: core.loop.PiRetry = .{},
+    pi_queue_modes: QueueModes = .{},
     /// Pi's `settings.compaction`; defaults when no profile is selected (unused then).
     pi_compaction: @import("../core/session/pi_compaction.zig").Settings = .{},
     /// Pi's `settings.images.autoResize` (`core/settings-manager.js`
@@ -922,6 +924,10 @@ pub fn parseForProject(
         defer alloc.free(model_key);
         break :compaction_settings try pi_retry_settings.resolveCompactionFor(p.compaction_settings, if (cfg.global_settings) |s| s.value else null, if (cfg.project_settings) |s| s.value else null, model_key);
     } else .{};
+    const pi_queue_modes: QueueModes = if (profile) |*p|
+        p.queue_modes.resolve(if (cfg.global_settings) |s| s.value else null, if (cfg.project_settings) |s| s.value else null)
+    else
+        .{};
     const pi_retry: core.loop.PiRetry = if (profile) |*p| retry: {
         const global = if (cfg.global_settings) |s| s.value else null;
         const project = if (cfg.project_settings) |s| s.value else null;
@@ -1163,6 +1169,7 @@ pub fn parseForProject(
             .no_config = std.meta.activeTag(parsed.cfg) == .off,
             .profile = profile,
             .pi_retry = pi_retry,
+            .pi_queue_modes = pi_queue_modes,
             .pi_compaction = pi_compaction,
             .pi_image_auto_resize = pi_image_auto_resize,
             .prepared_mcp = prepared_mcp,
@@ -5101,6 +5108,62 @@ fn ir5_profile(alloc: std.mem.Allocator, tmp: *std.testing.TmpDir, settings: []c
     try iog.makePath(tmp.dir, "profile");
     try iog.writeFile(tmp.dir, "profile/settings.json", settings);
     return iog.realpathAlloc(alloc, tmp.dir, "profile");
+}
+
+test "Pi queue modes: startup applies profile, global and project keys independently" {
+    const alloc = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    const both = "{\"steeringMode\":\"all\",\"followUpMode\":\"all\"}";
+    const cases = [_]struct {
+        name: []const u8,
+        profile: []const u8 = "{}",
+        global: ?[]const u8 = null,
+        project: ?[]const u8 = null,
+        native: bool = false,
+    }{
+        .{ .name = "defaults" },
+        .{ .name = "profile", .profile = both },
+        .{ .name = "global", .profile = both, .global = "{\"steeringMode\":\"one-at-a-time\"}" },
+        .{ .name = "project", .profile = both, .global = "{\"steeringMode\":\"one-at-a-time\"}", .project = "{\"steeringMode\":\"all\",\"followUpMode\":\"one-at-a-time\"}" },
+        .{ .name = "invalid", .profile = both, .global = "{\"followUpMode\":null}", .project = "{\"steeringMode\":\"ALL\"}" },
+        .{ .name = "malformed profile", .profile = "{\"steeringMode\":true,\"followUpMode\":\"all\"}" },
+        .{ .name = "native", .native = true, .project = both },
+    };
+    for (cases) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try iog.makePath(tmp.dir, "home/.pz");
+        const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+        defer alloc.free(home);
+        const profile = try ir5_profile(alloc, &tmp, case.profile);
+        defer alloc.free(profile);
+        if (case.global) |data| try iog.writeFile(tmp.dir, "home/.pz/settings.json", data);
+        if (case.project) |data| try writeProjectSettings(tmp.dir, data);
+        const argv: []const []const u8 = if (case.native) &.{ "--native", "--print", "hi" } else &.{ "--pi-profile", profile, "--print", "hi" };
+        var command = try parse(alloc, tmp.dir, argv, .{ .home = home });
+        defer command.deinit(alloc);
+        try std.testing.expect(command == .run);
+        if (!case.native) {
+            for (command.run.profile.?.diagnostics) |item| try std.testing.expect(item.reason != .unsupported_setting);
+            try std.testing.expectEqual(@as(usize, 0), command.run.cfg.unsupported.len);
+        }
+        const modes = command.run.pi_queue_modes;
+        const line = try std.fmt.allocPrint(alloc, "{s} {s}/{s}\n", .{ case.name, modes.steering.label(), modes.follow_up.label() });
+        defer alloc.free(line);
+        try out.appendSlice(alloc, line);
+    }
+    try (@import("ohsnap"){}).snap(@src(),
+        \\[]u8
+        \\  "defaults one-at-a-time/one-at-a-time
+        \\profile all/all
+        \\global one-at-a-time/all
+        \\project all/one-at-a-time
+        \\invalid one-at-a-time/one-at-a-time
+        \\malformed profile one-at-a-time/all
+        \\native one-at-a-time/one-at-a-time
+        \\"
+    ).expectEqual(out.items);
 }
 
 test "IR5 setting: PI_HARDWARE_CURSOR=1 shows the cursor, and the profile's setting wins over it" {

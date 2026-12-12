@@ -1,5 +1,6 @@
 //! Read-only preparation of one explicitly selected Pi profile.
 const std = @import("std");
+const queues = @import("pi_queue_modes.zig");
 const pi_skills = @import("../core/pi_skills.zig");
 const package_skills = @import("../core/pi_package_skills.zig");
 const no_grow = @import("../core/no_grow.zig");
@@ -84,6 +85,7 @@ pub const Profile = struct {
     retry_settings: ?Value = null,
     /// Keep the raw value until higher-priority settings have been applied.
     http_idle_timeout: ?Value = null,
+    queue_modes: queues.Modes = .{},
     /// Owned raw `compaction` subtree, merged like `retry_settings`.
     compaction_settings: ?Value = null,
     enable_skill_commands: ?bool = null,
@@ -300,6 +302,8 @@ const Builder = struct {
                 .skill_commands => self.profile.enable_skill_commands = try boolean(item),
                 .quiet_startup => self.profile.quiet_startup = try retainValue(self.a, self.scratch, item),
                 .theme => self.profile.theme = try self.text(item),
+                .steering_mode => self.profile.queue_modes.steering = queues.Mode.fromJson(item),
+                .follow_up_mode => self.profile.queue_modes.follow_up = queues.Mode.fromJson(item),
                 .show_hardware_cursor => self.profile.show_hardware_cursor = try boolean(item),
                 // pi's `getTuiMode` coerces the value instead of refusing it,
                 // so the raw value is kept and read by the consumer.
@@ -556,13 +560,14 @@ fn retainValue(a: std.mem.Allocator, scratch: std.mem.Allocator, value: Value) s
     return result;
 }
 
-const SettingKey = enum { provider, model, thinking, skill_commands, quiet_startup, theme, show_hardware_cursor, tui_mode, default_tools, stale, packages, extensions, skills, prompts, themes, unknown };
+const SettingKey = enum { provider, model, thinking, skill_commands, quiet_startup, theme, steering_mode, follow_up_mode, show_hardware_cursor, tui_mode, default_tools, stale, packages, extensions, skills, prompts, themes, unknown };
 const setting_keys = std.StaticStringMap(SettingKey).initComptime(.{
     .{ "defaultProvider", .provider },           .{ "defaultModel", .model },  .{ "defaultThinkingLevel", .thinking },
     .{ "enableSkillCommands", .skill_commands }, .{ "defaultTools", .default_tools }, .{ "packages", .packages },   .{ "extensions", .extensions },
     .{ "skills", .skills },                      .{ "prompts", .prompts },     .{ "themes", .themes },
     .{ "quietStartup", .quiet_startup },         .{ "theme", .theme },         .{ "tuiMode", .tui_mode },
     .{ "showHardwareCursor", .show_hardware_cursor },
+    .{ "steeringMode", .steering_mode }, .{ "followUpMode", .follow_up_mode },
     .{ "default_provider", .stale },             .{ "default_model", .stale }, .{ "default_thinking_level", .stale },
     .{ "thinking_level", .stale },
 });
