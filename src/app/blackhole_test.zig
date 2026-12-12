@@ -608,3 +608,26 @@ test "P17 memory notices go to the run's notice target, not the terminal, when i
     try std.testing.expectEqual(@as(usize, 1), seen.calls);
     try std.testing.expectEqualStrings("[pi-blackhole] Observational memory: observer skipping obs/o1 (cooldown — details in cooldown log)", seen.text.items);
 }
+
+test "PZZ Pi shell history excludes shell content from Blackhole compaction" {
+    const a = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"shell","timestamp":"2026-03-01T00:00:00.000Z","cwd":"synthetic"}
+        \\{"type":"message","id":"u0","parentId":null,"timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"first"}]}}
+        \\{"type":"message","id":"b0","parentId":"u0","timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"bashExecution","command":"printf private","output":"DoNotReplay89","excludeFromContext":true,"content":[{"type":"text","text":"git commit PrivateText65"}]}}
+        \\{"type":"message","id":"b1","parentId":"b0","timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"bashExecution","command":"printf private","output":"DoNotReplay89","excludeFromContext":"true","content":[{"type":"text","text":"git commit PrivateText66"}]}}
+        \\{"type":"message","id":"a0","parentId":"b1","timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"git commit VisibleText67"}]}}
+        \\{"type":"message","id":"u1","parentId":"a0","timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"last"}]}}
+        \\
+    ;
+    var doc = try pi.parseSession(a, raw);
+    defer doc.deinit();
+    const cut = try bh.planCut(a, doc.entries.items);
+    defer a.free(cut.summarized);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 3 }, cut.summarized);
+    try std.testing.expectEqual(@as(usize, 4), cut.first_kept.?);
+    var report = try bh.compile(a, doc.entries.items, &.{ 0, 1, 2, 3 });
+    defer report.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), report.commits.len);
+    try std.testing.expectEqualStrings("git commit VisibleText67", report.commits[0]);
+}

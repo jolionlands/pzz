@@ -211,6 +211,7 @@ fn timestampMs(value: ?Value) ?i64 {
 }
 
 fn messageEntry(a: Allocator, e: *const pi.Entry, id: []const u8) !?loop.Entry {
+    if (e.excludedBash()) return null;
     const obj = e.messageObject() orelse return null;
     const role = strOf(obj.get("role")) orelse return null;
     const time = obj.get("timestamp");

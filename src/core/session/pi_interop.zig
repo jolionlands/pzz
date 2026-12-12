@@ -203,7 +203,13 @@ fn importView(alloc: std.mem.Allocator, work: std.mem.Allocator, context: []cons
                 else => return error.MalformedSessionMetadata,
             };
             const target = positions.get(id);
-            if (target == null or target.? >= position) complete = false;
+            if (target == null or target.? >= position) {
+                complete = false;
+                continue;
+            }
+            // The canonical entry owns shell privacy. Ignore a stale native
+            // copy of that batch and project its canonical entries instead.
+            if (context[target.?].excludedBash()) complete = false;
         }
         if (!complete) continue;
         try records.put(alloc, entry.id() orelse return error.MalformedSessionMetadata, {});
@@ -645,17 +651,23 @@ fn importMessage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.E
         return;
     }
     if (std.mem.eql(u8, role, "bashExecution")) {
-        const output = getString(message, "output") orelse "";
-        const is_err = try bashExitFailed(message);
-        const text = if (omittedMarker(proj, entry)) |marker|
-            try alloc.dupe(u8, marker)
-        else
-            try alloc.dupe(u8, output);
-        try out.append(alloc, .{ .data = .{ .tool_result = .{
-            .id = try alloc.dupe(u8, ""),
-            .output = text,
-            .is_err = is_err,
-        } } });
+        const omitted = omittedMarker(proj, entry);
+        const borrowed: schema.Event = .{ .data = .{ .tool_result = .{
+            .id = "",
+            .output = omitted orelse getString(message, "output") orelse "",
+            .is_err = try bashExitFailed(message),
+            .bash = .{
+                .command = getString(message, "command") orelse "",
+                .exit_code = getInt(message, "exitCode"),
+                .cancelled = getBool(message, "cancelled") orelse false,
+                .truncated = getBool(message, "truncated") orelse false,
+                .full_output_path = if (omitted != null) null else getString(message, "fullOutputPath"),
+                .exclude_from_context = entry.excludedBash(),
+            },
+        } } };
+        const owned = try borrowed.dupe(alloc);
+        errdefer owned.free(alloc);
+        try out.append(alloc, owned);
         return;
     }
     if (std.mem.eql(u8, role, "user")) {
@@ -1039,14 +1051,26 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                 const id = try pi.entryIdAlloc(arena, counter);
                 counter += 1;
                 var message: std.json.ObjectMap = try pi.newObjectMap(arena);
-                try message.put(arena, "role", .{ .string = "toolResult" });
-                try message.put(arena, "toolCallId", .{ .string = try arena.dupe(u8, result.id) });
-                try message.put(arena, "toolName", .{ .string = try arena.dupe(u8, tool_names.get(result.id) orelse "") });
-                try message.put(arena, "content", try promptContent(arena, .{ .text = result.output, .images = result.images }));
-                try message.put(arena, "isError", .{ .bool = result.is_err });
-                if (result.details_json) |json| {
-                    const value = try codec.parseLeaky(arena, json, json_depth.piLimits(json.len, 2));
-                    try message.put(arena, "details", value);
+                if (result.bash) |b| {
+                    try message.put(arena, "role", .{ .string = "bashExecution" });
+                    try message.put(arena, "command", .{ .string = try arena.dupe(u8, b.command) });
+                    try message.put(arena, "output", .{ .string = try arena.dupe(u8, result.output) });
+                    if (b.exit_code) |code| try message.put(arena, "exitCode", .{ .integer = code });
+                    try message.put(arena, "cancelled", .{ .bool = b.cancelled });
+                    try message.put(arena, "truncated", .{ .bool = b.truncated });
+                    if (b.full_output_path) |path| try message.put(arena, "fullOutputPath", .{ .string = try arena.dupe(u8, path) });
+                    try message.put(arena, "excludeFromContext", .{ .bool = b.exclude_from_context });
+                    try message.put(arena, "timestamp", .{ .integer = ev.at_ms });
+                } else {
+                    try message.put(arena, "role", .{ .string = "toolResult" });
+                    try message.put(arena, "toolCallId", .{ .string = try arena.dupe(u8, result.id) });
+                    try message.put(arena, "toolName", .{ .string = try arena.dupe(u8, tool_names.get(result.id) orelse "") });
+                    try message.put(arena, "content", try promptContent(arena, .{ .text = result.output, .images = result.images }));
+                    try message.put(arena, "isError", .{ .bool = result.is_err });
+                    if (result.details_json) |json| {
+                        const value = try codec.parseLeaky(arena, json, json_depth.piLimits(json.len, 2));
+                        try message.put(arena, "details", value);
+                    }
                 }
                 try pi.appendEntry(&session, try pi.newMessage(arena, id, parent, try timestampOf(arena, ev, options), message));
                 parent = id;
@@ -2530,4 +2554,46 @@ test "PI140-P39-usage-and-context-edit" {
         }
     }
     try std.testing.expect(wrote_usage and wrote_edit);
+}
+
+test "PZZ Pi shell history metadata owns its strings across allocation failures" {
+    const Check = struct {
+        fn run(a: std.mem.Allocator) !void {
+            const event = schema.Event{ .data = .{ .tool_result = .{
+                .id = "",
+                .output = "owned",
+                .bash = .{ .command = "printf owned", .full_output_path = "log.txt", .exclude_from_context = true, .truncated = true },
+            } } };
+            const copy = try event.dupe(a);
+            defer copy.free(a);
+            const meta = copy.data.tool_result.bash.?;
+            try std.testing.expect(meta.command.ptr != event.data.tool_result.bash.?.command.ptr);
+            try std.testing.expect(meta.full_output_path.?.ptr != event.data.tool_result.bash.?.full_output_path.?.ptr);
+            try std.testing.expectEqualStrings("owned", copy.data.tool_result.output);
+            try std.testing.expect(meta.exclude_from_context);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
+}
+
+test "PZZ Pi shell history prefers the canonical exclusion flag over stale native metadata" {
+    const a = std.testing.allocator;
+    const raw =
+        \\{"type":"session","id":"s","version":3,"timestamp":"2026-03-01T00:00:00.000Z","cwd":"synthetic"}
+        \\{"type":"message","id":"b","parentId":null,"timestamp":"2026-03-01T00:00:00.000Z","message":{"role":"bashExecution","command":"printf private","output":"private","excludeFromContext":true}}
+        \\{"type":"custom","id":"m","parentId":"b","timestamp":"2026-03-01T00:00:00.000Z","customType":"pz.events","data":{"version":1,"entryIds":["b"],"events":[{"data":{"tool_result":{"id":"","output":"stale private"}}}]}}
+        \\
+    ;
+    var doc = try pi.parseSession(a, raw);
+    defer doc.deinit();
+    const replay = try importEvents(a, &doc);
+    defer freeEvents(a, replay);
+    try std.testing.expectEqual(@as(usize, 1), replay.len);
+    const result = replay[0].data.tool_result;
+    try std.testing.expect(result.bash != null and result.bash.?.exclude_from_context);
+    try std.testing.expectEqualStrings("private", result.output);
+    const msg = (try pc.entryMessage(&doc.entries.items[0])).?;
+    const text = try pc.serializeConversation(a, &.{msg});
+    defer a.free(text);
+    try std.testing.expectEqualStrings("", text);
 }

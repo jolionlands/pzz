@@ -86,6 +86,17 @@ pub const Header = struct {
     version: u32,
 };
 
+/// Keep malformed exclusion flags private. Pi permits an absent flag.
+pub fn excludesBashContext(message: std.json.ObjectMap) bool {
+    const role = message.get("role") orelse return false;
+    if (role != .string or !std.mem.eql(u8, role.string, "bashExecution")) return false;
+    return switch (message.get("excludeFromContext") orelse return false) {
+        .null => false,
+        .bool => |flag| flag,
+        else => true,
+    };
+}
+
 /// One entry of a pi session file.
 pub const Entry = struct {
     /// The entry type.
@@ -158,6 +169,10 @@ pub const Entry = struct {
             .string => |s| s,
             else => null,
         };
+    }
+
+    pub fn excludedBash(self: *const Entry) bool {
+        return excludesBashContext(self.messageObject() orelse return false);
     }
 
     /// The `content` array of the wrapped message.

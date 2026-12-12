@@ -1,5 +1,21 @@
 # Lessons Learned
 
+## Shell history and model context
+
+Keep Pi bashExecution metadata on the event through import, memory replay
+and publication. Prefer the canonical privacy flag to stale native metadata.
+An included command opens a user turn with its command, output and exit
+status. A command marked excludeFromContext remains in the local transcript.
+It stays out of requests, both summary paths, Blackhole observation and
+recall. Prior summaries and observations are unchanged.
+
+A loopback provider originally received an excluded result as an orphan
+tool message. With the fix, two local results produced only the permitted
+command in user context, including its nonzero exit code. Tests for a stale
+native copy, a native summary and live observation failed independently
+before the final changes. All 50 focused checks then passed on Linux
+with Zig 0.17.0.
+
 ## Per-model thinking levels in the settings panel
 
 Honouring modelThinkingLevels during RPC selection exposed a map as an
