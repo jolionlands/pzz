@@ -105,7 +105,9 @@ pub const RpcInput = struct {
         const io = iog.get();
         self.mu.lockUncancelable(io);
         defer self.mu.unlock(io);
-        while (!done.load(.acquire)) {
+        // A settled worker may still be flushing output. Leave lines for
+        // idle dispatch once the caller has joined that worker.
+        while (self.looking and !done.load(.acquire)) {
             if (self.pop()) |line| return line;
             if (self.err) |err| return err;
             if (builtin.is_test) self.test_turn_wait.set(io);
@@ -150,6 +152,7 @@ pub const RpcInput = struct {
         self.mu.lockUncancelable(io);
         defer self.mu.unlock(io);
         self.looking = false;
+        self.cv.broadcast(io);
     }
 
     pub fn finishTurn(self: *RpcInput, done: *std.atomic.Value(bool)) void {
@@ -379,6 +382,25 @@ fn expectCrossTurnRead(prefix: []const u8, while_running: bool) !void {
     }
     try waitForEvent(&joined);
     try std.testing.expectEqual(error.Canceled, probe.failure orelse return error.ReaderDidNotExit);
+}
+
+test "PZZ RPC reader reserves a prompt after agent_end for dispatch after join" {
+    const alloc = std.testing.allocator;
+    var reader = std.Io.Reader.fixed("");
+    var input: RpcInput = .{ .alloc = alloc, .in = &reader };
+    defer input.deinit();
+    var done = std.atomic.Value(bool).init(false);
+    input.beginLookAhead();
+    input.endLookAhead();
+    try input.queue.ensureUnusedCapacity(alloc, 1);
+    input.queue.appendAssumeCapacity(.{ .text = try alloc.dupe(u8, "next\n"), .while_running = false });
+    try std.testing.expect(try input.nextDuringTurn(&done) == null);
+    try std.testing.expect(!done.load(.acquire) and input.hasLine());
+    input.finishTurn(&done);
+    const fresh = try input.next();
+    defer alloc.free(fresh.text.?);
+    try std.testing.expect(!fresh.while_running);
+    try std.testing.expectEqualStrings("next\n", fresh.text.?);
 }
 
 test "PZZ RPC reader completion leaves queued lines for idle input and frees only unread lines" {

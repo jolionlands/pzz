@@ -28,6 +28,7 @@ pub fn load(a: Allocator, store: *core.session.SessionStore, dir_path: ?[]const 
             .session_id = core.session.path.sessionIdOf(sid),
             .cwd = "",
             .timestamp = &timestamp,
+            .include_selection = true,
         });
     }
     const path = dir_path orelse return error.SessionDisabled;
@@ -82,7 +83,7 @@ fn stringField(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     return if (v == .string) v.string else null;
 }
 
-fn text(arena: Allocator, entry: *const pi.Entry) ![]const u8 {
+pub fn text(arena: Allocator, entry: *const pi.Entry) ![]const u8 {
     const message = entry.messageObject() orelse return error.MalformedMessage;
     const content = message.get("content") orelse return "";
     if (content == .string) return content.string;

@@ -189,29 +189,10 @@ fn writeFile(alloc: std.mem.Allocator, source: []const u8, path: []const u8, dat
     var dir = try iog.cwd().openDir(iog.get(), std.fs.path.dirname(path) orelse ".", .{});
     defer dir.close(iog.get());
     const name = std.fs.path.basename(path);
-    try rejectSourceAlias(alloc, real_source, dir, name);
-    // atomicWriteAt removes a stale temp before writing; it must not be the
-    // source either, including a hard link or symlink to that source.
-    const temp = try std.fmt.allocPrint(alloc, ".{s}.tmp", .{name});
-    defer alloc.free(temp);
-    try rejectSourceAlias(alloc, real_source, dir, temp);
+    try @import("../core/session/export.zig").rejectSourceAlias(alloc, real_source, dir, name);
     try secure.atomicWriteAt(dir, name, data);
 }
 
-fn rejectSourceAlias(alloc: std.mem.Allocator, real_source: []const u8, dir: std.Io.Dir, name: []const u8) !void {
-    const file = secure.openConfined(dir, name, .{}) catch |err| switch (err) {
-        error.FileNotFound => return,
-        else => return err,
-    };
-    defer file.close(iog.get());
-    const real_target = try iog.realpathAlloc(alloc, dir, name);
-    defer alloc.free(real_target);
-    const same = if (builtin.os.tag == .windows)
-        std.ascii.eqlIgnoreCase(real_source, real_target)
-    else
-        std.mem.eql(u8, real_source, real_target);
-    if (same) return error.OutputAliasesSource;
-}
 
 test "session depth: HTML export preserves argument text and diagnoses deep disk JSON" {
     const alloc = std.testing.allocator;
@@ -381,7 +362,7 @@ test "session-undo: HTML export refuses source and hardlink output aliases" {
     }
 }
 
-test "session-undo: HTML export preserves a source named as its publication temp" {
+test "session-undo: HTML export preserves a source with the old temporary filename" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -394,10 +375,13 @@ test "session-undo: HTML export preserves a source named as its publication temp
     const output = try std.fs.path.join(alloc, &.{ base, "out.html" });
     defer alloc.free(output);
     var diagnostic: Diagnostic = .{};
-    try std.testing.expectError(error.OutputUnwritable, exportSessionDiagnostic(alloc, .{ .session_path = source, .out_path = output }, &diagnostic));
-    try std.testing.expectEqual(error.OutputAliasesSource, diagnostic.cause.?);
+    const written = try exportSessionDiagnostic(alloc, .{ .session_path = source, .out_path = output }, &diagnostic);
+    defer alloc.free(written);
+    try std.testing.expectEqualStrings(output, written);
     const unchanged = try tmp.dir.readFileAlloc(iog.get(), ".out.html.tmp", alloc, .limited(4096));
     defer alloc.free(unchanged);
     try std.testing.expectEqualStrings(raw, unchanged);
-    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(iog.get(), "out.html", .{}));
+    const exported = try tmp.dir.readFileAlloc(iog.get(), "out.html", alloc, .limited(64 * 1024));
+    defer alloc.free(exported);
+    try std.testing.expect(std.mem.indexOf(u8, exported, "<html") != null);
 }

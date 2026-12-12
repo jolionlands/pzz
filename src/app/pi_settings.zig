@@ -28,6 +28,7 @@ pub const QueueMode = @import("pi_queue_modes.zig").Mode;
 
 /// The text a read-only row shows in the value column.
 pub const unsupported_value = "(not supported in pz)";
+const model_levels_help = "Profile only. Edit modelThinkingLevels in settings.json for Pi RPC.";
 
 /// How a value is written to the settings file.
 pub const Json = enum {
@@ -72,10 +73,7 @@ pub const Row = struct {
     /// Why pz does not act on the setting, when pz's key list has no reason
     /// for it: a key of pi 1.4.0 that pz's list predates.
     note: []const u8 = "",
-    /// Why pz cannot change this row although it acts on its block: the other
-    /// key of a block pz reads in part. Both keys of `images` are acted on
-    /// now (`autoResize` resizes a prompt picture, `blockImages` is Pi's
-    /// `convertToLlm` image filter), so no row uses this any more.
+    /// Why a setting the runtime reads cannot be changed as a scalar here.
     part_reason: []const u8 = "",
 };
 
@@ -86,6 +84,7 @@ pub const Read = enum {
     /// pi's `outputPad` getter: `0` stays `0`, every other value reads as
     /// pi's default `1` (`core/settings-manager.js:1105-1107`).
     output_pad,
+    model_levels,
     queue_mode,
     scrollbar,
     wheel_lines,
@@ -368,8 +367,10 @@ pub const rows = [_]Row{
     .{
         .id = "model-thinking",
         .label = "Default thinking level per model",
-        .description = "Override the default thinking level for specific models. Ctrl+T cycles in-session.",
+        .description = model_levels_help,
         .key = "modelThinkingLevels",
+        .read = .model_levels,
+        .part_reason = model_levels_help,
         // pi opens a submenu for the thinking levels; pz has no submenu, so
         // the row is read-only.
         .values = &.{},
@@ -529,6 +530,11 @@ pub fn valueText(alloc: std.mem.Allocator, settings: ?std.json.Value, row: Row) 
             u8,
             if (value == .integer and value.integer == 0) "0" else row.fallback,
         ),
+        .model_levels => {
+            if (value != .object) return alloc.dupe(u8, "invalid");
+            const n = value.object.count();
+            return if (n == 1) alloc.dupe(u8, "1 entry") else std.fmt.allocPrint(alloc, "{d} entries", .{n});
+        },
         .queue_mode => return alloc.dupe(u8, QueueMode.fromJson(value).label()),
         .scrollbar => return alloc.dupe(u8, scrollbarText(value)),
         .wheel_lines => {
@@ -1221,13 +1227,13 @@ test "UXR2-39 /settings shows pi's values in pi's rows" {
 
     const ui_rows = try alloc.alloc(overlay_mod.SettingRow, rows.len);
     for (rows, ui_rows) |row, *slot| {
-        if (editable(row)) {
+        if (editable(row) or row.part_reason.len != 0) {
             slot.* = .{
                 .id = row.id,
                 .label = row.label,
                 .description = row.description,
                 .value = @constCast(try valueText(alloc, settings, row)),
-                .values = row.values,
+                .values = if (editable(row)) row.values else &.{},
             };
         } else {
             slot.* = .{
@@ -1325,4 +1331,21 @@ test "UXR2-39 readSettings opens a relative settings path" {
     try std.testing.expect(!std.fs.path.isAbsolute(rel));
     const value = (try readSettings(arena_state.allocator(), rel)) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings("dark", value.object.get("theme").?.string);
+}
+
+test "PZZ Pi model thinking levels show a read-only count without exposing profile keys" {
+    const a = std.testing.allocator;
+    const row = rowById("model-thinking") orelse return error.MissingSetting;
+    try std.testing.expect(!editable(row));
+    try std.testing.expect(std.mem.indexOf(u8, reason(row), "settings.json") != null);
+    for ([_][]const u8{ "{}", "false", "{}", "{\"private/model\":\"low\"}", "{\"a/m\":\"low\",\"b/m\":\"high\"}" }, 0..) |input, i| {
+        const json = try std.fmt.allocPrint(a, "{{\"modelThinkingLevels\":{s}}}", .{input});
+        defer a.free(json);
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, json, .{});
+        defer parsed.deinit();
+        const shown = try valueText(a, if (i == 0) null else parsed.value, row);
+        defer a.free(shown);
+        const expected = [_][]const u8{ "none", "invalid", "0 entries", "1 entry", "2 entries" };
+        try std.testing.expectEqualStrings(expected[i], shown);
+    }
 }

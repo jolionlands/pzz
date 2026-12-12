@@ -56,6 +56,7 @@ pub fn baseline(profile: *const pi.Profile) Error!config.Baseline {
     return .{
         .provider = profile.default_provider,
         .model = profile.default_model,
+        .enabled_models = profile.enabled_models,
         .thinking = thinking,
         .enable_skill_commands = profile.enable_skill_commands,
         .quiet_startup = profile.quiet_startup,

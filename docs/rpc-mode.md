@@ -67,6 +67,7 @@ or appear in a queue response.
 | `resume` | `switch_session` | Resume a session. |
 | `session` | `get_state` | Get the native session record. With a Pi profile, `get_state` returns a Pi state response. |
 | `abort` | - | With a Pi profile, interrupt the active prompt and acknowledge once its worker has stopped. |
+| `abort_retry` | - | With a Pi profile, cancel the current agent retry delay. Acknowledge without changing anything if no retry is waiting. |
 | `clear_queue` | - | With a Pi profile, return and remove the pending `steering` and `followUp` arrays. |
 | `set_steering_mode` | - | Save the Pi steering queue mode and apply it to this session. |
 | `set_follow_up_mode` | - | Save the Pi follow-up queue mode independently. |
@@ -79,13 +80,50 @@ or appear in a queue response.
 | `set_session_name` | - | Rename this Pi session and emit `session_info_changed` before the response. |
 | `tree` | - | The session tree. |
 | `fork` | - | Fork a session. |
+| `clone` | - | With Pi, copy the selected branch through its current leaf. |
 | `compact` | - | Compact the session. |
 | `help` | - | The list of the commands. |
-| `commands` | `get_commands` | The list of the commands, as an array. |
+| `commands` | - | RPC controls available under the command policy. |
+| `get_commands` | - | With Pi, list callable prompt templates and skills. |
+| `export_html` | - | With Pi, export the active file-backed transcript to HTML. |
 | `quit` | `exit` | Leave. |
 
 `commands` answers with the array. `help` answers with the same list as one
 comma-separated string. Both lists respect the command policy.
+
+## Discovering Pi prompts and skills
+
+Use `get_commands` to populate the slash menu in a Pi client. Each item
+in `data.commands` contains a name without the leading slash, a description,
+a source (`prompt` or `skill`) and `sourceInfo`. The source information
+identifies the resource's path, scope and origin. Only invocable resources
+are included. Extension commands are unavailable in this RPC mode.
+Prompts without explicit descriptions have an empty description in RPC.
+The native protocol retains `get_commands` as an alias for `commands`.
+
+```json
+{"type":"get_commands","id":"list"}
+{"type":"prompt","id":"ask","message":"/review src/app"}
+{"type":"steer","id":"focus","message":"/skill:check-inputs focus on empty strings"}
+```
+
+These examples require an installed `review` prompt and `check-inputs` skill.
+Pi expands templates and skills in prompts, steering and follow-ups.
+The command policy must allow the operation, `prompt` and the resource name.
+Discovery requires permission for both `commands` and `get_commands`.
+Pi skill metadata follows the Pi loader. The native user-invocable field
+only applies to native skills. Queued messages returned by `clear_queue`
+contain expanded text. The RPC template expansion limit is 8 MiB.
+A skill read failure or a template that expands to a login command returns a
+failed response before any text is sent to the provider.
+
+## Exporting HTML
+
+With a Pi profile, send `{"type":"export_html","outputPath":"report.html"}`.
+On success `data.path` contains the path. The default is
+`pi-session-<session file stem>.html` in the working directory. The transcript
+uses escaped, standalone HTML. The session must already have a saved file.
+In-memory sessions and JSONL destinations are rejected. Both `export_html` and `export` must be permitted by policy.
 
 ## Controlling a Pi session
 
@@ -129,11 +167,46 @@ metadata. A saved session's `messageCount` reflects the selected context in
 the last published file. It may lag a prompt still buffered in memory.
 Private sessions read in-memory history and omit `sessionFile`.
 
-Queue controls, `get_state` and `abort` can run while a prompt is active.
+Queue controls, `get_state`, `abort_retry` and `abort` can run while a prompt is active.
+The Pi state field `isRetrying` is true during an agent retry delay.
+`abort_retry` interrupts this delay and emits one failed `auto_retry_end`
+with `finalError` set to `Retry cancelled`. It leaves the provider's HTTP
+retries, the queue and later prompts alone.
 Other commands wait for the worker. Switching sessions requires an empty
 queue. Abort leaves queued messages available for delivery. Send
 `clear_queue` before `abort` to discard them. A request to quit also waits
 for the worker, so abort first to interrupt an outstanding request.
+
+## Selecting a Pi model and changing settings
+
+Wait for the current turn to finish before relying on a new selection.
+A model or thinking change applies to this session. It leaves the profile
+defaults intact. An active model can also change when a session reopens.
+An explicit CLI selection takes precedence.
+
+| Command | Request and result |
+|---|---|
+| `get_available_models` | Returns `data.models` from the available profile catalog. Transport headers, endpoints and credentials are omitted. |
+| `set_model` | Pass `provider` and `modelId` exactly as listed. Returns the chosen model directly in `data`. An unknown pair leaves the selection unchanged. |
+| `cycle_model` | Returns `model`, `thinkingLevel` and `isScoped` in `data`. Uses the configured model patterns in order. |
+| `get_available_thinking_levels` | Returns `data.levels` for the current model. A model without reasoning offers only `off`. |
+| `set_thinking_level` | Pass a `level` string. A recognized level is adjusted to one supported by the model. |
+| `cycle_thinking_level` | Returns the next level in `data.level`. |
+| `set_auto_compaction` | Pass a boolean `enabled` to save `compaction.enabled` in the profile and update this run. |
+| `set_auto_retry` | Pass a boolean `enabled` to save `retry.enabled` and update automatic turn retries. Provider transport retries have separate settings. |
+
+A cycle with no alternative model, or a thinking cycle on a model
+without reasoning, returns `data: null`. The event
+`thinking_level_changed` contains the effective level when it changes.
+A command provider has no native model catalog. The native `model`
+command remains available subject to policy.
+
+```jsonl
+{"id":"models","type":"get_available_models"}
+{"id":"choose","type":"set_model","provider":"example","modelId":"group/model"}
+{"id":"think","type":"set_thinking_level","level":"high"}
+{"id":"verify","type":"get_state"}
+```
 
 ## Reading a Pi session
 
@@ -162,6 +235,23 @@ compaction, tokens and percent stay null until fresh usage is available.
 A later context edit invalidates an old measurement, so pz estimates the
 edited messages and current system prompt. An unknown model window omits
 `contextUsage`.
+
+## Switching, forking and cloning Pi sessions
+
+| Command | Pi behavior |
+| --- | --- |
+| `switch_session` | Use `sessionPath` with the exact JSONL file in this run's session directory. A missing file or a different directory fails without changing the selection. |
+| `new_session` | Optionally pass `parentSession` to link a new empty session to its parent. |
+| `fork` | Pass a user message's `entryId`. The new branch ends immediately before that prompt. The reply includes its editable `text`. |
+| `clone` | Copy the path through the selected leaf and its current labels. An empty session has no leaf to clone. |
+| `compact` | Optionally pass `customInstructions`. The reply includes the saved summary, `firstKeptEntryId`, `tokensBefore`, file details and usage when available. |
+
+Successful Pi session changes return `cancelled: false`. Query `get_state`
+for the resulting session ID and file. Finish or clear pending messages
+before switching sessions. In-memory forks and clones keep their messages
+in memory. File switching and persisted compaction require a session directory.
+Use `type` for Pi requests. Legacy `cmd` requests can still use `sid` or `arg`.
+The native `fork` command retains the complete document, including siblings.
 
 ## The responses
 

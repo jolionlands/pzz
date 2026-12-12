@@ -279,6 +279,7 @@ fn profileSkills(alloc: std.mem.Allocator, profile: *const pi_profile.Profile, o
         slot.meta.description = try alloc.dupe(u8, skill.description);
         slot.meta.body = try alloc.dupe(u8, skill.body);
         slot.meta.disable_model_invocation = skill.disable_model_invocation;
+        slot.pi_origin = skill.origin;
         // Native tools use dir_name as their cache key. Pi has only the resolved name,
         // never an extra parent-directory alias that could shadow a different command.
         slot.dir_name = try alloc.dupe(u8, skill.name);
@@ -292,15 +293,20 @@ fn profileSkills(alloc: std.mem.Allocator, profile: *const pi_profile.Profile, o
 /// Explicit CLI templates come first, then native discovery and the selected
 /// baseline. A name the TUI
 /// answers itself is never a template: a built-in command is never shadowed.
-pub fn findTemplate(res: *const ResourceCommands, name: []const u8) ?*const prompt_template.Template {
-    if (slash_cmd_map.get(name) != null) return null;
+pub fn templateReserved(name: []const u8) bool {
+    if (slash_cmd_map.get(name) != null) return true;
     // P25: a Pi-profile run that loads `pi-simplify` answers `/simplify`
     // itself, so a prompt template of that name does not shadow it, the way a
     // built-in command is never shadowed. Every other run keeps the template:
     // there, the package's command does not exist.
-    if (simplify_cmd.isCommand(name) and simplify_cmd.enabled()) return null;
+    if (simplify_cmd.isCommand(name) and simplify_cmd.enabled()) return true;
     // P21: the same rule for the five `pi-advisor-flow` commands.
-    if (advisor_cmd.isCommand(name) and advisor_cmd.enabled()) return null;
+    if (advisor_cmd.isCommand(name) and advisor_cmd.enabled()) return true;
+    return false;
+}
+
+pub fn findTemplate(res: *const ResourceCommands, name: []const u8) ?*const prompt_template.Template {
+    if (templateReserved(name)) return null;
     if (prompt_template.findByName(res.named, name)) |t| return t;
     if (prompt_template.findByName(res.discovered, name)) |t| return t;
     return null;
@@ -350,6 +356,15 @@ pub fn expandResourceCommandReported(
     line: []const u8,
     res: *const ResourceCommands,
 ) !Expansion {
+    return expandResourceCommandLimited(alloc, line, res, std.math.maxInt(usize));
+}
+
+pub fn expandResourceCommandLimited(
+    alloc: std.mem.Allocator,
+    line: []const u8,
+    res: *const ResourceCommands,
+    max_prompt: usize,
+) !Expansion {
     if (line.len == 0 or line[0] != '/') return .{};
     const body = std.mem.trim(u8, line[1..], " \t");
     if (body.len == 0) return .{};
@@ -396,7 +411,9 @@ pub fn expandResourceCommandReported(
 
     // `/name` is a prompt template.
     const t = findTemplate(res, cmd) orelse return .{};
-    return .{ .text = try prompt_template.expand(alloc, t.*, arg) };
+    const args = try prompt_template.parseCommandArgs(alloc, arg);
+    defer prompt_template.freeCommandArgs(alloc, args);
+    return .{ .text = try prompt_template.renderLimited(alloc, t.body, args, max_prompt) };
 }
 
 fn freshSkillCommandText(alloc: std.mem.Allocator, skill: core_skill.SkillInfo, args_text: []const u8) ![]u8 {

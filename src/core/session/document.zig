@@ -65,6 +65,13 @@ pub fn createEmpty(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !
 }
 
 /// Make an existing selection durable without rewriting its transcript.
+/// A fork at the first prompt can have a parent but no conversation yet.
+/// Publish such a session with the same exclusive start as a fresh header.
+pub fn startChild(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, child: *const pi.Session) !void {
+    if (child.header.parent_session == null) return error.MissingParent;
+    try publish(alloc, dir, sid, child, .start, null);
+}
+
 pub fn ensureStarted(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !void {
     const name = try path.sidJsonlAlloc(alloc, sid);
     defer alloc.free(name);
@@ -118,24 +125,7 @@ fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: 
     const bytes = try pi.writeSessionAlloc(alloc, session);
     defer alloc.free(bytes);
     if (exclusive) {
-        const tmp = try std.fmt.allocPrint(alloc, ".{s}.tmp", .{name});
-        defer alloc.free(tmp);
-        // Only the holder of the exclusive session lock owns this temp leaf.
-        dir.deleteFile(iog.get(), tmp) catch |err| switch (err) {
-            error.FileNotFound => {},
-            else => return err,
-        };
-        var file = try secure.createConfined(dir, tmp, .{ .exclusive = true });
-        var open = true;
-        defer {
-            if (open) file.close(iog.get());
-            dir.deleteFile(iog.get(), tmp) catch {}; // Best-effort cleanup after publication/failure.
-        }
-        try file.writeStreamingAll(iog.get(), bytes);
-        try file.sync(iog.get());
-        file.close(iog.get());
-        open = false;
-        try dir.renamePreserve(tmp, dir, name, iog.get());
+        try secure.atomicCreateAt(dir, name, bytes);
     } else try secure.atomicWriteAtGuarded(dir, name, bytes, guard);
     session.revision.hash = digest(bytes);
 }

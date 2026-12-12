@@ -645,11 +645,8 @@ pub const pi_settings_keys = [_]SettingsKey{
     .{ .name = "defaultProvider", .status = .honoured },
     .{ .name = "defaultModel", .status = .honoured },
     .{ .name = "defaultThinkingLevel", .status = .honoured },
-    .{
-        .name = "modelThinkingLevels",
-        .status = .out_of_scope,
-        .reason = "pz takes the thinking level from the command line or from the model suffix",
-    },
+    // Per-model defaults when selecting or cycling a model through Pi RPC.
+    .{ .name = "modelThinkingLevels", .status = .honoured },
     .{
         .name = "transport",
         .status = .out_of_scope,
@@ -1069,6 +1066,7 @@ test "MCP-LAZY-CFG2 mcpStart refuses a number in the user and the project file" 
 /// Non-policy defaults prepared from an explicitly selected external profile.
 /// Native settings, environment and CLI choices retain their precedence.
 pub const Baseline = struct {
+    enabled_models: ?[]const []const u8 = null,
     model: ?[]const u8 = null,
     provider: ?[]const u8 = null,
     thinking: ?args.ThinkingLevel = null,
@@ -1138,6 +1136,7 @@ pub fn discoverWithBaseline(
         if (out.policy_lock.cfg) return error.PolicyLockedConfig;
         try applyRawCfg(alloc, &out, base.model, base.provider, null, null, base.theme, null, null, error.InvalidMode);
         out.thinking = base.thinking;
+        if (base.enabled_models) |scope| try setModelsFromArray(alloc, &out, scope);
         if (base.enable_skill_commands) |enabled| out.resources.enable_skill_commands = enabled;
         // The settings of the selected profile are the baseline of the run:
         // pz's own settings files still win over them.
@@ -2995,6 +2994,14 @@ test "pi 1.4.0 settings: --models with no pattern clears the enabledModels scope
     defer cleared.deinit(std.testing.allocator);
     try std.testing.expect(cleared.enabled_models == null);
 
+    const profile = Baseline{ .enabled_models = &.{"profile/model:high"} };
+    var inherited = try discoverWithBaseline(std.testing.allocator, tmp.dir, from_setting, .{}, profile);
+    defer inherited.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("profile/model:high", inherited.enabled_models.?[0]);
+    var cleared_profile = try discoverWithBaseline(std.testing.allocator, tmp.dir, empty, .{}, profile);
+    defer cleared_profile.deinit(std.testing.allocator);
+    try std.testing.expect(cleared_profile.enabled_models == null);
+
     const named = try args.parse(&.{ "--pi-profile", "P", "--models", ",haiku," });
     var narrowed = try discover(std.testing.allocator, tmp.dir, named, .{ .home = home_abs });
     defer narrowed.deinit(std.testing.allocator);
@@ -3099,7 +3106,7 @@ test "w5s: every key of pi's schema pz does not act on is named" {
 
     // The keys pz acts on are not reported: they are not a problem.
     for ([_][]const u8{
-        "defaultProvider", "defaultModel", "defaultThinkingLevel", "theme",
+        "defaultProvider", "defaultModel", "defaultThinkingLevel", "theme", "modelThinkingLevels",
         "externalEditor",  "quietStartup",   "httpProxy",             "enabledModels",
         "sessionDir",      "defaultTools",   "packages",              "skills",
         "prompts",         "themes",         "enableSkillCommands",
@@ -3128,7 +3135,7 @@ test "w5s: every key of pi's schema pz does not act on is named" {
 
     // The keys pz has no meaning for are named, one by one.
     for ([_][]const u8{
-        "modelThinkingLevels", "transport",
+        "transport",
         "branchSummary",        "hideThinkingBlock",
         "showCacheMissNotices", "shellPath",       "defaultProjectTrust", "shellCommandPrefix",
         "npmCommand",           "collapseChangelog", "enableInstallTelemetry", "enableAnalytics",

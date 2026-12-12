@@ -19,6 +19,7 @@ pub fn summaryThinking(reasoning: bool, opts: providers.Opts) SummaryThinking {
 }
 
 pub const Runner = struct {
+    provider_label: ?[]const u8 = null,
     compact_runner: loop.PiCompactRunner = .{ .vt = &loop.PiCompactRunner.Bind(@This(), context, run).vt },
     alloc: std.mem.Allocator,
     provider: *providers.Provider,
@@ -128,6 +129,7 @@ pub const Runner = struct {
         }
         const result = try compact.compactPi(self.alloc, dir, sid, now_ms, .{
             .provider = self.provider,
+            .provider_label = self.provider_label,
             .model = self.model,
             .model_max_tokens = self.model_max_tokens,
             .settings = self.settings,
@@ -167,6 +169,8 @@ pub fn compactionEndNote(aborted: bool, error_message: ?[]const u8) ?[]const u8 
 }
 
 pub const ManualControl = struct {
+    report: ?*compact.PiCompactReport = null,
+    provider_label: ?[]const u8 = null,
     cancel: ?*loop.CancelSrc = null,
     slot: ?*providers.AbortSlot = null,
     publication: ?*compact.SummaryPublication = null,
@@ -187,13 +191,15 @@ pub fn manual(
     sleeper: *loop.Sleeper,
     controls: ManualControl,
 ) !Manual {
-    var runner: Runner = .{ .alloc = alloc, .provider = provider, .model = model, .model_max_tokens = model_max_tokens, .settings = settings, .session_dir = null, .retry = retry, .sleeper = sleeper, .cancel = controls.cancel, .abort_slot = controls.slot };
+    var runner: Runner = .{ .alloc = alloc, .provider = provider, .provider_label = controls.provider_label, .model = model, .model_max_tokens = model_max_tokens, .settings = settings, .session_dir = null, .retry = retry, .sleeper = sleeper, .cancel = controls.cancel, .abort_slot = controls.slot };
     var control = runner.control();
     control.publication = controls.publication;
     const result = compact.compactPi(alloc, dir, sid, now_ms, .{
         .control = control,
         .clock = .{ .now_ms = Runner.clockNow },
         .provider = provider,
+        .report = controls.report,
+        .provider_label = controls.provider_label,
         .model = model,
         .model_max_tokens = model_max_tokens,
         .settings = settings,
@@ -293,7 +299,8 @@ test "PZZ compaction rejects late provider output and preserves the original ses
         index: usize = 0,
         released: usize = 0,
 
-        fn start(self: *@This(), _: providers.Request) !*providers.Stream {
+        fn start(self: *@This(), req: providers.Request) !*providers.Stream {
+            try std.testing.expectEqualStrings("second", req.provider orelse "");
             const interrupt = @import("../core/providers/api.zig").start_interrupt;
             try std.testing.expectEqual(@as(?u32, 2), interrupt.provider_retry.max_retries);
             try std.testing.expect(interrupt.slot == self.slot and interrupt.cancel != null);
@@ -360,6 +367,7 @@ test "PZZ compaction rejects late provider output and preserves the original ses
             var runner: Runner = .{
                 .alloc = alloc,
                 .provider = &slow.provider,
+                .provider_label = "second",
                 .model = "m",
                 .model_max_tokens = 4096,
                 .settings = .{ .keep_recent_tokens = 50 },
@@ -370,7 +378,7 @@ test "PZZ compaction rejects late provider output and preserves the original ses
                 .abort_slot = &slot,
             };
             break :blk try runner.compact_runner.run("s1", 1);
-        } else try manual(alloc, tmp.dir, "s1", 1, &slow.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, retry, &sleeper.sleeper, .{ .cancel = &slow.cancel_src, .slot = &slot });
+        } else try manual(alloc, tmp.dir, "s1", 1, &slow.provider, "m", 4096, .{ .keep_recent_tokens = 50 }, null, .{}, retry, &sleeper.sleeper, .{ .provider_label = "second", .cancel = &slow.cancel_src, .slot = &slot });
         defer if (got == .failed) alloc.free(got.failed);
         try std.testing.expect(got == .failed);
         const expected = if (phase == .idle) "httpIdleTimeoutMs" else if (phase == .cancel) "Compaction cancelled" else "retry.provider.timeoutMs";

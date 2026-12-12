@@ -29,7 +29,10 @@ pub const Error = error{OutOfMemory};
 
 pub const Mode = enum { pi, agents };
 
+pub const Origin = enum { user, project, temporary, package };
+
 pub const Skill = struct {
+    origin: Origin = .temporary,
     name: []const u8,
     description: []const u8,
     /// The native path of the markdown file, as Pi prints it in `<location>`.
@@ -47,6 +50,7 @@ pub const Overrides = struct { base_dir: []const u8, patterns: []const ExactOver
 /// keeps ownership of an identical file even when a local source sorts ahead of it later.
 pub const ResourceOrder = enum { package, settings, auto };
 pub const Source = struct {
+    origin: Origin = .temporary,
     path: []const u8,
     mode: Mode = .pi,
     /// Disabled package roots still reserve the accumulator identity of every file.
@@ -315,7 +319,8 @@ pub fn load(backing: Allocator, sources: []const Source) Error!Loaded {
     std.mem.sort(Candidate, candidates.items, {}, Candidate.less);
     for (candidates.items) |candidate| {
         if (!candidate.enabled) continue;
-        const skill = (try loadFile(a, candidate.path, &warnings)) orelse continue;
+        var skill = (try loadFile(a, candidate.path, &warnings)) orelse continue;
+        skill.origin = sources[candidate.source_index].origin;
         var clash = false;
         for (skills.items) |earlier| {
             if (std.mem.eql(u8, earlier.name, skill.name)) clash = true;

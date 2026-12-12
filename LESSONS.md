@@ -1,5 +1,104 @@
 # Lessons Learned
 
+## Per-model thinking levels in the settings panel
+
+Honouring modelThinkingLevels during RPC selection exposed a map as an
+editable scalar in the terminal. The editable-row test caught the mismatch
+on Linux and Windows ARM64. Show the profile entry count and explain where
+to edit the map. The panel never cycles this row or shows its provider keys.
+The model selector still resolves project and global overrides separately.
+
+On Linux with Zig 0.17.0, 103 combined tests passed. A mock terminal checked
+the value and file contents before and after Enter. The keyboard test
+selected the row, read the edit guidance and confirmed byte-for-byte
+preservation of the profile.
+
+## Isolated staging for session writes and exports
+
+A nested writer could consume the outer writer's temporary file. Create
+an exclusive private staging file per operation, sync and close it, then
+recheck the destination before committing the rename. Clean up only the
+staging file created by that operation. Reject aliases of the source
+session across HTML, Markdown and JSONL destinations. The checks protect
+against accidental source replacement. They cannot guarantee safety if
+another process changes path components during the rename.
+
+The nested writer fixture reproduced the lost rename and now passes.
+On Linux Zig 0.17.0 the combined suite passed 1,239 tests with 19 skips.
+The final focused run passed 77 with three skips.
+
+## Command discovery and HTML export over Pi RPC
+
+List the scope and source of loaded prompts and skills. A first line of
+prompt content can contain private context, so return only an explicit
+description. Apply policy to both the command and its parent. Check
+login restrictions again after expansion. Enforce the eight MiB bound
+during substitution, including for queued prompts.
+
+In a synthetic 14-command run the direct, steering and follow-up paths
+rejected 2,048 repeats of an 8,192-byte argument in 14.42, 15.13 and
+14.70 ms. Only the valid prompt reached the loopback provider. Both
+HTML destinations produced the same 1,450 escaped bytes with mode 0600
+and preserved a neighboring temporary file. Linux Zig 0.17.0 passed
+344 tests with six skips. The SessionExport model visited 26 states
+and caught all three deliberately broken variants.
+
+## Selecting Pi branches and reporting compaction
+
+Resolve a typed switch request to an exact file in the active session
+directory. Reject a queued switch or clone before deferring work. Keep
+the original file intact and publish a child only after preparing its
+selection. Carry the current labels of retained entries and redirect any
+compaction boundary that pointed at a removed label. Build the summary
+reply before saving so an allocation failure leaves the file unchanged.
+
+In a synthetic 17-request run a clone and two user forks preserved the
+source byte for byte. An assistant target, a missing path and an empty
+clone failed without changing the selection. A private in-memory run
+retained four messages on clone and two on fork, with no transcript on
+disk. Both requests to summarize a 4,800-token fixture carried the custom
+instructions. The saved entry and the reply had identical summaries, file
+details, token counts and first retained IDs.
+
+Zig 0.17.0 on Linux passed 867 combined tests with nine skips.
+
+## Retry cancellation and the end of an RPC turn
+
+Expose a retry only while the backoff is interruptible. Claim cancellation
+once and clear the wait on every exit. Stop classifying input as queued
+before publishing the terminal event. A client can send its next prompt
+as soon as it receives that event, even while the old worker is exiting.
+
+The RetryWait and RpcHandoff models reached 18 and 12 states respectively.
+Three deliberately broken variants of each produced counterexamples.
+
+In 30 consecutive prompt pairs each second turn began after the first
+ended. Three of twelve pairs had failed before the handoff fix. A client
+that cancelled a 1,200 ms backoff saw the turn close in 7.97 ms with one
+provider request. The following turn retried normally. Zig 0.17.0 on
+Linux passed 224 focused tests with six skips.
+
+## Selecting Pi models and saving runtime settings
+
+Resolve an authenticated model by provider and literal ID before
+interpreting pattern suffixes. Keep profile model overrides ahead of
+built-ins with the same identity. Apply the new route to the first
+streamed event and refresh compaction settings after branch navigation.
+The active session owns model and thinking changes. Profile retry and
+compaction switches change only after their settings file is saved.
+
+Synthetic loopbacks with two providers verified ten requests, including
+a return to a CLI-only provider and an ID that also names a model on
+the other route. Both uppercase and lowercase built-in names worked
+without a models file. A reopened session retained its model and high
+thinking level. A moved session and a malformed profile both refused
+updates without changing live state. With a 4,800-token transcript and
+a 64-token recent budget the two summary requests used the selected
+model, a 4,096-token output cap and the requested instructions. One
+summary was saved with the expected first retained entry.
+
+Zig 0.17.0 on Linux passed 634 focused tests with eight skips.
+
 ## Reading and naming a Pi session
 
 - Keep the active context separate from the full transcript. Apply edits

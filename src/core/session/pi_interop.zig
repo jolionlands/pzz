@@ -31,6 +31,8 @@ pub const ExportOptions = struct {
     api: []const u8 = "",
     /// The session the exported one was branched from.
     parent_session: ?[]const u8 = null,
+    /// Memory-only RPC exports have no document writer to project state.
+    include_selection: bool = false,
 };
 
 // ---------------------------------------------------------------------------
@@ -946,9 +948,30 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
 
     // The assistant message being built.
     var pending: ?Pending = null;
+    var previous: ?schema.Event.State = null;
 
     for (events) |ev| {
         try validateEventJson(ev);
+        if (options.include_selection) {
+            if (ev.state) |state| {
+                const changed_model = previous == null or !std.mem.eql(u8, previous.?.provider, state.provider) or !std.mem.eql(u8, previous.?.model, state.model);
+                const changed_level = previous == null or !std.mem.eql(u8, previous.?.thinking, state.thinking);
+                if (changed_model or changed_level) try flushAssistant(&session, &pending, &parent, &counter);
+                if (changed_model) {
+                    const id = try pi.entryIdAlloc(arena, counter);
+                    counter += 1;
+                    try pi.appendEntry(&session, try pi.newModelChange(arena, id, parent, try timestampOf(arena, ev, options), try arena.dupe(u8, state.provider), try arena.dupe(u8, state.model)));
+                    parent = id;
+                }
+                if (changed_level) {
+                    const id = try pi.entryIdAlloc(arena, counter);
+                    counter += 1;
+                    try pi.appendEntry(&session, try pi.newThinkingLevelChange(arena, id, parent, try timestampOf(arena, ev, options), try arena.dupe(u8, state.thinking)));
+                    parent = id;
+                }
+                previous = state;
+            }
+        }
         if (ev.custom) |records| {
             for (records) |custom| {
                 try flushAssistant(&session, &pending, &parent, &counter);

@@ -56,7 +56,7 @@ pub const Responder = struct {
         if (self.mutex) |mu| mu.lockUncancelable(iog.get());
         defer if (self.mutex) |mu| mu.unlock(iog.get());
         _ = self.alloc;
-        const fields = @typeInfo(@TypeOf(data)).@"struct".field_names;
+        const fields = if (@TypeOf(data) == @TypeOf(null)) &.{} else @typeInfo(@TypeOf(data)).@"struct".field_names;
         var js: std.json.Stringify = .{ .writer = self.out, .options = .{ .emit_null_optional_fields = !self.pi } };
         try js.beginObject();
         if (self.pi) {
@@ -71,7 +71,7 @@ pub const Responder = struct {
             try js.write(command);
             try js.objectField("success");
             try js.write(true);
-            if (fields.len != 0) {
+            if (@TypeOf(data) == @TypeOf(null) or fields.len != 0) {
                 try js.objectField("data");
                 // Pi session entries may contain escaped lone UTF-16 units.
                 try @import("../core/tools/pi_args.zig").writeProjected(&js, data);

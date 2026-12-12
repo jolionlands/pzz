@@ -573,14 +573,14 @@ fn gitRoot(a: Allocator, pe: PromptEnv, start: []const u8) Error!?[]const u8 {
 /// user's own.
 fn addProjectSkillDirs(a: Allocator, pe: PromptEnv, out: *std.ArrayList(pi_skills.Source), cwd: []const u8, user_agents: ?[]const u8) Error!void {
     const pi_dir = try pi_context.join(a, pe.ctx.flavor, cwd, ".pi");
-    try addSource(a, pe, out, .{ .path = try pi_context.join(a, pe.ctx.flavor, pi_dir, "skills"), .resource_order = .auto }, true);
+    try addSource(a, pe, out, .{ .path = try pi_context.join(a, pe.ctx.flavor, pi_dir, "skills"), .resource_order = .auto, .origin = .project }, true);
     const root = try gitRoot(a, pe, cwd);
     var dir = cwd;
     while (true) {
         const agents = try pi_context.join(a, pe.ctx.flavor, dir, ".agents");
         const skills = try pi_context.join(a, pe.ctx.flavor, agents, "skills");
         const is_user = if (user_agents) |own| std.mem.eql(u8, skills, own) else false;
-        if (!is_user) try addSource(a, pe, out, .{ .path = skills, .mode = .agents, .resource_order = .auto }, true);
+        if (!is_user) try addSource(a, pe, out, .{ .path = skills, .mode = .agents, .resource_order = .auto, .origin = .project }, true);
         if (root) |top| if (std.mem.eql(u8, dir, top)) break;
         const parent = pi_context.dirname(pe.ctx.flavor, dir);
         if (std.mem.eql(u8, parent, dir)) break;
@@ -619,12 +619,14 @@ pub fn skillSources(a: Allocator, pe: PromptEnv, req: PromptRequest) Error![]con
                     .path = resource.path,
                     .overrides = .{ .base_dir = agent_dir, .patterns = req.profile.skill_overrides },
                     .resource_order = group.order,
+                    .origin = .user,
                 }, group.origin == .profile);
             }
         }
         if (user_agents) |own| try addSource(a, pe, &out, .{
             .path = own,
             .mode = .agents,
+            .origin = .user,
             .overrides = .{ .base_dir = pi_context.dirname(pe.ctx.flavor, own), .patterns = req.profile.skill_overrides },
             .resource_order = .auto,
         }, true);
@@ -634,6 +636,7 @@ pub fn skillSources(a: Allocator, pe: PromptEnv, req: PromptRequest) Error![]con
             defer resolved.deinit();
             for (resolved.sources) |source| {
                 var owned = source;
+                owned.origin = .package;
                 owned.path = try a.dupe(u8, source.path);
                 try out.append(a, owned);
             }
@@ -1110,10 +1113,14 @@ test "CA1M skills: sources follow Pi's order, project directories need trust" {
     // source-derived, oracle pending: package-manager.js:61-66,2077 sorts project auto
     // resources before user settings, then user auto resources; --skill stays last.
     // The git root (C:\w) ends the ancestor walk, so C:\above is not looked at.
+    const ordered = try skillSources(a, pe, req);
     try expectSources(&.{
         "C:\\w\\proj\\.pi\\skills",      "C:\\w\\.agents\\skills", "C:\\agent\\extra",       "C:\\agent\\skills",
         "C:\\Users\\u\\.agents\\skills", "C:\\w\\proj\\rel\\dir", "D:\\abs",
-    }, try skillSources(a, pe, req));
+    }, ordered);
+
+    const origins = [_]pi_skills.Origin{ .project, .project, .user, .user, .user, .temporary, .temporary };
+    for (ordered, origins) |source, origin| try std.testing.expectEqual(origin, source.origin);
 
     var untrusted = req;
     untrusted.trusted = false;

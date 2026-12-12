@@ -158,8 +158,7 @@ fn rejectBadFile(fd: posix.fd_t) !void {
 // Atomic write: temp + fsync + rename
 // ---------------------------------------------------------------------------
 
-/// Atomically write `data` into `dir/name` via a temp file.
-/// Steps: delete stale tmp -> create exclusive -> write -> fsync -> rename.
+/// A publication may be cancelled after the file is synced.
 pub const BeforeReplace = struct {
     context: *const anyopaque,
     check: *const fn (*const anyopaque) anyerror!void,
@@ -169,34 +168,16 @@ pub fn atomicWriteAt(dir: std.Io.Dir, name: []const u8, data: []const u8) !void 
     try atomicWriteAtGuarded(dir, name, data, null);
 }
 
-/// The guarded form keeps a cancellation decision adjacent to the atomic
-/// rename. A failed check follows the same cleanup path as a failed write.
+pub fn atomicCreateAt(dir: std.Io.Dir, name: []const u8, data: []const u8) !void {
+    try publish(dir, name, data, writeBytes, .create, null);
+}
+
 pub fn atomicWriteAtGuarded(dir: std.Io.Dir, name: []const u8, data: []const u8, guard: ?BeforeReplace) !void {
-    try validateLeaf(name);
+    try publish(dir, name, data, writeBytes, .replace, guard);
+}
 
-    var tmp_buf: [256]u8 = undefined;
-    const tmp_name = tmpName(name, &tmp_buf) catch return error.NameTooLong;
-
-    // Clean up stale temp from prior interrupted writes.
-    dir.deleteFile(iog.get(), tmp_name) catch {}; // cleanup: propagation impossible
-
-    var tmp_file = try createConfined(dir, tmp_name, .{
-        .exclusive = true,
-        .truncate = true,
-    });
-    var open = true;
-    errdefer {
-        if (open) tmp_file.close(iog.get());
-        dir.deleteFile(iog.get(), tmp_name) catch {}; // cleanup: propagation impossible
-    }
-
-    try tmp_file.writeStreamingAll(iog.get(), data);
-    try tmp_file.sync(iog.get());
-    tmp_file.close(iog.get());
-    open = false;
-
-    if (guard) |g| try g.check(g.context);
-    try dir.rename(tmp_name, dir, name, iog.get());
+fn writeBytes(data: []const u8, file: std.Io.File) anyerror!void {
+    try file.writeStreamingAll(iog.get(), data);
 }
 
 /// Streaming atomic write via callback, for large data.
@@ -206,38 +187,41 @@ pub fn atomicWriteAtFn(
     ctx: anytype,
     writeFn: fn (@TypeOf(ctx), std.Io.File) anyerror!void,
 ) !void {
-    try validateLeaf(name);
-
-    var tmp_buf: [256]u8 = undefined;
-    const tmp_name = tmpName(name, &tmp_buf) catch return error.NameTooLong;
-
-    dir.deleteFile(iog.get(), tmp_name) catch {}; // cleanup: propagation impossible
-
-    var tmp_file = try createConfined(dir, tmp_name, .{
-        .exclusive = true,
-        .truncate = true,
-    });
-    var open = true;
-    errdefer {
-        if (open) tmp_file.close(iog.get());
-        dir.deleteFile(iog.get(), tmp_name) catch {}; // cleanup: propagation impossible
-    }
-
-    try writeFn(ctx, tmp_file);
-    try tmp_file.sync(iog.get());
-    tmp_file.close(iog.get());
-    open = false;
-
-    try dir.rename(tmp_name, dir, name, iog.get());
+    try publish(dir, name, ctx, writeFn, .replace, null);
 }
 
-fn tmpName(name: []const u8, buf: *[256]u8) ![]const u8 {
-    const needed = 1 + name.len + 4;
-    if (needed > buf.len) return error.NameTooLong;
-    buf[0] = '.';
-    @memcpy(buf[1 .. 1 + name.len], name);
-    @memcpy(buf[1 + name.len .. 1 + name.len + 4], ".tmp");
-    return buf[0..needed];
+/// Each writer owns only the file it created exclusively. A predictable
+/// sibling such as .report.tmp may belong to the user or another writer.
+fn publish(
+    dir: std.Io.Dir,
+    name: []const u8,
+    ctx: anytype,
+    writeFn: fn (@TypeOf(ctx), std.Io.File) anyerror!void,
+    mode: enum { create, replace },
+    guard: ?BeforeReplace,
+) !void {
+    try validateLeaf(name);
+    var nonce: [16]u8 = undefined;
+    iog.randomBytes(&nonce);
+    const hex = std.fmt.bytesToHex(nonce, .lower);
+    var buf: [40]u8 = undefined;
+    const tmp = try std.fmt.bufPrint(&buf, ".pz-{s}.tmp", .{&hex});
+    if (std.ascii.eqlIgnoreCase(name, tmp)) return error.PathAlreadyExists;
+    var file = try createConfined(dir, tmp, .{ .exclusive = true });
+    var open = true;
+    errdefer {
+        if (open) file.close(iog.get());
+        dir.deleteFile(iog.get(), tmp) catch {}; // Preserve the write, guard or rename error.
+    }
+    try writeFn(ctx, file);
+    try file.sync(iog.get());
+    file.close(iog.get());
+    open = false;
+    if (guard) |g| try g.check(g.context);
+    switch (mode) {
+        .create => try dir.renamePreserve(tmp, dir, name, iog.get()),
+        .replace => try dir.rename(tmp, dir, name, iog.get()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -408,7 +392,7 @@ test "atomicWriteAt overwrites existing file" {
 }
 
 test "session-undo: atomic rename failure preserves destination without closing a reused handle" {
-    var tmp = std.testing.tmpDir(.{});
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try iog.makePath(tmp.dir, "blocked");
     const sentinel = try tmp.dir.createFile(iog.get(), "blocked/keep", .{});
@@ -425,7 +409,10 @@ test "session-undo: atomic rename failure preserves destination without closing 
     if (atomicWriteAtFn(tmp.dir, "blocked", {}, Write.write)) |_| {
         return error.ExpectedRenameFailure;
     } else |_| {}
-    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(iog.get(), ".blocked.tmp", .{}));
+    var it = tmp.dir.iterate();
+    const entry = (try it.next(iog.get())) orelse return error.MissingDestination;
+    try std.testing.expectEqualStrings("blocked", entry.name);
+    try std.testing.expect((try it.next(iog.get())) == null);
     const file = try tmp.dir.openFile(iog.get(), "blocked/keep", .{});
     defer file.close(iog.get());
     const contents = try iog.readFileAllocHandle(std.testing.allocator, file, 64);
@@ -474,4 +461,44 @@ test "createConfined enforces 0600 mode" {
 
     const st = try tmp.dir.statFile(iog.get(), "sec.txt", .{});
     try std.testing.expectEqual(@as(u32, file_mode), @as(u32, @intCast(@backingInt(st.permissions))) & 0o777);
+}
+
+test "PZZ session writes preserve neighbors and nested publishers own separate files" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const a = std.testing.allocator;
+    const dir = tmp.dir;
+    try iog.writeFile(dir, ".copy.tmp", "neighbor");
+    try iog.writeFile(dir, ".source.jsonl.tmp", "other");
+    const Nested = struct {
+        fn publish(ctx: *const anyopaque) !void {
+            const dest: *const std.Io.Dir = @ptrCast(@alignCast(ctx));
+            try atomicWriteAt(dest.*, "copy", "inner");
+            const committed = try dest.readFileAlloc(iog.get(), "copy", std.testing.allocator, .limited(64));
+            defer std.testing.allocator.free(committed);
+            try std.testing.expectEqualStrings("inner", committed);
+        }
+        fn fail(_: void, file: std.Io.File) !void {
+            try file.writeStreamingAll(iog.get(), "partial");
+            return error.StopWriting;
+        }
+        fn cancel(_: *const anyopaque) !void {
+            return error.Cancelled;
+        }
+    };
+    try atomicWriteAtGuarded(dir, "copy", "outer", .{ .context = &dir, .check = Nested.publish });
+    try std.testing.expectError(error.StopWriting, atomicWriteAtFn(dir, "copy", {}, Nested.fail));
+    try std.testing.expectError(error.Cancelled, atomicWriteAtGuarded(dir, "copy", "cancelled", .{ .context = &dir, .check = Nested.cancel }));
+    const document = @import("session/document.zig");
+    try document.createEmpty(a, dir, "source");
+    try std.testing.expectError(error.PathAlreadyExists, document.createEmpty(a, dir, "source"));
+    for ([_][]const u8{ "copy", ".copy.tmp", ".source.jsonl.tmp" }, [_][]const u8{ "outer", "neighbor", "other" }) |name, expected| {
+        const got = try dir.readFileAlloc(iog.get(), name, a, .limited(64));
+        defer a.free(got);
+        try std.testing.expectEqualStrings(expected, got);
+    }
+    var it = dir.iterate();
+    var count: usize = 0;
+    while (try it.next(iog.get())) |_| count += 1;
+    try std.testing.expectEqual(@as(usize, 4), count);
 }

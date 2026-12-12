@@ -25,6 +25,42 @@ pub const Store = struct {
         try self.histories.put(self.alloc, key, events);
     }
 
+    /// The exported private transcript is linear. Copy its original events
+    /// so tool payloads and reasoning survive a clone without a disk round trip.
+    pub fn forkBefore(self: *Store, src: []const u8, dest: []const u8, before_prompt: ?usize) !void {
+        self.mutex.lockUncancelable(iog.get());
+        defer self.mutex.unlock(iog.get());
+        if (self.histories.contains(dest)) return error.SessionAlreadyExists;
+        const original = self.histories.get(src) orelse return error.SessionNotFound;
+        const stop = if (before_prompt) |index| blk: {
+            var prompts: usize = 0;
+            for (original.items, 0..) |ev, pos| {
+                if (ev.data != .prompt) continue;
+                if (prompts == index) break :blk pos;
+                prompts += 1;
+            }
+            return error.InvalidNavigationTarget;
+        } else original.items.len;
+
+        const key = try self.alloc.dupe(u8, dest);
+        errdefer self.alloc.free(key);
+        var events = try std.ArrayList(Event).initCapacity(self.alloc, stop + @as(usize, @intFromBool(before_prompt != null)));
+        errdefer {
+            for (events.items) |event| event.free(self.alloc);
+            events.deinit(self.alloc);
+        }
+        for (original.items[0..stop]) |ev| events.appendAssumeCapacity(try ev.dupe(self.alloc));
+        if (before_prompt != null) {
+            const boundary = original.items[stop];
+            // Selection and custom events are emitted before the prompt.
+            if (boundary.state != null or boundary.custom != null) {
+                const prior: Event = .{ .state = boundary.state, .custom = boundary.custom, .at_ms = boundary.at_ms };
+                events.appendAssumeCapacity(try prior.dupe(self.alloc));
+            }
+        }
+        try self.histories.put(self.alloc, key, events);
+    }
+
     fn replay(self: *Store, sid: []const u8) !*session.Reader {
         self.mutex.lockUncancelable(iog.get());
         defer self.mutex.unlock(iog.get());
@@ -94,4 +130,31 @@ test "private session history owns its payloads and replays independent snapshot
     var independent = Store{ .alloc = std.testing.allocator };
     defer independent.session_store.deinit();
     try std.testing.expectError(error.FileNotFound, independent.session_store.replay("one"));
+}
+
+fn privateForkExercise(a: std.mem.Allocator) !void {
+    var memory = Store{ .alloc = a };
+    const store = &memory.session_store;
+    defer store.deinit();
+    try store.append("one", .{ .data = .{ .prompt = .{ .text = "first" } } });
+    try store.append("one", .{ .data = .{ .text = .{ .text = "answer" } } });
+    try store.append("one", .{ .state = .{ .provider = "a", .model = "m", .thinking = "high" }, .data = .{ .prompt = .{ .text = "second" } } });
+    try memory.forkBefore("one", "two", 1);
+    try std.testing.expectError(error.SessionAlreadyExists, memory.forkBefore("one", "two", null));
+    try memory.forkBefore("two", "three", null);
+    try std.testing.expectError(error.InvalidNavigationTarget, memory.forkBefore("one", "invalid", 2));
+    try std.testing.expect(!memory.histories.contains("invalid"));
+    const source = memory.histories.get("one").?.items;
+    const copied = memory.histories.get("three").?.items;
+    try std.testing.expectEqual(@as(usize, 3), copied.len);
+    try std.testing.expectEqualStrings("first", copied[0].data.prompt.text);
+    try std.testing.expect(source[0].data.prompt.text.ptr != copied[0].data.prompt.text.ptr);
+    try std.testing.expectEqualStrings("answer", copied[1].data.text.text);
+    try std.testing.expect(copied[2].data == .noop);
+    try std.testing.expectEqualStrings("high", copied[2].state.?.thinking);
+    try std.testing.expectEqualStrings("second", source[2].data.prompt.text);
+}
+
+test "PZZ RPC branches clone private events and keep prompt state with failure cleanup" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, privateForkExercise, .{});
 }

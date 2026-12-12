@@ -844,7 +844,7 @@ const NativeRoute = struct {
     fn init(alloc: std.mem.Allocator, runtime: *NativeProviderRuntime, ready: *bool, registry: *const models_json.Registry, hooks: core.providers.auth.Hooks, api_key: ?[]const u8, el: ?*event_loop.EventLoop, provider: []const u8, model: []const u8, missing: *core.providers.Provider) !NativeRoute {
         const provider_copy = try alloc.dupe(u8, resolveProviderForModel(provider, model));
         errdefer alloc.free(provider_copy);
-        const model_copy = try alloc.dupe(u8, core.providers.model_id.modelId(registry.models, model));
+        const model_copy = try alloc.dupe(u8, core.providers.model_id.target(registry.models, provider_copy, model).id);
         errdefer alloc.free(model_copy);
         return .{ .alloc = alloc, .runtime = runtime, .ready = ready, .registry = registry, .hooks = hooks, .cli_credential = if (api_key) |key| .{ .provider = try alloc.dupe(u8, provider_copy), .key = key } else null, .el = el, .current_provider = provider_copy, .current_model = model_copy, .missing = missing, .subscription = .init(ready.* and runtime.isSub()) };
     }
@@ -4038,12 +4038,18 @@ const JsonSink = struct {
 
     rpc_mutex: ?*std.Io.Mutex = null,
     rpc_compacting: std.atomic.Value(bool) = .init(false),
+    rpc_input: ?*RpcInput = null,
 
     fn push(self: *JsonSink, ev: core.loop.ModeEv) !void {
         if (self.pi) |writer| {
             if (self.rpc_mutex) |mu| mu.lockUncancelable(iog.get());
             defer if (self.rpc_mutex) |mu| mu.unlock(iog.get());
             if (ev == .compaction) self.rpc_compacting.store(ev.compaction == .start, .release);
+            // The client can send its next prompt as soon as it sees agent_end.
+            // Close the active-input window before making that event visible.
+            if (ev == .agent_settled) {
+                if (self.rpc_input) |input| input.endLookAhead();
+            }
             return writer.push(ev);
         }
         switch (ev) {
@@ -4133,8 +4139,16 @@ const RpcReq = struct {
     model: ?[]const u8 = null,
     model_id: ?[]const u8 = null,
     session_path: ?[]const u8 = null,
+    sessionPath: RpcField = .{},
+    parentSession: RpcField = .{},
+    entryId: RpcField = .{},
+    customInstructions: RpcField = .{},
+    outputPath: RpcField = .{},
     sid: ?[]const u8 = null,
     targetId: ?[]const u8 = null,
+    modelId: RpcField = .{},
+    level: ?std.json.Value = null,
+    enabled: ?std.json.Value = null,
     since: RpcField = .{},
     name: ?std.json.Value = null,
     count: ?usize = null,
@@ -6290,6 +6304,8 @@ fn execWithIoTuiHooksOwned(
 
     // Init provider
     var needs_login: ?NativeProviderKind = null;
+    var registry_rows: []list_models.Entry = &.{};
+    defer alloc.free(registry_rows);
     var subagent_models: []subagents_cmds.prof.RegistryModel = &.{};
     defer if (subagent_models.len != 0) alloc.free(subagent_models);
     var watchdog_model_text: ?[]u8 = null;
@@ -6359,7 +6375,14 @@ fn execWithIoTuiHooksOwned(
         }
         const credentialed = try list_models.credentialedBuiltinProviders(alloc, &envz.lookup, if (key_owner != null) auth_names.items else stored_names);
         defer alloc.free(credentialed);
-        const choice = try selectPiProfileModel(&run_cmd, &registry, credentialed, key_owner);
+        // The profile's first callable model is a default for new sessions.
+        // Resuming an explicit choice must also work without a defaultModel.
+        const restored = !run_cmd.model_set and !run_cmd.provider_set and
+            persisted_selection.model != null and persisted_selection.provider != null;
+        const choice: pi_model_choice.Choice = if (restored)
+            .{ .model = .{ .provider = run_cmd.cfg.provider, .id = run_cmd.cfg.model } }
+        else
+            try selectPiProfileModel(&run_cmd, &registry, credentialed, key_owner);
         switch (choice) {
             .model => |model| {
                 profile_model_owned = try alloc.dupe(u8, model.id);
@@ -6374,12 +6397,11 @@ fn execWithIoTuiHooksOwned(
         // provider catalog classifies them by (`ctx.modelRegistry.getAvailable()`,
         // `profiles.js:404`). The rows borrow the registry, which outlives them.
         if (run_cmd.cfg.api_key != null) try registry.includeKeyedProvider(run_cmd.cfg.provider);
-        const registry_rows = try list_models.availablePiRows(alloc, &registry, &pi_builtin_catalog.models, .{
+        registry_rows = try list_models.availablePiRows(alloc, &registry, &pi_builtin_catalog.models, .{
             .env = &envz.lookup,
             .builtin_providers = credentialed,
             .credentialed = stored_names,
         });
-        defer alloc.free(registry_rows);
         subagent_models = try subagentRegistry(alloc, &registry, registry_rows);
         subagents_cmds.setRegistry(subagent_models);
         watchdog_model_text = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ run_cmd.cfg.provider, run_cmd.cfg.model });
@@ -6730,7 +6752,13 @@ fn execWithIoTuiHooksOwned(
                 has_native_rt and native_rt.isSub(),
                 if (native_route) |*route| route else null,
                 pi_info,
-                .{ .fresh_session = fresh_session },
+                .{
+                    .memory = if (sess_store == &memory_store.session_store) &memory_store else null,
+                    .fresh_session = fresh_session,
+                    .models = try rpc_models.unique(alloc, registry_rows),
+                .commands = &resource_cmds,
+                    .keep_thinking = persisted_selection.thinking != null or spark_model_owned != null,
+                },
             ),
         }
     }
@@ -6844,6 +6872,7 @@ fn runPrint(
     var print_compact: pi_auto_compact.Runner = .{
         .alloc = alloc,
         .provider = provider,
+        .provider_label = resolveProviderForModel(run_cmd.cfg.provider, run_cmd.cfg.model),
         .model = resolveDefault(run_cmd.cfg.model),
         .model_max_tokens = if (tools_rt.pi) |pi| pi.max_tokens else 0,
         .settings = run_cmd.pi_compaction,
@@ -10849,6 +10878,32 @@ const PiRpcModel = struct {
     input: ?[]const []const u8 = null,
     cost: ?struct { input: f64, output: f64, cacheRead: f64, cacheWrite: f64 } = null,
 
+    fn fromRow(registry: ?*const models_json.Registry, row: list_models.Entry) PiRpcModel {
+        var result = init(registry, row.provider, row.id);
+        if (row.name.len != 0) result.name = row.name;
+        if (row.context_window) |n| result.contextWindow = n;
+        if (row.max_tokens) |n| result.maxTokens = n;
+        result.reasoning = row.reasoning;
+        if (result.input == null) result.input = if (row.images) &.{ "text", "image" } else &.{"text"};
+        return result;
+    }
+
+    fn selected(registry: ?*const models_json.Registry, rows: []const list_models.Entry, provider: []const u8, id: []const u8) PiRpcModel {
+        const base = init(registry, provider, id);
+        const row = rpc_models.find(rows, base.provider, base.id) orelse return base;
+        return fromRow(registry, row);
+    }
+
+    fn levels(self: PiRpcModel, registry: ?*const models_json.Registry) ThinkingLevels {
+        if (self.reasoning != true) return .{};
+        if (registry) |reg| {
+            if (reg.providerEntry(self.provider)) |entry| {
+                if (models_json.findProviderModel(entry, self.id)) |row| return mappedThinkingLevels(row.thinking_level_map);
+            }
+        }
+        return mappedThinkingLevels(null);
+    }
+
     fn init(registry: ?*const models_json.Registry, selected_provider: []const u8, selected_model: []const u8) PiRpcModel {
         const to = core.providers.model_id.target(if (registry) |reg| reg.models else &.{}, selected_provider, selected_model);
         const provider = to.provider orelse selected_provider;
@@ -10904,6 +10959,20 @@ const HistoryCmd = enum { get_entries, get_tree, get_messages, get_fork_messages
 fn allowsRpc(pol: *const RuntimePolicy, cmd: []const u8, pi: bool) bool {
     if (!pol.allowsCmd(normalizeRpcCmd(cmd, pi))) return false;
     if (!pi) return true;
+    if (std.mem.eql(u8, cmd, "get_commands")) return pol.allowsCmd(cmd);
+    if (std.mem.eql(u8, cmd, "export_html")) return pol.allowsCmd("export");
+    if (std.mem.eql(u8, cmd, "clone")) return pol.allowsCmd("fork");
+    if (std.mem.eql(u8, cmd, "switch_session") or std.mem.eql(u8, cmd, "new_session")) return pol.allowsCmd(cmd);
+    if (std.mem.eql(u8, cmd, "abort_retry")) return pol.allowsCmd("abort");
+    if (std.mem.eql(u8, cmd, "model")) return pol.allowsCmd("provider");
+    if (std.meta.stringToEnum(RpcSetting, cmd)) |kind| {
+        if (!pol.allowsCmd(cmd)) return false;
+        return switch (kind) {
+            .set_model, .cycle_model, .get_available_models => pol.allowsCmd("model") and pol.allowsCmd("provider"),
+            .set_auto_compaction, .set_auto_retry => pol.allowsCmd("settings"),
+            else => pol.allowsCmd("thinking"),
+        };
+    }
     const kind = std.meta.stringToEnum(HistoryCmd, cmd) orelse return true;
     return pol.allowsCmd(switch (kind) {
         .get_tree => "tree",
@@ -10943,6 +11012,15 @@ fn rpcSessionFile(alloc: std.mem.Allocator, directory: ?[]const u8, sid: []const
     const rel = try core.session.path.sidJsonlAlloc(alloc, sid);
     defer alloc.free(rel);
     return try std.fs.path.join(alloc, &.{ directory.?, rel });
+}
+
+fn ensureRpcDocument(alloc: std.mem.Allocator, directory: ?[]const u8, sid: []const u8, may_create: *bool) !void {
+    if (!may_create.*) return;
+    const path = directory orelse return error.SessionDisabled;
+    var dir = try iog.cwd().openDir(iog.get(), path, .{});
+    defer dir.close(iog.get());
+    try core.session.document.ensureStarted(alloc, dir, sid);
+    may_create.* = false;
 }
 
 fn rpcHistory(
@@ -10986,13 +11064,7 @@ fn rpcHistory(
             event.at_ms = iog.unixMilli();
             try store.append(sid, event);
         } else {
-            if (may_create.*) {
-                const path = directory orelse return error.SessionDisabled;
-                var dir = try iog.cwd().openDir(iog.get(), path, .{});
-                defer dir.close(iog.get());
-                try core.session.document.ensureStarted(alloc, dir, sid);
-                may_create.* = false;
-            }
+            try ensureRpcDocument(alloc, directory, sid, may_create);
             try store.append(sid, core_session_schema.renameEvent(name, iog.unixMilli()));
         }
         // The rename is delivered before acknowledging the command, after
@@ -11052,7 +11124,17 @@ fn rpcHistory(
     }
 }
 
+fn selectRpcStream(writer: *json_event.Writer, catalog: ?*const models_json.Registry, provider: []const u8, model: []const u8) void {
+    const selected = PiRpcModel.init(catalog, provider, model);
+    writer.info.provider = selected.provider;
+    writer.info.model = selected.id;
+    writer.info.api = selected.api;
+}
+
 const RpcTurn = struct {
+    run_config: ?*const cli.Run = null,
+    events: ?*json_event.Writer = null,
+    catalog: ?*const models_json.Registry = null,
     input: *RpcInput,
     tctx: *TurnCtx,
     thread: ?std.Thread = null,
@@ -11097,8 +11179,22 @@ const RpcTurn = struct {
         try self.startWithSpawn(opts, std.Thread.spawn);
     }
 
+    // Session navigation can replace a selection without a set_model request.
+    // Refresh model overrides on the input thread before handing off the turn.
+    fn refreshCompaction(self: *RpcTurn, provider: []const u8, model: []const u8) !PiRpcModel {
+        std.debug.assert(!self.active());
+        const selected = PiRpcModel.init(self.catalog, provider, model);
+        if (self.run_config) |run| {
+            if (run.profile != null) {
+                self.tctx.pi_compaction = try rpcCompactionFor(self.tctx.alloc, run, selected, self.tctx.pi_compaction.enabled);
+            }
+        }
+        return selected;
+    }
+
     fn startWithSpawn(self: *RpcTurn, opts: TurnCtx.TurnOpts, comptime spawn: anytype) !void {
         std.debug.assert(!self.active());
+        _ = try self.refreshCompaction(opts.provider_label, opts.model);
         self.request = try dupeReq(self.tctx.alloc, opts);
         errdefer self.request.deinit(self.tctx.alloc);
         self.stop.store(false, .release);
@@ -11120,7 +11216,15 @@ const RpcTurn = struct {
             hooks.cancel = old_cancel;
             hooks.abort_slot = old_slot;
         }
-        self.tctx.run(self.request.turnOpts()) catch |err| {
+        const opts = self.request.turnOpts();
+        // The worker owns the request until join. Use its provider and
+        // model for every delta, even before a provider snapshot exists.
+        const saved = if (self.events) |writer| writer.info else null;
+        if (self.events) |writer| selectRpcStream(writer, self.catalog, opts.provider_label, opts.model);
+        defer if (self.events) |writer| {
+            writer.info = saved.?;
+        };
+        self.tctx.run(opts) catch |err| {
             self.failure = err;
         };
     }
@@ -11165,8 +11269,429 @@ const RpcTurn = struct {
     }
 };
 
+const rpc_models = @import("pi_rpc_models.zig");
+const RpcSetting = enum {
+    get_available_models,
+    set_model,
+    cycle_model,
+    get_available_thinking_levels,
+    set_thinking_level,
+    cycle_thinking_level,
+    set_auto_compaction,
+    set_auto_retry,
+};
+
+fn rpcCompactionFor(a: std.mem.Allocator, run: *const cli.Run, model: PiRpcModel, enabled: bool) !@import("../core/session/pi_compaction.zig").Settings {
+    const key = try std.fmt.allocPrint(a, "{s}/{s}", .{ model.provider, model.id });
+    defer a.free(key);
+    var result = try @import("pi_retry_settings.zig").resolveCompactionFor(
+        run.profile.?.compaction_settings,
+        if (run.cfg.global_settings) |s| s.value else null,
+        if (run.cfg.project_settings) |s| s.value else null,
+        key,
+    );
+    // A live set_auto_compaction takes precedence over startup values.
+    result.enabled = enabled;
+    return result;
+}
+
+test "PZZ RPC settings apply compaction overrides to the selected model without losing the live toggle" {
+    const a = std.testing.allocator;
+    var run = try piTestRun(try piTestProfile("C:/fixture"));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.cfg.project_settings = try std.json.parseFromSlice(std.json.Value, a,
+        \\{"compaction":{"enabled":true,"reserveTokens":4000,"modelOverrides":{"q/group/next":{"reserveTokens":1500,"keepRecentTokens":512}}}}
+    , .{});
+    const before = try rpcCompactionFor(a, &run, .{ .id = "group/next", .name = "before", .provider = "p" }, false);
+    const after = try rpcCompactionFor(a, &run, .{ .id = "group/next", .name = "after", .provider = "q" }, false);
+    try std.testing.expectEqual(@as(u64, 4000), before.reserve_tokens);
+    try std.testing.expectEqual(@as(u64, 1500), after.reserve_tokens);
+    try std.testing.expectEqual(@as(u64, 512), after.keep_recent_tokens);
+    try std.testing.expect(!before.enabled and !after.enabled);
+}
+
+/// Settings requests run on the idle input thread. Allocate the new selection
+/// before appending so a failed write leaves both the route and state unchanged.
+const RpcSettings = struct {
+    responder: rpc_record.Responder,
+    ctx: *TurnCtx,
+    settings: *const cli.Run,
+    refs: SelectionRefs,
+    registry: ?*const models_json.Registry,
+    rows: []const list_models.Entry,
+    directory: ?[]const u8,
+    sid: []const u8,
+    private: bool,
+    fresh: *bool,
+
+    fn commit(self: RpcSettings, model: PiRpcModel, level: args_mod.ThinkingLevel) !void {
+        const a = self.responder.alloc;
+        const refs = self.refs;
+        const changed = refs.thinking.* != level;
+        if (!changed and std.mem.eql(u8, model.id, refs.model.*) and std.mem.eql(u8, model.provider, refs.provider.*)) return;
+        const compaction = try rpcCompactionFor(a, self.settings, model, self.ctx.pi_compaction.enabled);
+        var selected = session_view.Selection{ .alloc = a, .thinking = level };
+        defer selected.deinit();
+        selected.provider = try a.dupe(u8, model.provider);
+        selected.model = try a.dupe(u8, model.id);
+        if (!self.private) try ensureRpcDocument(a, self.directory, self.sid, self.fresh);
+        try self.ctx.store.append(self.sid, .{
+            .data = .{ .noop = {} },
+            .at_ms = iog.unixMilli(),
+            .state = .{ .provider = model.provider, .model = model.id, .thinking = thinkingLabel(level) },
+            .publish_existing = !self.private,
+        });
+        self.ctx.pi_compaction = compaction;
+        refs.accept(a, &selected, null);
+        if (changed) try writeJsonLine(a, self.responder.out, .{ .type = "thinking_level_changed", .level = thinkingLabel(level) });
+    }
+
+    fn handle(self: RpcSettings, kind: RpcSetting, req: RpcReq) !void {
+        const respond = self.responder;
+        const a = respond.alloc;
+        const command = @tagName(kind);
+        const current = PiRpcModel.selected(self.registry, self.rows, self.refs.provider.*, self.refs.model.*);
+        const thinking = self.refs.thinking.*;
+        switch (kind) {
+            .get_available_models => {
+                const models = try a.alloc(PiRpcModel, self.rows.len);
+                defer a.free(models);
+                for (self.rows, models) |entry, *m| m.* = PiRpcModel.fromRow(self.registry, entry);
+                return respond.ok(req.id, command, .{ .models = models });
+            },
+            .set_model, .cycle_model => {
+                const scope: []const []const u8 = if (self.settings.cfg.enabled_models) |m|
+                    @as([*]const []const u8, @ptrCast(m.ptr))[0..m.len]
+                else
+                    &.{};
+                const choice: rpc_models.Choice = if (kind == .set_model) blk: {
+                    const field = req.modelId.value orelse if (req.model_id orelse req.model orelse req.arg) |id|
+                        std.json.Value{ .string = id }
+                    else
+                        std.json.Value.null;
+                    if (field != .string) return error.InvalidModelId;
+                    const provider = req.provider orelse if (req.modelId.value == null) current.provider else return error.MissingProvider;
+                    const entry = rpc_models.find(self.rows, provider, field.string) orelse return error.ModelNotFound;
+                    break :blk .{ .entry = entry, .scoped = false };
+                } else (try rpc_models.cycle(a, self.rows, scope, current.provider, current.id)) orelse return respond.ok(req.id, command, null);
+                const model = PiRpcModel.fromRow(self.registry, choice.entry);
+                const wanted = try rpc_models.preferred(a, self.settings, choice, thinking);
+                const level = clampToLevels(model.levels(self.registry), wanted);
+                try self.commit(model, level);
+                if (kind == .set_model) return respond.ok(req.id, command, model);
+                return respond.ok(req.id, command, .{ .model = model, .thinkingLevel = thinkingLabel(level), .isScoped = choice.scoped });
+            },
+            .get_available_thinking_levels => {
+                const levels = current.levels(self.registry);
+                var labels: [pi_thinking_levels.len][]const u8 = undefined;
+                for (levels.slice(), 0..) |level, i| labels[i] = thinkingLabel(level);
+                const result: []const []const u8 = if (levels.len == 0) &.{"off"} else labels[0..levels.len];
+                return respond.ok(req.id, command, .{ .levels = result });
+            },
+            .set_thinking_level, .cycle_thinking_level => {
+                const levels = current.levels(self.registry);
+                const level = if (kind == .set_thinking_level) blk: {
+                    const field = req.level orelse .null;
+                    if (field != .string) return error.InvalidThinkingLevel;
+                    const requested = rpc_models.parseLevel(field.string) orelse return error.InvalidThinkingLevel;
+                    break :blk clampToLevels(levels, requested);
+                } else cycleInLevels(levels, thinking) orelse return respond.ok(req.id, command, null);
+                try self.commit(current, level);
+                if (kind == .set_thinking_level) return respond.ok(req.id, command, .{});
+                return respond.ok(req.id, command, .{ .level = thinkingLabel(level) });
+            },
+            .set_auto_compaction, .set_auto_retry => {
+                const value = req.enabled orelse .null;
+                if (value != .bool) return error.InvalidBoolean;
+                const path = piSettingsPath(self.settings) orelse return error.NoProfile;
+                const compact = kind == .set_auto_compaction;
+                try pi_settings.writeSetting(a, path, if (compact) "compaction.enabled" else "retry.enabled", value);
+                if (compact) self.ctx.pi_compaction.enabled = value.bool else self.ctx.pi_retry.enabled = value.bool;
+                return respond.ok(req.id, command, .{});
+            },
+        }
+    }
+};
+
+fn rpcNonempty(field: RpcField) ![]const u8 {
+    const value = field.value orelse return error.MissingArgument;
+    if (value != .string or value.string.len == 0 or std.mem.indexOfScalar(u8, value.string, 0) != null) return error.InvalidArgument;
+    return value.string;
+}
+
+fn rpcExportHtml(
+    alloc: std.mem.Allocator,
+    directory: ?[]const u8,
+    private: bool,
+    sid: []const u8,
+    output: RpcField,
+    hooks: AuditHooks,
+) ![]u8 {
+    const dir_path = try requireSessionDir(directory, private);
+    var dir = try iog.cwd().openDir(iog.get(), dir_path, .{});
+    defer dir.close(iog.get());
+    const dest = if (output.value != null)
+        try alloc.dupe(u8, try rpcNonempty(output))
+    else
+        try std.fmt.allocPrint(alloc, "pi-session-{s}.html", .{sid});
+    errdefer alloc.free(dest);
+    if (std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, dest, " ."), ".jsonl")) return error.InvalidExportPath;
+    const resolved = try exportSessionTo(alloc, dir, sid, dest, .html, hooks);
+    alloc.free(resolved);
+    return dest;
+}
+
+fn rpcSwitch(
+    alloc: std.mem.Allocator,
+    sid: *([]u8),
+    directory: ?[]const u8,
+    private: bool,
+    token: ?[]const u8,
+    field: ?RpcField,
+    refs: SelectionRefs,
+) !void {
+    if (field) |path| {
+        if (path.value != null) {
+            const dir = try requireSessionDir(directory, private);
+            const raw = try rpcNonempty(path);
+            if (!std.mem.endsWith(u8, raw, ".jsonl")) return error.InvalidSessionPath;
+            if (std.fs.path.dirname(raw)) |parent| {
+                const base = try iog.realpathAlloc(alloc, iog.cwd(), dir);
+                defer alloc.free(base);
+                const wanted = try iog.realpathAlloc(alloc, iog.cwd(), parent);
+                defer alloc.free(wanted);
+                if (!std.mem.eql(u8, base, wanted)) return error.InvalidSessionPath;
+            }
+            const filename = std.fs.path.basename(raw);
+            if (filename.len <= ".jsonl".len) return error.InvalidSessionPath;
+            const stem = filename[0 .. filename.len - ".jsonl".len];
+            try core.session.path.validateSid(stem);
+            // A path names one file. Never fall back to a matching prefix.
+            return resumeExactSid(alloc, sid, dir, try alloc.dupe(u8, stem), null, refs);
+        }
+        return error.InvalidSessionPath;
+    }
+    return resumeSession(alloc, sid, directory, private, token, null, refs);
+}
+
+fn newRpcSession(
+    alloc: std.mem.Allocator,
+    sid: *([]u8),
+    directory: ?[]const u8,
+    private: bool,
+    pi: bool,
+    parent: RpcField,
+    control: *core.plan_control.Control,
+) !bool {
+    const next = try newSid(alloc, pi);
+    errdefer alloc.free(next);
+    const has_parent = pi and parent.value != null;
+    if (has_parent) {
+        const path = try rpcNonempty(parent);
+        if (!private) {
+            var dir = try iog.cwd().openDir(iog.get(), directory orelse return error.SessionDisabled, .{});
+            defer dir.close(iog.get());
+            var doc = try core.session.document.init(alloc, next);
+            defer doc.deinit();
+            doc.header.parent_session = try doc.allocator().dupe(u8, path);
+            try core.session.document.startChild(alloc, dir, next, &doc);
+        }
+    }
+    try resetPlanSelection(alloc, control, null);
+    alloc.free(sid.*);
+    sid.* = next;
+    return !private and !has_parent;
+}
+
+fn rpcBranch(
+    a: std.mem.Allocator,
+    sid: *([]u8),
+    directory: ?[]const u8,
+    private: bool,
+    memory: ?*core.session.MemoryStore,
+    store: *core.session.SessionStore,
+    entry_id: ?[]const u8,
+    refs: SelectionRefs,
+) !?[]u8 {
+    const next = try newSid(a, true);
+    errdefer a.free(next);
+    var opened: ?std.Io.Dir = if (private) null else try iog.cwd().openDir(iog.get(), directory orelse return error.SessionDisabled, .{});
+    defer if (opened) |*dir| dir.close(iog.get());
+    var doc = if (opened) |dir|
+        try core.session.fork.prepareSession(a, dir, sid.*, next)
+    else
+        try pi_rpc_history.load(a, store, null, sid.*, true);
+    defer doc.deinit();
+    var prompt: ?[]u8 = null;
+    errdefer if (prompt) |s| a.free(s);
+    var before: ?usize = null;
+    const leaf = if (entry_id) |id| blk: {
+        const entry = doc.findEntry(id) orelse return error.InvalidNavigationTarget;
+        if (entry.kind != .message or !std.mem.eql(u8, entry.messageRole() orelse "", "user")) return error.InvalidNavigationTarget;
+        prompt = try a.dupe(u8, try pi_rpc_history.text(doc.allocator(), entry));
+        if (private) {
+            var count: usize = 0;
+            for (doc.entries.items[0..doc.by_id.get(id).?]) |*prior| {
+                if (prior.kind == .message and std.mem.eql(u8, prior.messageRole() orelse "", "user")) count += 1;
+            }
+            before = count;
+        }
+        break :blk entry.parentId();
+    } else core.session.document.leaf(&doc) orelse return error.EmptySession;
+    try core.session.fork.retainBranch(&doc, leaf);
+    var selection = try session_view.selection(a, &doc, refs.models);
+    defer selection.deinit();
+    var plan = try preparePlanSelection(refs, &doc, null);
+    defer if (plan) |*prepared| prepared.deinit();
+    if (opened) |dir| {
+        doc.header.id = try doc.allocator().dupe(u8, core.session.path.sessionIdOf(next));
+        try core.session.document.startChild(a, dir, next, &doc);
+    } else {
+        const history = memory orelse return error.SessionDisabled;
+        try history.forkBefore(sid.*, next, before);
+    }
+    a.free(sid.*);
+    sid.* = next;
+    if (plan) |*prepared| prepared.accept();
+    refs.accept(a, &selection, null);
+    return prompt;
+}
+
+const RpcResources = struct {
+    commands: *const resources.ResourceCommands,
+    policy: *const RuntimePolicy,
+    profile: *const pi_profile.Profile,
+
+    const SourceInfo = struct {
+        path: []const u8,
+        source: []const u8,
+        scope: []const u8,
+        origin: []const u8,
+        baseDir: ?[]const u8 = null,
+    };
+    const Command = struct {
+        name: []const u8,
+        description: []const u8,
+        source: []const u8,
+        sourceInfo: SourceInfo,
+    };
+
+    fn sourceInfo(self: RpcResources, arena: std.mem.Allocator, path: []const u8, name: []const u8, named: bool) !SourceInfo {
+        if (path.len == 0) return .{
+            .path = try std.fmt.allocPrint(arena, "<inline:{s}>", .{name}),
+            .source = "inline",
+            .scope = "temporary",
+            .origin = "top-level",
+        };
+        var info = SourceInfo{
+            .path = path,
+            .source = "local",
+            .scope = "temporary",
+            .origin = "top-level",
+            .baseDir = std.fs.path.dirname(path),
+        };
+        if (named) return info;
+        // The loader keeps native path separators. Profile roots use '/'.
+        const normalized = try arena.dupe(u8, path);
+        if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, normalized, '\\', '/');
+        for (self.profile.resources) |entry| {
+            if (entry.kind != .prompts) continue;
+            if (!pi_profile.within(normalized, entry.path)) continue;
+            info.scope = "user";
+            if (entry.origin == .package_manifest or entry.origin == .package_filter) {
+                info.origin = "package";
+                info.source = "package";
+            }
+            return info;
+        }
+        if (pi_profile.within(normalized, self.profile.profile_dir)) {
+            info.scope = "user";
+        } else if (underConfig(normalized, self.profile.project_dir, ".pi") or
+            underConfig(normalized, self.profile.project_dir, ".pz"))
+        {
+            info.scope = "project";
+        }
+        return info;
+    }
+
+    fn underConfig(path: []const u8, root: []const u8, relative: []const u8) bool {
+        if (root.len == 0 or !pi_profile.within(path, root)) return false;
+        return pi_profile.within(std.mem.trimStart(u8, path[root.len..], "/"), relative);
+    }
+
+    fn permitted(self: RpcResources, name: []const u8) bool {
+        return self.policy.allowsCmd("prompt") and self.policy.allowsCmd(name);
+    }
+
+    // Only list resources that resolve through the same first-match rules
+    // as invocation. Never serialize the template, skill body or settings.
+    fn list(self: RpcResources, arena: std.mem.Allocator) ![]const Command {
+        var rows: std.ArrayList(Command) = .empty;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        const templates = @import("prompt_template.zig");
+        for ([_][]const templates.Template{ self.commands.named, self.commands.discovered }, 0..) |group, group_index| {
+            for (group) |*entry| {
+                const name = entry.name;
+                if (name.len == 0 or std.mem.indexOfAny(u8, name, " \t\r\n") != null or std.mem.startsWith(u8, name, "skill:")) continue;
+                if ((try seen.getOrPut(arena, name)).found_existing or !self.permitted(name)) continue;
+                if (resources.templateReserved(name)) continue;
+                try rows.append(arena, .{
+                    .name = name,
+                    .description = if (entry.description_from_body) "" else entry.description,
+                    .source = "prompt",
+                    .sourceInfo = try self.sourceInfo(arena, entry.path, name, group_index == 0),
+                });
+            }
+        }
+        if (self.commands.skill_commands) for (self.commands.skills) |skill| {
+            const base = core_skill.nameOf(skill);
+            if (base.len == 0 or std.mem.indexOfAny(u8, base, " \t\r\n") != null) continue;
+            const name = try std.fmt.allocPrint(arena, "skill:{s}", .{base});
+            if ((try seen.getOrPut(arena, name)).found_existing or !self.permitted(name) or !core_skill.userInvocable(skill.meta)) continue;
+            var source = try self.sourceInfo(arena, skill.path, name, true);
+            if (skill.pi_origin) |origin| {
+                source.scope = if (origin == .package) "user" else @tagName(origin);
+                if (origin == .package) {
+                    source.origin = "package";
+                    source.source = "package";
+                }
+            } else source.scope = if (skill.source == .project) "project" else "user";
+            try rows.append(arena, .{
+                .name = name,
+                .description = skill.meta.description,
+                .source = "skill",
+                .sourceInfo = source,
+            });
+        };
+        return rows.items;
+    }
+
+    fn expand(self: RpcResources, alloc: std.mem.Allocator, line: []const u8) !?[]u8 {
+        if (line.len == 0 or line[0] != '/') return null;
+        const body = std.mem.trim(u8, line[1..], " \t");
+        const name = body[0 .. std.mem.indexOfAny(u8, body, " \t") orelse body.len];
+        if (name.len == 0) return null;
+        if (std.mem.startsWith(u8, name, "skill:")) {
+            if (!self.commands.skill_commands) return null;
+            const entry = core_skill.findByName(self.commands.skills, name["skill:".len..]) orelse return null;
+            if (!core_skill.userInvocable(entry.meta)) return null;
+        } else if (resources.findTemplate(self.commands, name) == null) return null;
+        if (!self.permitted(name)) return error.PolicyDenied;
+        const result = try resources.expandResourceCommandLimited(alloc, line, self.commands, 8 * 1024 * 1024);
+        errdefer if (result.text) |text| alloc.free(text);
+        if (result.failure != null) return error.SkillReadFailed;
+        if (result.text) |text| if (tui_editor.isLoginCommand(text)) return error.LoginCommand;
+        return result.text;
+    }
+};
+
 const RpcLaunch = struct {
+    commands: ?*const resources.ResourceCommands = null,
+    memory: ?*core.session.MemoryStore = null,
     fresh_session: bool = false,
+    keep_thinking: bool = false,
+    models: []const list_models.Entry = &.{},
 };
 
 fn runRpc(
@@ -11220,9 +11745,22 @@ fn runRpc(
         null;
     defer if (named_key) |key| alloc.free(key);
 
+    const rpc_catalog = if (native_route) |route| route.registry else null;
+    var active_compaction = run_cmd.pi_compaction;
     var thinking = run_cmd.thinking;
+    if (run_cmd.profile != null) {
+        const initial = PiRpcModel.selected(rpc_catalog, launch.models, provider_label, model);
+        if (!run_cmd.thinking_set and !launch.keep_thinking) {
+            if (rpc_models.find(launch.models, initial.provider, initial.id)) |entry| {
+                thinking = try rpc_models.preferred(alloc, &run_cmd, .{ .entry = entry, .scoped = false }, pi_default_thinking);
+            }
+        }
+        thinking = clampToLevels(initial.levels(rpc_catalog), thinking);
+        if (launch.models.len != 0) active_compaction = try rpcCompactionFor(alloc, &run_cmd, initial, active_compaction.enabled);
+    }
     var popts = thinking.toProviderOpts();
     errdefer if (pi_events) |*writer| {
+        selectRpcStream(writer, rpc_catalog, provider_label, model);
         writer.finishFailedSave() catch |err| {
             std.log.err("could not finish the session error stream: {s}", .{@errorName(err)});
         };
@@ -11240,7 +11778,7 @@ fn runRpc(
         .pi_keep_failed = run_cmd.profile != null and if (native_route) |route| route.piKeepsFailed() else false,
         .pi_retry = run_cmd.pi_retry,
         .pi_queue_modes = run_cmd.pi_queue_modes,
-        .pi_compaction = run_cmd.pi_compaction,
+        .pi_compaction = active_compaction,
         .pi_image_auto_resize = run_cmd.pi_image_auto_resize,
         .pi_image_block_files = piImageBlockFiles(&run_cmd),
         .provider = provider,
@@ -11269,6 +11807,7 @@ fn runRpc(
     defer bg_mgr.deinit();
     // The commands that arrive while a turn runs, and the messages they queue.
     var input: RpcInput = .{ .alloc = alloc, .in = in };
+    sink_impl.rpc_input = &input;
     try input.start();
     defer input.deinit();
     if (audit_hooks.watchdog_messages) |bridge| {
@@ -11280,18 +11819,24 @@ fn runRpc(
     var pending: PendingQueue = .{};
     defer pending.deinit(alloc);
     pending.bind(alloc, &tctx, null);
-    var turn = RpcTurn{ .input = &input, .tctx = &tctx };
+    var retry_wait: core.loop.RetryWait = .{};
+    if (run_cmd.profile != null) tctx.pi_retry.retry_wait = &retry_wait;
+    var turn = RpcTurn{ .input = &input, .tctx = &tctx, .events = sink_impl.pi, .catalog = rpc_catalog, .run_config = &run_cmd };
     defer turn.deinit();
     // A late file probe cannot distinguish a fresh selection from a
     // previously opened document that disappeared during startup.
-    var may_create_title = !no_session and launch.fresh_session;
+    const rpc_resources: ?RpcResources = if (run_cmd.profile) |*profile| blk: {
+        const commands = launch.commands orelse break :blk null;
+        break :blk .{ .commands = commands, .policy = pol, .profile = profile };
+    } else null;
+    var fresh_document = !no_session and launch.fresh_session;
 
     while (true) {
         const busy = turn.active();
         const next_line = if (busy)
             (try input.nextDuringTurn(&turn.done)) orelse {
                 try turn.join();
-                may_create_title = false;
+                fresh_document = false;
                 continue;
             }
         else idle: {
@@ -11371,13 +11916,14 @@ fn runRpc(
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
 
-        const RpcCmd = enum { history, prompt, steer, follow_up, abort, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
+        const RpcCmd = enum { history, settings, export_html, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
             .{ "prompt", .prompt },
             // Pi's own commands (`rpc-mode.js:317-325`). A native run normalizes both to `prompt`
             // before this lookup; a Pi-profile run keeps them apart and answers with Pi's record.
             .{ "steer", .steer },
             .{ "abort", .abort },
+            .{ "abort_retry", .abort_retry },
             .{ "clear_queue", .clear_queue },
             .{ "follow_up", .follow_up },
             .{ "set_steering_mode", .set_steering_mode },
@@ -11407,7 +11953,10 @@ fn runRpc(
         });
 
         const history_cmd = if (run_cmd.profile != null) std.meta.stringToEnum(HistoryCmd, raw_cmd) else null;
-        const resolved: RpcCmd = if (history_cmd != null) .history else rpc_map.get(cmd) orelse {
+        const setting_cmd = if (run_cmd.profile != null) std.meta.stringToEnum(RpcSetting, raw_cmd) else null;
+        const clone = run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "clone");
+        const html = run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "export_html");
+        const resolved: RpcCmd = if (html) .export_html else if (clone) .fork else if (history_cmd != null) .history else if (setting_cmd != null) .settings else rpc_map.get(cmd) orelse {
             // `rpc-mode.js:556`: `error(id, type, \`Unknown command: ${type}\`)`.
             if (run_cmd.profile != null) {
                 const message = try std.fmt.allocPrint(alloc, "Unknown command: {s}", .{raw_cmd});
@@ -11424,23 +11973,31 @@ fn runRpc(
 
         // Match the aliases in dispatch order before a prompt can be deferred,
         // queued, echoed by clear_queue, or sent to a provider.
-        const prompt_text = switch (resolved) {
+        const submitted = switch (resolved) {
             .prompt => req.text orelse req.message orelse req.arg orelse "",
             .steer, .follow_up => req.message orelse req.text orelse req.arg orelse "",
             else => "",
         };
-        if (tui_editor.isLoginCommand(prompt_text)) {
+        if (tui_editor.isLoginCommand(submitted)) {
             try responder.fail(req.id, raw_cmd, "Use the login command to authenticate.");
             continue;
         }
         // A line split across turns normally waits for idle. An explicit queue
         // choice still applies when the command completes during a later turn.
+        switch (resolved) {
+            .new, .@"resume", .fork, .navigate_tree, .undo => if (pending.total() != 0) {
+                try responder.fail(req.id, raw_cmd, "Finish the queued messages before switching sessions.");
+                continue;
+            },
+            else => {},
+        }
+
         const streaming_prompt = next_line.while_running or (busy and req.streamingBehavior != null);
         // The worker owns the current request. Only control commands can
         // run concurrently. Preserve the other lines for the next idle pass.
         if (busy) {
             const control = switch (resolved) {
-                .abort, .clear_queue, .steer, .follow_up, .set_steering_mode, .set_follow_up_mode => true,
+                .abort, .abort_retry, .clear_queue, .steer, .follow_up, .set_steering_mode, .set_follow_up_mode => true,
                 .session => std.mem.eql(u8, raw_cmd, "get_state"),
                 .prompt => streaming_prompt,
                 else => false,
@@ -11452,23 +12009,33 @@ fn runRpc(
             }
         }
 
-        switch (resolved) {
-            .new, .@"resume", .fork, .navigate_tree, .undo => if (pending.total() != 0) {
-                try responder.fail(req.id, raw_cmd, "Finish the queued messages before switching sessions.");
-                continue;
-            },
-            else => {},
-        }
+        const expanded = if (rpc_resources) |commands| commands.expand(alloc, submitted) catch |err| {
+            const message: []const u8 = switch (err) {
+                error.PolicyDenied => policy_denied_msg,
+                error.LoginCommand => "Use the login command to authenticate.",
+                error.SkillReadFailed => "Unable to read the selected skill.",
+                error.ExpansionTooLarge => "Expanded prompt exceeds the 8 MiB limit.",
+                error.OutOfMemory => return err,
+                else => "Cannot expand this prompt.",
+            };
+            try responder.fail(req.id, raw_cmd, message);
+            continue;
+        } else null;
+        defer if (expanded) |text| alloc.free(text);
+        const prompt_text = expanded orelse submitted;
 
         switch (resolved) {
-            .abort, .clear_queue => {
+            .abort, .abort_retry, .clear_queue => {
                 if (run_cmd.profile == null) {
                     try responder.fail(req.id, raw_cmd, "This command requires a Pi profile.");
                     continue;
                 }
-                if (resolved == .abort) {
+                if (resolved == .abort_retry) {
+                    _ = retry_wait.request();
+                    try responder.ok(req.id, raw_cmd, .{});
+                } else if (resolved == .abort) {
                     turn.requestStop();
-                    if (turn.active()) may_create_title = false;
+                    if (turn.active()) fresh_document = false;
                     try turn.join();
                     try responder.ok(req.id, raw_cmd, .{});
                 } else {
@@ -11773,24 +12340,27 @@ fn runRpc(
             },
             .new => {
                 try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
-                const next_sid = try newSid(alloc, run_cmd.profile != null);
-                resetPlanSelection(alloc, &tools_rt.plan, null) catch |err| {
-                    alloc.free(next_sid);
-                    return err;
+                const pi = run_cmd.profile != null;
+                fresh_document = newRpcSession(alloc, sid, session_dir_path, no_session, pi, req.parentSession, &tools_rt.plan) catch |err| {
+                    try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                    const msg = try report.rpc(alloc, "new session", err);
+                    defer alloc.free(msg);
+                    try responder.fail(req.id, raw_cmd, msg);
+                    continue;
                 };
-                alloc.free(sid.*);
-                sid.* = next_sid;
-                may_create_title = !no_session;
                 try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .ok, null, &.{});
-                try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
+                if (pi and std.mem.eql(u8, raw_cmd, "new_session")) {
+                    try responder.ok(req.id, raw_cmd, .{ .cancelled = false });
+                } else try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
             },
             .@"resume" => {
+                const pi_switch = run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "switch_session");
                 const token = req.session_path orelse req.session orelse req.sid orelse req.arg;
                 if (token) |raw| {
                     const argv: core.audit.Str = .{ .text = raw, .vis = .mask };
                     try runtimeCtlAudit(&ctl_audit, alloc, "resume", .sess, runtimeSessResName(), argv, .start, null, &.{});
                 }
-                resumeSession(alloc, sid, session_dir_path, no_session, token, null, selection_refs) catch |err| {
+                rpcSwitch(alloc, sid, session_dir_path, no_session, token, if (pi_switch and (req.type != null or req.sessionPath.value != null)) req.sessionPath else null, selection_refs) catch |err| {
                     try runtimeCtlAudit(
                         &ctl_audit,
                         alloc,
@@ -11818,12 +12388,38 @@ fn runRpc(
                     null,
                     &.{},
                 );
-                may_create_title = false;
-                try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
+                fresh_document = false;
+                if (pi_switch) {
+                    try responder.ok(req.id, raw_cmd, .{ .cancelled = false });
+                } else try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
+            },
+            .settings => {
+                const controller = RpcSettings{
+                    .responder = responder,
+                    .ctx = &tctx,
+                    .settings = &run_cmd,
+                    .refs = selection_refs,
+                    .registry = rpc_catalog,
+                    .rows = launch.models,
+                    .directory = session_dir_path,
+                    .sid = sid.*,
+                    .private = no_session,
+                    .fresh = &fresh_document,
+                };
+                try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .cfg, runtimeCfgResName(), null, .start, null, &.{});
+                controller.handle(setting_cmd.?, req) catch |err| {
+                    try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .cfg, runtimeCfgResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                    if (err == error.WriteFailed) return err;
+                    const message = try report.rpc(alloc, raw_cmd, err);
+                    defer alloc.free(message);
+                    try responder.fail(req.id, raw_cmd, message);
+                    continue;
+                };
+                try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .cfg, runtimeCfgResName(), null, .ok, null, &.{});
             },
             .history => {
-                const selected = PiRpcModel.init(selection_refs.models, provider_label, model);
-                rpcHistory(responder, req, history_cmd.?, store, session_dir_path, sid.*, no_session, rpcSessionId(sid.*, no_session, run_cmd.session_id), selected.contextWindow, &may_create_title) catch |err| {
+                const selected = PiRpcModel.selected(rpc_catalog, launch.models, provider_label, model);
+                rpcHistory(responder, req, history_cmd.?, store, session_dir_path, sid.*, no_session, rpcSessionId(sid.*, no_session, run_cmd.session_id), selected.contextWindow, &fresh_document) catch |err| {
                     if (err == error.WriteFailed) return err;
                     const what: []const u8 = if (history_cmd.? == .set_session_name) "name session" else "read session history";
                     const message = try report.rpc(alloc, what, err);
@@ -11840,7 +12436,7 @@ fn runRpc(
                         continue;
                     };
                     defer summary.deinit(alloc);
-                    if (summary.id != null) may_create_title = false;
+                    if (summary.id != null) fresh_document = false;
                     if (summary.id == null and summary.name == null and named_key != null and std.mem.eql(u8, sid.*, named_key.?)) {
                         const title = core.jstext.trim(run_cmd.session_name.?);
                         if (title.len != 0) summary.name = try alloc.dupe(u8, title);
@@ -11848,10 +12444,11 @@ fn runRpc(
                     const file = try rpcSessionFile(alloc, session_dir_path, sid.*, no_session);
                     defer if (file) |path| alloc.free(path);
                     try responder.ok(req.id, raw_cmd, .{
-                        .model = PiRpcModel.init(selection_refs.models, provider_label, model),
+                        .model = PiRpcModel.selected(rpc_catalog, launch.models, provider_label, model),
                         .thinkingLevel = thinkingLabel(thinking),
                         .isStreaming = busy and !turn.done.load(.acquire),
                         .isCompacting = busy and sink_impl.rpc_compacting.load(.acquire),
+                        .isRetrying = retry_wait.waiting(),
                         .steeringMode = tctx.pi_queue_modes.steering.label(),
                         .followUpMode = tctx.pi_queue_modes.follow_up.label(),
                         .sessionFile = file,
@@ -11917,6 +12514,31 @@ fn runRpc(
                 });
             },
             .fork => {
+                if (clone or (run_cmd.profile != null and (req.entryId.value != null or req.type != null))) {
+                    const entry = if (clone) null else rpcNonempty(req.entryId) catch {
+                        try responder.fail(req.id, raw_cmd, "Invalid entry ID for forking");
+                        continue;
+                    };
+                    try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .sess, runtimeSessResName(), null, .start, null, &.{});
+                    const prompt = rpcBranch(alloc, sid, session_dir_path, no_session, launch.memory, store, entry, selection_refs) catch |err| {
+                        try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                        const message = switch (err) {
+                            error.InvalidNavigationTarget => try alloc.dupe(u8, "Invalid entry ID for forking"),
+                            error.EmptySession, error.SessionNotFound => try alloc.dupe(u8, if (clone) "Cannot clone session: no current entry selected" else "Invalid entry ID for forking"),
+                            else => try report.rpc(alloc, "fork session", err),
+                        };
+                        defer alloc.free(message);
+                        try responder.fail(req.id, raw_cmd, message);
+                        continue;
+                    };
+                    defer if (prompt) |s| alloc.free(s);
+                    fresh_document = false;
+                    try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .sess, runtimeSessResName(), null, .ok, null, &.{});
+                    if (prompt) |selected| {
+                        try responder.ok(req.id, raw_cmd, .{ .text = selected, .cancelled = false });
+                    } else try responder.ok(req.id, raw_cmd, .{ .cancelled = false });
+                    continue;
+                }
                 const fork_arg = req.sid orelse req.arg;
                 if (fork_arg) |raw| {
                     const argv: core.audit.Str = .{ .text = raw, .vis = .mask };
@@ -11950,7 +12572,7 @@ fn runRpc(
                     null,
                     &.{},
                 );
-                may_create_title = false;
+                fresh_document = false;
                 try responder.ok(req.id, raw_cmd, .{ .sid = sid.* });
             },
             .compact => {
@@ -11975,8 +12597,38 @@ fn runRpc(
                 var dir = try iog.cwd().openDir(iog.get(), session_dir, .{});
                 defer dir.close(iog.get());
                 if (tools_rt.pi) |pi_mode_state| {
+                    // A selection can change before the next ordinary prompt.
+                    // Bind the route and limits before asking it to summarize.
+                    const instructions = if (req.customInstructions.value) |value| blk: {
+                        if (value != .string) {
+                            try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = "invalid instructions", .vis = .mask }, &.{});
+                            try responder.fail(req.id, raw_cmd, "Expected customInstructions to be a string.");
+                            continue;
+                        }
+                        break :blk value.string;
+                    } else req.arg orelse "";
+                    var response = std.heap.ArenaAllocator.init(alloc);
+                    defer response.deinit();
+                    var capture: core.session.compact.PiCompactReport = .{ .arena = response.allocator() };
+                    const selected = turn.refreshCompaction(provider_label, model) catch |err| {
+                        try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                        const message = try report.rpc(alloc, "select compaction settings", err);
+                        defer alloc.free(message);
+                        try responder.fail(req.id, raw_cmd, message);
+                        continue;
+                    };
+                    _ = tctx.preparePromptGuard(.{ .sid = sid.*, .provider_label = provider_label, .model = model }) catch |err| {
+                        try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                        const message = try report.rpc(alloc, "select compaction model", err);
+                        defer alloc.free(message);
+                        try responder.fail(req.id, raw_cmd, message);
+                        continue;
+                    };
+                    const limits = if (native_route) |route| route.piLimits() else null;
+                    const max_tokens = if (limits) |l| l.max_tokens else pi_mode_state.max_tokens;
+                    const reasoning = if (limits) |l| l.reasoning else pi_mode_state.reasoning;
                     var manual_sleeper: core.loop.PollSleeper = .{ .cancel = audit_hooks.run_hooks.cancel };
-                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, model, pi_mode_state.max_tokens, pi_mode_state.compaction, if (req.arg) |a| (if (a.len > 0) a else null) else null, pi_auto_compact.summaryThinking(pi_mode_state.reasoning, popts), pi_mode_state.retry, &manual_sleeper.sleeper, .{ .cancel = audit_hooks.run_hooks.cancel, .slot = audit_hooks.run_hooks.abort_slot }) catch |err| {
+                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, selected.id, max_tokens, tctx.pi_compaction, if (instructions.len == 0) null else instructions, pi_auto_compact.summaryThinking(reasoning, popts), tctx.pi_retry, &manual_sleeper.sleeper, .{ .report = &capture, .provider_label = selected.provider, .cancel = audit_hooks.run_hooks.cancel, .slot = audit_hooks.run_hooks.abort_slot }) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const err_msg = try report.rpc(alloc, "compact session", err);
                         defer alloc.free(err_msg);
@@ -11990,9 +12642,9 @@ fn runRpc(
                             try responder.fail(req.id, raw_cmd, text);
                             continue;
                         },
-                        .compacted => |stats| {
+                        .compacted => {
                             try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .ok, null, &.{});
-                            try writeJsonLine(alloc, out, .{ .type = "rpc_compact", .id = req.id, .sid = sid.*, .tokens_before = stats.tokens_before, .tokens_after = stats.tokens_after });
+                            try responder.ok(req.id, raw_cmd, capture.result orelse return error.MissingCompactionReport);
                             continue;
                         },
                     }
@@ -12067,13 +12719,44 @@ fn runRpc(
                     .out_bytes = ck.out_bytes,
                 });
             },
+            .export_html => {
+                const arg: ?core.audit.Str = if (req.outputPath.value) |v| if (v == .string)
+                    .{ .text = v.string, .vis = .mask }
+                else
+                    null else null;
+                try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .file, runtimeExportResName(), arg, .start, null, &.{});
+                const path = rpcExportHtml(alloc, session_dir_path, no_session, sid.*, req.outputPath, audit_hooks) catch |err| {
+                    try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .file, runtimeExportResName(), arg, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                    const message: []const u8 = switch (err) {
+                        error.SessionDisabled => "Cannot export an in-memory session to HTML.",
+                        error.InvalidExportPath, error.InvalidArgument => "Choose an HTML destination outside the session log.",
+                        error.FileNotFound => "Check the session file and the output directory before exporting.",
+                        error.OutOfMemory => return err,
+                        else => "Unable to export the session to HTML.",
+                    };
+                    try responder.fail(req.id, raw_cmd, message);
+                    continue;
+                };
+                defer alloc.free(path);
+                const attrs = [_]core.audit.Attribute{.{ .key = "path", .vis = .mask, .val = .{ .str = path } }};
+                try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .file, runtimeExportResName(), arg, .ok, null, &attrs);
+                try responder.ok(req.id, raw_cmd, .{ .path = path });
+            },
             .help, .commands => {
+                if (run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "get_commands")) {
+                    var arena = std.heap.ArenaAllocator.init(alloc);
+                    defer arena.deinit();
+                    const items: []const RpcResources.Command = if (rpc_resources) |commands| try commands.list(arena.allocator()) else &.{};
+                    try responder.ok(req.id, raw_cmd, .{ .commands = items });
+                    continue;
+                }
                 const shared = [_][]const u8{ "prompt", "model", "provider", "tools", "bg", "login", "logout", "upgrade", "new", "resume", "session", "tree", "fork", "compact", "undo", "navigate_tree", "plan", "plan_status", "help", "commands", "quit" };
-                const pi_controls = [_][]const u8{ "get_state", "abort", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
+                const pi_controls = [_][]const u8{ "get_commands", "export_html", "clone", "new_session", "switch_session", "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
                 const names = comptime blk: {
                     const history = std.meta.fieldNames(HistoryCmd);
-                    var extra: [history.len][]const u8 = undefined;
-                    for (history, 0..) |name, i| extra[i] = name;
+                    const settings = std.meta.fieldNames(RpcSetting);
+                    var extra: [history.len + settings.len][]const u8 = undefined;
+                    for (history ++ settings, 0..) |name, i| extra[i] = name;
                     break :blk shared ++ pi_controls ++ extra;
                 };
                 const supported = if (run_cmd.profile != null) names.len else shared.len;
@@ -13242,6 +13925,7 @@ fn handleSlashCommandWithStore(
                     .sid = sid.*,
                     .now_ms = audit_hooks.now_ms(),
                     .provider = prov,
+                    .provider_label = provider.*,
                     .model = model.*,
                     .max_tokens = pi_mode_state.max_tokens,
                     .settings = pi_mode_state.compaction,
@@ -14139,7 +14823,7 @@ fn buildPiSettingsOverlay(alloc: std.mem.Allocator, run_cmd: *const cli.Run) !tu
         // back the way pi reads it (`valueText`), so a boolean and a number
         // both show what pi's selector shows. The text is owned by the
         // overlay's allocator either way.
-        if (editable) {
+        if (editable or row.part_reason.len != 0) {
             const override = displaySettingsOverride(run_cmd, row.key.?);
             const from_cursor_env = std.mem.eql(u8, row.id, "show-hardware-cursor") and
                 pi_settings.readJson(settings, row.key.?) == null and override == null;
@@ -14152,7 +14836,7 @@ fn buildPiSettingsOverlay(alloc: std.mem.Allocator, run_cmd: *const cli.Run) !tu
                     try alloc.dupe(u8, if (run_cmd.show_hardware_cursor) "true" else "false")
                 else
                     @constCast(try pi_settings.valueText(alloc, override orelse settings, row)),
-                .values = if (override != null) &.{} else row.values,
+                .values = if (!editable or override != null) &.{} else row.values,
             };
         } else {
             slot.* = .{
@@ -14261,6 +14945,39 @@ fn displaySettingsOverride(run_cmd: *const cli.Run, key: []const u8) ?std.json.V
         break;
     }
     return null;
+}
+
+test "PZZ Pi model thinking levels mock panel does not replace the map with a scalar" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const original = "{\"modelThinkingLevels\":{\"acme/m\":\"high\"}}";
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "settings.json", .data = original });
+    const path = try iog.realpathAlloc(a, tmp.dir, "settings.json");
+    defer a.free(path);
+    var profile: pi_profile.Profile = undefined;
+    profile.settings_path = path;
+    var run: cli.Run = undefined;
+    run.profile = profile;
+    run.show_hardware_cursor = false;
+    run.cfg.global_settings = null;
+    run.cfg.project_settings = null;
+    var ui = try tui_harness.Ui.init(a, 100, 24, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    ui.ov = try buildSettingsOverlay(a, &ui, &run, false, "per model");
+    const row = ui.ov.?.settingRow(0) orelse return error.MissingSetting;
+    try std.testing.expectEqualStrings("model-thinking", row.id);
+    try std.testing.expectEqualStrings("1 entry", row.value);
+    try std.testing.expectEqual(@as(usize, 0), row.values.len);
+    try std.testing.expect(std.mem.indexOf(u8, row.description, "settings.json") != null);
+    try ui.ov.?.renderPiSlot(&ui.frm, 0, 100, 24);
+    var ctx: TurnCtx = undefined;
+    try changePiSetting(a, &ui, &run, &ctx);
+    try std.testing.expectEqualStrings("1 entry", ui.ov.?.settingRow(0).?.value);
+    const saved = try tmp.dir.readFileAlloc(iog.get(), "settings.json", a, .limited(4096));
+    defer a.free(saved);
+    try std.testing.expectEqualStrings(original, saved);
 }
 
 test "PZZ live queue modes show project overrides and update watchdog delivery" {
@@ -15370,27 +16087,23 @@ fn exportFormatFor(path: []const u8) ExportFormat {
     // markdown export. Every other path is HTML, so an unknown extension is
     // HTML too.
     const ext = std.fs.path.extension(path);
-    if (std.mem.eql(u8, ext, ".jsonl")) return .jsonl;
-    if (std.mem.eql(u8, ext, ".md")) return .md;
+    if (std.ascii.eqlIgnoreCase(ext, ".jsonl")) return .jsonl;
+    if (std.ascii.eqlIgnoreCase(ext, ".md")) return .md;
     return .html;
 }
 
 /// Write `data` to `dest` atomically: exclusive temp file in the same
 /// directory, then a rename over the destination.
-fn writeExportFile(dest: []const u8, data: []const u8) !void {
-    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{dest});
-    iog.deleteFileAbsolute(tmp) catch {}; // cleanup: propagation impossible
-    errdefer iog.deleteFileAbsolute(tmp) catch {}; // cleanup: propagation impossible
-    {
-        const f = try iog.createFileAbsolute(tmp, .{ .exclusive = true });
-        defer f.close(iog.get());
-        try f.writeStreamingAll(iog.get(), data);
-    }
-    try iog.renameAbsolute(tmp, dest);
+fn writeExportFile(alloc: std.mem.Allocator, session_dir: std.Io.Dir, sid: []const u8, dest: []const u8, data: []const u8) !void {
+    const dir_path = std.fs.path.dirname(dest) orelse return error.InvalidExportPath;
+    const name = std.fs.path.basename(dest);
+    if (name.len == 0 or !std.mem.endsWith(u8, dest, name)) return error.InvalidExportPath;
+    var dir = try iog.cwd().openDir(iog.get(), dir_path, .{});
+    defer dir.close(iog.get());
+    try core.session.@"export".checkDestination(alloc, session_dir, sid, dir, name);
+    try core.fs_secure.atomicWriteAt(dir, name, data);
 }
 
-/// Render the session as a standalone HTML document and write it to `dest`.
 fn exportSessionHtml(
     alloc: std.mem.Allocator,
     dir: std.Io.Dir,
@@ -15455,7 +16168,7 @@ fn exportSessionHtml(
 
     const html = try core_export_html.renderAlloc(alloc, msgs.items);
     defer alloc.free(html);
-    try writeExportFile(dest, html);
+    try writeExportFile(alloc, dir, sid, dest, html);
 }
 
 /// Copy the raw session log (JSONL) to `dest`.
@@ -15475,7 +16188,7 @@ fn exportSessionJsonl(
     // reload the source between validation and the raw, lossless copy.
     var doc = try core.session.pi_format.parseSession(alloc, data);
     defer doc.deinit();
-    try writeExportFile(dest, data);
+    try writeExportFile(alloc, dir, sid, dest, data);
 }
 
 test "session depth: runtime JSONL and HTML exports refuse deep disk JSON" {
@@ -15810,6 +16523,7 @@ const ManualJob = struct {
     sid: []const u8,
     now_ms: i64,
     provider: *core.providers.Provider,
+    provider_label: ?[]const u8 = null,
     model: []const u8,
     max_tokens: u64,
     settings: @import("../core/session/pi_compaction.zig").Settings,
@@ -15833,6 +16547,7 @@ const ManualJob = struct {
         return pi_auto_compact.manual(self.alloc, self.dir, self.sid, self.now_ms, self.provider, self.model, self.max_tokens, self.settings, self.instructions, self.thinking, self.retry, &sleeper.sleeper, .{
             .cancel = cancel,
             .slot = self.slot,
+            .provider_label = self.provider_label,
             .publication = &self.publication,
         });
     }
@@ -15941,6 +16656,17 @@ fn resumeSession(
 ) !void {
     const dir = try requireSessionDir(session_dir_path, no_session);
     const next_sid = try resolveResumeSid(alloc, dir, token);
+    return resumeExactSid(alloc, sid, dir, next_sid, view_target, rpc_refs);
+}
+
+fn resumeExactSid(
+    alloc: std.mem.Allocator,
+    sid: *([]u8),
+    dir: []const u8,
+    next_sid: []u8,
+    view_target: ?ResumeView,
+    rpc_refs: ?SelectionRefs,
+) !void {
     errdefer alloc.free(next_sid);
     var opened = try iog.cwd().openDir(iog.get(), dir, .{});
     defer opened.close(iog.get());
@@ -20921,12 +21647,12 @@ const SamplingSettings = struct {
 /// credential comparisons exact, even if the profile has case variants.
 fn canonicalKeyOwner(reg: *const models_json.Registry, name: []const u8) ![]const u8 {
     if (parseNativeProviderKind(name) != null) return name;
-    const cfg = reg.config orelse return name;
-    if (cfg.get(name)) |provider| return provider.name;
+    if (reg.providerEntry(name)) |provider| return provider.name;
     var found: ?[]const u8 = null;
     for (native_provider_kind_map.keys()) |builtin_name| {
         if (std.ascii.eqlIgnoreCase(name, builtin_name)) found = builtin_name;
     }
+    const cfg = reg.config orelse return found orelse name;
     for (cfg.providers) |provider| {
         if (!std.ascii.eqlIgnoreCase(name, provider.name)) continue;
         if (found) |prev| if (!std.mem.eql(u8, prev, provider.name)) return error.ModelNotFound;
@@ -24390,12 +25116,16 @@ const ThinkingLevels = struct {
 /// The list is empty for a model that does not reason: pi's cycle treats such
 /// a model as having no levels at all (`supportsThinking()` is false).
 fn piThinkingLevels(catalog: ?*const models_json.Registry, provider: []const u8, model: []const u8) ThinkingLevels {
-    var out = ThinkingLevels{};
-    if (modelFacts(catalog, provider, model).reasoning != true) return out;
+    if (modelFacts(catalog, provider, model).reasoning != true) return .{};
     const map: ?models_json.ThinkingLevelMap = if (catalog) |reg|
         (if (catalogModel(reg, provider, model)) |m| m.thinking_level_map else null)
     else
         null;
+    return mappedThinkingLevels(map);
+}
+
+fn mappedThinkingLevels(map: ?models_json.ThinkingLevelMap) ThinkingLevels {
+    var out = ThinkingLevels{};
     for (pi_thinking_levels) |level| {
         const name = @tagName(level);
         if (map) |m| {
@@ -24433,7 +25163,10 @@ fn piClampThinking(
     model: []const u8,
     level: args_mod.ThinkingLevel,
 ) args_mod.ThinkingLevel {
-    const levels = piThinkingLevels(catalog, provider, model);
+    return clampToLevels(piThinkingLevels(catalog, provider, model), level);
+}
+
+fn clampToLevels(levels: ThinkingLevels, level: args_mod.ThinkingLevel) args_mod.ThinkingLevel {
     const list = levels.slice();
     // pi's `getSupportedThinkingLevels` hands a model that does not reason
     // `["off"]`, and this list is empty for it; `availableLevels[0] ?? "off"`
@@ -24501,7 +25234,10 @@ fn piCycleThinking(
     model: []const u8,
     cur: args_mod.ThinkingLevel,
 ) ?args_mod.ThinkingLevel {
-    const levels = piThinkingLevels(catalog, provider, model);
+    return cycleInLevels(piThinkingLevels(catalog, provider, model), cur);
+}
+
+fn cycleInLevels(levels: ThinkingLevels, cur: args_mod.ThinkingLevel) ?args_mod.ThinkingLevel {
     const list = levels.slice();
     if (list.len == 0) return null;
     var idx = list.len;
@@ -25820,7 +26556,7 @@ fn cloneRunSkills(alloc: std.mem.Allocator, skills: []const core_skill.SkillInfo
             .body = "",
             .disable_model_invocation = skill.meta.disable_model_invocation,
             .user_invocable = skill.meta.user_invocable,
-        }, .dir_name = "", .source = skill.source };
+        }, .dir_name = "", .source = skill.source, .pi_origin = skill.pi_origin };
     }
     errdefer core_skill.freeSkills(alloc, copy);
     for (skills, copy) |skill, *dst| {
@@ -30442,7 +31178,7 @@ const TurnCtx = struct {
             .seq = &tool_audit_seq,
         };
 
-        var poll_sleeper: core.loop.PollSleeper = .{ .cancel = cancel };
+        var poll_sleeper: core.loop.PollSleeper = .{ .cancel = cancel, .retry_wait = self.pi_retry.retry_wait };
         // CM-9: the session a `codemode` script's `store()`/`load()` state lives in.
         var codemode_session: ?core.codemode_session.Session = null;
         defer if (codemode_session) |*held| held.deinit();
@@ -30454,6 +31190,7 @@ const TurnCtx = struct {
         var auto_compact: pi_auto_compact.Runner = .{
             .alloc = self.alloc,
             .provider = self.provider,
+            .provider_label = if (opts.provider_label.len != 0) opts.provider_label else null,
             .model = opts.model,
             .model_max_tokens = if (self.tools_rt.pi) |pi| pi.max_tokens else 0,
             .settings = self.pi_compaction,
@@ -38481,6 +39218,191 @@ test "PZZ RPC controls only acknowledge a prompt after a successful launch" {
     try std.testing.expect(obj.get("data") == null);
 }
 
+test "PZZ RPC HTML export writes an escaped private copy and preserves the session and neighboring files" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const data =
+        \\{"type":"session","version":3,"id":"source","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}
+        \\{"type":"message","id":"ask","parentId":null,"message":{"role":"user","content":"<script>hello & goodbye</script>"}}
+        \\
+    ;
+    try iog.writeFile(tmp.dir, "source.jsonl", data);
+    try iog.writeFile(tmp.dir, "copy.html", "old");
+    try iog.writeFile(tmp.dir, "copy.html.tmp", "neighbor");
+    const source = try iog.realpathAlloc(a, tmp.dir, "source.jsonl");
+    defer a.free(source);
+    const dest = try iog.realpathAlloc(a, tmp.dir, "copy.html");
+    defer a.free(dest);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.session = .{ .explicit = source };
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    var payload = std.Io.Writer.Allocating.init(a);
+    defer payload.deinit();
+    try writeJsonLine(a, &payload.writer, .{ .type = "export_html", .id = "same", .outputPath = source });
+    try writeJsonLine(a, &payload.writer, .{ .type = "export_html", .id = "bad", .outputPath = false });
+    try writeJsonLine(a, &payload.writer, .{ .type = "export_html", .id = "ok", .outputPath = dest });
+    try writeJsonLine(a, &payload.writer, .{ .type = "quit" });
+    var input = std.Io.Reader.fixed(payload.written());
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    for ([_][]const u8{ "same", "bad", "ok" }, 0..) |expected, i| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, lines.next() orelse return error.MissingResponse, .{});
+        defer parsed.deinit();
+        const record = parsed.value.object;
+        try std.testing.expectEqualStrings(expected, record.get("id").?.string);
+        try std.testing.expectEqual(i == 2, record.get("success").?.bool);
+        if (i == 2) try std.testing.expectEqualStrings(dest, record.get("data").?.object.get("path").?.string);
+    }
+    const original = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(8192));
+    defer a.free(original);
+    try std.testing.expectEqualStrings(data, original);
+    const neighbor = try tmp.dir.readFileAlloc(iog.get(), "copy.html.tmp", a, .limited(64));
+    defer a.free(neighbor);
+    try std.testing.expectEqualStrings("neighbor", neighbor);
+    const html = try tmp.dir.readFileAlloc(iog.get(), "copy.html", a, .limited(1024 * 1024));
+    defer a.free(html);
+    try std.testing.expect(std.mem.indexOf(u8, html, "&lt;script&gt;hello &amp; goodbye&lt;/script&gt;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "<script>") == null);
+    try std.testing.expectError(error.SessionDisabled, rpcExportHtml(a, dir, true, "source", .{}, .{}));
+}
+
+test "PZZ RPC HTML export requires both permissions" {
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/export", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    try std.testing.expect(!allowsRpc(&pol, "export_html", true));
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/export_html", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    try std.testing.expect(!allowsRpc(&pol, "export_html", true));
+    try std.testing.expect(allowsRpc(&pol, "export", true));
+}
+
+test "PZZ RPC Pi resource discovery lists the prompt and skill that an invocation uses" {
+    const a = std.testing.allocator;
+    var profile = try piTestProfile("C:/demo");
+    defer profile.deinit();
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/denied", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    var discovered = [_]@import("prompt_template.zig").Template{
+        .{ .name = "first", .description = "Hidden by named", .argument_hint = "", .body = "wrong" },
+        .{ .name = "help", .description = "Reserved", .argument_hint = "", .body = "wrong" },
+        .{ .name = "denied", .description = "Denied", .argument_hint = "", .body = "wrong" },
+        .{ .name = "second", .description = "From profile", .argument_hint = "", .body = "$1", .path = "C:/demo/prompts/second.md" },
+    };
+    var skills = [_]core_skill.SkillInfo{
+        .{ .meta = .{ .name = "demo", .description = "Read", .body = "body marker" }, .dir_name = "demo", .source = .global, .pi_origin = .project, .path = "C:/w/.agents/skills/demo/SKILL.md" },
+        .{ .meta = .{ .name = "hidden", .description = "Hidden", .body = "wrong", .user_invocable = false }, .dir_name = "hidden", .source = .global },
+    };
+    var data = resources.ResourceCommands{
+        .named = &.{.{ .name = "first", .description = "Named", .argument_hint = "", .body = "First $1 with $2" }},
+        .discovered = &discovered,
+        .skills = &skills,
+    };
+    const rpc = RpcResources{ .commands = &data, .profile = &profile, .policy = &pol };
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const rows = try rpc.list(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 3), rows.len);
+    try std.testing.expectEqualStrings("Named", rows[0].description);
+    try std.testing.expectEqualStrings("prompt", rows[0].source);
+    try std.testing.expectEqualStrings("user", rows[1].sourceInfo.scope);
+    try std.testing.expectEqualStrings("C:/demo/prompts/second.md", rows[1].sourceInfo.path);
+    try std.testing.expectEqualStrings("skill:demo", rows[2].name);
+    try std.testing.expectEqualStrings("project", rows[2].sourceInfo.scope);
+    const expanded = (try rpc.expand(a, "/first \"two words\" last")).?;
+    defer a.free(expanded);
+    try std.testing.expectEqualStrings("First two words with last", expanded);
+    const skill = (try rpc.expand(a, "/skill:demo context")).?;
+    defer a.free(skill);
+    try std.testing.expect(std.mem.endsWith(u8, skill, "body marker\n</skill>\n\ncontext"));
+    try std.testing.expectError(error.PolicyDenied, rpc.expand(a, "/denied"));
+    try std.testing.expectError(error.LoginCommand, rpc.expand(a, "/second /login"));
+    try std.testing.expect(try rpc.expand(a, "/skill:hidden") == null);
+    try std.testing.expect(try rpc.expand(a, "/help") == null);
+    data.skill_commands = false;
+    try std.testing.expectEqual(@as(usize, 2), (try rpc.list(arena.allocator())).len);
+    try std.testing.expect(try rpc.expand(a, "/skill:demo") == null);
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/get_commands", .effect = .deny },
+        .{ .pattern = "runtime/cmd/prompt", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    try std.testing.expect(!allowsRpc(&pol, "get_commands", true));
+    try std.testing.expect(allowsRpc(&pol, "commands", true));
+    try std.testing.expectEqual(@as(usize, 0), (try rpc.list(arena.allocator())).len);
+    try std.testing.expectError(error.PolicyDenied, rpc.expand(a, "/first"));
+}
+
+test "PZZ RPC get_commands returns Pi prompt metadata and keeps bodies private" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.no_session = true;
+    run.prompt = null;
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    try iog.writeFile(tmp.dir, "demo.md", "---\ndescription: Demo description\n---\nTemplate body marker $1\n");
+    const path = try iog.realpathAlloc(a, tmp.dir, "demo.md");
+    defer a.free(path);
+    try iog.writeFile(tmp.dir, "private.md", "/login provider Template body marker");
+    const private = try iog.realpathAlloc(a, tmp.dir, "private.md");
+    defer a.free(private);
+    var templates = try @import("prompt_template.zig").loadPaths(a, &.{ path, private }, .fail);
+    defer templates.deinit(a);
+    run.prompt_templates = templates.templates;
+    var input = std.Io.Reader.fixed(
+        \\{"type":"get_commands","id":"list"}
+        \\{"type":"quit"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "Template body marker") == null);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, lines.next().?, .{});
+    defer parsed.deinit();
+    const reply = parsed.value.object;
+    try std.testing.expectEqualStrings("response", reply.get("type").?.string);
+    try std.testing.expectEqualStrings("get_commands", reply.get("command").?.string);
+    try std.testing.expect(reply.get("success").?.bool);
+    const rows = reply.get("data").?.object.get("commands").?.array.items;
+    try std.testing.expect(rows.len >= 2);
+    try std.testing.expectEqualStrings("private", rows[1].object.get("name").?.string);
+    try std.testing.expectEqualStrings("", rows[1].object.get("description").?.string);
+    const item = rows[0].object;
+    try std.testing.expectEqualStrings("demo", item.get("name").?.string);
+    try std.testing.expectEqualStrings("Demo description", item.get("description").?.string);
+    try std.testing.expectEqualStrings(path, item.get("sourceInfo").?.object.get("path").?.string);
+}
+
 test "PZZ RPC controls advertise active commands in both Pi help formats" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -38496,7 +39418,7 @@ test "PZZ RPC controls advertise active commands in both Pi help formats" {
     run.prompt = null;
     run.cfg.provider_cmd = try a.dupe(u8, "unused");
     var input = std.Io.Reader.fixed(
-        \\{"type":"get_commands","id":"1"}
+        \\{"type":"commands","id":"1"}
         \\{"type":"help","id":"2"}
         \\
     );
@@ -38513,7 +39435,7 @@ test "PZZ RPC controls advertise active commands in both Pi help formats" {
     const names = commands.value.object.get("commands").?.array.items;
     for (names) |name| try std.testing.expectEqualStrings(name.string, csv.next() orelse return error.MissingHelpEntry);
     try std.testing.expect(csv.next() == null);
-    for ([_][]const u8{ "get_state", "abort", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" }) |name| {
+    for ([_][]const u8{ "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" }) |name| {
         var count: usize = 0;
         for (names) |entry| if (std.mem.eql(u8, entry.string, name)) {
             count += 1;
@@ -38541,6 +39463,8 @@ test "PZZ RPC active controls acknowledge queued work, clear it and cancel the c
         \\{"type":"steer","id":"2","message":"first"}
         \\{"type":"prompt","id":"3","message":"later","streamingBehavior":"followUp"}
         \\{"type":"get_state","id":"4"}
+        \\{"type":"clone","id":"busy-clone"}
+        \\{"type":"switch_session","sessionPath":"probe.jsonl","id":"busy-switch"}
         \\{"type":"clear_queue","id":"5"}
         \\{"type":"get_state","id":"6"}
         \\{"type":"abort","id":"7"}
@@ -38554,12 +39478,22 @@ test "PZZ RPC active controls acknowledge queued work, clear it and cancel the c
     try std.testing.expect(std.mem.startsWith(u8, output.written(), "{\"id\":\"1\",\"type\":\"response\",\"command\":\"prompt\",\"success\":true,"));
     var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
     var seen: usize = 0;
+    var blocked: usize = 0;
     while (lines.next()) |line| {
         var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
         defer parsed.deinit();
         const obj = parsed.value.object;
         if (!std.mem.eql(u8, obj.get("type").?.string, "response")) continue;
-        const id = obj.get("id").?.string[0];
+        const request_id = obj.get("id").?.string;
+        if (std.mem.startsWith(u8, request_id, "busy-")) {
+            try std.testing.expectEqual(@as(usize, 4), seen);
+            try std.testing.expectEqualStrings(if (blocked == 0) "busy-clone" else "busy-switch", request_id);
+            try std.testing.expect(!obj.get("success").?.bool);
+            try std.testing.expectEqualStrings("Finish the queued messages before switching sessions.", obj.get("error").?.string);
+            blocked += 1;
+            continue;
+        }
+        const id = request_id[0];
         try std.testing.expectEqual(@as(u8, '1') + @as(u8, @intCast(seen)), id);
         seen += 1;
         try std.testing.expect(obj.get("success").?.bool);
@@ -38579,6 +39513,7 @@ test "PZZ RPC active controls acknowledge queued work, clear it and cancel the c
         }
     }
     try std.testing.expectEqual(@as(usize, 8), seen);
+    try std.testing.expectEqual(@as(usize, 2), blocked);
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "staleResponse86") == null);
 }
 
@@ -38722,6 +39657,297 @@ test "PZZ RPC controls keep the Pi session ID distinct from its timestamped path
     try std.testing.expectEqual(@as(usize, 2), count);
 }
 
+test "PZZ RPC settings preserve a literal slash id when it matches another provider reference" {
+    var reg = try testRegistry(std.testing.allocator,
+        \\{"providers":{"a":{"baseUrl":"https://a.invalid","api":"openai-completions","models":[{"id":"x"}]},"b":{"baseUrl":"https://b.invalid","api":"openai-completions","models":[{"id":"a/x","name":"Local slash model"}]}}}
+    );
+    defer reg.deinit();
+    const selected = PiRpcModel.init(&reg, "b", "a/x");
+    try std.testing.expectEqualStrings("b", selected.provider);
+    try std.testing.expectEqualStrings("a/x", selected.id);
+    try std.testing.expectEqualStrings("Local slash model", selected.name);
+}
+
+test "PZZ RPC settings publish the selected route from the first assistant delta" {
+    const a = std.testing.allocator;
+    var reg = try testRegistry(a,
+        \\{"providers":{"acme":{"baseUrl":"https://example.invalid/private-endpoint","apiKey":"private-key","api":"openai-completions","models":[{"id":"group/m","name":"Run model","reasoning":true}]}}}
+    );
+    defer reg.deinit();
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    var stream = json_event.Writer.init(a, &output.writer, .{ .provider = "previous", .model = "wrong", .api = "stale" });
+    defer stream.deinit();
+    selectRpcStream(&stream, &reg, "acme", "acme/group/m");
+    try stream.push(.{ .session = .{ .data = .{ .prompt = .{ .text = "hello" } } } });
+    try stream.push(.{ .provider = .{ .text = "first delta" } });
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        if (!std.mem.eql(u8, obj.get("type").?.string, "message_start")) continue;
+        const message = obj.get("message").?.object;
+        if (!std.mem.eql(u8, message.get("role").?.string, "assistant")) continue;
+        try std.testing.expectEqualStrings("acme", message.get("provider").?.string);
+        try std.testing.expectEqualStrings("group/m", message.get("model").?.string);
+        try std.testing.expectEqualStrings("openai-completions", message.get("api").?.string);
+        return;
+    }
+    return error.MissingAssistantStart;
+}
+
+test "PZZ RPC settings remember the saved selection without a profile default or a subsequent prompt" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    try iog.writeFile(tmp.dir, "models.json",
+        \\{"providers":{"p":{"api":"openai-completions","baseUrl":"http://127.0.0.1:1","apiKey":"test","models":[{"id":"m","reasoning":true},{"id":"group/next","reasoning":true}]}}}
+    );
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.session_id = "selection";
+    a.free(run.cfg.session_dir);
+    run.cfg.session_dir = try a.dupe(u8, dir);
+    for (0..3) |phase| {
+        run.model_set = phase != 1;
+        run.provider_set = phase != 1;
+        var input = std.Io.Reader.fixed(if (phase == 0)
+            \\{"type":"get_state","id":"state"}
+            \\{"type":"set_model","provider":"p","modelId":"group/next","id":"model"}
+            \\{"type":"set_thinking_level","level":"high","id":"thinking"}
+            \\{"type":"quit"}
+            \\
+        else
+            \\{"type":"get_state","id":"state"}
+            \\{"type":"quit"}
+            \\
+        );
+        var output = std.Io.Writer.Allocating.init(a);
+        defer output.deinit();
+        const id = try execWithIo(a, run, &input, &output.writer);
+        defer a.free(id);
+        var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+        var state = try std.json.parseFromSlice(std.json.Value, a, lines.next().?, .{});
+        defer state.deinit();
+        const data = state.value.object.get("data").?.object;
+        try std.testing.expectEqualStrings(if (phase == 1) "group/next" else "m", data.get("model").?.object.get("id").?.string);
+        try std.testing.expectEqualStrings(if (phase == 0) "medium" else "high", data.get("thinkingLevel").?.string);
+        try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"success\":false") == null);
+    }
+}
+
+test "PZZ RPC settings reject a failed profile write before changing the live switch" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const malformed = "{unfinished";
+    try iog.writeFile(tmp.dir, "settings.json", malformed);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.no_session = true;
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    run.pi_compaction.enabled = true;
+    var input = std.Io.Reader.fixed(
+        \\{"type":"set_auto_compaction","enabled":false,"id":"disable"}
+        \\{"type":"set_auto_retry","enabled":false,"id":"retry"}
+        \\{"type":"get_state","id":"after"}
+        \\{"type":"quit"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const id = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(id);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    for (0..3) |i| {
+        var reply = try std.json.parseFromSlice(std.json.Value, a, lines.next().?, .{});
+        defer reply.deinit();
+        const obj = reply.value.object;
+        try std.testing.expectEqual(i == 2, obj.get("success").?.bool);
+        if (i == 2) try std.testing.expect(obj.get("data").?.object.get("autoCompactionEnabled").?.bool);
+    }
+    const saved = try tmp.dir.readFileAlloc(iog.get(), "settings.json", a, .limited(4096));
+    defer a.free(saved);
+    try std.testing.expectEqualStrings(malformed, saved);
+}
+
+test "PZZ abort_retry needs its own permission and the parent abort permission" {
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    for ([_][]const u8{ "runtime/cmd/abort", "runtime/cmd/abort_retry" }) |denied| {
+        pol.resolved.doc.rules = &.{
+            .{ .pattern = denied, .effect = .deny },
+            .{ .pattern = "runtime/cmd/*", .effect = .allow },
+        };
+        try std.testing.expect(!allowsRpc(&pol, "abort_retry", true));
+        try std.testing.expect(allowsRpc(&pol, "get_state", true));
+    }
+}
+
+test "PZZ RPC settings policy checks exact commands and affected controls" {
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/settings", .effect = .deny },
+        .{ .pattern = "runtime/cmd/provider", .effect = .deny },
+        .{ .pattern = "runtime/cmd/set_thinking_level", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    for ([_][]const u8{ "model", "set_model", "cycle_model", "get_available_models", "set_thinking_level", "set_auto_retry", "set_auto_compaction" }) |name| {
+        try std.testing.expect(!allowsRpc(&pol, name, true));
+    }
+    try std.testing.expect(allowsRpc(&pol, "get_available_thinking_levels", true));
+    try std.testing.expect(allowsRpc(&pol, "set_model", false));
+    try std.testing.expect(allowsRpc(&pol, "model", false));
+}
+
+test "PZZ RPC settings keep deep valid input and confine isolated UTF-16 escapes to Pi history" {
+    const a = std.testing.allocator;
+    const line = "{\"type\":\"get_state\",\"extra\":" ++ @as([85]u8, @splat('[')) ++ "\"\\u0061\"" ++ @as([85]u8, @splat(']')) ++ "}";
+    for ([_]bool{ false, true }) |pi| {
+        const deep = try parseRpcRequest(a, line, pi);
+        defer deep.deinit();
+        try std.testing.expectEqualStrings("get_state", deep.value.type.?);
+        try std.testing.expectError(error.SyntaxError, parseRpcRequest(a, "{\"type\":\"provider\",\"provider\":\"\\ud800\"}", pi));
+        try std.testing.expectError(error.SyntaxError, parseRpcRequest(a, "{\"type\":\"set_model\",\"modelId\":\"\\ud800\"}", pi));
+    }
+    try std.testing.expectError(error.SyntaxError, parseRpcRequest(a, "{\"type\":\"set_session_name\",\"name\":\"\\udc00\"}", false));
+}
+
+test "PZZ RPC settings expose available models, switch safely and clamp thinking without changing defaults" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    try iog.writeFile(tmp.dir, "models.json",
+        \\{"providers":{"p":{"api":"openai-completions","baseUrl":"http://127.0.0.1:1/private-api","apiKey":"private-credential","headers":{"X-Test":"private-header"},"models":[{"id":"m","reasoning":true,"thinkingLevelMap":{"minimal":null,"xhigh":"xhigh"}},{"id":"group/plain","reasoning":false}]}}}
+    );
+    const settings =
+        \\{"compaction":{"reserveTokens":777},"retry":{"maxRetries":7},"other":"keep"}
+    ;
+    try iog.writeFile(tmp.dir, "settings.json", settings);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.model_set = true;
+    run.provider_set = true;
+    run.no_session = true;
+    run.thinking = .low;
+    run.thinking_set = true;
+    var input = std.Io.Reader.fixed(
+        \\{"id":"list","type":"get_available_models"}
+        \\{"id":"levels","type":"get_available_thinking_levels"}
+        \\{"id":"setlevel","type":"set_thinking_level","level":"minimal"}
+        \\{"id":"cyclelevel","type":"cycle_thinking_level"}
+        \\{"id":"reject","type":"set_model","provider":"p","modelId":"not-present"}
+        \\{"id":"before","type":"get_state"}
+        \\{"id":"set","type":"set_model","provider":"p","modelId":"group/plain"}
+        \\{"id":"plain","type":"get_state"}
+        \\{"id":"none","type":"cycle_thinking_level"}
+        \\{"id":"off","type":"get_available_thinking_levels"}
+        \\{"id":"cycle","type":"cycle_model"}
+        \\{"id":"disable","type":"set_auto_compaction","enabled":false}
+        \\{"id":"retry","type":"set_auto_retry","enabled":false}
+        \\{"id":"invalid","type":"set_auto_compaction","enabled":"true"}
+        \\{"id":"badlevel","type":"set_thinking_level","level":"wrong"}
+        \\{"id":"end","type":"get_state"}
+        \\{"id":"stored","type":"get_entries"}
+        \\{"type":"quit"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const key = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(key);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "private-") == null);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    const eq = std.mem.eql;
+    var count: usize = 0;
+    var changes: usize = 0;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        if (eq(u8, obj.get("type").?.string, "thinking_level_changed")) changes += 1;
+        const id = (obj.get("id") orelse continue).string;
+        count += 1;
+        const fail = eq(u8, id, "reject") or eq(u8, id, "invalid") or eq(u8, id, "badlevel");
+        try std.testing.expectEqual(!fail, obj.get("success").?.bool);
+        if (fail) continue;
+        if (eq(u8, id, "none")) {
+            try std.testing.expect(obj.get("data").? == .null);
+            continue;
+        }
+        if (eq(u8, id, "setlevel") or eq(u8, id, "retry") or eq(u8, id, "disable")) {
+            try std.testing.expect(obj.get("data") == null);
+            continue;
+        }
+        const data = (obj.get("data") orelse return error.MissingSettingsData).object;
+        if (eq(u8, id, "list")) {
+            const rows = data.get("models").?.array.items;
+            var matches: usize = 0;
+            for (rows) |row| {
+                if (eq(u8, row.object.get("provider").?.string, "p")) matches += 1;
+            }
+            try std.testing.expectEqual(@as(usize, 2), matches);
+        } else if (eq(u8, id, "levels") or eq(u8, id, "off")) {
+            const levels = data.get("levels").?.array.items;
+            const expected: []const []const u8 = if (eq(u8, id, "off")) &.{"off"} else &.{ "off", "low", "medium", "high", "xhigh" };
+            try std.testing.expectEqual(expected.len, levels.len);
+            for (expected, levels) |level, got| try std.testing.expectEqualStrings(level, got.string);
+        } else if (eq(u8, id, "cyclelevel")) {
+            try std.testing.expectEqualStrings("medium", data.get("level").?.string);
+        } else if (eq(u8, id, "set")) {
+            try std.testing.expectEqualStrings("group/plain", data.get("id").?.string);
+        } else if (eq(u8, id, "stored")) {
+            var found_plain = false;
+            for (data.get("entries").?.array.items) |entry| {
+                if (entry.object.get("modelId")) |model| {
+                    if (eq(u8, model.string, "group/plain")) found_plain = true;
+                }
+            }
+            try std.testing.expect(found_plain);
+        } else {
+            const plain = eq(u8, id, "plain");
+            try std.testing.expectEqualStrings(if (plain) "group/plain" else "m", data.get("model").?.object.get("id").?.string);
+            if (plain) try std.testing.expectEqualStrings("off", data.get("thinkingLevel").?.string);
+            if (eq(u8, id, "before")) try std.testing.expectEqualStrings("medium", data.get("thinkingLevel").?.string);
+            if (eq(u8, id, "cycle")) try std.testing.expect(!data.get("isScoped").?.bool);
+            if (eq(u8, id, "end")) try std.testing.expect(!data.get("autoCompactionEnabled").?.bool);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 17), count);
+    try std.testing.expectEqual(@as(usize, 2), changes);
+    const saved = try tmp.dir.readFileAlloc(iog.get(), "settings.json", a, .limited(8192));
+    defer a.free(saved);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, saved, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings("keep", root.get("other").?.string);
+    try std.testing.expectEqual(@as(i64, 7), root.get("retry").?.object.get("maxRetries").?.integer);
+    try std.testing.expect(!root.get("retry").?.object.get("enabled").?.bool);
+    try std.testing.expect(!root.get("compaction").?.object.get("enabled").?.bool);
+    try std.testing.expectEqual(@as(i64, 777), root.get("compaction").?.object.get("reserveTokens").?.integer);
+    try std.testing.expect(root.get("defaultModel") == null and root.get("defaultThinkingLevel") == null);
+}
+
 test "PZZ RPC history renames only a fresh or present session and never fabricates a replacement" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -38820,6 +40046,118 @@ test "PZZ RPC history honors command and parent policy and counts numeric JSON u
     try std.testing.expectEqual(@as(u64, 100), jsonUint(.{ .number_string = "1e2" }));
     try std.testing.expectEqual(@as(u64, 5), jsonUint(.{ .number_string = "5.0" }));
     try std.testing.expectEqual(@as(u64, 0), jsonUint(.{ .number_string = "-5" }));
+}
+
+test "PZZ RPC branches keep a selected path and fork before the selected user text" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const source =
+        \\{"type":"session","version":3,"id":"probe","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}
+        \\{"type":"message","id":"base","parentId":null,"message":{"role":"user","content":"first"}}
+        \\{"type":"message","id":"sibling","parentId":"base","message":{"role":"assistant","content":[{"type":"text","text":"elsewhere"}]}}
+        \\{"type":"message","id":"active","parentId":"base","message":{"role":"user","content":[{"type":"text","text":"part "},{"type":"text","text":"two"}]}}
+        \\{"type":"label","id":"mark","parentId":"active","targetId":"base","label":"first label"}
+        \\
+    ;
+    try iog.writeFile(tmp.dir, "probe.jsonl", source);
+    const path = try iog.realpathAlloc(a, tmp.dir, "probe.jsonl");
+    defer a.free(path);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.session = .{ .explicit = path };
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    var input = std.Io.Reader.fixed(
+        \\{"type":"clone","id":"clone"}
+        \\{"type":"get_entries","id":"cloned"}
+        \\{"type":"switch_session","sessionPath":"probe.jsonl","id":"resume"}
+        \\{"type":"fork","entryId":"active","id":"fork"}
+        \\{"type":"get_entries","id":"forked"}
+        \\{"type":"switch_session","sessionPath":"probe.jsonl","id":"back"}
+        \\{"type":"fork","entryId":"sibling","id":"wrongrole"}
+        \\{"type":"fork","entryId":null,"id":"nullid"}
+        \\{"type":"switch_session","sessionPath":"pro.jsonl","id":"missing"}
+        \\{"type":"switch_session","sessionPath":23,"id":"badpath"}
+        \\{"type":"switch_session","sid":"pro","id":"sidonly"}
+        \\{"type":"switch_session","sessionPath":"probe.jsonl/","id":"trailing"}
+        \\{"type":"switch_session","sessionPath":"//probe.jsonl","id":"unc"}
+        \\{"type":"new_session","parentSession":{},"id":"badparent"}
+        \\{"type":"fork","arg":"target","id":"argonly"}
+        \\{"type":"fork","entryId":1,"id":"numberid"}
+        \\{"type":"get_state","id":"state"}
+        \\{"type":"fork","entryId":"base","id":"first"}
+        \\{"type":"get_entries","id":"empty"}
+        \\{"type":"clone","id":"noleaf"}
+        \\{"type":"new_session","parentSession":"parent.jsonl","id":"child"}
+        \\{"type":"quit"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const id = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(id);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var seen: usize = 0;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const reply = parsed.value.object;
+        const cmd = (reply.get("id") orelse continue).string;
+        seen += 1;
+        const eq = std.mem.eql;
+        const rejected = eq(u8, cmd, "wrongrole") or eq(u8, cmd, "nullid") or eq(u8, cmd, "missing") or eq(u8, cmd, "badpath") or
+            eq(u8, cmd, "sidonly") or eq(u8, cmd, "trailing") or eq(u8, cmd, "unc") or eq(u8, cmd, "badparent") or
+            eq(u8, cmd, "argonly") or eq(u8, cmd, "numberid") or eq(u8, cmd, "noleaf");
+        try std.testing.expectEqual(!rejected, reply.get("success").?.bool);
+        if (rejected) continue;
+        const data = reply.get("data").?.object;
+        if (eq(u8, cmd, "state")) {
+            try std.testing.expectEqualStrings("probe", data.get("sessionId").?.string);
+        } else if (data.get("entries")) |entries| {
+            const rows = entries.array.items;
+            if (eq(u8, cmd, "empty")) {
+                try std.testing.expectEqual(@as(usize, 0), rows.len);
+            } else {
+                try std.testing.expectEqual(@as(usize, if (eq(u8, cmd, "cloned")) 3 else 2), rows.len);
+                try std.testing.expectEqualStrings("base", rows[0].object.get("id").?.string);
+                if (rows.len == 3) try std.testing.expectEqualStrings("active", rows[1].object.get("id").?.string);
+                try std.testing.expectEqualStrings("first label", rows[rows.len - 1].object.get("label").?.string);
+            }
+        } else {
+            try std.testing.expect(!data.get("cancelled").?.bool);
+            if (eq(u8, cmd, "fork")) try std.testing.expectEqualStrings("part two", data.get("text").?.string);
+            if (eq(u8, cmd, "first")) try std.testing.expectEqualStrings("first", data.get("text").?.string);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 21), seen);
+    const original = try tmp.dir.readFileAlloc(iog.get(), "probe.jsonl", a, .limited(1 << 20));
+    defer a.free(original);
+    try std.testing.expectEqualStrings(source, original);
+    var child = try core.session.document.load(a, tmp.dir, id);
+    defer child.deinit();
+    try std.testing.expectEqualStrings("parent.jsonl", child.header.parent_session.?);
+}
+
+test "PZZ RPC branches enforce exact and parent permissions" {
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/fork", .effect = .deny },
+        .{ .pattern = "runtime/cmd/switch_session", .effect = .deny },
+        .{ .pattern = "runtime/cmd/new_session", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    for ([_][]const u8{ "clone", "fork", "switch_session", "new_session" }) |command| {
+        try std.testing.expect(!allowsRpc(&pol, command, true));
+    }
+    try std.testing.expect(allowsRpc(&pol, "resume", true));
+    try std.testing.expect(allowsRpc(&pol, "new_session", false));
 }
 
 test "PZZ RPC history inspects empty and renamed saved and memory-only sessions" {
@@ -46456,6 +47794,13 @@ fn testKeyedRegistry(a: std.mem.Allocator) !void {
     try std.testing.expectError(error.ModelNotFound, checkKeyOwner("a", "b"));
 }
 
+test "PZZ RPC settings resolve a built-in launch credential without a models file" {
+    var reg = try models_json.buildRegistry(std.testing.allocator, builtinRegistryNames(), null, null);
+    defer reg.deinit();
+    try std.testing.expectEqualStrings("openai", try canonicalKeyOwner(&reg, "OPENAI"));
+    try std.testing.expectEqualStrings("custom", try canonicalKeyOwner(&reg, "custom"));
+}
+
 test "PZZ model switches refuse ambiguous case variants of the launch provider" {
     var reg = try testRegistry(std.testing.allocator,
         \\{"providers":{"Mix":{"baseUrl":"https://a.invalid","api":"openai-completions","models":[{"id":"one"}]},"OpenAI":{"baseUrl":"https://c.invalid","api":"openai-completions","models":[{"id":"three"}]}}}
@@ -47026,6 +48371,33 @@ test "UX7: /export writes HTML by default" {
     try std.testing.expect(std.mem.indexOf(u8, html, "hi there") != null);
 }
 
+test "PZZ session exports reject aliases of the active log in every format" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const events = [_]core.session.Event{.{ .at_ms = 1, .data = .{ .prompt = .{ .text = "preserved" } } }};
+    try writeSessionEventsFile(tmp, "source.jsonl", &events);
+    const original = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(1 << 20));
+    defer a.free(original);
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const alias = try std.fs.path.join(a, &.{ dir, ".", "source.jsonl" });
+    defer a.free(alias);
+    for ([_]ExportFormat{ .html, .jsonl, .md }) |format| {
+        try std.testing.expectError(error.OutputAliasesSource, exportSessionTo(a, tmp.dir, "source", alias, format, .{}));
+    }
+    try std.testing.expectEqual(ExportFormat.jsonl, exportFormatFor("source.JSONL"));
+    try std.testing.expectEqual(ExportFormat.md, exportFormatFor("source.Md"));
+    if (builtin.os.tag == .windows) {
+        const upper = try std.fs.path.join(a, &.{ dir, "source.JSONL" });
+        defer a.free(upper);
+        try std.testing.expectError(error.OutputAliasesSource, exportSessionTo(a, tmp.dir, "source", upper, .html, .{}));
+    }
+    const after = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(1 << 20));
+    defer a.free(after);
+    try std.testing.expectEqualStrings(original, after);
+}
+
 test "UX7: /export with a .jsonl extension copies the session log" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -47049,7 +48421,11 @@ test "UX7: /export with a .jsonl extension copies the session log" {
 
     var out_buf: [512]u8 = undefined;
     var w_out_fbs = std.Io.Writer.fixed(&out_buf);
+    try iog.writeFile(tmp.dir, "copy.jsonl.tmp", "neighbor");
     const got = try ctx.run(alloc, "/export copy.jsonl", sess_abs, &w_out_fbs);
+    const neighbor = try tmp.dir.readFileAlloc(iog.get(), "copy.jsonl.tmp", alloc, .limited(64));
+    defer alloc.free(neighbor);
+    try std.testing.expectEqualStrings("neighbor", neighbor);
     try std.testing.expectEqual(CmdRes.handled, got);
 
     const root_abs = try iog.realpathAlloc(alloc, tmp.dir, ".");
@@ -48418,7 +49794,7 @@ test "SC01 skill clone rolls back every bounded allocation failure" {
     const alloc = std.testing.allocator;
     const skills = [_]core_skill.SkillInfo{
         .{ .meta = .{ .name = "first", .description = "First", .body = "First body" }, .dir_name = "first", .path = "first/SKILL.md", .source = .global },
-        .{ .meta = .{ .name = "second", .description = "Second", .body = "Second body", .disable_model_invocation = true, .user_invocable = false }, .dir_name = "second", .path = "second/SKILL.md", .source = .project },
+        .{ .meta = .{ .name = "second", .description = "Second", .body = "Second body", .disable_model_invocation = true, .user_invocable = false }, .dir_name = "second", .path = "second/SKILL.md", .source = .project, .pi_origin = .project },
     };
     var failures: usize = 0;
     var successes: usize = 0;
@@ -48427,7 +49803,9 @@ test "SC01 skill clone rolls back every bounded allocation failure" {
     for (0..32) |index| {
         var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = index });
         if (cloneRunSkills(failing.allocator(), &skills)) |copy| {
-            core_skill.freeSkills(failing.allocator(), copy);
+            defer core_skill.freeSkills(failing.allocator(), copy);
+            try std.testing.expect(copy[0].pi_origin == null);
+            try std.testing.expect(copy[1].pi_origin == .project);
             successes += 1;
         } else |err| {
             if (err != error.OutOfMemory) return err;

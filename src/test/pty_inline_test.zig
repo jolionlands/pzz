@@ -1396,3 +1396,42 @@ test "PZZ session aliases rename and show status without a provider request" {
     for ([_][]const u8{ "Provider: acme", "Model: m", "Session Info", "Name: review notes" }) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
 }
+
+test "PZZ Pi model thinking levels PTY shows edit guidance and preserves the map" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    const original = "{\"modelThinkingLevels\":{\"acme/m\":\"high\",\"other/m\":\"low\"}}";
+    try fx.settings(original);
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/settings thinking" ++ enter },
+        .{ .wait_for = .{ .text = "2 entries", .timeout_ms = 7000 } },
+        .{ .inject = "\x1b[B" },
+        .{ .wait_for = .{ .text = "Edit modelThinkingLevels", .timeout_ms = 4000 } },
+        .{ .inject = enter },
+        .{ .snapshot = "map" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 300 },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    const args = fx.argv();
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, args[0 .. args.len - 1], &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "2 entries") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "settings.json") != null);
+    const saved = try fx.tmp.dir.readFileAlloc(iog.get(), "profile/settings.json", a, .limited(4096));
+    defer a.free(saved);
+    try std.testing.expectEqualStrings(original, saved);
+}
