@@ -135,6 +135,37 @@ queue. Abort leaves queued messages available for delivery. Send
 `clear_queue` before `abort` to discard them. A request to quit also waits
 for the worker, so abort first to interrupt an outstanding request.
 
+## Selecting a Pi model and changing settings
+
+Wait for the current turn to finish before relying on a new selection.
+A model or thinking change applies to this session. It leaves the profile
+defaults intact. An active model can also change when a session reopens.
+An explicit CLI selection takes precedence.
+
+| Command | Request and result |
+|---|---|
+| `get_available_models` | Returns `data.models` from the available profile catalog. Transport headers, endpoints and credentials are omitted. |
+| `set_model` | Pass `provider` and `modelId` exactly as listed. Returns the chosen model directly in `data`. An unknown pair leaves the selection unchanged. |
+| `cycle_model` | Returns `model`, `thinkingLevel` and `isScoped` in `data`. Uses the configured model patterns in order. |
+| `get_available_thinking_levels` | Returns `data.levels` for the current model. A model without reasoning offers only `off`. |
+| `set_thinking_level` | Pass a `level` string. A recognized level is adjusted to one supported by the model. |
+| `cycle_thinking_level` | Returns the next level in `data.level`. |
+| `set_auto_compaction` | Pass a boolean `enabled` to save `compaction.enabled` in the profile and update this run. |
+| `set_auto_retry` | Pass a boolean `enabled` to save `retry.enabled` and update automatic turn retries. Provider transport retries have separate settings. |
+
+A cycle with no alternative model, or a thinking cycle on a model
+without reasoning, returns `data: null`. The event
+`thinking_level_changed` contains the effective level when it changes.
+A command provider has no native model catalog. The native `model`
+command remains available subject to policy.
+
+```jsonl
+{"id":"models","type":"get_available_models"}
+{"id":"choose","type":"set_model","provider":"example","modelId":"group/model"}
+{"id":"think","type":"set_thinking_level","level":"high"}
+{"id":"verify","type":"get_state"}
+```
+
 ## Reading a Pi session
 
 These commands wait for the active turn to finish. Use `get_state` to

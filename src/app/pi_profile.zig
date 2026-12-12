@@ -81,6 +81,8 @@ pub const Profile = struct {
     default_provider: ?[]const u8 = null,
     default_model: ?[]const u8 = null,
     default_thinking: ?[]const u8 = null,
+    model_thinking_levels: ?Value = null,
+    enabled_models: ?[]const []const u8 = null,
     /// Owned raw subtree; absence differs from an explicit null during merging.
     retry_settings: ?Value = null,
     /// Keep the raw value until higher-priority settings have been applied.
@@ -299,6 +301,14 @@ const Builder = struct {
                 .provider => self.profile.default_provider = try self.text(item),
                 .model => self.profile.default_model = try self.text(item),
                 .thinking => self.profile.default_thinking = try self.text(item),
+                .model_thinking => self.profile.model_thinking_levels = try retainValue(self.a, self.scratch, item),
+                .models => if (item == .array) {
+                    var valid: std.ArrayList([]const u8) = .empty;
+                    for (item.array.items) |pattern| {
+                        if (pattern == .string) try valid.append(self.a, try self.a.dupe(u8, pattern.string));
+                    }
+                    self.profile.enabled_models = try valid.toOwnedSlice(self.a);
+                },
                 .skill_commands => self.profile.enable_skill_commands = try boolean(item),
                 .quiet_startup => self.profile.quiet_startup = try retainValue(self.a, self.scratch, item),
                 .theme => self.profile.theme = try self.text(item),
@@ -560,8 +570,9 @@ fn retainValue(a: std.mem.Allocator, scratch: std.mem.Allocator, value: Value) s
     return result;
 }
 
-const SettingKey = enum { provider, model, thinking, skill_commands, quiet_startup, theme, steering_mode, follow_up_mode, show_hardware_cursor, tui_mode, default_tools, stale, packages, extensions, skills, prompts, themes, unknown };
+const SettingKey = enum { provider, model, thinking, model_thinking, models, skill_commands, quiet_startup, theme, steering_mode, follow_up_mode, show_hardware_cursor, tui_mode, default_tools, stale, packages, extensions, skills, prompts, themes, unknown };
 const setting_keys = std.StaticStringMap(SettingKey).initComptime(.{
+    .{ "modelThinkingLevels", .model_thinking }, .{ "enabledModels", .models },
     .{ "defaultProvider", .provider },           .{ "defaultModel", .model },  .{ "defaultThinkingLevel", .thinking },
     .{ "enableSkillCommands", .skill_commands }, .{ "defaultTools", .default_tools }, .{ "packages", .packages },   .{ "extensions", .extensions },
     .{ "skills", .skills },                      .{ "prompts", .prompts },     .{ "themes", .themes },

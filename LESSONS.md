@@ -1,5 +1,26 @@
 # Lessons Learned
 
+## Selecting Pi models and saving runtime settings
+
+Resolve an authenticated model by provider and literal ID before
+interpreting pattern suffixes. Keep profile model overrides ahead of
+built-ins with the same identity. Apply the new route to the first
+streamed event and refresh compaction settings after branch navigation.
+The active session owns model and thinking changes. Profile retry and
+compaction switches change only after their settings file is saved.
+
+Synthetic loopbacks with two providers verified ten requests, including
+a return to a CLI-only provider and an ID that also names a model on
+the other route. Both uppercase and lowercase built-in names worked
+without a models file. A reopened session retained its model and high
+thinking level. A moved session and a malformed profile both refused
+updates without changing live state. With a 4,800-token transcript and
+a 64-token recent budget the two summary requests used the selected
+model, a 4,096-token output cap and the requested instructions. One
+summary was saved with the expected first retained entry.
+
+Zig 0.17.0 on Linux passed 634 focused tests with eight skips.
+
 ## Reading and naming a Pi session
 
 - Keep the active context separate from the full transcript. Apply edits

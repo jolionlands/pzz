@@ -60,7 +60,8 @@ pi's settings file has more keys than pz's own. pz acts on these of them:
 | `externalEditor` | The editor Ctrl+G opens. It wins over `EDITOR` and `VISUAL`, and it may carry arguments (`"code --wait"`). |
 | `quietStartup` | Hide the startup panel (`true`: nothing, not even the crest; `"header"`: the crest and the hints only). `--verbose` wins and prints the full lists; see [The startup screen](tui.md#the-startup-screen). |
 | `httpProxy` | The proxy of the provider requests: one URL for the HTTP and the HTTPS requests, the way pi applies it as `HTTP_PROXY` and `HTTPS_PROXY`. The URL may carry credentials, so pz never prints it. |
-| `enabledModels` | The model cycle list. |
+| `enabledModels` | Model cycle patterns in order. An empty `--models` clears the profile list. |
+| `modelThinkingLevels` | Pi RPC reasoning defaults by exact `provider/modelId` key. A level on a cycle pattern takes precedence. |
 | `sessionDir` | Where the session files are written. |
 | `packages` | The resource packages. `pz install` reads them and writes them. |
 | `skills` | The extra skill paths, the same ones the `resources.skills` block carries. |

@@ -98,7 +98,7 @@ test "session persistence regression covers compacted replay and retry restore" 
         \\    null
         \\  .pi_response_pending: bool = false
         \\  .steering_prompt: bool = false
-        \\  .explicit_rename: bool = false
+        \\  .publish_existing: bool = false
     ).expectEqual(ev1);
     try std.testing.expect((try rdr.next()) == null);
 

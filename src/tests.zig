@@ -351,6 +351,8 @@ comptime {
     _ = @import("app/pi_retry_settings.zig");
     _ = @import("app/pi_image_settings.zig");
     _ = @import("app/pi_auto_compact.zig");
+    _ = @import("app/pi_rpc_history.zig");
+    _ = @import("app/pi_rpc_models.zig");
     // UX-11/UX-39: pi's settings selector, its values and the file a change
     // is written to (`app/pi_settings.zig`). Named here so its tests run
     // whatever else reaches the file (src/tests_pty.zig says how Zig collects

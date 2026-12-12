@@ -100,7 +100,7 @@ pub const Writer = struct {
     }
 
     pub fn append(self: *Writer, sid: []const u8, ev: Event) !void {
-        if (ev.custom != null or ev.explicit_rename or ev.steering_prompt) return self.appendImmediately(sid, ev);
+        if (ev.custom != null or ev.publish_existing or ev.steering_prompt) return self.appendImmediately(sid, ev);
         try self.queue(sid, ev);
         try self.flushSid(sid);
     }
@@ -108,7 +108,7 @@ pub const Writer = struct {
     /// Streaming stores batch deltas until a tool/message boundary. One flush
     /// reads and publishes the document once, instead of once per character.
     pub fn appendBuffered(self: *Writer, sid: []const u8, ev: Event) !void {
-        if (ev.custom != null or ev.explicit_rename or ev.steering_prompt) return self.appendImmediately(sid, ev);
+        if (ev.custom != null or ev.publish_existing or ev.steering_prompt) return self.appendImmediately(sid, ev);
         if (ev.data == .prompt) try self.flushSid(sid);
         try self.queue(sid, ev);
         const item = self.sessions.get(sid).?;
@@ -176,7 +176,7 @@ pub const Writer = struct {
                 // Do not replace a missing file with only the new entry.
                 const events = item.events.items;
                 const last = events[events.len - 1];
-                if (last.steering_prompt or last.explicit_rename) return error.SessionChanged;
+                if (last.steering_prompt or last.publish_existing) return error.SessionChanged;
                 break :blk try document.init(work, sid);
             },
             else => return err,
@@ -526,7 +526,7 @@ test "jsonl append preserves event order" {
         \\      null
         \\    .pi_response_pending: bool = false
         \\    .steering_prompt: bool = false
-        \\    .explicit_rename: bool = false
+        \\    .publish_existing: bool = false
         \\  [1]: core.session.schema.Event
         \\    .version: u16 = 1
         \\    .at_ms: i64 = 2
@@ -550,7 +550,7 @@ test "jsonl append preserves event order" {
         \\      null
         \\    .pi_response_pending: bool = false
         \\    .steering_prompt: bool = false
-        \\    .explicit_rename: bool = false
+        \\    .publish_existing: bool = false
         \\  [2]: core.session.schema.Event
         \\    .version: u16 = 1
         \\    .at_ms: i64 = 3
@@ -574,7 +574,7 @@ test "jsonl append preserves event order" {
         \\      null
         \\    .pi_response_pending: bool = false
         \\    .steering_prompt: bool = false
-        \\    .explicit_rename: bool = false
+        \\    .publish_existing: bool = false
     ).expectEqual(rows.items);
     if (@import("builtin").os.tag != .windows) {
         const st = try tmp.dir.statFile(iog.get(), "s1.jsonl", .{});

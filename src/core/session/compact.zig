@@ -1188,6 +1188,7 @@ pub const Clock = struct {
 
 /// What a Pi-profile compaction needs.
 pub const PiCompactOptions = struct {
+    provider_label: ?[]const u8 = null,
     control: SummaryControl = .{},
     /// When set, the entry is stamped with this clock read after the summary requests, not with
     /// the caller's earlier `now_ms`.
@@ -1313,6 +1314,7 @@ fn piSummaryAttempt(
     // Pi 1.4.0: the summary request asks for the model's own output limit; `reserveTokens` does
     // not cap it any more (pi issue #9512).
     const req: providers.Request = .{
+        .provider = opts.provider_label,
         .model = opts.model,
         .msgs = &msgs,
         .tools = &.{},

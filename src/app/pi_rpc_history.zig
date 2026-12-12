@@ -28,6 +28,7 @@ pub fn load(a: Allocator, store: *core.session.SessionStore, dir_path: ?[]const 
             .session_id = core.session.path.sessionIdOf(sid),
             .cwd = "",
             .timestamp = &timestamp,
+            .include_selection = true,
         });
     }
     const path = dir_path orelse return error.SessionDisabled;
