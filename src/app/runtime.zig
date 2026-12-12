@@ -4143,6 +4143,7 @@ const RpcReq = struct {
     parentSession: RpcField = .{},
     entryId: RpcField = .{},
     customInstructions: RpcField = .{},
+    outputPath: RpcField = .{},
     sid: ?[]const u8 = null,
     targetId: ?[]const u8 = null,
     modelId: RpcField = .{},
@@ -6755,6 +6756,7 @@ fn execWithIoTuiHooksOwned(
                     .memory = if (sess_store == &memory_store.session_store) &memory_store else null,
                     .fresh_session = fresh_session,
                     .models = try rpc_models.unique(alloc, registry_rows),
+                .commands = &resource_cmds,
                     .keep_thinking = persisted_selection.thinking != null or spark_model_owned != null,
                 },
             ),
@@ -10957,6 +10959,8 @@ const HistoryCmd = enum { get_entries, get_tree, get_messages, get_fork_messages
 fn allowsRpc(pol: *const RuntimePolicy, cmd: []const u8, pi: bool) bool {
     if (!pol.allowsCmd(normalizeRpcCmd(cmd, pi))) return false;
     if (!pi) return true;
+    if (std.mem.eql(u8, cmd, "get_commands")) return pol.allowsCmd(cmd);
+    if (std.mem.eql(u8, cmd, "export_html")) return pol.allowsCmd("export");
     if (std.mem.eql(u8, cmd, "clone")) return pol.allowsCmd("fork");
     if (std.mem.eql(u8, cmd, "switch_session") or std.mem.eql(u8, cmd, "new_session")) return pol.allowsCmd(cmd);
     if (std.mem.eql(u8, cmd, "abort_retry")) return pol.allowsCmd("abort");
@@ -11416,6 +11420,28 @@ fn rpcNonempty(field: RpcField) ![]const u8 {
     return value.string;
 }
 
+fn rpcExportHtml(
+    alloc: std.mem.Allocator,
+    directory: ?[]const u8,
+    private: bool,
+    sid: []const u8,
+    output: RpcField,
+    hooks: AuditHooks,
+) ![]u8 {
+    const dir_path = try requireSessionDir(directory, private);
+    var dir = try iog.cwd().openDir(iog.get(), dir_path, .{});
+    defer dir.close(iog.get());
+    const dest = if (output.value != null)
+        try alloc.dupe(u8, try rpcNonempty(output))
+    else
+        try std.fmt.allocPrint(alloc, "pi-session-{s}.html", .{sid});
+    errdefer alloc.free(dest);
+    if (std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, dest, " ."), ".jsonl")) return error.InvalidExportPath;
+    const resolved = try exportSessionTo(alloc, dir, sid, dest, .html, hooks);
+    alloc.free(resolved);
+    return dest;
+}
+
 fn rpcSwitch(
     alloc: std.mem.Allocator,
     sid: *([]u8),
@@ -11532,7 +11558,136 @@ fn rpcBranch(
     return prompt;
 }
 
+const RpcResources = struct {
+    commands: *const resources.ResourceCommands,
+    policy: *const RuntimePolicy,
+    profile: *const pi_profile.Profile,
+
+    const SourceInfo = struct {
+        path: []const u8,
+        source: []const u8,
+        scope: []const u8,
+        origin: []const u8,
+        baseDir: ?[]const u8 = null,
+    };
+    const Command = struct {
+        name: []const u8,
+        description: []const u8,
+        source: []const u8,
+        sourceInfo: SourceInfo,
+    };
+
+    fn sourceInfo(self: RpcResources, arena: std.mem.Allocator, path: []const u8, name: []const u8, named: bool) !SourceInfo {
+        if (path.len == 0) return .{
+            .path = try std.fmt.allocPrint(arena, "<inline:{s}>", .{name}),
+            .source = "inline",
+            .scope = "temporary",
+            .origin = "top-level",
+        };
+        var info = SourceInfo{
+            .path = path,
+            .source = "local",
+            .scope = "temporary",
+            .origin = "top-level",
+            .baseDir = std.fs.path.dirname(path),
+        };
+        if (named) return info;
+        // The loader keeps native path separators. Profile roots use '/'.
+        const normalized = try arena.dupe(u8, path);
+        if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, normalized, '\\', '/');
+        for (self.profile.resources) |entry| {
+            if (entry.kind != .prompts) continue;
+            if (!pi_profile.within(normalized, entry.path)) continue;
+            info.scope = "user";
+            if (entry.origin == .package_manifest or entry.origin == .package_filter) {
+                info.origin = "package";
+                info.source = "package";
+            }
+            return info;
+        }
+        if (pi_profile.within(normalized, self.profile.profile_dir)) {
+            info.scope = "user";
+        } else if (underConfig(normalized, self.profile.project_dir, ".pi") or
+            underConfig(normalized, self.profile.project_dir, ".pz"))
+        {
+            info.scope = "project";
+        }
+        return info;
+    }
+
+    fn underConfig(path: []const u8, root: []const u8, relative: []const u8) bool {
+        if (root.len == 0 or !pi_profile.within(path, root)) return false;
+        return pi_profile.within(std.mem.trimStart(u8, path[root.len..], "/"), relative);
+    }
+
+    fn permitted(self: RpcResources, name: []const u8) bool {
+        return self.policy.allowsCmd("prompt") and self.policy.allowsCmd(name);
+    }
+
+    // Only list resources that resolve through the same first-match rules
+    // as invocation. Never serialize the template, skill body or settings.
+    fn list(self: RpcResources, arena: std.mem.Allocator) ![]const Command {
+        var rows: std.ArrayList(Command) = .empty;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        const templates = @import("prompt_template.zig");
+        for ([_][]const templates.Template{ self.commands.named, self.commands.discovered }, 0..) |group, group_index| {
+            for (group) |*entry| {
+                const name = entry.name;
+                if (name.len == 0 or std.mem.indexOfAny(u8, name, " \t\r\n") != null or std.mem.startsWith(u8, name, "skill:")) continue;
+                if ((try seen.getOrPut(arena, name)).found_existing or !self.permitted(name)) continue;
+                if (resources.templateReserved(name)) continue;
+                try rows.append(arena, .{
+                    .name = name,
+                    .description = if (entry.description_from_body) "" else entry.description,
+                    .source = "prompt",
+                    .sourceInfo = try self.sourceInfo(arena, entry.path, name, group_index == 0),
+                });
+            }
+        }
+        if (self.commands.skill_commands) for (self.commands.skills) |skill| {
+            const base = core_skill.nameOf(skill);
+            if (base.len == 0 or std.mem.indexOfAny(u8, base, " \t\r\n") != null) continue;
+            const name = try std.fmt.allocPrint(arena, "skill:{s}", .{base});
+            if ((try seen.getOrPut(arena, name)).found_existing or !self.permitted(name) or !core_skill.userInvocable(skill.meta)) continue;
+            var source = try self.sourceInfo(arena, skill.path, name, true);
+            if (skill.pi_origin) |origin| {
+                source.scope = if (origin == .package) "user" else @tagName(origin);
+                if (origin == .package) {
+                    source.origin = "package";
+                    source.source = "package";
+                }
+            } else source.scope = if (skill.source == .project) "project" else "user";
+            try rows.append(arena, .{
+                .name = name,
+                .description = skill.meta.description,
+                .source = "skill",
+                .sourceInfo = source,
+            });
+        };
+        return rows.items;
+    }
+
+    fn expand(self: RpcResources, alloc: std.mem.Allocator, line: []const u8) !?[]u8 {
+        if (line.len == 0 or line[0] != '/') return null;
+        const body = std.mem.trim(u8, line[1..], " \t");
+        const name = body[0 .. std.mem.indexOfAny(u8, body, " \t") orelse body.len];
+        if (name.len == 0) return null;
+        if (std.mem.startsWith(u8, name, "skill:")) {
+            if (!self.commands.skill_commands) return null;
+            const entry = core_skill.findByName(self.commands.skills, name["skill:".len..]) orelse return null;
+            if (!core_skill.userInvocable(entry.meta)) return null;
+        } else if (resources.findTemplate(self.commands, name) == null) return null;
+        if (!self.permitted(name)) return error.PolicyDenied;
+        const result = try resources.expandResourceCommandLimited(alloc, line, self.commands, 8 * 1024 * 1024);
+        errdefer if (result.text) |text| alloc.free(text);
+        if (result.failure != null) return error.SkillReadFailed;
+        if (result.text) |text| if (tui_editor.isLoginCommand(text)) return error.LoginCommand;
+        return result.text;
+    }
+};
+
 const RpcLaunch = struct {
+    commands: ?*const resources.ResourceCommands = null,
     memory: ?*core.session.MemoryStore = null,
     fresh_session: bool = false,
     keep_thinking: bool = false,
@@ -11670,6 +11825,10 @@ fn runRpc(
     defer turn.deinit();
     // A late file probe cannot distinguish a fresh selection from a
     // previously opened document that disappeared during startup.
+    const rpc_resources: ?RpcResources = if (run_cmd.profile) |*profile| blk: {
+        const commands = launch.commands orelse break :blk null;
+        break :blk .{ .commands = commands, .policy = pol, .profile = profile };
+    } else null;
     var fresh_document = !no_session and launch.fresh_session;
 
     while (true) {
@@ -11757,7 +11916,7 @@ fn runRpc(
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
 
-        const RpcCmd = enum { history, settings, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
+        const RpcCmd = enum { history, settings, export_html, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
             .{ "prompt", .prompt },
             // Pi's own commands (`rpc-mode.js:317-325`). A native run normalizes both to `prompt`
@@ -11796,7 +11955,8 @@ fn runRpc(
         const history_cmd = if (run_cmd.profile != null) std.meta.stringToEnum(HistoryCmd, raw_cmd) else null;
         const setting_cmd = if (run_cmd.profile != null) std.meta.stringToEnum(RpcSetting, raw_cmd) else null;
         const clone = run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "clone");
-        const resolved: RpcCmd = if (clone) .fork else if (history_cmd != null) .history else if (setting_cmd != null) .settings else rpc_map.get(cmd) orelse {
+        const html = run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "export_html");
+        const resolved: RpcCmd = if (html) .export_html else if (clone) .fork else if (history_cmd != null) .history else if (setting_cmd != null) .settings else rpc_map.get(cmd) orelse {
             // `rpc-mode.js:556`: `error(id, type, \`Unknown command: ${type}\`)`.
             if (run_cmd.profile != null) {
                 const message = try std.fmt.allocPrint(alloc, "Unknown command: {s}", .{raw_cmd});
@@ -11813,12 +11973,12 @@ fn runRpc(
 
         // Match the aliases in dispatch order before a prompt can be deferred,
         // queued, echoed by clear_queue, or sent to a provider.
-        const prompt_text = switch (resolved) {
+        const submitted = switch (resolved) {
             .prompt => req.text orelse req.message orelse req.arg orelse "",
             .steer, .follow_up => req.message orelse req.text orelse req.arg orelse "",
             else => "",
         };
-        if (tui_editor.isLoginCommand(prompt_text)) {
+        if (tui_editor.isLoginCommand(submitted)) {
             try responder.fail(req.id, raw_cmd, "Use the login command to authenticate.");
             continue;
         }
@@ -11848,6 +12008,21 @@ fn runRpc(
                 continue;
             }
         }
+
+        const expanded = if (rpc_resources) |commands| commands.expand(alloc, submitted) catch |err| {
+            const message: []const u8 = switch (err) {
+                error.PolicyDenied => policy_denied_msg,
+                error.LoginCommand => "Use the login command to authenticate.",
+                error.SkillReadFailed => "Unable to read the selected skill.",
+                error.ExpansionTooLarge => "Expanded prompt exceeds the 8 MiB limit.",
+                error.OutOfMemory => return err,
+                else => "Cannot expand this prompt.",
+            };
+            try responder.fail(req.id, raw_cmd, message);
+            continue;
+        } else null;
+        defer if (expanded) |text| alloc.free(text);
+        const prompt_text = expanded orelse submitted;
 
         switch (resolved) {
             .abort, .abort_retry, .clear_queue => {
@@ -12544,9 +12719,39 @@ fn runRpc(
                     .out_bytes = ck.out_bytes,
                 });
             },
+            .export_html => {
+                const arg: ?core.audit.Str = if (req.outputPath.value) |v| if (v == .string)
+                    .{ .text = v.string, .vis = .mask }
+                else
+                    null else null;
+                try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .file, runtimeExportResName(), arg, .start, null, &.{});
+                const path = rpcExportHtml(alloc, session_dir_path, no_session, sid.*, req.outputPath, audit_hooks) catch |err| {
+                    try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .file, runtimeExportResName(), arg, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                    const message: []const u8 = switch (err) {
+                        error.SessionDisabled => "Cannot export an in-memory session to HTML.",
+                        error.InvalidExportPath, error.InvalidArgument => "Choose an HTML destination outside the session log.",
+                        error.FileNotFound => "Check the session file and the output directory before exporting.",
+                        error.OutOfMemory => return err,
+                        else => "Unable to export the session to HTML.",
+                    };
+                    try responder.fail(req.id, raw_cmd, message);
+                    continue;
+                };
+                defer alloc.free(path);
+                const attrs = [_]core.audit.Attribute{.{ .key = "path", .vis = .mask, .val = .{ .str = path } }};
+                try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .file, runtimeExportResName(), arg, .ok, null, &attrs);
+                try responder.ok(req.id, raw_cmd, .{ .path = path });
+            },
             .help, .commands => {
+                if (run_cmd.profile != null and std.mem.eql(u8, raw_cmd, "get_commands")) {
+                    var arena = std.heap.ArenaAllocator.init(alloc);
+                    defer arena.deinit();
+                    const items: []const RpcResources.Command = if (rpc_resources) |commands| try commands.list(arena.allocator()) else &.{};
+                    try responder.ok(req.id, raw_cmd, .{ .commands = items });
+                    continue;
+                }
                 const shared = [_][]const u8{ "prompt", "model", "provider", "tools", "bg", "login", "logout", "upgrade", "new", "resume", "session", "tree", "fork", "compact", "undo", "navigate_tree", "plan", "plan_status", "help", "commands", "quit" };
-                const pi_controls = [_][]const u8{ "clone", "new_session", "switch_session", "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
+                const pi_controls = [_][]const u8{ "get_commands", "export_html", "clone", "new_session", "switch_session", "get_state", "abort", "abort_retry", "clear_queue", "steer", "follow_up", "set_steering_mode", "set_follow_up_mode" };
                 const names = comptime blk: {
                     const history = std.meta.fieldNames(HistoryCmd);
                     const settings = std.meta.fieldNames(RpcSetting);
@@ -15857,19 +16062,20 @@ fn exportFormatFor(path: []const u8) ExportFormat {
 /// Write `data` to `dest` atomically: exclusive temp file in the same
 /// directory, then a rename over the destination.
 fn writeExportFile(dest: []const u8, data: []const u8) !void {
-    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{dest});
-    iog.deleteFileAbsolute(tmp) catch {}; // cleanup: propagation impossible
-    errdefer iog.deleteFileAbsolute(tmp) catch {}; // cleanup: propagation impossible
-    {
-        const f = try iog.createFileAbsolute(tmp, .{ .exclusive = true });
-        defer f.close(iog.get());
-        try f.writeStreamingAll(iog.get(), data);
-    }
-    try iog.renameAbsolute(tmp, dest);
+    const dir_path = std.fs.path.dirname(dest) orelse return error.InvalidExportPath;
+    const name = std.fs.path.basename(dest);
+    if (name.len == 0 or !std.mem.endsWith(u8, dest, name)) return error.InvalidExportPath;
+    var dir = try iog.cwd().openDir(iog.get(), dir_path, .{});
+    defer dir.close(iog.get());
+    // A user may already own the sibling "<name>.tmp". Always stage the
+    // transcript in a fresh, private file in the destination directory.
+    var file = try dir.createFileAtomic(iog.get(), name, .{ .replace = true, .permissions = center_presence.private_file });
+    defer file.deinit(iog.get());
+    try file.file.writeStreamingAll(iog.get(), data);
+    try file.file.sync(iog.get());
+    try file.replace(iog.get());
 }
 
-/// Render the session as a standalone HTML document and write it to `dest`.
 fn exportSessionHtml(
     alloc: std.mem.Allocator,
     dir: std.Io.Dir,
@@ -38984,6 +39190,191 @@ test "PZZ RPC controls only acknowledge a prompt after a successful launch" {
     try std.testing.expect(obj.get("data") == null);
 }
 
+test "PZZ RPC HTML export writes an escaped private copy and preserves the session and neighboring files" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const data =
+        \\{"type":"session","version":3,"id":"source","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}
+        \\{"type":"message","id":"ask","parentId":null,"message":{"role":"user","content":"<script>hello & goodbye</script>"}}
+        \\
+    ;
+    try iog.writeFile(tmp.dir, "source.jsonl", data);
+    try iog.writeFile(tmp.dir, "copy.html", "old");
+    try iog.writeFile(tmp.dir, "copy.html.tmp", "neighbor");
+    const source = try iog.realpathAlloc(a, tmp.dir, "source.jsonl");
+    defer a.free(source);
+    const dest = try iog.realpathAlloc(a, tmp.dir, "copy.html");
+    defer a.free(dest);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.prompt = null;
+    run.session = .{ .explicit = source };
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    var payload = std.Io.Writer.Allocating.init(a);
+    defer payload.deinit();
+    try writeJsonLine(a, &payload.writer, .{ .type = "export_html", .id = "same", .outputPath = source });
+    try writeJsonLine(a, &payload.writer, .{ .type = "export_html", .id = "bad", .outputPath = false });
+    try writeJsonLine(a, &payload.writer, .{ .type = "export_html", .id = "ok", .outputPath = dest });
+    try writeJsonLine(a, &payload.writer, .{ .type = "quit" });
+    var input = std.Io.Reader.fixed(payload.written());
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    for ([_][]const u8{ "same", "bad", "ok" }, 0..) |expected, i| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, lines.next() orelse return error.MissingResponse, .{});
+        defer parsed.deinit();
+        const record = parsed.value.object;
+        try std.testing.expectEqualStrings(expected, record.get("id").?.string);
+        try std.testing.expectEqual(i == 2, record.get("success").?.bool);
+        if (i == 2) try std.testing.expectEqualStrings(dest, record.get("data").?.object.get("path").?.string);
+    }
+    const original = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(8192));
+    defer a.free(original);
+    try std.testing.expectEqualStrings(data, original);
+    const neighbor = try tmp.dir.readFileAlloc(iog.get(), "copy.html.tmp", a, .limited(64));
+    defer a.free(neighbor);
+    try std.testing.expectEqualStrings("neighbor", neighbor);
+    const html = try tmp.dir.readFileAlloc(iog.get(), "copy.html", a, .limited(1024 * 1024));
+    defer a.free(html);
+    try std.testing.expect(std.mem.indexOf(u8, html, "&lt;script&gt;hello &amp; goodbye&lt;/script&gt;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "<script>") == null);
+    try std.testing.expectError(error.SessionDisabled, rpcExportHtml(a, dir, true, "source", .{}, .{}));
+}
+
+test "PZZ RPC HTML export requires both permissions" {
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/export", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    try std.testing.expect(!allowsRpc(&pol, "export_html", true));
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/export_html", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    try std.testing.expect(!allowsRpc(&pol, "export_html", true));
+    try std.testing.expect(allowsRpc(&pol, "export", true));
+}
+
+test "PZZ RPC Pi resource discovery lists the prompt and skill that an invocation uses" {
+    const a = std.testing.allocator;
+    var profile = try piTestProfile("C:/demo");
+    defer profile.deinit();
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/denied", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    var discovered = [_]@import("prompt_template.zig").Template{
+        .{ .name = "first", .description = "Hidden by named", .argument_hint = "", .body = "wrong" },
+        .{ .name = "help", .description = "Reserved", .argument_hint = "", .body = "wrong" },
+        .{ .name = "denied", .description = "Denied", .argument_hint = "", .body = "wrong" },
+        .{ .name = "second", .description = "From profile", .argument_hint = "", .body = "$1", .path = "C:/demo/prompts/second.md" },
+    };
+    var skills = [_]core_skill.SkillInfo{
+        .{ .meta = .{ .name = "demo", .description = "Read", .body = "body marker" }, .dir_name = "demo", .source = .global, .pi_origin = .project, .path = "C:/w/.agents/skills/demo/SKILL.md" },
+        .{ .meta = .{ .name = "hidden", .description = "Hidden", .body = "wrong", .user_invocable = false }, .dir_name = "hidden", .source = .global },
+    };
+    var data = resources.ResourceCommands{
+        .named = &.{.{ .name = "first", .description = "Named", .argument_hint = "", .body = "First $1 with $2" }},
+        .discovered = &discovered,
+        .skills = &skills,
+    };
+    const rpc = RpcResources{ .commands = &data, .profile = &profile, .policy = &pol };
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const rows = try rpc.list(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 3), rows.len);
+    try std.testing.expectEqualStrings("Named", rows[0].description);
+    try std.testing.expectEqualStrings("prompt", rows[0].source);
+    try std.testing.expectEqualStrings("user", rows[1].sourceInfo.scope);
+    try std.testing.expectEqualStrings("C:/demo/prompts/second.md", rows[1].sourceInfo.path);
+    try std.testing.expectEqualStrings("skill:demo", rows[2].name);
+    try std.testing.expectEqualStrings("project", rows[2].sourceInfo.scope);
+    const expanded = (try rpc.expand(a, "/first \"two words\" last")).?;
+    defer a.free(expanded);
+    try std.testing.expectEqualStrings("First two words with last", expanded);
+    const skill = (try rpc.expand(a, "/skill:demo context")).?;
+    defer a.free(skill);
+    try std.testing.expect(std.mem.endsWith(u8, skill, "body marker\n</skill>\n\ncontext"));
+    try std.testing.expectError(error.PolicyDenied, rpc.expand(a, "/denied"));
+    try std.testing.expectError(error.LoginCommand, rpc.expand(a, "/second /login"));
+    try std.testing.expect(try rpc.expand(a, "/skill:hidden") == null);
+    try std.testing.expect(try rpc.expand(a, "/help") == null);
+    data.skill_commands = false;
+    try std.testing.expectEqual(@as(usize, 2), (try rpc.list(arena.allocator())).len);
+    try std.testing.expect(try rpc.expand(a, "/skill:demo") == null);
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/cmd/get_commands", .effect = .deny },
+        .{ .pattern = "runtime/cmd/prompt", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+    };
+    try std.testing.expect(!allowsRpc(&pol, "get_commands", true));
+    try std.testing.expect(allowsRpc(&pol, "commands", true));
+    try std.testing.expectEqual(@as(usize, 0), (try rpc.list(arena.allocator())).len);
+    try std.testing.expectError(error.PolicyDenied, rpc.expand(a, "/first"));
+}
+
+test "PZZ RPC get_commands returns Pi prompt metadata and keeps bodies private" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.no_session = true;
+    run.prompt = null;
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    try iog.writeFile(tmp.dir, "demo.md", "---\ndescription: Demo description\n---\nTemplate body marker $1\n");
+    const path = try iog.realpathAlloc(a, tmp.dir, "demo.md");
+    defer a.free(path);
+    try iog.writeFile(tmp.dir, "private.md", "/login provider Template body marker");
+    const private = try iog.realpathAlloc(a, tmp.dir, "private.md");
+    defer a.free(private);
+    var templates = try @import("prompt_template.zig").loadPaths(a, &.{ path, private }, .fail);
+    defer templates.deinit(a);
+    run.prompt_templates = templates.templates;
+    var input = std.Io.Reader.fixed(
+        \\{"type":"get_commands","id":"list"}
+        \\{"type":"quit"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "Template body marker") == null);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, lines.next().?, .{});
+    defer parsed.deinit();
+    const reply = parsed.value.object;
+    try std.testing.expectEqualStrings("response", reply.get("type").?.string);
+    try std.testing.expectEqualStrings("get_commands", reply.get("command").?.string);
+    try std.testing.expect(reply.get("success").?.bool);
+    const rows = reply.get("data").?.object.get("commands").?.array.items;
+    try std.testing.expect(rows.len >= 2);
+    try std.testing.expectEqualStrings("private", rows[1].object.get("name").?.string);
+    try std.testing.expectEqualStrings("", rows[1].object.get("description").?.string);
+    const item = rows[0].object;
+    try std.testing.expectEqualStrings("demo", item.get("name").?.string);
+    try std.testing.expectEqualStrings("Demo description", item.get("description").?.string);
+    try std.testing.expectEqualStrings(path, item.get("sourceInfo").?.object.get("path").?.string);
+}
+
 test "PZZ RPC controls advertise active commands in both Pi help formats" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -38999,7 +39390,7 @@ test "PZZ RPC controls advertise active commands in both Pi help formats" {
     run.prompt = null;
     run.cfg.provider_cmd = try a.dupe(u8, "unused");
     var input = std.Io.Reader.fixed(
-        \\{"type":"get_commands","id":"1"}
+        \\{"type":"commands","id":"1"}
         \\{"type":"help","id":"2"}
         \\
     );
@@ -47975,7 +48366,11 @@ test "UX7: /export with a .jsonl extension copies the session log" {
 
     var out_buf: [512]u8 = undefined;
     var w_out_fbs = std.Io.Writer.fixed(&out_buf);
+    try iog.writeFile(tmp.dir, "copy.jsonl.tmp", "neighbor");
     const got = try ctx.run(alloc, "/export copy.jsonl", sess_abs, &w_out_fbs);
+    const neighbor = try tmp.dir.readFileAlloc(iog.get(), "copy.jsonl.tmp", alloc, .limited(64));
+    defer alloc.free(neighbor);
+    try std.testing.expectEqualStrings("neighbor", neighbor);
     try std.testing.expectEqual(CmdRes.handled, got);
 
     const root_abs = try iog.realpathAlloc(alloc, tmp.dir, ".");

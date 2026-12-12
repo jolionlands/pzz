@@ -1,5 +1,21 @@
 # Lessons Learned
 
+## Command discovery and HTML export over Pi RPC
+
+List the scope and source of loaded prompts and skills. A first line of
+prompt content can contain private context, so return only an explicit
+description. Apply policy to both the command and its parent. Check
+login restrictions again after expansion. Enforce the eight MiB bound
+during substitution, including for queued prompts.
+
+In a synthetic 14-command run the direct, steering and follow-up paths
+rejected 2,048 repeats of an 8,192-byte argument in 14.42, 15.13 and
+14.70 ms. Only the valid prompt reached the loopback provider. Both
+HTML destinations produced the same 1,450 escaped bytes with mode 0600
+and preserved a neighboring temporary file. Linux Zig 0.17.0 passed
+344 tests with six skips. The SessionExport model visited 26 states
+and caught all three deliberately broken variants.
+
 ## Selecting Pi branches and reporting compaction
 
 Resolve a typed switch request to an exact file in the active session

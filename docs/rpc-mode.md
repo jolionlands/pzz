@@ -83,11 +83,47 @@ or appear in a queue response.
 | `clone` | - | With Pi, copy the selected branch through its current leaf. |
 | `compact` | - | Compact the session. |
 | `help` | - | The list of the commands. |
-| `commands` | `get_commands` | The list of the commands, as an array. |
+| `commands` | - | RPC controls available under the command policy. |
+| `get_commands` | - | With Pi, list callable prompt templates and skills. |
+| `export_html` | - | With Pi, export the active file-backed transcript to HTML. |
 | `quit` | `exit` | Leave. |
 
 `commands` answers with the array. `help` answers with the same list as one
 comma-separated string. Both lists respect the command policy.
+
+## Discovering Pi prompts and skills
+
+Use `get_commands` to populate the slash menu in a Pi client. Each item
+in `data.commands` contains a name without the leading slash, a description,
+a source (`prompt` or `skill`) and `sourceInfo`. The source information
+identifies the resource's path, scope and origin. Only invocable resources
+are included. Extension commands are unavailable in this RPC mode.
+Prompts without explicit descriptions have an empty description in RPC.
+The native protocol retains `get_commands` as an alias for `commands`.
+
+```json
+{"type":"get_commands","id":"list"}
+{"type":"prompt","id":"ask","message":"/review src/app"}
+{"type":"steer","id":"focus","message":"/skill:check-inputs focus on empty strings"}
+```
+
+These examples require an installed `review` prompt and `check-inputs` skill.
+Pi expands templates and skills in prompts, steering and follow-ups.
+The command policy must allow the operation, `prompt` and the resource name.
+Discovery requires permission for both `commands` and `get_commands`.
+Pi skill metadata follows the Pi loader. The native user-invocable field
+only applies to native skills. Queued messages returned by `clear_queue`
+contain expanded text. The RPC template expansion limit is 8 MiB.
+A skill read failure or a template that expands to a login command returns a
+failed response before any text is sent to the provider.
+
+## Exporting HTML
+
+With a Pi profile, send `{"type":"export_html","outputPath":"report.html"}`.
+On success `data.path` contains the path. The default is
+`pi-session-<session file stem>.html` in the working directory. The transcript
+uses escaped, standalone HTML. The session must already have a saved file.
+In-memory sessions and JSONL destinations are rejected. Both `export_html` and `export` must be permitted by policy.
 
 ## Controlling a Pi session
 

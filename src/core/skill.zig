@@ -41,6 +41,7 @@ pub const Opts = struct {
 };
 
 pub const SkillInfo = struct {
+    pi_origin: ?@import("pi_skills.zig").Origin = null,
     meta: SkillMeta,
     dir_name: []const u8,
     source: Source,

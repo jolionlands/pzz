@@ -59,6 +59,10 @@ pub const max_file_bytes: usize = 256 * 1024;
 
 /// One prompt template.
 pub const Template = struct {
+    /// Owned file path for resource discovery, empty for inline templates.
+    path: []const u8 = "",
+    /// A body preview is useful locally but must not become RPC metadata.
+    description_from_body: bool = false,
     /// The command name: the file's name without its extension.
     name: []const u8,
     /// Metadata description, or the first nonempty body line clipped to 60 units.
@@ -71,6 +75,7 @@ pub const Template = struct {
 
 /// Free a template and the strings it owns.
 pub fn freeTemplate(alloc: std.mem.Allocator, t: Template) void {
+    if (t.path.len > 0) alloc.free(t.path);
     alloc.free(t.name);
     if (t.description.len > 0) alloc.free(t.description);
     if (t.argument_hint.len > 0) alloc.free(t.argument_hint);
@@ -339,8 +344,10 @@ const Load = struct {
         errdefer self.alloc.free(body);
 
         return Template{
+            .path = try self.alloc.dupe(u8, path),
             .name = name,
             .description = description,
+            .description_from_body = parsed.description_from_body,
             .argument_hint = argument_hint,
             .body = body,
         };
@@ -370,6 +377,7 @@ pub fn loadPaths(alloc: std.mem.Allocator, paths: []const []const u8, policy: Po
 
 /// The parsed parts of a template file.
 const ParsedTemplate = struct {
+    description_from_body: bool,
     description: []const u8,
     argument_hint: []const u8,
     body: []const u8,
@@ -434,7 +442,8 @@ fn parseTemplate(alloc: std.mem.Allocator, raw: []const u8) !?ParsedTemplate {
     // A template with no description in its frontmatter takes the first
     // non-empty line of its body, the way pi does. The line is cut short, so
     // a long first line does not become a wall of text in the command list.
-    if (description.len == 0) {
+    const preview = description.len == 0;
+    if (preview) {
         const fallback = firstLineOf(body);
         if (fallback.len > 0) {
             const described = try descriptionOf(alloc, fallback);
@@ -443,7 +452,7 @@ fn parseTemplate(alloc: std.mem.Allocator, raw: []const u8) !?ParsedTemplate {
         }
     }
 
-    return .{ .description = description, .argument_hint = argument_hint, .body = body };
+    return .{ .description = description, .description_from_body = preview, .argument_hint = argument_hint, .body = body };
 }
 
 /// JS slice(0, 60) counts UTF-16 units, rather than UTF-8 bytes or code points.
@@ -719,11 +728,20 @@ pub fn expand(alloc: std.mem.Allocator, t: Template, args_text: []const u8) ![]u
 /// of them joined by a space. `${1:-fallback}` and `${@:-fallback}` take a
 /// fallback, and `${@:2}` / `${@:2:3}` take a slice. Other syntax is literal.
 pub fn render(alloc: std.mem.Allocator, body: []const u8, args: []const []const u8) ![]u8 {
+    return renderLimited(alloc, body, args, std.math.maxInt(usize));
+}
+
+/// A substitution can repeat all arguments. Bound the output during
+/// expansion so repeated placeholders cannot multiply a small RPC line
+/// into an unbounded allocation. Each individual argument list is bounded
+/// by the transport and each literal by the template file limit.
+pub fn renderLimited(alloc: std.mem.Allocator, body: []const u8, args: []const []const u8, limit: usize) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(alloc);
 
     var i: usize = 0;
     while (i < body.len) {
+        if (out.items.len > limit) return error.ExpansionTooLarge;
         const ch = body[i];
         if (ch != '$') {
             try out.append(alloc, ch);
@@ -766,7 +784,19 @@ pub fn render(alloc: std.mem.Allocator, body: []const u8, args: []const []const 
         i += 1;
     }
 
+    if (out.items.len > limit) return error.ExpansionTooLarge;
     return try out.toOwnedSlice(alloc);
+}
+
+test "PZZ RPC prompt expansion enforces the limit on the last substitution and midway" {
+    const a = std.testing.allocator;
+    const args = &[_][]const u8{ "abc", "def" };
+    const exact = try renderLimited(a, "$1 $2", args, 7);
+    defer a.free(exact);
+    try std.testing.expectEqualStrings("abc def", exact);
+    for ([_][]const u8{ "$@$@", "$1$1$2", "$1$ARGUMENTS", "$1${@:1:2}", "$1${3:-abcdef}", "$@$@tail" }) |template| {
+        try std.testing.expectError(error.ExpansionTooLarge, renderLimited(a, template, args, 7));
+    }
 }
 
 /// The arguments joined by a space.

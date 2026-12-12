@@ -678,7 +678,7 @@ fn pathAt(a: std.mem.Allocator, base: []const u8, relative: []const u8) Error![]
     }
     return try out.toOwnedSlice(a);
 }
-fn within(path: []const u8, root: []const u8) bool {
+pub fn within(path: []const u8, root: []const u8) bool {
     return pathEqual(path, root) or (path.len > root.len and pathEqual(path[0..root.len], root) and (std.mem.endsWith(u8, root, "/") or path[root.len] == '/'));
 }
 fn pathEqual(a: []const u8, b: []const u8) bool {
