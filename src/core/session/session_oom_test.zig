@@ -212,7 +212,7 @@ test "B6-F4 display excerpts stay read-only through a rename and a fork" {
     try std.testing.expect(std.mem.startsWith(u8, excerpt, "visible\n[..."));
 }
 
-test "B6-F4 canonical lines fit without a third copy and still reflect in-place edits" {
+test "B6-F4 canonical lines fit with one decoded copy and still reflect in-place edits" {
     const pi = session.pi_format;
     const alloc = std.testing.allocator;
     const text = try toolResult(alloc, 256 * 1024);
@@ -228,7 +228,7 @@ test "B6-F4 canonical lines fit without a third copy and still reflect in-place 
     defer alloc.free(raw);
     const scratch = try alloc.dupe(u8, raw);
     defer alloc.free(scratch);
-    const space = try alloc.alloc(u8, raw.len * 5 / 2);
+    const space = try alloc.alloc(u8, raw.len * 3 / 2);
     defer alloc.free(space);
     var fixed = std.heap.FixedBufferAllocator.init(space);
     var doc = try pi.parseSession(fixed.allocator(), scratch);
@@ -248,6 +248,40 @@ test "B6-F4 canonical lines fit without a third copy and still reflect in-place 
     @memcpy(@constCast(doc.header_obj.?.get("cwd").?.string), "new");
     try std.testing.expectError(error.ConflictingSessionHeader, pi.writeSessionAlloc(alloc, &doc));
     try std.testing.expectError(error.TornSessionLine, pi.parseSession(alloc, raw[0 .. raw.len - 1]));
+}
+
+test "B6-F4 canonical blank tails stay with the source endpoint through edits and shallow views" {
+    const pi = session.pi_format;
+    const alloc = std.testing.allocator;
+    const header = " \n{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"old\"}\n";
+    const changed = " \n{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"new\"}\n";
+    const first = "{\"type\":\"future\",\"id\":\"a\",\"parentId\":null}\n";
+    const branch = "\t\r\n{\"type\":\"future\",\"id\":\"b\",\"parentId\":null,\"more\":{\"v\":1.00e-9}}\n";
+    const tail = " \r\n\t\n";
+    var doc = try pi.parseSession(alloc, header ++ first ++ branch ++ tail);
+    defer doc.deinit();
+    doc.header.timestamp = "new";
+    const full = try pi.writeSessionAlloc(alloc, &doc);
+    defer alloc.free(full);
+    try std.testing.expectEqualStrings(changed ++ first ++ branch ++ tail, full);
+
+    var view = doc;
+    view.entries.items = doc.entries.items[0..1];
+    const prefix = try pi.writeSessionAlloc(alloc, &view);
+    defer alloc.free(prefix);
+    try std.testing.expectEqualStrings(changed ++ first, prefix);
+    view.entries.items = doc.entries.items[0..0];
+    const head = try pi.writeSessionAlloc(alloc, &view);
+    defer alloc.free(head);
+    try std.testing.expectEqualStrings(changed, head);
+
+    var empty = try pi.parseSession(alloc, header ++ tail);
+    defer empty.deinit();
+    empty.header.timestamp = "new";
+    try session.document.appendEvents(&empty, &.{.{ .at_ms = 1, .data = .{ .text = .{ .text = "answer" } } }});
+    const appended = try pi.writeSessionAlloc(alloc, &empty);
+    defer alloc.free(appended);
+    try std.testing.expect(std.mem.startsWith(u8, appended, changed ++ tail ++ "{\"type\":\"message\""));
 }
 
 test "B6-F4 revision check catches same-length edits beyond the first buffer with bounded scratch" {
