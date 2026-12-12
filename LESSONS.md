@@ -36,6 +36,41 @@
   and PTY checks. TLC explored 92 distinct states for ToolSteering. Four
   deliberate changes broke the corresponding invariants.
 
+## Credential selection on provider changes
+
+Use the resolved provider when choosing credentials for a replacement
+client. A CLI key wins for the initial provider and when returning to it.
+A different provider must use its own configured credentials. The same
+rule applies on reload and to a qualified model reference.
+
+Two synthetic three-request loopback runs switched providers and then
+switched back. Before the change the middle request used the first key.
+After it, each request used the expected key. The second run included
+a model ID that was also a reference to the first provider. Linux with
+Zig 0.17 passed 140 focused tests with eight skips, including allocation
+failure and transport replacement checks. A separate Linux replay of both
+Windows transport fixtures passed all six checks.
+
+Resolve a Pi command-line provider before filtering the catalog or
+interpreting a slash. Without this step, a provider with no stored key
+can disappear from the list and its literal slash ID can select a
+different provider. Exact native and custom names win. Reject ambiguous
+case variants and keep the original binding across a reload.
+
+When a key has a configured provider, constrain automatic model selection
+to it even when no explicit provider flag was used. Two providers that
+shared one model ID exposed this bug in both Windows jobs. The same
+startup test reproduced it on Linux and now checks the exact refused
+dialect through all five entry modes on every platform. With Zig 0.17.0
+the combined Linux run passed 180 tests with eight skips.
+
+The expanded Zig 0.17 Linux run passed 270 tests with eight skips.
+Five synthetic loopback runs sent all 11 requests to the expected
+provider with its matching key and model. This covered a command-line
+key as the only credential, a literal slash ID, case variants and a
+round trip to a second provider. A conflicting selection caused no
+outbound requests.
+
 ## Prompt search and queued drafts
 
 - Keep search in the same process-local history as Up and Down. Check both terminal layouts. Enter loads a match for editing, and closing search leaves draft text, cursor and paste markers untouched.

@@ -824,7 +824,9 @@ const NativeRoute = struct {
     ready: *bool,
     registry: *const models_json.Registry,
     hooks: core.providers.auth.Hooks,
-    api_key: ?[]const u8,
+    // A CLI override belongs to the initially resolved provider. Retain
+    // that name even as the active transport is replaced or reloaded.
+    cli_credential: ?struct { provider: []u8, key: []const u8 },
     el: ?*event_loop.EventLoop,
     current_provider: []u8,
     current_model: []u8,
@@ -843,10 +845,17 @@ const NativeRoute = struct {
         const provider_copy = try alloc.dupe(u8, resolveProviderForModel(provider, model));
         errdefer alloc.free(provider_copy);
         const model_copy = try alloc.dupe(u8, core.providers.model_id.modelId(registry.models, model));
-        return .{ .alloc = alloc, .runtime = runtime, .ready = ready, .registry = registry, .hooks = hooks, .api_key = api_key, .el = el, .current_provider = provider_copy, .current_model = model_copy, .missing = missing, .subscription = .init(ready.* and runtime.isSub()) };
+        errdefer alloc.free(model_copy);
+        return .{ .alloc = alloc, .runtime = runtime, .ready = ready, .registry = registry, .hooks = hooks, .cli_credential = if (api_key) |key| .{ .provider = try alloc.dupe(u8, provider_copy), .key = key } else null, .el = el, .current_provider = provider_copy, .current_model = model_copy, .missing = missing, .subscription = .init(ready.* and runtime.isSub()) };
+    }
+
+    fn keyFor(self: *const NativeRoute, provider: []const u8) ?[]const u8 {
+        const credential = self.cli_credential orelse return null;
+        return if (std.mem.eql(u8, provider, credential.provider)) credential.key else null;
     }
 
     fn deinit(self: *NativeRoute) void {
+        if (self.cli_credential) |credential| self.alloc.free(credential.provider);
         self.alloc.free(self.current_provider);
         self.alloc.free(self.current_model);
     }
@@ -864,11 +873,11 @@ const NativeRoute = struct {
         const model_copy = try self.alloc.dupe(u8, model);
         errdefer self.alloc.free(model_copy);
         var replacement: NativeProviderRuntime = if (self.prepared_hub != null and hubnames.isHub(resolved_provider))
-            .{ .custom = try initSelectedCustomProviderWithAuth(self.alloc, self.registry, self.prepared_hub.?.config.get(hubnames.real("hub")) orelse return error.SelectedProviderMissing, model, self.api_key, self.prepared_hub, self.pi, self.pi_auth) }
+            .{ .custom = try initSelectedCustomProviderWithAuth(self.alloc, self.registry, self.prepared_hub.?.config.get(hubnames.real("hub")) orelse return error.SelectedProviderMissing, model, self.keyFor(hubnames.real("hub")), self.prepared_hub, self.pi, self.pi_auth) }
         else if (resolveCustomSelection(self.registry, resolved_provider, model)) |sel|
-            .{ .custom = try initSelectedCustomProviderWithAuth(self.alloc, self.registry, sel.entry, sel.model_id, self.api_key, self.prepared_hub, self.pi, self.pi_auth) }
+            .{ .custom = try initSelectedCustomProviderWithAuth(self.alloc, self.registry, sel.entry, sel.model_id, self.keyFor(sel.entry.name), self.prepared_hub, self.pi, self.pi_auth) }
         else if (parseNativeProviderKind(resolved_provider)) |kind|
-            try initNativeProviderWithAuth(self.alloc, kind, self.registry.providerEntry(resolved_provider), models_json.parseModelSpec(model).id, self.api_key, self.hooks, self.pi, self.pi_auth)
+            try initNativeProviderWithAuth(self.alloc, kind, self.registry.providerEntry(resolved_provider), models_json.parseModelSpec(model).id, self.keyFor(resolved_provider), self.hooks, self.pi, self.pi_auth)
         else
             return error.UnknownProvider;
         errdefer replacement.deinit();
@@ -6289,6 +6298,22 @@ fn execWithIoTuiHooksOwned(
     // provider is called with the id of the model the session names.
     var registry = try buildProviderModelListsPrepared(alloc, home, selectedModelsPath(&run_cmd), run_cmd.prepared_hub, .{ .no_extensions = run_cmd.no_extensions });
     defer registry.deinit();
+    // Do this before interpreting a slash as another provider's prefix.
+    // Otherwise the initial request could send the launch key to that route.
+    const key_owner: ?[]const u8 = if (run_cmd.cfg.api_key != null and run_cmd.cfg.provider_cmd == null and
+        (run_cmd.provider_set or !run_cmd.model_set) and !std.mem.eql(u8, run_cmd.cfg.provider, config.provider_default))
+        if (run_cmd.profile != null) try canonicalKeyOwner(&registry, run_cmd.cfg.provider) else run_cmd.cfg.provider
+    else
+        null;
+    var key_provider_owned: ?[]u8 = null;
+    defer if (key_provider_owned) |name| alloc.free(name);
+    if (key_owner) |name| {
+        if (!std.mem.eql(u8, name, run_cmd.cfg.provider)) {
+            key_provider_owned = try alloc.dupe(u8, name);
+            run_cmd.cfg.provider = key_provider_owned.?;
+        }
+        try registry.includeKeyedProvider(name);
+    }
     // A model reference names its provider (`Registry.refProvider`): a
     // session saved with the provider the run had before a pick resumes on
     // the provider that serves the picked model, and the footer says so.
@@ -6326,9 +6351,15 @@ fn execWithIoTuiHooksOwned(
         var stored_names: []const []const u8 = &.{};
         defer if (stored_names.len > 0) alloc.free(stored_names);
         if (profile_auth) |auth| stored_names = try auth.file.providers(alloc);
-        const credentialed = try list_models.credentialedBuiltinProviders(alloc, &envz.lookup, stored_names);
+        var auth_names: std.ArrayList([]const u8) = .empty;
+        defer auth_names.deinit(alloc);
+        if (key_owner) |name| {
+            try auth_names.appendSlice(alloc, stored_names);
+            try auth_names.append(alloc, name);
+        }
+        const credentialed = try list_models.credentialedBuiltinProviders(alloc, &envz.lookup, if (key_owner != null) auth_names.items else stored_names);
         defer alloc.free(credentialed);
-        const choice = try selectPiProfileModel(&run_cmd, &registry, credentialed);
+        const choice = try selectPiProfileModel(&run_cmd, &registry, credentialed, key_owner);
         switch (choice) {
             .model => |model| {
                 profile_model_owned = try alloc.dupe(u8, model.id);
@@ -6342,6 +6373,7 @@ fn execWithIoTuiHooksOwned(
         // P20 part C: the models the run can call, with the facts the package's
         // provider catalog classifies them by (`ctx.modelRegistry.getAvailable()`,
         // `profiles.js:404`). The rows borrow the registry, which outlives them.
+        if (run_cmd.cfg.api_key != null) try registry.includeKeyedProvider(run_cmd.cfg.provider);
         const registry_rows = try list_models.availablePiRows(alloc, &registry, &pi_builtin_catalog.models, .{
             .env = &envz.lookup,
             .builtin_providers = credentialed,
@@ -6390,7 +6422,9 @@ fn execWithIoTuiHooksOwned(
         provider = &provider_rt.client.provider;
     } else {
         const provider_name = resolveProviderForModel(run_cmd.cfg.provider, run_cmd.cfg.model);
+        try checkKeyOwner(key_owner, provider_name);
         if (resolveCustomSelection(&registry, provider_name, run_cmd.cfg.model)) |sel| {
+            try checkKeyOwner(key_owner, sel.entry.name);
             custom_model_owned = try alloc.dupe(u8, sel.model_id);
             custom_provider_owned = try alloc.dupe(u8, sel.entry.name);
             run_cmd.cfg.model = custom_model_owned.?;
@@ -7755,6 +7789,7 @@ fn runTui(
     var cycle_reg = try cycleRegistryPrepared(alloc, home, selectedModelsPath(&run_cmd), run_cmd.prepared_hub);
     defer cycle_reg.reg.deinit();
     defer if (cycle_reg.notice) |n| alloc.free(n);
+    if (run_cmd.cfg.api_key != null and run_cmd.cfg.provider_cmd == null) try cycle_reg.reg.includeKeyedProvider(run_cmd.cfg.provider);
     var cycle_scope = try cycleScope(alloc, cycle_reg.reg, cycle_patterns);
     defer alloc.free(cycle_scope.refs);
     defer alloc.free(cycle_scope.thinking);
@@ -7768,6 +7803,7 @@ fn runTui(
     // What the `/model` picker lists: built-ins, then the models.json entries.
     var registry = try buildProviderModelListsPrepared(alloc, home, selectedModelsPath(&run_cmd), run_cmd.prepared_hub, .{ .no_extensions = run_cmd.no_extensions });
     defer registry.deinit();
+    if (run_cmd.cfg.api_key != null and run_cmd.cfg.provider_cmd == null) try registry.includeKeyedProvider(run_cmd.cfg.provider);
     var picker_models = try registry.refList(alloc);
     defer alloc.free(picker_models);
     // pi's selector order: the current model first, the default model second,
@@ -20355,9 +20391,11 @@ fn wireApiName(api: models_json.Api) []const u8 {
 /// profile's built-in providers are available when `auth.json` holds their
 /// credential, so an empty `settings.json` and an anthropic key still name a
 /// model.
-fn selectPiProfileModel(run_cmd: *cli.Run, reg: *const models_json.Registry, credentialed: []const []const u8) !pi_model_choice.Choice {
+fn selectPiProfileModel(run_cmd: *cli.Run, reg: *const models_json.Registry, credentialed: []const []const u8, key_owner: ?[]const u8) !pi_model_choice.Choice {
     const profile = run_cmd.profile.?;
-    const provider: ?[]const u8 = if (run_cmd.provider_set) run_cmd.cfg.provider else null;
+    // A keyed provider restored from configuration or a session also
+    // constrains automatic selection when several providers share an ID.
+    const provider: ?[]const u8 = key_owner orelse if (run_cmd.provider_set) run_cmd.cfg.provider else null;
     // The command line named a model: it is resolved against the file.
     if (run_cmd.model_set) {
         return pi_model_choice.choose(reg, run_cmd.cfg.model, provider);
@@ -20412,7 +20450,7 @@ test "CLI-01 a Pi profile names the model a run uses, and refuses a name that na
         .profile = profile,
     };
     defer run.cfg.deinit(alloc);
-    const chosen = try selectPiProfileModel(&run, &registry, &.{});
+    const chosen = try selectPiProfileModel(&run, &registry, &.{}, null);
     try std.testing.expectEqualStrings("stub", chosen.model.provider);
     try std.testing.expectEqualStrings("stub-chat", chosen.model.id);
 
@@ -20431,7 +20469,7 @@ test "CLI-01 a Pi profile names the model a run uses, and refuses a name that na
         .model_set = true,
     };
     defer named.cfg.deinit(alloc);
-    try std.testing.expect(try selectPiProfileModel(&named, &registry, &.{}) == .unknown);
+    try std.testing.expect(try selectPiProfileModel(&named, &registry, &.{}, null) == .unknown);
 }
 
 test "CLI-01 a Pi profile without a models.json names no model" {
@@ -20461,7 +20499,7 @@ test "CLI-01 a Pi profile without a models.json names no model" {
         .profile = profile,
     };
     defer run.cfg.deinit(alloc);
-    try std.testing.expect(try selectPiProfileModel(&run, &registry, &.{}) == .empty);
+    try std.testing.expect(try selectPiProfileModel(&run, &registry, &.{}, null) == .empty);
 }
 
 test "PROV-4 a Pi profile with no model in settings and a credential names the provider's default" {
@@ -20494,18 +20532,18 @@ test "PROV-4 a Pi profile with no model in settings and a credential names the p
 
     // The profile names no model anywhere: pi's `findInitialModel` takes the
     // first available provider with credentials, then its default model.
-    const anthropic = try selectPiProfileModel(&run, &registry, &.{"anthropic"});
+    const anthropic = try selectPiProfileModel(&run, &registry, &.{"anthropic"}, null);
     try std.testing.expectEqualStrings("anthropic", anthropic.model.provider);
     try std.testing.expectEqualStrings("claude-opus-4-6", anthropic.model.id);
-    const google = try selectPiProfileModel(&run, &registry, &.{"google"});
+    const google = try selectPiProfileModel(&run, &registry, &.{"google"}, null);
     try std.testing.expectEqualStrings("google", google.model.provider);
     try std.testing.expectEqualStrings("gemini-2.5-pro", google.model.id);
     // Several credentialed providers: pi's own provider order decides.
-    const first = try selectPiProfileModel(&run, &registry, &.{ "google", "openai" });
+    const first = try selectPiProfileModel(&run, &registry, &.{ "google", "openai" }, null);
     try std.testing.expectEqualStrings("openai", first.model.provider);
     try std.testing.expectEqualStrings("gpt-5", first.model.id);
     // No credential at all still names nothing, so the report keeps saying so.
-    try std.testing.expect(try selectPiProfileModel(&run, &registry, &.{}) == .empty);
+    try std.testing.expect(try selectPiProfileModel(&run, &registry, &.{}, null) == .empty);
 }
 
 /// Resolve `--provider` and `--model` against the models.json providers.
@@ -20878,6 +20916,31 @@ const SamplingSettings = struct {
     temperature: ?f32 = null,
     top_p: ?f32 = null,
 };
+
+/// Pi accepts a case-insensitive provider name. Resolve it once and keep
+/// credential comparisons exact, even if the profile has case variants.
+fn canonicalKeyOwner(reg: *const models_json.Registry, name: []const u8) ![]const u8 {
+    if (parseNativeProviderKind(name) != null) return name;
+    const cfg = reg.config orelse return name;
+    if (cfg.get(name)) |provider| return provider.name;
+    var found: ?[]const u8 = null;
+    for (native_provider_kind_map.keys()) |builtin_name| {
+        if (std.ascii.eqlIgnoreCase(name, builtin_name)) found = builtin_name;
+    }
+    for (cfg.providers) |provider| {
+        if (!std.ascii.eqlIgnoreCase(name, provider.name)) continue;
+        if (found) |prev| if (!std.mem.eql(u8, prev, provider.name)) return error.ModelNotFound;
+        found = provider.name;
+    }
+    return found orelse name;
+}
+
+/// Reject a conflicting provider before opening a client with a launch key.
+fn checkKeyOwner(owner: ?[]const u8, provider: []const u8) !void {
+    if (owner) |name| {
+        if (!std.mem.eql(u8, name, provider)) return error.ModelNotFound;
+    }
+}
 
 /// True when `--api-key` was given but no model was selected.
 ///
@@ -21488,7 +21551,7 @@ test "CD OD2 route still serves openai-completions and preserves it on a refused
     var ready = false;
     defer if (ready) runtime.deinit();
     var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
-    var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "sk-od2", null, "seed", "seed", &missing.provider);
+    var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "sk-od2", null, "openai", "seed", &missing.provider);
     defer route.deinit();
     route.pi = true;
     for ([_][]const u8{ "acme", "openai" }) |name| {
@@ -21534,7 +21597,7 @@ test "CD OD2 native routes still serve all four dialects" {
         var ready = false;
         defer if (ready) runtime.deinit();
         var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
-        var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "sk-od2", null, "seed", "seed", &missing.provider);
+        var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "sk-od2", null, @tagName(case.native orelse .openai), "seed", &missing.provider);
         defer route.deinit();
         try route.select("acme", "m");
         try std.testing.expectEqual(case.tag, std.meta.activeTag(runtime.custom));
@@ -21550,7 +21613,7 @@ test "CD OD2 native routes still serve all four dialects" {
 }
 
 test "CD OD2 startup propagates the named refusal before print json TUI sync TUI live and RPC" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    defer models_json.refused_dialect = null;
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -21597,6 +21660,8 @@ test "CD OD2 startup propagates the named refusal before print json TUI sync TUI
             var out = std.Io.Writer.fixed(&buf);
             const sid = execWithIoTuiHooks(a, run, eofReader(), &out, .{ .auth_home = root }, .{ .live = entry.live, .raw_mode = false }) catch |err| {
                 try std.testing.expectEqual(error.PiDialectNotPorted, err);
+                const dialect = if (std.mem.eql(u8, name, "acme")) "openai-decisions" else "llama-cpp-classify";
+                try std.testing.expectEqualStrings(dialect, models_json.lastRefusedDialect() orelse return error.MissingRefusal);
                 try std.testing.expectEqual(@as(usize, 0), out.buffered().len);
                 continue;
             };
@@ -26782,6 +26847,7 @@ fn reloadModelState(
         next_reg.reg.deinit();
         if (next_reg.notice) |n| alloc.free(n);
     }
+    if (cycle_reg.reg.keyed_provider) |name| try next_reg.reg.includeKeyedProvider(name);
     const next_scope = try cycleScope(alloc, next_reg.reg, patterns);
     errdefer {
         alloc.free(next_scope.refs);
@@ -26789,6 +26855,7 @@ fn reloadModelState(
     }
     var next_registry = try buildProviderModelListsPrepared(alloc, home, selected_path, prepared, .{});
     errdefer next_registry.deinit();
+    if (registry.keyed_provider) |name| try next_registry.includeKeyedProvider(name);
     const next_picker = try next_registry.refList(alloc);
     errdefer alloc.free(next_picker);
 
@@ -46341,6 +46408,93 @@ test "native Plan completion renders once and clears progress" {
     defer output.deinit();
     try ui.draw(&output.writer);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output.written(), "Plan Complete!"));
+}
+
+test "PZZ model switches reclaim the pinned provider name on allocation failure" {
+    const Fixture = struct {
+        fn exercise(a: std.mem.Allocator, reg: *const models_json.Registry) !void {
+            var runtime: NativeProviderRuntime = undefined;
+            var ready = false;
+            var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
+            var route = try NativeRoute.init(a, &runtime, &ready, reg, .{}, "first-cli", null, "a", "m", &missing.provider);
+            defer route.deinit();
+            try std.testing.expectEqualStrings("first-cli", route.keyFor("a").?);
+            try std.testing.expect(route.keyFor("b") == null);
+        }
+    };
+    var reg = try testRegistry(std.testing.allocator, "{}");
+    defer reg.deinit();
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Fixture.exercise, .{&reg});
+}
+
+fn testKeyedRegistry(a: std.mem.Allocator) !void {
+    var reg = blk: {
+        var cfg = try models_json.parse(a,
+            \\{"providers":{"a":{"baseUrl":"https://a.invalid","api":"openai-completions","models":[{"id":"b/x"},{"id":"z"}]},"b":{"baseUrl":"https://b.invalid","api":"openai-completions","apiKey":"b-profile","models":[{"id":"x"}]},"c":{"baseUrl":"https://c.invalid","api":"openai-completions","models":[{"id":"y"}]}}}
+        );
+        errdefer cfg.deinit();
+        break :blk try models_json.buildRegistryOpts(a, builtinRegistryNames(), cfg, null, .{ .configured_only = true });
+    };
+    defer reg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), reg.models.len);
+    var removed = try models_json.buildRegistry(a, builtinRegistryNames(), null, null);
+    defer removed.deinit();
+    const owner = try canonicalKeyOwner(&reg, "A");
+    try removed.includeKeyedProvider(owner);
+    try std.testing.expect(removed.keyed_provider.?.ptr != owner.ptr);
+    try std.testing.expect(!removed.hasProvider(owner));
+    try std.testing.expectEqualStrings("a", owner);
+    try reg.includeKeyedProvider(removed.keyed_provider.?);
+    try reg.includeKeyedProvider("a");
+    try std.testing.expectEqual(@as(usize, 3), reg.models.len);
+    try std.testing.expect(reg.hasProvider("a") and reg.hasProvider("b") and !reg.hasProvider("c"));
+    try std.testing.expectEqualStrings("a", reg.keyed_provider.?);
+    try std.testing.expectEqualStrings("b/x", core.providers.model_id.target(reg.models, "a", "b/x").id);
+    try std.testing.expectEqualStrings("b/x", reg.resolveModel("a/b/x").?.entry.id);
+    try std.testing.expect(reg.resolveModel("c/y") == null);
+    try checkKeyOwner("a", "a");
+    try std.testing.expectError(error.ModelNotFound, checkKeyOwner("a", "b"));
+}
+
+test "PZZ model switches refuse ambiguous case variants of the launch provider" {
+    var reg = try testRegistry(std.testing.allocator,
+        \\{"providers":{"Mix":{"baseUrl":"https://a.invalid","api":"openai-completions","models":[{"id":"one"}]},"OpenAI":{"baseUrl":"https://c.invalid","api":"openai-completions","models":[{"id":"three"}]}}}
+    );
+    defer reg.deinit();
+    try std.testing.expectEqualStrings("openai", try canonicalKeyOwner(&reg, "openai"));
+    try std.testing.expectEqualStrings("OpenAI", try canonicalKeyOwner(&reg, "OpenAI"));
+    try std.testing.expectError(error.ModelNotFound, canonicalKeyOwner(&reg, "OPENAI"));
+    try std.testing.expectEqualStrings("Mix", try canonicalKeyOwner(&reg, "Mix"));
+    try std.testing.expectEqualStrings("Mix", try canonicalKeyOwner(&reg, "mix"));
+    try std.testing.expectEqualStrings("Mix", try canonicalKeyOwner(&reg, "MIX"));
+}
+
+test "PZZ model switches include only the provider authenticated by the CLI before resolving slash IDs" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, testKeyedRegistry, .{});
+}
+
+test "PZZ model switches bind the command line key to its original provider" {
+    const a = std.testing.allocator;
+    var reg = try testRegistry(a,
+        \\{"providers":{"a":{"baseUrl":"http://127.0.0.1:1/first","api":"openai-completions","apiKey":"first-profile","models":[{"id":"m"}]},"b":{"baseUrl":"http://127.0.0.1:1/second","api":"openai-completions","apiKey":"second-profile","models":[{"id":"m"}]}}}
+    );
+    defer reg.deinit();
+    var runtime: NativeProviderRuntime = undefined;
+    var ready = false;
+    defer if (ready) runtime.deinit();
+    var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
+    var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, "first-cli", null, "a", "m", &missing.provider);
+    defer route.deinit();
+    route.pi = true;
+
+    try route.select("b", "m");
+    try std.testing.expectEqualStrings("second-profile", runtime.custom.openai.endpoint.api_key.?);
+    try route.selectMode("b", "m", true);
+    try std.testing.expectEqualStrings("second-profile", runtime.custom.openai.endpoint.api_key.?);
+    try route.select("a", "m");
+    try std.testing.expectEqualStrings("first-cli", runtime.custom.openai.endpoint.api_key.?);
+    try route.select("a", "b/m");
+    try std.testing.expectEqualStrings("second-profile", runtime.custom.openai.endpoint.api_key.?);
 }
 
 test "session-undo: native transport follows branch provider and model atomically" {
