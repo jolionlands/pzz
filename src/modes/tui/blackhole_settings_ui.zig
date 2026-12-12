@@ -811,7 +811,7 @@ pub const Flow = struct {
     /// `valueNote` of edit mode (`config-flow.ts:208-214`) and `displayValueNote`
     /// (`:584-610`).
     fn valueNote(self: *Flow, scratch: Allocator, inspection: *const st.Inspection, field: *const st.Field) anyerror!?[]const u8 {
-        const winner = inspection.winner(field.key) orelse return null;
+        const winner = inspection.effectiveWinner(field.key) orelse return null;
         if (self.screen == .edit) {
             const scope_layer = layerFor(self.scope);
             if (winner == scope_layer) return null;

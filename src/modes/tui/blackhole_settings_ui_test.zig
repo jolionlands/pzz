@@ -230,6 +230,24 @@ test "P17-D settings flow: a space on a boolean toggles it and lands in the sear
     try std.testing.expect(try f.has("[ ] off"));
 }
 
+test "PZZ Blackhole idle picker labels only an applicable source" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const global = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"providerIdleTimeoutMs\":7000}", .{});
+    const project = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"providerIdleTimeoutMs\":-1}", .{});
+    try st.writeConfig(a, f.global_dir, global.object);
+    try st.writeConfig(a, f.project_dir, project.object);
+    try f.env.put("PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS", "1e22");
+    _ = try f.key(.{ .char = '3' });
+    try f.type_("provideridletimeoutms");
+    try std.testing.expect(try f.has("Inherit"));
+    try std.testing.expect(try f.has("(from Global)"));
+    try f.env.put("PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS", "0");
+    try std.testing.expect(try f.has("(from env)"));
+}
+
 test "PZZ Blackhole idle picker distinguishes inherited, disabled and a value" {
     var f: Fixture = undefined;
     try f.init(std.testing.allocator);

@@ -13,6 +13,7 @@ const Script = struct {
     rounds: []const []const api.Event,
     arena: ?std.heap.ArenaAllocator = null,
     route: []const u8 = "",
+    seen_idle_ms: ?u64 = null,
     first_prompt: []const u8 = "",
     result: []const u8 = "",
     calls: usize = 0,
@@ -31,6 +32,7 @@ const Script = struct {
         const a = self.arena.?.allocator();
         self.calls += 1;
         if (self.advance_generation) |generation| generation.* += 1;
+        self.seen_idle_ms = net.read_idle_ms;
         self.route = try std.fmt.allocPrint(a, "{s}/{s}", .{ req.provider orelse "missing", req.model });
         self.tools_ok = self.tools_ok and req.tools.len == 1 and std.mem.eql(u8, req.tools[0].name, self.tool_name);
         for (req.msgs) |m| for (m.parts) |part| switch (part) {
@@ -542,6 +544,115 @@ test "PZZ idle budget resets on partial data and interrupted EOF is classified" 
     try std.testing.expect((try adapterTurn(a, &stop, 0, .{ .ctx = &stop, .is_canceled = Stall.canceled })) == .cancel);
     try std.testing.expect(stop.aborted.load(.acquire));
     try std.testing.expect(net.read_progress == null);
+}
+
+test "PZZ Blackhole resolves the provider idle budget at the actual observer boundary" {
+    const a = std.testing.allocator;
+    const settings = @import("blackhole_settings.zig");
+    const Case = struct {
+        global: bool = true,
+        invalid_project: bool = false,
+        project: bool = true,
+        env: ?[]const u8 = null,
+        session: ?i64 = null,
+        want: u64,
+    };
+    for ([_]Case{
+        .{ .global = false, .project = false, .want = 8100 },
+        .{ .project = false, .want = 7200 },
+        .{ .want = 6300 },
+        .{ .env = " 5400 ", .want = 5400 },
+        .{ .env = "0", .want = 0 },
+        .{ .env = "  ", .want = 6300 },
+        .{ .env = "-1", .want = 6300 },
+        .{ .env = "8.2", .want = 6300 },
+        .{ .env = "1e22", .want = 6300 },
+        .{ .invalid_project = true, .want = 7200 },
+        .{ .invalid_project = true, .env = "-1", .want = 7200 },
+        .{ .env = "5400", .session = -1, .want = 5400 },
+        .{ .env = "0", .session = -1, .want = 0 },
+        .{ .env = "0", .session = 4500, .want = 4500 },
+        .{ .env = "5400", .session = 0, .want = 0 },
+    }) |case| {
+        var rel: Rel = undefined;
+        try seed(a, &rel, "limits", branch_jsonl);
+        defer a.free(rel.dir);
+        defer rel.tmp.cleanup();
+        const dir = rel.tmp.dir;
+        if (case.global) {
+            try dir.createDirPath(iog.get(), bh.config_dir);
+            try dir.writeFile(iog.get(), .{ .sub_path = bh.config_dir ++ "/" ++ bh.config_file, .data = "{\"providerIdleTimeoutMs\":7200}" });
+        }
+        if (case.project) {
+            try dir.createDirPath(iog.get(), ".pi");
+            try dir.writeFile(iog.get(), .{ .sub_path = ".pi/" ++ bh.config_file, .data = if (case.invalid_project) "{\"providerIdleTimeoutMs\":-1}" else "{\"providerIdleTimeoutMs\":6300}" });
+        }
+        var fs = try core.session.fs_store.Store.init(.{ .alloc = a, .dir = try dir.openDir(iog.get(), ".", .{}) });
+        defer fs.deinit();
+        var sid = try a.dupe(u8, "limits");
+        defer a.free(sid);
+        var source: @import("blackhole_settings_session.zig").Source = .{
+            .alloc = a,
+            .store = fs.sessionStore(),
+            .dir_path = rel.dir,
+            .sid = &sid,
+        };
+        defer source.deinit();
+        if (case.session) |timeout| {
+            var config: std.json.ObjectMap = .empty;
+            defer config.deinit(a);
+            try config.put(a, "providerIdleTimeoutMs", .{ .integer = timeout });
+            try source.save(config);
+            try fs.flushAll();
+        }
+        var env = std.process.Environ.Map.init(a);
+        defer env.deinit();
+        if (case.env) |text| try env.put("PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS", text);
+        const rounds = [_][]const api.Event{&.{.{ .err = "end of probe" }}};
+        var script = Script{ .rounds = &rounds };
+        defer script.deinit();
+        const before = net.read_idle_ms;
+        var ar = args(fs.sessionStore(), rel.dir, sid, &script.provider);
+        ar.force = .observer;
+        ar.env = &env;
+        ar.session = source.session();
+        ar.http_idle_timeout_ms = 8100;
+        var out = try live.afterTurn(a, ar);
+        defer out.deinit(a);
+        try std.testing.expectEqual(@as(usize, 1), script.calls);
+        try std.testing.expectEqual(case.want, script.seen_idle_ms.?);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const tmp = arena.allocator();
+        const root = try iog.realpathAlloc(tmp, dir, ".");
+        const paths = settings.Paths{
+            .global_dir = try std.fs.path.join(tmp, &.{ root, bh.config_dir }),
+            .project_dir = try std.fs.path.join(tmp, &.{ root, ".pi" }),
+            .session = source.session(),
+        };
+        const inspection = try settings.inspect(tmp, paths, .{ .map = &env });
+        const winner: ?settings.Layer = switch (case.want) {
+            8100 => null,
+            7200 => .global,
+            6300 => .project,
+            5400 => .env,
+            4500 => .session,
+            0 => if (case.session == 0) .session else .env,
+            else => return error.BadFixture,
+        };
+        try std.testing.expect(inspection.effectiveWinner(settings.idle_key) == winner);
+        if (std.mem.eql(u8, case.env orelse "", "1e22")) {
+            try std.testing.expect(inspection.winner(settings.idle_key) == .env);
+            try std.testing.expectEqual(@as(usize, 1), inspection.env_keys.len);
+            try std.testing.expectEqualStrings(settings.idle_key, inspection.env_keys[0]);
+        }
+        if (case.invalid_project) try std.testing.expect(inspection.winner(settings.idle_key) == .project);
+        if (case.session == -1) try std.testing.expect(inspection.winner(settings.idle_key) == .session);
+        const values = try settings.layerValues(tmp, paths, .{ .map = &env }, .session);
+        try std.testing.expectEqual(case.want, settings.idleMillis(values.get(settings.idle_key)) orelse 8100);
+        try std.testing.expectEqual(before, net.read_idle_ms);
+        try std.testing.expectEqual(@as(usize, 0), out.ledger_appends);
+    }
 }
 
 test "PZZ idle setting distinguishes inherited, zero and explicit timeouts" {

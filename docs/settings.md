@@ -86,9 +86,13 @@ A retry starts a fresh request budget.
 
 Open `/blackhole settings`, choose Global, Project local or Session, and find
 **Provider idle timeout**. Enter a whole number of milliseconds and save.
-Zero shows **Disabled**. Clear the field to return to **Inherit**. A session
-override wins over the project, then the global override and finally the Pi
-profile. Saving another field preserves inherited values.
+Zero shows **Disabled**. Clear the field to return to **Inherit**. A valid
+session override takes priority over the environment variable
+`PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS`, then the project setting, global
+setting and finally the Pi profile. A blank environment value or an
+invalid timeout leaves the next valid setting in effect. The environment
+variable also accepts zero to disable the limit. Saving another field
+preserves inherited values.
 
 When replaying append summaries, pz keeps the original messages if the selected
 branch has a broken chain or the fallback summary is missing or ambiguous.

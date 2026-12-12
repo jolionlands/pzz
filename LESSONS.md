@@ -1,5 +1,21 @@
 # Lessons Learned
 
+## Match the Blackhole provider budget to its effective settings source
+
+Validate the optional idle budget before applying a layer. A higher
+invalid value used to mask a valid project budget of 6,300 ms, leaving
+the observer with the profile's 8,100 ms instead. Keep the package's
+raw key attribution separate from the setting the worker can use. Zero
+is a valid override and disables the limit.
+
+A forced observer inspected the socket budget at the provider entry in
+15 combinations of file, process, session and inherited settings. Each
+case checked the effective layer, settings value, restoration of the
+outer socket budget and absence of partial observations on failure. Both
+a mock panel and a real keyboard run verified the source label when a
+project and an environment override were invalid. The combined
+Linux run with Zig 0.17.0 passed 135 checks with two skips.
+
 ## A peer's timeout and last activity are different clocks
 
 Publish the earlier request or idle limit while waiting or streaming.

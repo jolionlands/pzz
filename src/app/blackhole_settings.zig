@@ -445,6 +445,35 @@ fn parsePresetDefinitions(arena: Allocator, v: ?Value) Allocator.Error!?ObjectMa
     return out;
 }
 
+/// `nonNegativeInt` (`src/core/unified-config.ts:520-530`) accepts a finite
+/// nonnegative integer. Zero disables the limit.
+/// A value that cannot reach the worker must not mask a lower layer.
+/// Use the same bound in the loader, source display and runtime parser.
+pub fn idleMillis(value: ?Value) ?u64 {
+    const v = value orelse return null;
+    return switch (v) {
+        .integer => |i| if (i >= 0) @intCast(i) else null,
+        .float => |f| if (std.math.isFinite(f) and f >= 0 and @floor(f) == f and
+            f < 18446744073709551616.0)
+            @intFromFloat(f)
+        else
+            null,
+        else => null,
+    };
+}
+
+fn provides(layer: ObjectMap, key: []const u8) bool {
+    if (std.mem.eql(u8, key, idle_key)) return idleMillis(layer.get(key)) != null;
+    return layer.contains(key);
+}
+
+fn mergeLayer(arena: Allocator, base: ObjectMap, layer: ObjectMap) Allocator.Error!ObjectMap {
+    if (!layer.contains(idle_key) or provides(layer, idle_key)) return deepMerge(arena, base, layer);
+    var clean = try cloneObject(arena, layer);
+    _ = clean.orderedRemove(idle_key);
+    return deepMerge(arena, base, clean);
+}
+
 /// `normalizeThresholdKnobs` (`unified-config.ts:478-503`).
 fn normalizeThresholdKnobs(arena: Allocator, rec: *ObjectMap) Allocator.Error!void {
     const tokens = rec.get("compactAfterTokens");
@@ -458,8 +487,7 @@ fn normalizeThresholdKnobs(arena: Allocator, rec: *ObjectMap) Allocator.Error!vo
     } else {
         _ = rec.orderedRemove("compactAfterPresets");
     }
-    const idle = numberOf(rec.get("providerIdleTimeoutMs"));
-    if (!(idle != null and isInteger(idle.?) and idle.? >= 0)) _ = rec.orderedRemove("providerIdleTimeoutMs");
+    if (!provides(rec.*, idle_key)) _ = rec.orderedRemove(idle_key);
 }
 
 fn lowerTrim(arena: Allocator, raw: []const u8) Allocator.Error![]u8 {
@@ -557,7 +585,7 @@ fn parseKind(key: []const u8) Parse {
     if (eql(u8, key, "compactAfterTokens") or eql(u8, key, "compactReserveTokens")) return .positive_number_int;
     if (eql(u8, key, "compactAfterRatio") or eql(u8, key, "dropperPressureThreshold") or eql(u8, key, "dropperPoolFullnessThreshold")) return .ratio;
     if (eql(u8, key, "compactAfterPreset")) return .nonempty_string;
-    if (eql(u8, key, "reflectionsPoolMaxTokens") or eql(u8, key, "providerIdleTimeoutMs")) return .non_negative_int;
+    if (eql(u8, key, "reflectionsPoolMaxTokens") or eql(u8, key, idle_key)) return .non_negative_int;
     if (eql(u8, key, "skipForProviders")) return .string_list;
     if (eql(u8, key, "compaction")) return .enum_compaction;
     if (eql(u8, key, "compactionEngine")) return .enum_engine;
@@ -710,16 +738,18 @@ pub fn applyEnvOverrides(arena: Allocator, config: ObjectMap, env: Env) Allocato
             continue;
         }
         const text = raw orelse continue;
-        if (try envValue(arena, kind, text)) |value| try result.put(arena, key, value);
+        if (try envValue(arena, kind, text)) |value| {
+            if (std.mem.eql(u8, key, idle_key) and idleMillis(value) == null) continue;
+            try result.put(arena, key, value);
+        }
     }
     return result;
 }
 
 /// Which keys a set variable reaches: `_envKeyIsActive` (`config-manager.ts:700-747`).
-fn envKeyIsActive(arena: Allocator, key: []const u8, var_name: []const u8, env: Env) Allocator.Error!bool {
-    const raw = env.get(var_name) orelse return false;
-    if (std.mem.trim(u8, raw, " \t\r\n\x0b\x0c").len == 0) return false;
-    return (try envValue(arena, parseKind(key), raw)) != null;
+fn inspectedEnvValue(arena: Allocator, key: []const u8, var_name: []const u8, env: Env) Allocator.Error!?Value {
+    const raw = env.get(var_name) orelse return null;
+    return envValue(arena, parseKind(key), raw);
 }
 
 // ---------------------------------------------------------------------------
@@ -741,17 +771,17 @@ pub fn editValues(arena: Allocator, paths: Paths, env: Env, scope: Layer) anyerr
 fn readLayer(arena: Allocator, paths: Paths, env: Env, scope: Layer, editing: bool) anyerror!ObjectMap {
     var result = try defaults(arena);
     if (scope == .defaults) return validate(arena, result, env);
-    if (try readConfig(arena, paths.global_dir)) |global| result = try deepMerge(arena, result, global);
+    if (try readConfig(arena, paths.global_dir)) |global| result = try mergeLayer(arena, result, global);
     if (scope == .global) return validate(arena, result, env);
     if (editing and scope == .project) _ = result.orderedRemove(idle_key);
     if (paths.project_dir) |dir| {
-        if (try readConfig(arena, dir)) |project| result = try deepMerge(arena, result, project);
+        if (try readConfig(arena, dir)) |project| result = try mergeLayer(arena, result, project);
     }
     if (scope == .project) return validate(arena, result, env);
     result = try applyEnvOverrides(arena, result, env);
     if (editing and scope == .session) _ = result.orderedRemove(idle_key);
     if (scope == .session) if (paths.session) |session| {
-        result = try deepMerge(arena, result, try session.read(arena));
+        result = try mergeLayer(arena, result, try session.read(arena));
     };
     return validate(arena, result, env);
 }
@@ -780,7 +810,7 @@ pub fn loadWithWarnings(arena: Allocator, paths: Paths, env: Env) anyerror!Loade
             try warnings.append(arena, .{ .key = scope, .message = try std.fmt.allocPrint(arena, "{s}: {s}", .{ scope, message }) });
             continue;
         };
-        if (layer) |values| loaded = try deepMerge(arena, loaded, values);
+        if (layer) |values| loaded = try mergeLayer(arena, loaded, values);
     }
     const config = try validate(arena, loaded, env);
     for (&fields) |*field| {
@@ -793,7 +823,7 @@ pub fn loadWithWarnings(arena: Allocator, paths: Paths, env: Env) anyerror!Loade
         }
     }
     var effective = try applyEnvOverrides(arena, config, env);
-    if (paths.session) |session| effective = try validate(arena, try deepMerge(arena, effective, try session.read(arena)), env);
+    if (paths.session) |session| effective = try validate(arena, try mergeLayer(arena, effective, try session.read(arena)), env);
     return .{ .config = effective, .warnings = warnings.items };
 }
 
@@ -901,6 +931,13 @@ pub const Inspection = struct {
     global: ?ObjectMap,
     project: ?ObjectMap,
     env_keys: []const []const u8,
+    idle_source: ?Layer = null,
+
+    /// Package inspection reports where a key was set, including an invalid
+    /// value in a file. The UI labels the layer actually used by the worker.
+    pub fn effectiveWinner(self: *const Inspection, key: []const u8) ?Layer {
+        return if (std.mem.eql(u8, key, idle_key)) self.idle_source else self.winner(key);
+    }
 
     pub fn winner(self: *const Inspection, key: []const u8) ?Layer {
         return self.winners.get(key);
@@ -912,8 +949,11 @@ pub fn inspect(arena: Allocator, paths: Paths, env: Env) anyerror!Inspection {
     const global = try readConfig(arena, paths.global_dir);
     const project = if (paths.project_dir) |dir| try readConfig(arena, dir) else null;
     var env_keys: std.ArrayList([]const u8) = .empty;
+    var idle_env = false;
     for (table.env_vars) |pair| {
-        if (try envKeyIsActive(arena, pair[0], pair[1], env)) try env_keys.append(arena, pair[0]);
+        const value = try inspectedEnvValue(arena, pair[0], pair[1], env) orelse continue;
+        try env_keys.append(arena, pair[0]);
+        if (std.mem.eql(u8, pair[0], idle_key)) idle_env = idleMillis(value) != null;
     }
     var winners: std.StringArrayHashMapUnmanaged(Layer) = .empty;
     const session = if (paths.session) |value| try value.read(arena) else ObjectMap.empty;
@@ -944,7 +984,17 @@ pub fn inspect(arena: Allocator, paths: Paths, env: Env) anyerror!Inspection {
             }
         }
     }
-    return .{ .winners = winners, .global = global, .project = project, .env_keys = env_keys.items };
+    const idle_source: ?Layer = if (provides(session, idle_key))
+        .session
+    else if (idle_env)
+        .env
+    else if (project != null and provides(project.?, idle_key))
+        .project
+    else if (global != null and provides(global.?, idle_key))
+        .global
+    else
+        null;
+    return .{ .winners = winners, .global = global, .project = project, .env_keys = env_keys.items, .idle_source = idle_source };
 }
 
 // ---------------------------------------------------------------------------
