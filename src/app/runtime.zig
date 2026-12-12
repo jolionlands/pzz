@@ -2967,6 +2967,7 @@ const LiveTurn = struct {
     wake_r: std.posix.fd_t,
     wake_w: std.posix.fd_t,
     cancel_flag: TurnCancelFlag = .{},
+    memory_busy: std.atomic.Value(bool) = .init(false),
     abort_slot: core.providers.AbortSlot = .{},
     last_req: ?Req = null,
     agent_statuses: std.ArrayListUnmanaged(AgentStatusEntry) = .empty,
@@ -3334,7 +3335,7 @@ const LiveTurn = struct {
     /// The turn hooks' notices: queued for the UI thread, which draws them
     /// as info lines. The worker never writes to the terminal itself.
     fn notices(self: *LiveTurn) blackhole_hooks_mod.Notices {
-        return .{ .ctx = self, .emit = emitNotice };
+        return .{ .ctx = self, .emit = emitNotice, .busy = &self.memory_busy };
     }
 
     fn emitNotice(ctx: *anyopaque, line: []const u8) anyerror!void {
@@ -8313,14 +8314,22 @@ fn runTui(
             try presence.select(sid.*);
             if (presence.lease) |*lease| try lease.setTerminalTitle(title_name orelse "");
             const run_state: center_presence.State = if (live_turn.isBusy()) .working else .ready;
-            try presence.update(run_state);
+            if (presence.lease) |*lease| {
+                try lease.setName(ui.panels.session_name);
+                const stamp = ui.request_clock.read();
+                const phase: ?center_presence.Phase = if (run_state == .ready) null else if (live_turn.memory_busy.load(.acquire)) .memory else if (ui.pi_retry != null) .retry else if (stamp > 0) .waiting else if (stamp < 0) .streaming else if (ui.panels.run_state == .tool) .tool else null;
+                const outcome: ?center_presence.Outcome = if (ui.peer_aborted) .aborted else if (ui.peer_timeout) .timeout else null;
+                try lease.progress(run_state, phase, @abs(stamp), ui.panels.prog_bytes, outcome, iog.unixMilli());
+            }
+            ui.peer_aborted = false;
+            ui.peer_timeout = false;
             if (ui.ov) |*ov| {
                 if (ov.center) |center| {
                     center.setCurrentStatus(run_state);
                     const now = iog.unixMilli();
                     if (now >= next_presence_scan) {
                         next_presence_scan = now + 500;
-                        if (try presence.refresh(center)) try ui.draw(out);
+                        if (try presence.refresh(center) or center.records.len > 1) try ui.draw(out);
                     }
                     if (center.reindex_needed and center_job == null) {
                         try startCenterIndex(alloc, &ui, run_cmd, presence.sessionDir(), sid.*, model, live_turn.isBusy(), center.all_projects, &center_job);
