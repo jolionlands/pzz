@@ -50,6 +50,17 @@ pub const Responder = struct {
     pi: bool,
     mutex: ?*std.Io.Mutex = null,
 
+    /// A Pi notification has no response envelope or request ID. The caller
+    /// reserves the output lock for the lifetime of the borrowed text.
+    pub fn queueUpdate(self: Responder, steering: []const []const u8, follow_up: []const []const u8) !void {
+        if (!self.pi) return;
+        if (self.mutex) |mu| mu.lockUncancelable(iog.get());
+        defer if (self.mutex) |mu| mu.unlock(iog.get());
+        var js: std.json.Stringify = .{ .writer = self.out, .options = .{} };
+        try @import("../core/tools/pi_args.zig").writeProjected(&js, .{ .type = "queue_update", .steering = steering, .followUp = follow_up });
+        try self.finish();
+    }
+
     pub fn bashUpdate(self: Responder, id: ?[]const u8, delta: []const u8) !void {
         if (self.mutex) |mu| mu.lockUncancelable(iog.get());
         defer if (self.mutex) |mu| mu.unlock(iog.get());
@@ -156,6 +167,21 @@ pub const Responder = struct {
 };
 
 const testing = std.testing;
+
+test "PZZ RPC queue snapshots are Pi-only and carry no request id" {
+    const a = testing.allocator;
+    var out = std.Io.Writer.Allocating.init(a);
+    defer out.deinit();
+    var stream: Responder = .{ .alloc = a, .out = &out.writer, .pi = false };
+    try stream.queueUpdate(&.{"draft"}, &.{});
+    try testing.expectEqual(@as(usize, 0), out.written().len);
+    stream.pi = true;
+    try stream.queueUpdate(&.{"draft"}, &.{ "first", "second" });
+    try testing.expectEqualStrings(
+        \\{"type":"queue_update","steering":["draft"],"followUp":["first","second"]}
+        \\
+    , out.written());
+}
 
 test "PI140-P52-rpc-disposition unit: Pi's disposition payload" {
     // `rpc-mode.js:307-325`: `success(id, "prompt", { disposition })`, and the same payload for

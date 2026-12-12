@@ -223,6 +223,9 @@ pub const ExpandOpts = struct {
 pub const NormalizeOpts = struct {
     /// Pi's `images.autoResize`.
     auto_resize_images: bool = true,
+    /// RPC attachments have no prior file or clipboard check. Require a
+    /// decodable image even when the user wants to retain the original bytes.
+    strict_inline: bool = false,
 };
 
 /// The path of a `@path` word, or null when the word is not one.
@@ -631,12 +634,23 @@ pub fn normalizePromptImages(alloc: std.mem.Allocator, content: *Content, opts: 
         done = i + 1;
         // `processImage` with `autoResizeImages: false` sends the file's own
         // bytes and adds no hint for a format Pi sends inline.
-        if (!opts.auto_resize_images) continue;
+        if (!opts.auto_resize_images and !opts.strict_inline) continue;
         const raw_len = std.base64.standard.Decoder.calcSizeForSlice(image.data) catch return error.InvalidImageData;
         const raw = try alloc.alloc(u8, raw_len);
         defer alloc.free(raw);
         std.base64.standard.Decoder.decode(raw, image.data) catch return error.InvalidImageData;
-        switch (try pi_image.prepare(alloc, image.mime_type, raw, .{})) {
+        if (opts.strict_inline) {
+            const received = detectImageMimeType(raw) orelse return error.InvalidImageData;
+            if (!std.mem.eql(u8, received, image.mime_type)) return error.InvalidImageData;
+            if (std.mem.eql(u8, received, "image/gif") and
+                !std.mem.startsWith(u8, raw, "GIF87a") and !std.mem.startsWith(u8, raw, "GIF89a")) return error.InvalidImageData;
+        }
+        const limits: pi_image.Options = if (opts.auto_resize_images) .{} else .{
+            .max_width = std.math.maxInt(u32),
+            .max_height = std.math.maxInt(u32),
+            .max_bytes = std.math.maxInt(usize),
+        };
+        switch (try pi_image.prepare(alloc, image.mime_type, raw, limits)) {
             .ok => |outcome| {
                 var prepared = outcome;
                 defer prepared.deinit(alloc);
@@ -663,6 +677,7 @@ pub fn normalizePromptImages(alloc: std.mem.Allocator, content: *Content, opts: 
                 hint_size += note.len;
             },
             .failed => |why| {
+                if (opts.strict_inline) return error.InvalidImageData;
                 // `hints.push(processed.message)` and no image.
                 const text_hint = try alloc.dupe(u8, why.text());
                 plan[i] = .{ .action = .dropped, .hint = text_hint };

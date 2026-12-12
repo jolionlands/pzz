@@ -1,5 +1,35 @@
 # Lessons Learned
 
+## Publish queue state before acknowledging its change
+
+Reserve output before editing the Pi queue. Keep ownership of its borrowed
+text through the flush, release the queue mutex for the write and restore
+failed claims. A failed launch leaves the previous snapshot intact. A started
+batch publishes one removal snapshot before its first turn event.
+
+Zig 0.17.0 passed 54 focused checks after the lock probe caught a flush
+under the queue mutex. Three live runs delivered nine ordered snapshots
+each. Three tool runs showed steering before the next provider request and
+follow-ups after the turn. The RpcQueueUpdate model explored 18 states
+and caught four deliberate faults. The model covers two writers and treats
+each successful record as atomic. A client must still drain the output pipe.
+
+## Keep RPC attachments with the messages that own them
+
+Validate the whole message before announcing acceptance. The parser, the
+pending queue and a retry each have different lifetimes. Pair text and image
+groups in one list and copy both at handoff. Keep the queue reply text-only.
+Validate the image bytes even when automatic resizing is off. Discard the
+entire oversized input line before reading another request.
+
+On Zig 0.17.0, two submitted images initially reached neither history nor
+the local test provider. Both now arrive in memory, new and resumed sessions.
+The malformed-image regression failed before the fix. The final decoder
+run passed 119 tests with one skip. Both settings rejected six invalid samples
+and retained four valid formats. The RpcAttachments model checked 49 states
+and rejected five deliberate faults. Decoding checks the formats supported
+by the existing image readers. The Pi input cap is 8 MiB including framing.
+
 ## Match the Blackhole provider budget to its effective settings source
 
 Validate the optional idle budget before applying a layer. A higher

@@ -274,7 +274,7 @@ test "PZZ tool steering polls after both tool results even with a watchdog and n
             }
             try std.testing.expectEqual(@as(usize, 2), results);
             var committed = false;
-            try consumer.put_fn(consumer.context, "steer after tools", &committed);
+            try consumer.put_fn(consumer.context, "steer after tools", &.{}, &committed);
             try std.testing.expect(committed);
         }
     };

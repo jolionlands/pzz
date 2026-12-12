@@ -8,6 +8,7 @@ const watchdog_messages = @import("watchdog_delivery.zig");
 pub const RpcInput = struct {
     alloc: std.mem.Allocator,
     in: *std.Io.Reader,
+    pi: bool = false,
     mu: std.Io.Mutex = .init,
     cv: std.Io.Condition = .init,
     queue: std.ArrayListUnmanaged(Line) = .empty,
@@ -32,6 +33,7 @@ pub const RpcInput = struct {
         text: ?[]u8,
         while_running: bool,
         notified: bool = false,
+        oversized: bool = false,
     };
 
     pub fn watchdogNotifier(self: *RpcInput) watchdog_messages.Bridge.Notifier {
@@ -194,11 +196,13 @@ pub const RpcInput = struct {
         return self.readBufferedLine(&buffered.interface);
     }
 
-    /// RPC accepts 128 KiB per line, counting LF or CRLF when present.
+    const pi_line_limit = 8 * 1024 * 1024;
+
+    /// Include LF or CRLF in the budget. Pi transports image data inline.
     /// A non-empty final line at EOF is delivered once without adding a newline.
     fn readBufferedLine(self: *RpcInput, reader: *std.Io.Reader) !?[]u8 {
         const alloc = self.alloc;
-        const limit = 128 * 1024;
+        const limit: usize = if (self.pi) pi_line_limit else 128 * 1024;
         var line: std.ArrayListUnmanaged(u8) = .empty;
         errdefer line.deinit(alloc);
         while (true) {
@@ -218,7 +222,14 @@ pub const RpcInput = struct {
             const window = chunk[0..@min(room + 1, chunk.len)];
             const lf = std.mem.findScalar(u8, window, '\n');
             const n = if (lf) |index| index + 1 else window.len;
-            if (n > room) return error.StreamTooLong;
+            if (n > room) {
+                if (!self.pi) return error.StreamTooLong;
+                _ = reader.discardDelimiterInclusive('\n') catch |err| switch (err) {
+                    error.EndOfStream => return error.PiLineTooLong,
+                    else => return err,
+                };
+                return error.PiLineTooLong;
+            }
 
             // Allocate a single complete command exactly once. Grow partial
             // lines geometrically, without reserving past the protocol limit.
@@ -256,6 +267,14 @@ pub const RpcInput = struct {
             defer self.cv.broadcast(io);
 
             const text = (result catch |err| {
+                if (err == error.PiLineTooLong and !self.closed) {
+                    self.queue.append(self.alloc, .{ .text = null, .while_running = false, .oversized = true }) catch |failure| {
+                        self.err = failure;
+                        self.closed = true;
+                        return;
+                    };
+                    continue;
+                }
                 self.err = err;
                 self.closed = true;
                 return;
@@ -598,6 +617,28 @@ test "PZZ RPC line delivers the final unterminated JSON command exactly once" {
     try expectRpcLine(&input, "{}\n");
     try expectRpcLine(&input, last);
     try std.testing.expect(try input.readLineAlloc() == null);
+}
+
+test "PZZ RPC line drops one oversized Pi request and recovers the next boundary" {
+    const a = std.testing.allocator;
+    const n = RpcInput.pi_line_limit;
+    const tail = "next\n";
+    const payload = try a.alloc(u8, n + 1 + tail.len);
+    defer a.free(payload);
+    @memset(payload, 'x');
+    payload[n] = '\n';
+    @memcpy(payload[n + 1 ..], tail);
+    var source = std.Io.Reader.fixed(payload);
+    var buf: [4096]u8 = undefined;
+    var limited = source.limited(.unlimited, &buf);
+    var input: RpcInput = .{ .alloc = a, .in = &limited.interface, .pi = true };
+    defer input.deinit();
+    try input.start();
+    try std.testing.expect((try input.next()).oversized);
+    const next = try input.next();
+    defer a.free(next.text.?);
+    try std.testing.expectEqualStrings(tail, next.text.?);
+    try std.testing.expect((try input.next()).text == null);
 }
 
 test "PZZ RPC line accepts exactly 128 KiB across 4096 byte reads with or without LF" {

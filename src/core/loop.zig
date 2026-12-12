@@ -1043,7 +1043,7 @@ pub const MessageConsumer = struct {
 pub const SteeringConsumer = struct {
     context: *anyopaque,
     cancel: ?*CancelSrc = null,
-    put_fn: *const fn (*anyopaque, []const u8, *bool) anyerror!void,
+    put_fn: *const fn (*anyopaque, []const u8, []const providers.ImagePart, *bool) anyerror!void,
 };
 
 pub const SteeringSource = struct {
@@ -1107,8 +1107,10 @@ pub const Opts = struct {
     /// Optional durable custom-start receipt; written before rendering.
     start_committed: ?*bool = null,
     prompt: []const u8 = "",
-    /// Text-only user messages following the primary prompt in this request.
+    /// User messages following the primary prompt in this request.
     additional_prompts: []const []const u8 = &.{},
+    /// Empty for a text-only batch. Otherwise one group per additional prompt.
+    additional_images: []const []const providers.ImagePart = &.{},
     model: []const u8,
     provider_label: ?[]const u8 = null,
     provider: *providers.Provider,
@@ -1871,9 +1873,12 @@ pub const LoopCtx = struct {
             receipt.* = false;
         };
         if (opts.sid.len == 0) return error.EmptySessionId;
-        if (opts.start == .prompt and opts.prompt.len == 0) return error.EmptyPrompt;
+        if (opts.start == .prompt and opts.prompt.len == 0 and opts.images.len == 0) return error.EmptyPrompt;
         if (opts.start == .custom and opts.additional_prompts.len != 0) return error.InvalidPromptBatch;
-        for (opts.additional_prompts) |text| if (text.len == 0) return error.EmptyPrompt;
+        if (opts.additional_images.len != 0 and opts.additional_images.len != opts.additional_prompts.len) return error.InvalidPromptBatch;
+        for (opts.additional_prompts, 0..) |text, i| {
+            if (text.len == 0 and (opts.additional_images.len == 0 or opts.additional_images[i].len == 0)) return error.EmptyPrompt;
+        }
         if (opts.model.len == 0) return error.EmptyModel;
         if (opts.compactor != null and opts.compact_every == 0) return error.InvalidCompactEvery;
 
@@ -1997,9 +2002,10 @@ pub const LoopCtx = struct {
                 }, null);
                 // Each append may reload history after compaction. Install the
                 // next user message only once the preceding append has finished.
-                for (opts.additional_prompts) |text| {
-                    hist.pushPromptDup(text, &.{}) catch |err| return failWithReport(opts, .store_append, err);
-                    try emitPrompt(opts, &append_ct, &hist, nowMs(opts), .{ .text = text }, null);
+                for (opts.additional_prompts, 0..) |text, i| {
+                    const images: []const providers.ImagePart = if (opts.additional_images.len != 0) opts.additional_images[i] else &.{};
+                    hist.pushPromptDup(text, images) catch |err| return failWithReport(opts, .store_append, err);
+                    try emitPrompt(opts, &append_ct, &hist, nowMs(opts), .{ .text = text, .images = if (images.len == 0) null else images }, null);
                 }
             },
             .custom => {
@@ -2310,11 +2316,11 @@ pub const LoopCtx = struct {
         try self.opts.mode.push(.{ .session = ev });
     }
 
-    fn putSteeringPrompt(ctx: *anyopaque, text: []const u8, committed: *bool) anyerror!void {
+    fn putSteeringPrompt(ctx: *anyopaque, text: []const u8, images: []const providers.ImagePart, committed: *bool) anyerror!void {
         const self: *LoopCtx = @ptrCast(@alignCast(ctx));
-        if (text.len == 0) return error.EmptyPrompt;
-        try self.hist.pushPromptDup(text, &.{});
-        try emitPrompt(self.opts, &self.append_ct, &self.hist, nowMs(self.opts), .{ .text = text }, committed);
+        if (text.len == 0 and images.len == 0) return error.EmptyPrompt;
+        try self.hist.pushPromptDup(text, images);
+        try emitPrompt(self.opts, &self.append_ct, &self.hist, nowMs(self.opts), .{ .text = text, .images = if (images.len == 0) null else images }, committed);
     }
 
     fn putPreparedMessage(ctx: ?*anyopaque, message: QueuedMessage, committed: *bool) anyerror!void {

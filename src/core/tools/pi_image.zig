@@ -130,7 +130,10 @@ pub fn prepare(alloc: Allocator, mime: []const u8, raw: []const u8, opts: Option
 /// the header, so a PNG whose header lies about its size is judged as the
 /// picture it holds.
 fn preparePng(alloc: Allocator, raw: []const u8, opts: Options) Error!Outcome {
-    var image = image_decode.decodeBytes(alloc, raw) orelse return .{ .failed = .cannot_resize };
+    var image = image_decode.decodePng(alloc, raw) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .failed = .cannot_resize },
+    };
     defer image.deinit(alloc);
     if (fits(image.width, image.height, raw.len, opts)) return try asItIs(alloc, "image/png", raw, image.width, image.height);
     return try resizePicture(alloc, image, opts);
