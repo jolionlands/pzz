@@ -1,5 +1,87 @@
 # Lessons Learned
 
+## Keep the selected provider and the request destination together
+
+A reload can change the order of equal model IDs. Enter accepts the
+picker's first row. Prefer the current provider's exact ID within the
+existing scope, even beyond the display cap. Preserve explicit navigation.
+When changing providers, resolve the old model before changing the label.
+Keep literal slashes and decline a change if it would reinterpret the ID.
+
+Before this fix, the picker test and two Linux PTY runs selected the
+128k provider instead of the active 64k provider. A loopback request
+also reached the old endpoint after an explicit provider switch. With
+Zig 0.17.0, all 18 focused tests passed. Six live selections each in a
+saved session and in memory verified the footer, model, request path and
+credential owner after two reloads. A live RPC model change followed by a
+provider change sent the prompt to the selected endpoint with the bare ID.
+
+## Keep summary bookkeeping out of terminal output
+
+A session can have hundreds of ordinary messages and no tool calls.
+Counting skipped messages and writing a diagnostic to stderr corrupted
+the visible draft in a debug terminal. The cancellation PTY reproduced
+the stray text twice. Keep the screen assertion and check the PTY byte
+stream for the diagnostic as well. Tool-call extraction is unchanged.
+On Linux with Zig 0.17.0, all 32 targeted tests passed after the change.
+
+## Keep native compaction responsive through the save decision
+
+Run native and Pi compaction through the same interactive worker lifecycle.
+A terminal interrupt stops the provider until the atomic save begins.
+Use the native request format and route, report timeouts and leave the
+source log intact on cancellation. A maximum-output stop may have no
+error. Run at most one compaction for it, and hold follow-up prompts if
+that attempt is interrupted. Check for a real hangup when a redraw fails.
+
+On Linux with Zig 0.17.0, a delayed provider on a synthetic seven-turn log
+was still active 1.15 s after Escape and 1.1 s after terminal disconnect.
+Both PTY checks failed waiting for a progress indication. After the fix,
+193 focused tests passed, including a timeout with no file changes and a
+successful save. All 37 terminal and compaction checks passed again after
+isolating the Windows path from the POSIX hangup poll. TLC rechecked 35 states in ManualCompaction and rejected
+both the missing join and the canceled save. The rename remains final
+once the saving phase begins.
+
+## Distinguish terminal hangup from an idle poll
+
+Timed terminal reads can return zero without a hangup. Poll first, drain
+final input and stop waiting at EOF. Retire a closed wake descriptor and
+give a terminal hangup priority over another worker notification. In a
+foreground job, cancel instead of accepting queued input. Preserve genuine
+descriptor errors. Exit via the existing cancel and join path without
+redrawing a closed terminal. Leave questions owned by another session
+unanswered.
+
+Three detached Linux PTYs still consumed CPU 1.05 s after disconnect.
+On Zig 0.17.0, 266 focused tests passed with five skips. In six live tests
+the client exited cleanly in 3 to 64 ms with saved and private sessions,
+an unanswered provider request, a shell command, import confirmation and
+Pi compaction. Active leases cleared, the shell child was reaped and both
+requests disconnected. The canceled summary left the log unchanged.
+TLC explored 153 states and detected all six deliberate faults. These
+tests cover terminal EOF independently of SIGHUP.
+
+## Reserve local actions before prompt expansion and queuing
+
+Check the command name, its expanded value and alternate submit paths.
+A synthetic provider received four local commands in the original PTY
+run. It received none after reserving clone, import, trust and llama.
+Clone preserves the active branch and its latest name and labels. Stage
+and validate a local import before switching history. Preserve the active
+provider, model and thinking level. Require confirmation because the next
+prompt can send that history. Only a successful history change should
+discard a staged attachment. Switching a preset must keep it.
+
+On Linux with Zig 0.17.0, 304 focused tests passed and one was skipped.
+The RPC test rejected seven submissions with an empty queue. Saved and
+in-memory PTYs exercised cancellation, missing and invalid files, a
+confirmed import, subsequent provider requests and unchanged originals.
+Only three intentional prompts reached the provider per conversation.
+TLC explored 24 distinct states and rejected six control defects.
+Interactive imports are limited to local JSONL files up to 8 MiB.
+Trust and llama.cpp commands explain configuration only.
+
 ## Keep session reports and the model footer current
 
 Read a snapshot of the active session even if it lives only in memory.

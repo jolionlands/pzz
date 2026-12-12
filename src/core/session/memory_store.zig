@@ -27,6 +27,17 @@ pub const Store = struct {
 
     /// The exported private transcript is linear. Copy its original events
     /// so tool payloads and reasoning survive a clone without a disk round trip.
+    /// Publish a complete snapshot. Ownership of the events and their
+    /// backing slice passes to this store only when insertion succeeds.
+    pub fn adopt(self: *Store, dest: []const u8, events: []Event) !void {
+        const key = try self.alloc.dupe(u8, dest);
+        errdefer self.alloc.free(key);
+        self.mutex.lockUncancelable(iog.get());
+        defer self.mutex.unlock(iog.get());
+        if (self.histories.contains(dest)) return error.SessionAlreadyExists;
+        try self.histories.put(self.alloc, key, .fromOwnedSlice(events));
+    }
+
     pub fn forkBefore(self: *Store, src: []const u8, dest: []const u8, before_prompt: ?usize) !void {
         self.mutex.lockUncancelable(iog.get());
         defer self.mutex.unlock(iog.get());

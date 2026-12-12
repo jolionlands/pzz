@@ -166,6 +166,10 @@ The model picker lists the models of the cycle list plus the models of the
 | `/sessions` | The list of the stored sessions. |
 | `/tree` | The session tree: the forks and the resumes, as a tree. |
 | `/fork` | Branch the current session, or a chosen one, into a new session. |
+| `/clone` | Continue the active branch in a new session. |
+| `/import <path.jsonl>` | Confirm and open a local session copy. |
+| `/trust` | Show how to choose project trust at startup. |
+| `/llama` | Show how to configure a llama.cpp server. |
 | `/new` | Start a new session. |
 | `/resume` | Resume a session. |
 | `/name <name>` | Name the session. |
@@ -173,6 +177,22 @@ The model picker lists the models of the cycle list plus the models of the
 | `/export [path]` | Write the session out. HTML by default; a path ending in `.jsonl` writes the log. |
 | `/share` | Share the session. |
 | `/clear` | Clear the transcript. The session file is not touched. |
+
+Type these four commands directly into the idle composer. They cannot
+be queued with Ctrl+Q or Alt+Enter or invoked through a prompt template.
+`/trust` explains `--approve` and `--no-approve`. It leaves the trust
+decision unchanged. `/llama` gives setup guidance only.
+
+Use `/import "other history.jsonl"` for a filename with spaces. Choose
+**Import**, then **Submit**. Cancel is selected by default and Esc cancels.
+The file must be a regular local session log of at most 8 MiB. Import
+opens a new session for the current working directory and keeps the current
+provider, model and thinking level. **Your next prompt can send the imported
+history to that provider.** Check the source before confirming.
+
+Both clone and import leave the source file unchanged. In `--no-session`
+mode they replace the conversation in memory without saving a session file.
+On cancellation or failure, your existing conversation stays active.
 
 Session totals cover all recorded messages and requests. In a
 `--no-session` run the report and chart read the conversation in memory.
@@ -225,8 +245,13 @@ its own, and it does not enter the session log.
 The model, the provider and the thinking level are shown in the footer and
 change as you move through them.
 
-- `/model` and Ctrl+L pick a model.
-- `/provider` picks a provider.
+- `/model` and Ctrl+L pick a model. If several providers offer the same
+  ID, typing that ID in full prefers the active provider within the picker
+  scope, including after `/reload`. Use the arrow keys to pick another row.
+- `/provider` changes the provider and keeps the current model ID. It
+  removes an old provider prefix and preserves literal slashes in the ID.
+  If the ID would be reinterpreted as another model reference, the command
+  leaves the selection unchanged. Pick a model on the desired provider.
 - `/thinking` and Shift+Tab change the thinking level.
 
 ## Reloading

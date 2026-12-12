@@ -61,7 +61,7 @@ or appear in a queue response.
 |---|---|---|
 | `prompt` | `follow_up`, `steer` | Run a prompt. With a Pi profile, a busy `prompt` needs `streamingBehavior` set to `steer` or `followUp`. The named commands choose their respective queues. Steering comes first. [Queue settings](settings.md#the-keys-of-pis-settings-that-pz-acts-on) control batching. |
 | `model` | `set_model` | Select the model by ID or name. |
-| `provider` | - | Select the provider by name. |
+| `provider` | - | Select the provider by name and keep the model ID. A switch that would reinterpret the ID as another model reference fails without changing either setting. |
 | `tools` | - | Set or show the enabled tools. |
 | `bg` | - | The background jobs. |
 | `login` | - | Log in. |
@@ -106,6 +106,12 @@ identifies the resource's path, scope and origin. Only invocable resources
 are included. Extension commands are unavailable in this RPC mode.
 Prompts without explicit descriptions have an empty description in RPC.
 The native protocol retains `get_commands` as an alias for `commands`.
+
+Pi RPC rejects `/clone`, `/import`, `/trust` and `/llama` in `prompt`,
+`steer` and `follow_up`, including prompt templates that expand to these
+actions. Keep these commands out of the message queue. Use the `clone`
+RPC request to copy the active branch. Import requires confirmation in
+the interactive composer.
 
 ```json
 {"type":"get_commands","id":"list"}

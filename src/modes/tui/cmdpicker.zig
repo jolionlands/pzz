@@ -203,7 +203,7 @@ pub const pi_cmds = [_]Cmd{
     .{ .name = "thinking", .hint = "<level>", .desc = "Set thinking level" },
     .{ .name = "scoped-models", .desc = "Enable/disable models for Ctrl+P cycling" },
     .{ .name = "export", .desc = "Export session (HTML default, or specify path: .html/.jsonl)" },
-    .{ .name = "import", .desc = "Import and resume a session from a JSONL file" },
+    .{ .name = "import", .hint = "<path.jsonl>", .desc = "Import a session from a local JSONL file" },
     .{ .name = "share", .desc = "Share session via a Radius artifact or a GitHub gist" },
     .{ .name = "bug", .hint = "<description>", .desc = "Report a bug to the Pi developers" },
     .{ .name = "copy", .desc = "Copy last agent message to clipboard" },
@@ -213,7 +213,7 @@ pub const pi_cmds = [_]Cmd{
     .{ .name = "hotkeys", .desc = "Show all keyboard shortcuts" },
     .{ .name = "fork", .desc = "Create a new fork from a previous user message" },
     .{ .name = "clone", .desc = "Duplicate the current session at the current position" },
-    .{ .name = "trust", .desc = "Save project trust decision for future sessions" },
+    .{ .name = "trust", .desc = "Show project trust options for this run" },
     .{ .name = "login", .hint = "<provider>", .desc = "Configure provider authentication" },
     .{ .name = "logout", .desc = "Remove provider authentication" },
     .{ .name = "new", .desc = "Start a new session" },
@@ -221,7 +221,7 @@ pub const pi_cmds = [_]Cmd{
     .{ .name = "resume", .desc = "Resume a different session" },
     .{ .name = "reload", .desc = "Reload keybindings, extensions, skills, prompts, themes, and context files" },
     .{ .name = "quit", .desc = "Quit pi" },
-    .{ .name = "llama", .desc = "Manage llama.cpp router models" },
+    .{ .name = "llama", .desc = "Show how to use local llama.cpp models" },
     .{ .name = "mcp", .desc = "Show MCP servers and tools" },
     .{ .name = "keys", .desc = "Edit keyboard shortcuts" },
     .{ .name = "image", .hint = "<path>", .desc = "Preview a local image" },
@@ -610,6 +610,10 @@ fn piMatchScore(token: []const u8, text: []const u8) ?i32 {
     /// segment of the id, a match at a word boundary, and finally a plain
     /// subsequence. Ties keep the order the list came in, which is Pi's.
     pub fn updateModelArgs(src: []const []const u8, prefix: []const u8) ?Picker {
+        return updateProviderModelArgs(src, prefix, "");
+    }
+
+    pub fn updateProviderModelArgs(src: []const []const u8, prefix: []const u8, provider: []const u8) ?Picker {
         var cp = Picker{ .matches = undefined, .n = 0, .arg_src = src };
         if (prefix.len == 0) {
             for (src, 0..) |_, i| {
@@ -619,12 +623,31 @@ fn piMatchScore(token: []const u8, text: []const u8) ?i32 {
             }
             return if (cp.n == 0) null else cp;
         }
+        // Enter accepts the first match. A reload can change registry order,
+        // so put the active provider's exact ID ahead of namesakes. Look
+        // through the full scope before truncating the visible matches.
+        var preferred: ?usize = null;
+        if (provider.len != 0) {
+            for (src, 0..) |item, i| {
+                const slash = std.mem.indexOfScalar(u8, item, '/') orelse continue;
+                if (std.mem.eql(u8, item[0..slash], provider) and std.mem.eql(u8, item[slash + 1 ..], prefix)) {
+                    preferred = i;
+                    break;
+                }
+                if (preferred == null and std.mem.eql(u8, item, prefix)) preferred = i;
+            }
+        }
+        if (preferred) |i| {
+            cp.matches[0] = @intCast(i);
+            cp.n = 1;
+        }
         // One pass per tier, so the matches of a tier keep the list's order
         // (Pi's order) instead of being sorted again.
         var tier: u8 = 0;
         while (tier <= model_tier_last) : (tier += 1) {
             for (src, 0..) |item, i| {
                 if (cp.n >= max_match) return cp;
+                if (preferred == i) continue;
                 const rank = modelMatchTier(item, prefix) orelse continue;
                 if (rank != tier) continue;
                 cp.matches[cp.n] = @intCast(i);

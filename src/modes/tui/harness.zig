@@ -396,6 +396,12 @@ pub const Ui = struct {
     }
 
     pub fn onKey(self: *Ui, key: editor.Key) !editor.Action {
+        return self.onKeyWithEcho(key, true);
+    }
+
+    /// A private local action submits the draft without recording its
+    /// arguments in recall history or adding a transient transcript block.
+    pub fn onKeyWithEcho(self: *Ui, key: editor.Key, echo: bool) !editor.Action {
         // Search takes the arrows even when the saved draft wraps or is empty.
         if (self.ed.searchingHistory()) return self.ed.apply(key);
         // Intercept up/down for wrapped-line navigation
@@ -420,7 +426,9 @@ pub const Ui = struct {
         if (self.ed.searchingHistory()) self.picker = null;
         if (act == .submit) {
             const raw = self.ed.text();
-            if (self.ed.loginDraft()) {
+            if (!echo) {
+                self.ed.clear();
+            } else if (self.ed.loginDraft()) {
                 // The local dispatcher already owns the expanded command.
                 // Pi drops exactly one user block after handling it.
                 self.ed.clear();
@@ -1016,7 +1024,7 @@ pub const Ui = struct {
                     // a subsequence); the other arguments keep the prefix and
                     // fuzzy order.
                     self.picker = if (std.mem.eql(u8, prefix[0..sp], "model"))
-                        cmdpicker_mod.Picker.updateModelArgs(src, arg)
+                        cmdpicker_mod.Picker.updateProviderModelArgs(src, arg, self.panels.provider.items)
                     else
                         cmdpicker_mod.Picker.updateArgs(src, arg);
                 }
@@ -1191,7 +1199,7 @@ pub const Ui = struct {
         const active = self.panels.run_state == .streaming or self.panels.run_state == .tool or self.panels.finishing_turn or compact_on;
         if (active) self.spin +%= 1;
 
-        if (self.pi) return self.drawPiBorderStatus(y, compact_on);
+        if (self.pi or self.manual_compaction != .off) return self.drawPiBorderStatus(y, compact_on);
 
         var lbl_buf: [128]u8 = undefined;
         const status: ?BorderStatus = if (self.panels.finishing_turn)
@@ -2974,6 +2982,27 @@ test "updatePreview slash overrides file mode" {
     try ui.updatePreview();
     try std.testing.expect(ui.picker != null);
     try std.testing.expect(ui.path_items == null); // not file mode
+}
+
+test "PZZ model route keeps an exact ID on its provider and still permits navigation" {
+    var ui = try Ui.init(std.testing.allocator, 60, 10, "old", "acme");
+    defer ui.deinit();
+    const refs = [_][]const u8{ "other/m64", "acme/m64", "vendor/small", "acme/vendor/small" };
+    ui.arg_src = &refs;
+
+    try ui.ed.setText("/model m64");
+    try ui.updatePreview();
+    var cp = ui.picker orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("acme/m64", cp.selectedArg().?);
+    cp.down();
+    try std.testing.expectEqualStrings("other/m64", cp.selectedArg().?);
+
+    try ui.ed.setText("/model other/m64");
+    try ui.updatePreview();
+    try std.testing.expectEqualStrings("other/m64", ui.picker.?.selectedArg().?);
+    try ui.ed.setText("/model vendor/small");
+    try ui.updatePreview();
+    try std.testing.expectEqualStrings("acme/vendor/small", ui.picker.?.selectedArg().?);
 }
 
 test "updatePreview /model dropdown lists and narrows a models.json ref" {
@@ -5234,9 +5263,17 @@ test "PZZ finishing keeps the observed stop separate from a joined turn" {
 }
 
 test "PZZ manual compaction announces the pending request, countdown and cancellation" {
+    try verifyCompactionStatus(true);
+}
+
+test "PZZ native compaction displays time left, cancel and saving states" {
+    try verifyCompactionStatus(false);
+}
+
+fn verifyCompactionStatus(pi_mode: bool) !void {
     var ui = try Ui.init(std.testing.allocator, 88, 16, "m", "p");
     defer ui.deinit();
-    ui.setPiMode(true);
+    ui.setPiMode(pi_mode);
     ui.panels.run_state = .streaming;
     ui.manual_compaction = .running;
     var raw: [65536]u8 = undefined;

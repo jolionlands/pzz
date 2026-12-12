@@ -2917,7 +2917,7 @@ fn settingsMutationCommand(line: []const u8) bool {
     const end = std.mem.indexOfAny(u8, body, " \t") orelse body.len;
     const command = resources.slash_cmd_map.get(body[0..end]) orelse return false;
     return switch (command) {
-        .model, .provider, .tools, .new, .@"resume", .tree, .fork, .compact, .undo, .settings, .login, .logout, .reload, .scoped_models, .thinking, .plan, .plan_status => true,
+        .model, .provider, .tools, .new, .@"resume", .tree, .fork, .clone, .import, .compact, .undo, .settings, .login, .logout, .reload, .scoped_models, .thinking, .plan, .plan_status => true,
         else => false,
     };
 }
@@ -3487,11 +3487,18 @@ const LiveTurn = struct {
 
     const Completion = struct {
         err_name: ?[]const u8 = null,
+        summary_interrupted: bool = false,
         write_failed: bool = false,
         error_shown: bool = false,
 
+        fn afterCompaction(self: Completion, outcome: AutoCompactOutcome) Completion {
+            var completed = self;
+            completed.summary_interrupted = outcome == .interrupted;
+            return completed;
+        }
+
         fn keepDrafts(self: Completion) bool {
-            return self.write_failed and self.err_name != null;
+            return self.summary_interrupted or (self.write_failed and self.err_name != null);
         }
 
         fn reportError(self: Completion, ui: *tui_harness.Ui) !void {
@@ -4497,6 +4504,34 @@ fn followModelRef(
     return provider.*;
 }
 
+/// An explicit provider change carries the model ID, never a reference
+/// that could route the next prompt back to a different provider. Resolve
+/// against the old provider first to preserve literal IDs containing '/'.
+fn changeProvider(
+    alloc: std.mem.Allocator,
+    registry: ?*const models_json.Registry,
+    provider: *([]const u8),
+    provider_owned: *?[]u8,
+    model: *([]const u8),
+    model_owned: *?[]u8,
+    next: []const u8,
+) !bool {
+    const entries = if (registry) |reg| reg.models else &.{};
+    const id = core.providers.model_id.target(entries, provider.*, model.*).id;
+    const dest = core.providers.model_id.target(entries, next, id);
+    if (!std.mem.eql(u8, dest.id, id) or !std.mem.eql(u8, dest.provider.?, next)) return false;
+
+    const name = try alloc.dupe(u8, next);
+    errdefer alloc.free(name);
+    if (!std.mem.eql(u8, id, model.*)) try replaceOwnedText(alloc, model, model_owned, id);
+    if (provider_owned.*) |old| alloc.free(old);
+    provider_owned.* = name;
+    provider.* = name;
+    return true;
+}
+
+const ambiguous_model_msg = "model ID would resolve to a different target, choose a provider/model explicitly";
+
 fn replaceOwnedText(
     alloc: std.mem.Allocator,
     current: *([]const u8),
@@ -4631,6 +4666,7 @@ fn stdoutFd() std.posix.fd_t {
 }
 
 const TuiHooks = struct {
+    memory: ?*core.session.MemoryStore = null,
     stdin_fd: std.posix.fd_t = default_stdin_fd,
     live: ?bool = null,
     raw_mode: bool = true,
@@ -6137,7 +6173,8 @@ fn execWithIoTuiHooksOwned(
     // by default. The user must opt in via --continue, --resume,
     // --session, --session-id or --fork.  --no-session always wins.
     const headless_default = run_cmd.headlessUnpersisted();
-    if (run_cmd.no_session or headless_default) {
+    const in_memory = run_cmd.no_session or headless_default;
+    if (in_memory) {
         // `--no-session` keeps the run off disk, but the id it was given is
         // still the id of the session it runs in, the way pi keeps it on its
         // in-memory session manager.
@@ -6657,6 +6694,7 @@ fn execWithIoTuiHooksOwned(
         defer alloc.free(startup_warnings);
         var tui_launch = tui_hooks;
         tui_launch.startup_warnings = startup_warnings;
+        if (in_memory) tui_launch.memory = &memory_store;
 
         if (run_cmd.profile != null and tools_rt.pi != null) {
             const state = &tools_rt.pi.?;
@@ -6763,7 +6801,7 @@ fn execWithIoTuiHooksOwned(
                 if (native_route) |*route| route else null,
                 pi_info,
                 .{
-                    .memory = if (sess_store == &memory_store.session_store) &memory_store else null,
+                    .memory = if (in_memory) &memory_store else null,
                     .fresh_session = fresh_session,
                     .models = try rpc_models.unique(alloc, registry_rows),
                 .commands = &resource_cmds,
@@ -7799,6 +7837,7 @@ fn runTui(
 ) !void {
     const home = run_cmd.home;
     // The pasted image of this run: the temp file goes when the run ends.
+    var pasted_image = PasteImage{};
     defer pasted_image.clear(alloc);
     defer clearPendingVerifier();
     var ctl_audit = RuntimeCtlAudit{ .hooks = audit_hooks };
@@ -8213,6 +8252,8 @@ fn runTui(
     var popts = thinking.toProviderOpts();
     var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .catalog = model_catalog, .models = &registry };
     selection_refs.presence = &presence;
+    selection_refs.memory = tui_hooks.memory;
+    selection_refs.attachment = &pasted_image;
     reload_target.selection = selection_refs;
     reload_target.ui = &ui;
     // Pi mode: the loop runs Pi's own automatic compaction; pz's percentage trigger stays off.
@@ -8411,10 +8452,7 @@ fn runTui(
         const init_text = init_expanded orelse prompt;
         // pi's session model scope: `/model <name>` may only name a model the
         // scope holds, so a name outside it is refused, not applied.
-        const init_refusal: ?[]u8 = if (modelArgOf(prompt)) |name|
-            try modelScopeRefusal(alloc, cycle_scope, name)
-        else
-            null;
+        const init_refusal = try commandRefusal(alloc, cycle_scope, prompt, init_expanded, resource_cmds);
         defer if (init_refusal) |m| alloc.free(m);
         if (init_refusal) |m| try writeTextLine(alloc, &init_cmd_out.writer, "{s}\n", .{m});
         // `pz /startup` in a terminal: the composer's answer, not a pointer
@@ -8431,7 +8469,9 @@ fn runTui(
                 .keys_panel = &keys_panel,
                 .files = &files_tracker,
                 .settings_path = piSettingsPath(&run_cmd),
+                .import_ask = if (raw_on) &prompt_ask_ctx.ask_hook else null,
                 .compact_surface = if (raw_on) .{
+                    .retry = run_cmd.pi_retry,
                     .reader = &reader,
                     .out = out,
                     .ui = &ui,
@@ -8460,13 +8500,14 @@ fn runTui(
             &thinking,
             provider,
         );
-        if (cmd == .quit) return;
+        if (reader.input_closed or cmd == .quit) return;
         if (thinking != thinking_before) {
             popts = thinking.toProviderOpts();
             ui.panels.setThinkingLevel(thinkingLabel(thinking));
             ui.border_fg = thinkingBorderFg(thinking);
         }
         if (cmd == .clear) {
+            pasted_image.clear(alloc);
             ui.clearTranscript();
         }
         if (cmd == .copy) {
@@ -8497,7 +8538,8 @@ fn runTui(
             try ui.panels.setSessionName(resumed_name orelse "");
         }
         if (cmd == .undo) {
-            try runUndoForTui(alloc, &ui, session_dir_path, no_session, sid.*, prompt, false, selection_refs, null);
+            try runUndoForTui(alloc, &ui, session_dir_path, no_session, sid.*, prompt, false, selection_refs, if (raw_on) &reader else null);
+            if (reader.input_closed) return;
         }
         if (cmd == .select_model) {
             ui.ov = try openModelOverlay(alloc, scope_models, &registry, model);
@@ -8676,7 +8718,7 @@ fn runTui(
         };
 
         live_tctx.approver = &live_approver_impl.approver;
-        var pending = PendingQueue{};
+        var pending = PendingQueue{ .commands = resource_cmds };
         defer pending.deinit(alloc);
         pending.bind(alloc, &live_tctx, &live_turn);
         var keys_parent: ?tui_overlay.Overlay = null;
@@ -8825,6 +8867,9 @@ fn runTui(
             else
                 reader.nextSized(ui.frm.w, ui.frm.h);
             if (builtin.is_test) test_events_processed += 1;
+            // EOF can finish a partial paste. Do not redraw or submit it.
+            // Leave through the normal cancel and join defers.
+            if (reader.input_closed) return;
             switch (ev) {
                 .key => |key| {
                     // Any key snaps the crest's intro to its settled frame;
@@ -8914,7 +8959,7 @@ fn runTui(
                                         try ui.tr.infoText(reason);
                                     } else if (center_presence.samePathText(cwd_path, project)) {
                                         try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
-                                        if (startFreshSession(alloc, sid, run_cmd.profile != null, &tools_rt.plan, &ui, session_dir_path)) |_| {
+                                        if (startFreshSession(alloc, sid, run_cmd.profile != null, &tools_rt.plan, &ui, session_dir_path, &pasted_image)) |_| {
                                             try showNewSessionFolder(&ui, cwd_path);
                                             try setTerminalTitle(alloc, out, run_cmd.profile != null, ui.panels.session_name, safe_cwd.text, &title_name);
                                             try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .ok, null, &.{});
@@ -8953,6 +8998,7 @@ fn runTui(
                                             try infoTextSafe(alloc, &ui, message);
                                             break :failed true;
                                         };
+                                        if (reader.input_closed) return;
                                         if (handled) {
                                             next_presence_scan = 0;
                                             try ui.draw(out);
@@ -9609,6 +9655,11 @@ fn runTui(
                         try ui.draw(out);
                         continue;
                     };
+                    if (alternate) |text| if (localDraftCommand(text) != null or malformedNamedDraft(text, resource_cmds)) {
+                        try ui.tr.infoText("Local commands cannot be queued. Press Enter to run the command.");
+                        try ui.draw(out);
+                        continue;
+                    };
                     if (pre orelse alternate) |prompt| if (std.mem.eql(u8, slashCommandName(prompt) orelse "", "image")) {
                         defer if (pre) |text| alloc.free(text);
                         const line = std.mem.trim(u8, prompt, " \t");
@@ -9651,6 +9702,17 @@ fn runTui(
                         continue;
                     };
                     // Pi: Alt+Enter while idle behaves like Enter.
+                    const rendered = if (pre orelse alternate) |text| draftExpansion(alloc, text, resource_cmds) catch |err| {
+                        if (pre) |owned| alloc.free(owned);
+                        return err;
+                    } else null;
+                    defer if (rendered) |text| alloc.free(text);
+                    if (alternate != null and expandedLocalAction(rendered)) {
+                        try ui.tr.infoText("Local commands cannot be queued. Type the command directly.");
+                        try ui.draw(out);
+                        continue;
+                    }
+                    const private_action = if (pre) |text| reservedLocalAction(text) or malformedNamedDraft(text, resource_cmds) or expandedLocalAction(rendered) else false;
                     const act: tui_editor.Action = if (stop_turn)
                         .interrupt
                     else if (snap.len == 0 and bindings.matches(.command_center, key))
@@ -9658,7 +9720,7 @@ fn runTui(
                     else if (key == .left and snap.len == 0)
                         .none
                     else
-                        try ui.onKey(eff_key);
+                        try ui.onKeyWithEcho(eff_key, !private_action);
                     switch (act) {
                         .submit => {
                             // UXJ-14: a failures row stays only until the next
@@ -9689,17 +9751,19 @@ fn runTui(
                             // A prompt template or a skill command is expanded
                             // before the slash dispatcher sees the line: the
                             // expanded text is what the model receives.
-                            const expansion = if (tui_editor.isLoginCommand(prompt)) resources.Expansion{} else try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
+                            const expansion = if (rendered) |text|
+                                resources.Expansion{ .text = text }
+                            else if (tui_editor.isLoginCommand(prompt))
+                                resources.Expansion{}
+                            else
+                                try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
                             const expanded = expansion.text;
-                            defer if (expanded) |e| alloc.free(e);
+                            defer if (expanded) |e| if (rendered == null) alloc.free(e);
                             if (expansion.failure) |failure| try showSkillExpansionError(alloc, &ui, failure);
                             const send_text = expanded orelse prompt;
                             // pi's session model scope: `/model <name>` may only
                             // name a model the scope holds.
-                            const cmd_refusal: ?[]u8 = if (modelArgOf(prompt)) |name|
-                                try modelScopeRefusal(alloc, cycle_scope, name)
-                            else
-                                null;
+                            const cmd_refusal = try commandRefusal(alloc, cycle_scope, prompt, expanded, resource_cmds);
                             defer if (cmd_refusal) |m| alloc.free(m);
                             if (cmd_refusal) |m| try writeTextLine(alloc, &cmd_out.writer, "{s}\n", .{m});
                             const cmd: CmdRes = if (cmd_refusal != null) .handled else if (expanded != null) .unhandled else try handleSlashCommandWithStore(
@@ -9710,8 +9774,10 @@ fn runTui(
                                     .keys_panel = &keys_panel,
                                     .files = &files_tracker,
                                     .settings_path = piSettingsPath(&run_cmd),
+                                    .import_ask = if (raw_on) &prompt_ask_ctx.ask_hook else null,
                                     .new_session_busy = live_turn.isBusy() or settings_turn.current != null or pending.total() != 0,
                                     .compact_surface = if (raw_on) .{
+                                        .retry = run_cmd.pi_retry,
                                         .reader = &reader,
                                         .out = out,
                                         .ui = &ui,
@@ -9740,12 +9806,12 @@ fn runTui(
                                 &thinking,
                                 provider,
                             );
-                            if (cmd == .quit) return;
+                            if (reader.input_closed or cmd == .quit) return;
                             // UX-15: pi leaves no echo of a line it answers
                             // itself: the commands pi answers open a selector
                             // or show a status, not a copy of the typed line.
-                            const pi_no_echo = ui.pi and piCommandLeavesNoEcho(prompt);
-                            if (pi_no_echo) ui.tr.dropLastBlock();
+                            const pi_no_echo = expandedLocalAction(expanded) or (ui.pi and piCommandLeavesNoEcho(prompt));
+                            if (pi_no_echo and !private_action) ui.tr.dropLastBlock();
                             if (thinking != thinking_before) {
                                 popts = thinking.toProviderOpts();
                                 ui.panels.setThinkingLevel(thinkingLabel(thinking));
@@ -9753,6 +9819,7 @@ fn runTui(
                             }
                             if (cmd == .scoped_models) try runScopedModels(alloc, prompt, &scope_owned, &models_list, picker_models, &cmd_out.writer);
                             if (cmd == .clear) {
+                                pasted_image.clear(alloc);
                                 ui.clearTranscript();
                                 try ui.draw(out);
                                 continue;
@@ -9804,6 +9871,7 @@ fn runTui(
                             }
                             if (cmd == .undo) {
                                 try runUndoForTui(alloc, &ui, session_dir_path, no_session, sid.*, prompt, live_turn.isBusy() or pending.total() != 0, selection_refs, &reader);
+                                if (reader.input_closed) return;
                                 try ui.draw(out);
                                 continue;
                             }
@@ -9973,6 +10041,7 @@ fn runTui(
                             // Bash mode: !cmd or !!cmd
                             if (parseBashCmd(prompt)) |bcmd| {
                                 try runBashMode(alloc, &ui, bcmd, sid.*, store, pol, &reader, out);
+                                if (reader.input_closed) return;
                                 try ui.draw(out);
                                 continue;
                             }
@@ -10165,7 +10234,7 @@ fn runTui(
                                 // "followUp"})` (interactive-mode.js:3632-3638)
                                 // appends `Follow-up: …` to the pending area and
                                 // says nothing in the chat (`handleFollowUp`).
-                                try pending.pushFollowUp(alloc, snap2);
+                                try pending.pushFollowUp(alloc, rendered orelse snap2);
                                 ui.ed.clear();
                                 try ui.updatePreview();
                                 try syncPending(&ui, input_mode, &pending);
@@ -10182,7 +10251,7 @@ fn runTui(
                                 try ui.tr.piShowStatus(if (ui.ed.loginDraft())
                                     "Finish or clear /login before restoring queued messages."
                                 else
-                                    "Finish or clear the shell command before restoring queued messages.");
+                                    "Finish or clear the local command before restoring queued messages.");
                             } else if (restored == 0) {
                                 try ui.tr.piShowStatus("No queued messages to restore");
                             } else {
@@ -10202,7 +10271,7 @@ fn runTui(
                         },
                         .paste_image => {
                             if (pre) |p| alloc.free(p);
-                            try pasteImage(alloc, &ui, run_cmd.tmp_dir, pol);
+                            try pasteImage(alloc, &ui, run_cmd.tmp_dir, pol, &pasted_image);
                             try ui.draw(out);
                         },
                         .reverse_cycle_model => {
@@ -10378,7 +10447,9 @@ fn runTui(
                             ask_ui_ctx.runShared(&reader, ask_txn.args.view(), if (presence.lease) |*lease| lease else null)
                         else
                             ask_ui_ctx.runOnMain(&reader, ask_txn.args.view());
+                        if (reader.input_closed) live_turn.requestCancel();
                         live_turn.finishAsk(ask_txn, answer);
+                        if (reader.input_closed) return;
                         try presence.update(.working);
                     }
 
@@ -10446,10 +10517,22 @@ fn runTui(
                         if (!retry_overflow) settings_turn.finishJoined(&live_turn);
                         try finishPlanUi(&ui, &tools_rt.plan, done.err_name == null);
                         var compact_out: AutoCompactOutcome = .skipped;
+                        const surface = ManualSurface{
+                            .reader = &reader,
+                            .out = out,
+                            .ui = &ui,
+                            .presence = &presence,
+                            .native_route = native_rt,
+                            .retry = live_tctx.pi_retry,
+                        };
 
-                        if (retry_overflow) {
-                            compact_out = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, true, provider, model);
-                            if (compact_out == .compacted) {
+                        // A max-output stop can have no error. Make one decision
+                        // before starting any summary so an interrupted overflow
+                        // cannot trigger a second threshold-driven attempt.
+                        if (retry_overflow or (done.err_name == null and auto_compact_on)) {
+                            compact_out = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, retry_overflow, provider, model, provider_label, surface);
+                            if (reader.input_closed) return;
+                            if (retry_overflow and compact_out == .compacted) {
                                 const retry_req = (try live_turn.cloneReq(alloc)) orelse return error.TestUnexpectedResult;
                                 defer {
                                     var req = retry_req;
@@ -10492,12 +10575,11 @@ fn runTui(
 
                         retried_overflow = false;
                         if (done.err_name != null) {
-                            if (compact_out != .stopped) try done.reportError(&ui);
-                        } else if (auto_compact_on) {
-                            _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model);
+                            if (compact_out != .stopped and compact_out != .interrupted) try done.reportError(&ui);
                         }
 
-                        if (try finishPending(&ui, input_mode, &pending, done)) {
+                        const completion = done.afterCompaction(compact_out);
+                        if (try finishPending(&ui, input_mode, &pending, completion)) {
                             ui.panels.run_state = .idle;
                             try ui.tr.infoText("Queued messages kept. Restore them to edit before retrying.");
                         } else if (pending.peekBatch(live_tctx.pi_queue_modes)) |batch| {
@@ -10736,10 +10818,7 @@ fn runTui(
 
             // pi's session model scope: `/model <name>` may only name a model
             // the scope holds.
-            const cmd_refusal: ?[]u8 = if (modelArgOf(trimmed)) |name|
-                try modelScopeRefusal(alloc, cycle_scope, name)
-            else
-                null;
+            const cmd_refusal = try commandRefusal(alloc, cycle_scope, trimmed, expanded, resource_cmds);
             defer if (cmd_refusal) |m| alloc.free(m);
             if (cmd_refusal) |m| try writeTextLine(alloc, out, "{s}\n", .{m});
             const cmd: CmdRes = if (cmd_refusal != null) .handled else if (expanded != null) .unhandled else try handleSlashCommandWithStore(
@@ -10769,6 +10848,7 @@ fn runTui(
             if (cmd == .quit) return;
             if (cmd == .scoped_models) try runScopedModels(alloc, trimmed, &scope_owned, &models_list, picker_models, out);
             if (cmd == .clear) {
+                pasted_image.clear(alloc);
                 ui.clearTranscript();
                 try ui.draw(out);
                 cmd_ct += 1;
@@ -10850,7 +10930,7 @@ fn runTui(
                 .captured_input = false,
             });
             try finishPlanUi(&ui, &tools_rt.plan, true);
-            if (auto_compact_on) _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model);
+            if (auto_compact_on) _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model, provider_label, null);
             turn_ct += 1;
         }
         if (turn_ct == 0 and cmd_ct == 0 and run_cmd.prompt == null) return error.EmptyPrompt;
@@ -11579,24 +11659,28 @@ fn newRpcSession(
     return !private and !has_parent;
 }
 
-fn rpcBranch(
+// A TUI clone keeps the current model, plan and visible transcript. RPC
+// also restores selection from the branch it is opening. Publish both kinds
+// only after the complete child has been created.
+fn branchSession(
     a: std.mem.Allocator,
     sid: *([]u8),
     directory: ?[]const u8,
     private: bool,
     memory: ?*core.session.MemoryStore,
-    store: *core.session.SessionStore,
+    store: ?*core.session.SessionStore,
     entry_id: ?[]const u8,
-    refs: SelectionRefs,
+    refs: ?SelectionRefs,
+    pi_layout: bool,
 ) !?[]u8 {
-    const next = try newSid(a, true);
+    const next = try newSid(a, pi_layout);
     errdefer a.free(next);
     var opened: ?std.Io.Dir = if (private) null else try iog.cwd().openDir(iog.get(), directory orelse return error.SessionDisabled, .{});
     defer if (opened) |*dir| dir.close(iog.get());
     var doc = if (opened) |dir|
         try core.session.fork.prepareSession(a, dir, sid.*, next)
     else
-        try pi_rpc_history.load(a, store, null, sid.*, true);
+        try pi_rpc_history.load(a, store orelse return error.SessionDisabled, null, sid.*, true);
     defer doc.deinit();
     var prompt: ?[]u8 = null;
     errdefer if (prompt) |s| a.free(s);
@@ -11615,8 +11699,8 @@ fn rpcBranch(
         break :blk entry.parentId();
     } else core.session.document.leaf(&doc) orelse return error.EmptySession;
     try core.session.fork.retainBranch(&doc, leaf);
-    var selection = try session_view.selection(a, &doc, refs.models);
-    defer selection.deinit();
+    var selection = if (refs) |r| try session_view.selection(a, &doc, r.models) else null;
+    defer if (selection) |*selected| selected.deinit();
     var plan = try preparePlanSelection(refs, &doc, null);
     defer if (plan) |*prepared| prepared.deinit();
     if (opened) |dir| {
@@ -11629,7 +11713,7 @@ fn rpcBranch(
     a.free(sid.*);
     sid.* = next;
     if (plan) |*prepared| prepared.accept();
-    refs.accept(a, &selection, null);
+    if (refs) |r| r.accept(a, &selection.?, null);
     return prompt;
 }
 
@@ -11756,7 +11840,10 @@ const RpcResources = struct {
         const result = try resources.expandResourceCommandLimited(alloc, line, self.commands, 8 * 1024 * 1024);
         errdefer if (result.text) |text| alloc.free(text);
         if (result.failure != null) return error.SkillReadFailed;
-        if (result.text) |text| if (tui_editor.isLoginCommand(text)) return error.LoginCommand;
+        if (result.text) |text| {
+            if (tui_editor.isLoginCommand(text)) return error.LoginCommand;
+            if (reservedLocalAction(text)) return error.LocalCommand;
+        }
         return result.text;
     }
 };
@@ -12072,6 +12159,10 @@ fn runRpc(
             .steer, .follow_up => req.message orelse req.text orelse req.arg orelse "",
             else => "",
         };
+        if (reservedLocalAction(submitted) or malformedNamedDraft(submitted, launch.commands)) {
+            try responder.fail(req.id, raw_cmd, "Run this local command in the interactive composer.");
+            continue;
+        }
         if (tui_editor.isLoginCommand(submitted)) {
             try responder.fail(req.id, raw_cmd, "Use the login command to authenticate.");
             continue;
@@ -12127,6 +12218,7 @@ fn runRpc(
             const message: []const u8 = switch (err) {
                 error.PolicyDenied => policy_denied_msg,
                 error.LoginCommand => "Use the login command to authenticate.",
+                error.LocalCommand => "Run this local command in the interactive composer.",
                 error.SkillReadFailed => "Unable to read the selected skill.",
                 error.ExpansionTooLarge => "Expanded prompt exceeds the 8 MiB limit.",
                 error.OutOfMemory => return err,
@@ -12370,7 +12462,11 @@ fn runRpc(
                     try responder.fail(req.id, raw_cmd, "missing provider value");
                     continue;
                 }
-                try replaceOwnedText(alloc, &provider_label, &provider_owned, next);
+                if (!try changeProvider(alloc, rpc_catalog, &provider_label, &provider_owned, &model, &model_owned, next)) {
+                    try runtimeCtlAudit(&ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .fail, .{ .text = ambiguous_model_msg, .vis = .mask }, &.{});
+                    try responder.fail(req.id, raw_cmd, ambiguous_model_msg);
+                    continue;
+                }
                 try runtimeCtlAudit(&ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .ok, null, &.{});
                 try responder.ok(req.id, raw_cmd, .{ .provider = provider_label });
             },
@@ -12688,7 +12784,7 @@ fn runRpc(
                         continue;
                     };
                     try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .sess, runtimeSessResName(), null, .start, null, &.{});
-                    const prompt = rpcBranch(alloc, sid, session_dir_path, no_session, launch.memory, store, entry, selection_refs) catch |err| {
+                    const prompt = branchSession(alloc, sid, session_dir_path, no_session, launch.memory, store, entry, selection_refs, true) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, raw_cmd, .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const message = switch (err) {
                             error.InvalidNavigationTarget => try alloc.dupe(u8, "Invalid entry ID for forking"),
@@ -12819,6 +12915,8 @@ fn runRpc(
                 }
                 const run = core.session.compactWithSummary(alloc, dir, sid.*, audit_hooks.now_ms(), .{
                     .provider = provider,
+                    .provider_label = provider_label,
+                    .control = nativeSummaryControl(tctx.pi_retry, audit_hooks.run_hooks.cancel, audit_hooks.run_hooks.abort_slot, null),
                     .model = model,
                     .budget = compactBudget(0),
                     .keep_tail_bytes = compactTailBytes(0),
@@ -12834,6 +12932,10 @@ fn runRpc(
                         .{ .text = @errorName(err), .vis = .mask },
                         &.{},
                     );
+                    if (nativeSummaryFailure(err)) |text| {
+                        try responder.fail(req.id, raw_cmd, text);
+                        continue;
+                    }
                     const err_msg = try report.rpc(alloc, "compact session", err);
                     defer alloc.free(err_msg);
                     try responder.fail(req.id, raw_cmd, err_msg);
@@ -13340,7 +13442,12 @@ fn handleSlashCommandWithStore(
     summary_provider: ?*core.providers.Provider,
 ) !CmdRes {
     const login = tui_editor.isLoginCommand(submitted);
-    const line = if (login) std.mem.trim(u8, submitted, " \t\r\n") else submitted;
+    const local = localDraftCommand(submitted);
+    const line = if (login or local != null) std.mem.trim(u8, submitted, " \t\r\n") else submitted;
+    if (!login and local != null and (line.ptr != submitted.ptr or std.mem.indexOfAny(u8, line, "\r\n") != null)) {
+        try out.writeAll("Use a single line starting with / for a local command.\n");
+        return .handled;
+    }
     if (login and std.mem.indexOfAny(u8, line, "\r\n") != null) {
         try out.writeAll("Use a single line for /login.\n");
         return .handled;
@@ -13702,7 +13809,12 @@ fn handleSlashCommandWithStore(
             }
             const argv: core.audit.Str = .{ .text = arg, .vis = .@"pub" };
             try runtimeCtlAudit(ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .start, null, &.{});
-            try replaceOwnedText(alloc, provider, provider_owned, arg);
+            const registry = if (resume_view) |view| view.refs.models orelse view.refs.catalog else null;
+            if (!try changeProvider(alloc, registry, provider, provider_owned, model, model_owned, arg)) {
+                try runtimeCtlAudit(ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .fail, .{ .text = ambiguous_model_msg, .vis = .mask }, &.{});
+                try out.writeAll(ambiguous_model_msg ++ "\n");
+                return .handled;
+            }
             if (resume_view) |view| syncModelFacts(view.ui, view.refs.catalog, provider.*, model.*);
             try runtimeCtlAudit(ctl_audit, alloc, "provider", .cfg, runtimeCfgResName(), argv, .ok, null, &.{});
             try writeTextLine(alloc, out, "provider set to {s}\n", .{provider.*});
@@ -13812,7 +13924,7 @@ fn handleSlashCommandWithStore(
                 return .handled;
             }
             try runtimeCtlAudit(ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
-            startFreshSession(alloc, sid, pi_layout, &tools_rt.plan, if (resume_view) |view| view.ui else null, if (no_session) null else session_dir_path) catch |err| {
+            startFreshSession(alloc, sid, pi_layout, &tools_rt.plan, if (resume_view) |view| view.ui else null, if (no_session) null else session_dir_path, if (resume_view) |view| view.refs.attachment else null) catch |err| {
                 const msg = try report.cli(alloc, "new session", err);
                 defer alloc.free(msg);
                 try out.writeAll(msg);
@@ -14033,6 +14145,83 @@ fn handleSlashCommandWithStore(
             try out.writeAll(tree);
             if (tree.len == 0 or tree[tree.len - 1] != '\n') try out.writeAll("\n");
         },
+        .trust => try out.writeAll("Project trust is set at startup. Use --no-approve to ignore project settings, or --approve for a trusted project. No saved decision was changed.\n"),
+        .llama => try out.writeAll("In-app llama.cpp router control is unavailable. Configure the server in models.json, then use /reload and /model.\n"),
+        .clone => {
+            if (arg.len != 0) {
+                try out.writeAll("Usage: /clone\n");
+                return .handled;
+            }
+            if (!pol.allowsCmd("fork")) {
+                try out.writeAll("blocked by policy: /clone\n");
+                return .handled;
+            }
+            if (try newSessionBlock(if (resume_view) |view| view.new_session_busy else false, bg_mgr)) |reason| {
+                try writeTextLine(alloc, out, "{s}\n", .{reason});
+                return .handled;
+            }
+            try runtimeCtlAudit(ctl_audit, alloc, "clone", .sess, runtimeSessResName(), null, .start, null, &.{});
+            const memory = if (resume_view) |view| view.refs.memory else null;
+            _ = branchSession(alloc, sid, session_dir_path, no_session, memory, session_store, null, null, pi_layout) catch |err| {
+                try runtimeCtlAudit(ctl_audit, alloc, "clone", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                if (err == error.OutOfMemory) return err;
+                switch (err) {
+                    error.EmptySession, error.SessionNotFound => try out.writeAll("Nothing to clone yet. Start a conversation first.\n"),
+                    else => try writeTextLine(alloc, out, "Could not clone session ({s}).\n", .{@errorName(err)}),
+                }
+                return .handled;
+            };
+            if (resume_view) |view| {
+                if (view.refs.attachment) |attachment| attachment.clear(alloc);
+                view.ui.panels.session_id = sid.*;
+            }
+            if (hub_activity.current()) |recorder| recorder.selectSession(sid.*);
+            try runtimeCtlAudit(ctl_audit, alloc, "clone", .sess, runtimeSessResName(), null, .ok, null, &.{});
+            try writeTextLine(alloc, out, "Cloned session {s}\n", .{core.session.path.sessionIdOf(sid.*)});
+        },
+        .import => {
+            if (arg.len == 0) {
+                try out.writeAll("Usage: /import <path.jsonl>\n");
+                return .handled;
+            }
+            if (!pol.allowsCmd("resume")) {
+                try out.writeAll("blocked by policy: /import\n");
+                return .handled;
+            }
+            if (resume_view == null or !resume_view.?.interactive or resume_view.?.import_ask == null) {
+                try out.writeAll("Open /import in the interactive composer to confirm a local import.\n");
+                return .handled;
+            }
+            const target = resume_view.?;
+            if (try newSessionBlock(target.new_session_busy, bg_mgr)) |reason| {
+                try writeTextLine(alloc, out, "{s}\n", .{reason});
+                return .handled;
+            }
+            const path = local_import.localPath(alloc, arg, home) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                try out.writeAll("Usage: /import <local path.jsonl>\n");
+                return .handled;
+            };
+            defer alloc.free(path);
+            if (!try confirmImport(alloc, target.import_ask.?, path, no_session)) {
+                try out.writeAll("Import cancelled.\n");
+                return .handled;
+            }
+            try runtimeCtlAudit(ctl_audit, alloc, "import", .sess, runtimeSessResName(), null, .start, null, &.{});
+            importSession(alloc, sid, path, session_dir_path, no_session, pi_layout, target) catch |err| {
+                try runtimeCtlAudit(ctl_audit, alloc, "import", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
+                if (err == error.OutOfMemory) return err;
+                switch (err) {
+                    error.ImportTooLarge, error.StreamTooLong => try out.writeAll("Import failed. Interactive import accepts up to 8 MiB.\n"),
+                    error.FileNotFound => try out.writeAll("Import failed. Session file not found.\n"),
+                    error.NotRegularFile => try out.writeAll("Import failed. Select a regular JSONL file.\n"),
+                    else => try writeTextLine(alloc, out, "Import failed ({s}). Current session unchanged.\n", .{@errorName(err)}),
+                }
+                return .handled;
+            };
+            try runtimeCtlAudit(ctl_audit, alloc, "import", .sess, runtimeSessResName(), null, .ok, null, &.{});
+            try out.writeAll("Session imported. The original file is unchanged.\n");
+        },
         .fork => {
             if (arg.len == 0) return .select_fork;
             if (resume_view) |view| if (view.new_session_busy) {
@@ -14058,7 +14247,10 @@ fn handleSlashCommandWithStore(
                 try out.writeAll(em);
                 return .handled;
             };
-            if (resume_view) |view| view.ui.panels.session_id = sid.*;
+            if (resume_view) |view| {
+                if (view.refs.attachment) |attachment| attachment.clear(alloc);
+                view.ui.panels.session_id = sid.*;
+            }
             try runtimeCtlAudit(ctl_audit, alloc, "fork", .sess, runtimeSessResName(), argv, .ok, null, &.{});
             try writeTextLine(alloc, out, "forked session {s}\n", .{sid.*});
         },
@@ -14146,12 +14338,22 @@ fn handleSlashCommandWithStore(
                     },
                 }
             }
-            const run = core.session.compactWithSummary(alloc, dir, sid.*, audit_hooks.now_ms(), .{
+            const terminal = if (resume_view) |view| view.compact_surface else null;
+            var native_job = NativeJob{
+                .alloc = alloc,
+                .dir = dir,
+                .sid = sid.*,
+                .now_ms = audit_hooks.now_ms(),
                 .provider = prov,
+                .provider_label = provider.*,
                 .model = model.*,
                 .budget = compactBudget(0),
                 .keep_tail_bytes = compactTailBytes(0),
-            }) catch |err| {
+                .parent = audit_hooks.run_hooks.cancel,
+                .slot = audit_hooks.run_hooks.abort_slot,
+                .retry = if (terminal) |surface| surface.retry else .{},
+            };
+            const run = native_job.execute(terminal) catch |err| {
                 try runtimeCtlAudit(
                     ctl_audit,
                     alloc,
@@ -14163,6 +14365,10 @@ fn handleSlashCommandWithStore(
                     .{ .text = @errorName(err), .vis = .mask },
                     &.{},
                 );
+                if (nativeSummaryFailure(err)) |text| {
+                    try writeTextLine(alloc, out, "{s}\n", .{text});
+                    return .handled;
+                }
                 const em = try report.cli(alloc, "compact session", err);
                 defer alloc.free(em);
                 try out.writeAll(em);
@@ -16210,6 +16416,10 @@ const help_rows = [_]HelpRow{
     .{ .name = "search", .usage = web_access_cmds.argumentHint(.search), .desc = web_access_cmds.description(.search), .gate = .web },
     .{ .name = "sessions", .desc = "List sessions" },
     .{ .name = "fork", .usage = "[id]", .desc = "Fork session" },
+    .{ .name = "clone", .desc = "Duplicate the active branch" },
+    .{ .name = "import", .usage = "<path.jsonl>", .desc = "Import a local session" },
+    .{ .name = "trust", .desc = "Show project trust options" },
+    .{ .name = "llama", .desc = "Show how to select a local llama.cpp model" },
     .{ .name = "compact", .desc = "Compact session" },
     .{ .name = "reload", .desc = "Reload context files and skills" },
     .{ .name = "thinking", .usage = "[level]", .desc = "Set the thinking level" },
@@ -16745,6 +16955,7 @@ fn openLocalImage(alloc: std.mem.Allocator, ui: *tui_harness.Ui, pol: *const Run
 /// Only the terminal thread owns these handles. The worker borrows the job
 /// until join and publishes progress through the existing atomic request clock.
 const ManualSurface = struct {
+    retry: core.loop.PiRetry = .{},
     ui: *tui_harness.Ui,
     reader: ?*tui_input.Reader,
     out: *std.Io.Writer,
@@ -16752,127 +16963,192 @@ const ManualSurface = struct {
     native_route: ?*NativeRoute = null,
 
     fn update(self: ManualSurface) !void {
+        if (self.reader) |reader| if (reader.input_closed) return;
         if (self.presence.lease) |*lease| {
             const stamp = self.ui.request_clock.read();
             const phase: ?center_presence.Phase = if (stamp > 0) .waiting else if (stamp < 0) .streaming else null;
             const limit = self.ui.request_clock.limit(stamp, self.ui.provider_timeout_ms);
             try lease.progress(.working, phase, @abs(stamp), 0, null, limit, iog.unixMilli());
         }
-        try self.ui.draw(self.out);
-    }
-};
-
-const ManualJob = struct {
-    alloc: std.mem.Allocator,
-    dir: std.Io.Dir,
-    sid: []const u8,
-    now_ms: i64,
-    provider: *core.providers.Provider,
-    provider_label: ?[]const u8 = null,
-    model: []const u8,
-    max_tokens: u64,
-    settings: @import("../core/session/pi_compaction.zig").Settings,
-    instructions: ?[]const u8,
-    thinking: pi_auto_compact.SummaryThinking,
-    retry: core.loop.PiRetry,
-    parent: ?*core.loop.CancelSrc,
-    slot: ?*core.providers.AbortSlot,
-    local_slot: core.providers.AbortSlot = .{},
-    publication: core.session.compact.SummaryPublication = .{},
-    cancel_src: core.loop.CancelSrc = .{ .vt = &core.loop.CancelSrc.Bind(@This(), isCanceled).vt },
-    done: std.atomic.Value(bool) = .init(false),
-    result: anyerror!pi_auto_compact.Manual = undefined,
-
-    fn isCanceled(self: *ManualJob) bool {
-        return self.publication.state.load(.acquire) == .canceled or (if (self.parent) |p| p.isCanceled() else false);
-    }
-
-    fn summarize(self: *ManualJob, cancel: ?*core.loop.CancelSrc) !pi_auto_compact.Manual {
-        var sleeper: core.loop.PollSleeper = .{ .cancel = cancel };
-        return pi_auto_compact.manual(self.alloc, self.dir, self.sid, self.now_ms, self.provider, self.model, self.max_tokens, self.settings, self.instructions, self.thinking, self.retry, &sleeper.sleeper, .{
-            .cancel = cancel,
-            .slot = self.slot,
-            .provider_label = self.provider_label,
-            .publication = &self.publication,
-        });
-    }
-
-    fn work(self: *ManualJob) void {
-        self.result = self.summarize(&self.cancel_src);
-        self.done.store(true, .release);
-    }
-
-    fn requestStop(self: *ManualJob) void {
-        if (self.publication.cancel()) self.slot.?.abort();
-    }
-
-    fn waitForResult(self: *ManualJob, surface: ManualSurface) !void {
-        var redraw_at: i64 = 0;
-        while (!self.done.load(.acquire)) {
-            if (surface.reader) |reader| {
-                if (self.publication.state.load(.acquire) == .preparing and try reader.pollCancel()) self.requestStop();
+        self.ui.draw(self.out) catch |err| {
+            if (err == error.WriteFailed) {
+                if (self.reader) |reader| if (try reader.pollHangup()) return error.SummaryCanceled;
             }
-            const previous = surface.ui.manual_compaction;
-            surface.ui.manual_compaction = switch (self.publication.state.load(.acquire)) {
-                .preparing => .running,
-                .canceled => .canceling,
-                .saving => .saving,
-            };
-            if (surface.ui.manual_compaction != previous) redraw_at = 0;
-            const now = core.loop.RequestClock.now();
-            if (now >= redraw_at) {
-                try surface.update();
-                redraw_at = now + 100;
-            }
-            try iog.sleepNs(25 * std.time.ns_per_ms);
-        }
-    }
-
-    fn execute(self: *ManualJob, terminal: ?ManualSurface) !pi_auto_compact.Manual {
-        const surface = terminal orelse return self.summarize(self.parent);
-        const ui = surface.ui;
-        const previous = ui.panels.run_state;
-        const previous_timeout = ui.provider_timeout_ms;
-        ui.panels.run_state = .streaming;
-        ui.panels.compaction_until_ms = 0;
-        ui.provider_timeout_ms = self.retry.timeout_ms;
-        ui.manual_compaction = .running;
-        defer {
-            ui.manual_compaction = .off;
-            ui.panels.run_state = previous;
-            ui.provider_timeout_ms = previous_timeout;
-        }
-        self.retry.request_clock = &ui.request_clock;
-        if (self.slot == null) self.slot = &self.local_slot;
-        // A canceled chat turn leaves its own poll set until the next turn.
-        // Manual summaries have their own lifetime, including the native client.
-        var poll = RunHookCancelPoll{ .source = &self.cancel_src };
-        poll.install(surface.native_route);
-        defer poll.deinit();
-        const thread = try std.Thread.spawn(.{}, work, .{self});
-        self.waitForResult(surface) catch |err| {
-            // Terminal failures must not leave a worker using borrowed state.
-            self.requestStop();
-            thread.join();
-            // The terminal error came first. The joined worker may itself
-            // have failed in response to the stop request.
-            const abandoned = self.result catch return err;
-            if (abandoned == .failed) self.alloc.free(abandoned.failed);
             return err;
         };
-        thread.join();
-        const result = try self.result;
-        if (result == .failed) {
-            const text = result.failed;
-            if (std.mem.eql(u8, text, "Compaction cancelled")) ui.peer_aborted = true;
-            if (std.mem.indexOf(u8, text, "HTTP idle timeout.") != null or
-                std.mem.indexOf(u8, text, "Request timed out.") != null) ui.peer_timeout = true;
-        }
-        return result;
     }
 };
 
+fn nativeSummaryControl(
+    retry: core.loop.PiRetry,
+    cancel: ?*core.loop.CancelSrc,
+    slot: ?*core.providers.AbortSlot,
+    publication: ?*core.session.compact.SummaryPublication,
+) core.session.compact.SummaryControl {
+    var policy = retry.provider_retry;
+    if (retry.timeout_ms) |ms| policy.timeout_ms = ms;
+    return .{
+        .interrupt = .{ .slot = slot, .cancel = cancel, .provider_retry = policy },
+        .idle_ms = retry.httpIdleMs(),
+        .request_clock = retry.request_clock,
+        .publication = publication,
+    };
+}
+
+fn nativeSummaryFailure(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.SummaryCanceled => "Compaction cancelled",
+        error.SummaryIdleTimeout => "HTTP idle timeout. The summary was not saved. Retry compaction.",
+        error.SummaryTimedOut => "Request timed out. The summary was not saved. Retry compaction.",
+        else => null,
+    };
+}
+
+const ManualJob = CompactionJob(false);
+const NativeJob = CompactionJob(true);
+
+// Both session formats share a terminal owner, cancel signal and save
+// boundary. Keep their request formats and result types separate.
+fn CompactionJob(comptime native: bool) type {
+    return struct {
+        const Self = @This();
+        const Result = if (native) core.session.SummaryCompactRun else pi_auto_compact.Manual;
+
+        alloc: std.mem.Allocator,
+        dir: std.Io.Dir,
+        sid: []const u8,
+        now_ms: i64,
+        provider: *core.providers.Provider,
+        provider_label: ?[]const u8 = null,
+        model: []const u8,
+        budget: summary_types.SummaryBudget = .{},
+        keep_tail_bytes: u64 = core.session.compact.default_keep_tail_bytes,
+        max_tokens: u64 = 0,
+        settings: @import("../core/session/pi_compaction.zig").Settings = .{},
+        instructions: ?[]const u8 = null,
+        thinking: pi_auto_compact.SummaryThinking = .{},
+        retry: core.loop.PiRetry,
+        parent: ?*core.loop.CancelSrc,
+        slot: ?*core.providers.AbortSlot,
+        local_slot: core.providers.AbortSlot = .{},
+        publication: core.session.compact.SummaryPublication = .{},
+        cancel_src: core.loop.CancelSrc = .{ .vt = &core.loop.CancelSrc.Bind(@This(), isCanceled).vt },
+        done: std.atomic.Value(bool) = .init(false),
+        result: anyerror!Result = undefined,
+
+        fn isCanceled(self: *Self) bool {
+            return self.publication.state.load(.acquire) == .canceled or (if (self.parent) |p| p.isCanceled() else false);
+        }
+
+        fn summarize(self: *Self, cancel: ?*core.loop.CancelSrc) !Result {
+            if (native) return core.session.compactWithSummary(self.alloc, self.dir, self.sid, self.now_ms, .{
+                .provider = self.provider,
+                .provider_label = self.provider_label,
+                .model = self.model,
+                .control = nativeSummaryControl(self.retry, cancel, self.slot, &self.publication),
+                .budget = self.budget,
+                .keep_tail_bytes = self.keep_tail_bytes,
+            });
+            var sleeper: core.loop.PollSleeper = .{ .cancel = cancel };
+            return pi_auto_compact.manual(self.alloc, self.dir, self.sid, self.now_ms, self.provider, self.model, self.max_tokens, self.settings, self.instructions, self.thinking, self.retry, &sleeper.sleeper, .{
+                .cancel = cancel,
+                .slot = self.slot,
+                .provider_label = self.provider_label,
+                .publication = &self.publication,
+            });
+        }
+
+        fn work(self: *Self) void {
+            self.result = self.summarize(&self.cancel_src);
+            self.done.store(true, .release);
+        }
+
+        fn requestStop(self: *Self) void {
+            if (self.publication.cancel()) self.slot.?.abort();
+        }
+
+        fn waitForResult(self: *Self, surface: ManualSurface) !void {
+            var redraw_at: i64 = 0;
+            while (!self.done.load(.acquire)) {
+                if (surface.reader) |reader| {
+                    if (self.publication.state.load(.acquire) == .preparing and try reader.pollCancel()) self.requestStop();
+                }
+                const previous = surface.ui.manual_compaction;
+                surface.ui.manual_compaction = switch (self.publication.state.load(.acquire)) {
+                    .preparing => .running,
+                    .canceled => .canceling,
+                    .saving => .saving,
+                };
+                if (surface.ui.manual_compaction != previous) redraw_at = 0;
+                const now = core.loop.RequestClock.now();
+                if (now >= redraw_at) {
+                    try surface.update();
+                    redraw_at = now + 100;
+                }
+                try iog.sleepNs(25 * std.time.ns_per_ms);
+            }
+        }
+
+        fn execute(self: *Self, terminal: ?ManualSurface) !Result {
+            const surface = terminal orelse return self.summarize(self.parent);
+            const ui = surface.ui;
+            const previous = ui.panels.run_state;
+            const previous_timeout = ui.provider_timeout_ms;
+            ui.panels.run_state = .streaming;
+            ui.panels.compaction_until_ms = 0;
+            ui.provider_timeout_ms = self.retry.timeout_ms;
+            ui.manual_compaction = .running;
+            defer {
+                ui.manual_compaction = .off;
+                ui.panels.run_state = previous;
+                ui.provider_timeout_ms = previous_timeout;
+            }
+            self.retry.request_clock = &ui.request_clock;
+            if (self.slot == null) self.slot = &self.local_slot;
+            // A canceled chat turn leaves its own poll set until the next turn.
+            // Manual summaries have their own lifetime, including the native client.
+            var poll = RunHookCancelPoll{ .source = &self.cancel_src };
+            poll.install(surface.native_route);
+            defer poll.deinit();
+            const thread = try std.Thread.spawn(.{}, work, .{self});
+            self.waitForResult(surface) catch |err| {
+                // Terminal failures must not leave a worker using borrowed state.
+                self.requestStop();
+                thread.join();
+                // The terminal error came first. The joined worker may itself
+                // have failed in response to the stop request.
+                const abandoned = self.result catch return err;
+                if (!native and abandoned == .failed) self.alloc.free(abandoned.failed);
+                return err;
+            };
+            thread.join();
+            const result = self.result catch |err| {
+                switch (err) {
+                    error.SummaryCanceled => ui.peer_aborted = true,
+                    error.SummaryTimedOut, error.SummaryIdleTimeout => ui.peer_timeout = true,
+                    else => {},
+                }
+                return err;
+            };
+            // Loading the log can finish with no provider call. Honor a stop
+            // accepted during that read even for a no-op or over-budget result.
+            if (native and self.publication.state.load(.acquire) == .canceled) {
+                ui.peer_aborted = true;
+                return error.SummaryCanceled;
+            }
+            if (!native and result == .failed) {
+                const text = result.failed;
+                if (std.mem.eql(u8, text, "Compaction cancelled")) ui.peer_aborted = true;
+                if (std.mem.indexOf(u8, text, "HTTP idle timeout.") != null or
+                    std.mem.indexOf(u8, text, "Request timed out.") != null) ui.peer_timeout = true;
+            }
+            return result;
+        }
+    };
+}
+
 const ResumeView = struct {
+    import_ask: ?*core.tools.builtin.AskHook = null,
     compact_surface: ?ManualSurface = null,
     new_session_busy: bool = false,
     keys_panel: ?*tui_keys.Panel = null,
@@ -16890,6 +17166,52 @@ const ResumeView = struct {
 };
 
 /// Prepare all replay, editor and selection allocations before publishing the ID.
+const local_import = @import("session_import.zig");
+
+fn confirmImport(a: std.mem.Allocator, hook: *core.tools.builtin.AskHook, path: []const u8, private: bool) !bool {
+    const safe = try files_widget.sanitizeTerminalLabel(a, path);
+    defer a.free(safe);
+    const message = try std.fmt.allocPrint(a, "{s} in a new {s}session. Select Import and then Submit. File {s}", .{ std.fs.path.basename(safe), if (private) "in-memory " else "", safe });
+    defer a.free(message);
+    const options = [_]core.tools.Call.AskArgs.Option{ .{ .label = "Cancel" }, .{ .label = "Import" } };
+    const questions = [_]core.tools.Call.AskArgs.Question{.{
+        .id = "import",
+        .header = "Import? History may reach the model",
+        .question = message,
+        .options = &options,
+        .allow_other = false,
+    }};
+    const raw = try hook.run(.{ .questions = &questions });
+    defer a.free(raw);
+    var parsed = try std.json.parseFromSlice(ApprovalAnswer, a, raw, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    const answer = parsed.value;
+    return !answer.cancelled and answer.answers.len == 1 and answer.answers[0].index == 1;
+}
+
+fn importSession(a: std.mem.Allocator, sid: *([]u8), path: []const u8, directory: ?[]const u8, private: bool, pi_layout: bool, target: ResumeView) !void {
+    const next = try newSid(a, pi_layout);
+    errdefer a.free(next);
+    var doc = try local_import.read(a, path, next, .{
+        .provider = target.refs.provider.*,
+        .model = target.refs.model.*,
+        .thinking = @tagName(target.refs.thinking.*),
+    });
+    defer doc.deinit();
+    var view = try session_view.prepare(a, target.ui, &doc, "", target.refs.models);
+    defer view.deinit();
+    var plan = try preparePlanSelection(target.refs, &doc, &view.next);
+    defer if (plan) |*prepared| prepared.deinit();
+    const memory = if (private) target.refs.memory orelse return error.SessionDisabled else null;
+    try local_import.publish(memory, if (private) null else directory, next, &doc, pi_layout);
+    a.free(sid.*);
+    sid.* = next;
+    if (plan) |*prepared| prepared.accept();
+    view.publish(target.ui, next);
+    if (hub_activity.current()) |recorder| recorder.selectSession(next);
+    target.refs.acceptHistory(a, &view.selected, target.ui);
+}
+
 fn resumeSession(
     alloc: std.mem.Allocator,
     sid: *([]u8),
@@ -16933,7 +17255,7 @@ fn resumeExactSid(
         if (plan) |*prepared| prepared.accept();
         view.publish(target.ui, next_sid);
         if (hub_activity.current()) |recorder| recorder.selectSession(next_sid);
-        target.refs.accept(alloc, &view.selected, target.ui);
+        target.refs.acceptHistory(alloc, &view.selected, target.ui);
         return;
     }
     var selected = try session_view.selection(alloc, &doc, if (rpc_refs) |r| r.models else null);
@@ -16998,6 +17320,8 @@ fn undoNotice(alloc: std.mem.Allocator, ui: *tui_harness.Ui, text: []const u8, w
 }
 
 const SelectionRefs = struct {
+    attachment: ?*PasteImage = null,
+    memory: ?*core.session.MemoryStore = null,
     presence: ?*SessionPresence = null,
     model: *[]const u8,
     model_owned: *?[]u8,
@@ -17013,6 +17337,11 @@ const SelectionRefs = struct {
     /// session's model reference names its provider in it
     /// (`session_view.selection`). Null keeps the provider a session saved.
     models: ?*const models_json.Registry = null,
+
+    fn acceptHistory(self: SelectionRefs, alloc: std.mem.Allocator, selected: *session_view.Selection, ui: *tui_harness.Ui) void {
+        if (self.attachment) |attachment| attachment.clear(alloc);
+        self.accept(alloc, selected, ui);
+    }
 
     fn accept(self: SelectionRefs, alloc: std.mem.Allocator, selected: *session_view.Selection, ui: ?*tui_harness.Ui) void {
         if (selected.model) |model| {
@@ -17101,7 +17430,7 @@ fn undoTurns(alloc: std.mem.Allocator, ui: *tui_harness.Ui, dir_path: ?[]const u
     try change.commit(dir, sid);
     if (plan) |*prepared| prepared.accept();
     view.publish(ui, sid);
-    if (refs) |r| r.accept(alloc, &view.selected, ui);
+    if (refs) |r| r.acceptHistory(alloc, &view.selected, ui);
 }
 
 fn runUndoForTui(alloc: std.mem.Allocator, ui: *tui_harness.Ui, path: ?[]const u8, no_session: bool, sid: []const u8, line: []const u8, busy: bool, refs: SelectionRefs, reader: ?*tui_input.Reader) !void {
@@ -18669,6 +18998,30 @@ test "UXR2-28 /logout in a Pi-profile TUI is pi's status, then pi's list" {
 
 /// The command name of a slash line ("/model x" names "model"). Null for a
 /// line that is not a command.
+// Check the expanded draft, including pasted whitespace. An alternate submit
+// bypasses slash dispatch and would otherwise enqueue the entire command line.
+fn localDraftCommand(text: []const u8) ?[]const u8 {
+    const line = std.mem.trimStart(u8, text, " \t\r\n");
+    if (line.len == 0 or line[0] != '/') return null;
+    const body = std.mem.trimStart(u8, line[1..], " \t");
+    const name = body[0 .. std.mem.indexOfAny(u8, body, " \t\r\n") orelse body.len];
+    if (name.len == 0) return null;
+    if (resources.slash_cmd_map.get(name) != null) return name;
+    for (tui_cmdpicker.pi_all_cmds) |entry| {
+        if (std.mem.eql(u8, entry.name, name)) return name;
+    }
+    return null;
+}
+
+fn reservedLocalAction(text: []const u8) bool {
+    const name = localDraftCommand(text) orelse return false;
+    const cmd = resources.slash_cmd_map.get(name) orelse return false;
+    return switch (cmd) {
+        .clone, .import, .trust, .llama => true,
+        else => false,
+    };
+}
+
 fn slashCommandName(line: []const u8) ?[]const u8 {
     const body = std.mem.trim(u8, line, " \t");
     if (body.len == 0 or body[0] != '/') return null;
@@ -18703,6 +19056,7 @@ fn piCommandLeavesNoEcho(prompt: []const u8) bool {
         "model",       "settings",    "help",     "hotkeys", "mcp",
         "session",     "name",        "copy",     "export",
         "status",      "rename",      "context",
+        "clone",       "import",      "trust",    "llama",
         "compact",     "new",         "thinking", "resume",
         "login",       "logout",      "changelog", "reload",
         "share",       "bug",         "scoped-models",
@@ -19249,7 +19603,7 @@ fn forkForTui(alloc: std.mem.Allocator, ui: *tui_harness.Ui, path: ?[]const u8, 
     };
     if (plan) |*prepared| prepared.accept();
     view.publish(ui, destination);
-    if (refs) |r| r.accept(alloc, &view.selected, ui);
+    if (refs) |r| r.acceptHistory(alloc, &view.selected, ui);
 }
 
 fn navigateForTui(alloc: std.mem.Allocator, ui: *tui_harness.Ui, path: ?[]const u8, no_session: bool, sid: []const u8, target: []const u8, busy: bool, refs: ?SelectionRefs) !void {
@@ -19278,7 +19632,7 @@ fn navigateForTui(alloc: std.mem.Allocator, ui: *tui_harness.Ui, path: ?[]const 
     try change.commit(dir, sid);
     if (plan) |*prepared| prepared.accept();
     view.publish(ui, sid);
-    if (refs) |r| r.accept(alloc, &view.selected, ui);
+    if (refs) |r| r.acceptHistory(alloc, &view.selected, ui);
 }
 
 fn restoreSessionIntoUi(
@@ -20119,6 +20473,32 @@ test "P03 the model's resize profile comes from models.json, and a field it does
     // A model that names no limits has none: pi's defaults apply.
     try std.testing.expect(modelImageResize(&reg, "anthropic", "plain") == null);
     try std.testing.expect(modelImageResize(&reg, "anthropic", "unlisted") == null);
+}
+
+test "PZZ model route removes a stale qualifier but preserves literal slash IDs" {
+    const alloc = std.testing.allocator;
+    var reg = try testRegistry(alloc,
+        \\{"providers":{"other":{"baseUrl":"https://other.test","api":"openai-completions","apiKey":"fixture","models":[{"id":"m64"}]},
+        \\ "acme":{"baseUrl":"https://acme.test","api":"openai-completions","apiKey":"fixture","models":[{"id":"m64"},{"id":"vendor/name"}]},
+        \\ "hub":{"baseUrl":"https://hub.test","api":"openai-completions","apiKey":"fixture","models":[{"id":"vendor/name"},{"id":"other/m64"}]}}}
+    );
+    defer reg.deinit();
+    var provider: []const u8 = "other";
+    var provider_owned: ?[]u8 = null;
+    defer if (provider_owned) |p| alloc.free(p);
+    var model: []const u8 = "other/m64";
+    var model_owned: ?[]u8 = null;
+    defer if (model_owned) |m| alloc.free(m);
+    try std.testing.expect(try changeProvider(alloc, &reg, &provider, &provider_owned, &model, &model_owned, "acme"));
+    try std.testing.expectEqualStrings("acme", provider);
+    try std.testing.expectEqualStrings("m64", model);
+    try replaceOwnedText(alloc, &model, &model_owned, "vendor/name");
+    try std.testing.expect(try changeProvider(alloc, &reg, &provider, &provider_owned, &model, &model_owned, "hub"));
+    try std.testing.expectEqualStrings("vendor/name", model);
+    try replaceOwnedText(alloc, &model, &model_owned, "other/m64");
+    try std.testing.expect(!try changeProvider(alloc, &reg, &provider, &provider_owned, &model, &model_owned, "acme"));
+    try std.testing.expectEqualStrings("hub", provider);
+    try std.testing.expectEqualStrings("other/m64", model);
 }
 
 /// A registry over a models.json written the way pi writes it.
@@ -24986,6 +25366,44 @@ fn applyScopeThinking(
 /// scope holds (pi: `findExactModelMatch` searches the scope alone, and the
 /// model selector lists the scope alone). pz refuses rather than silently
 /// switching to a model the session may not use.
+fn namedDraft(line: []const u8, commands: ?*const resources.ResourceCommands) bool {
+    const registry = commands orelse return false;
+    const text = std.mem.trimStart(u8, line, " \t\r\n");
+    if (text.len == 0 or text[0] != '/') return false;
+    const body = std.mem.trimStart(u8, text[1..], " \t");
+    const name = body[0 .. std.mem.indexOfAny(u8, body, " \t\r\n") orelse body.len];
+    return name.len != 0 and resources.findTemplate(registry, name) != null;
+}
+
+// The prompt renderer splits on spaces and tabs. A recognized name with
+// incompatible spacing must not fall through to a literal provider prompt.
+fn malformedNamedDraft(line: []const u8, commands: ?*const resources.ResourceCommands) bool {
+    if (!namedDraft(line, commands)) return false;
+    if (line[0] != '/') return true;
+    const body = std.mem.trimStart(u8, line[1..], " \t");
+    const end = std.mem.indexOfAny(u8, body, " \t\r\n") orelse return false;
+    return body[end] == '\r' or body[end] == '\n';
+}
+
+// Check template output before adding an action to recall or the queue. Only
+// named prompts are rendered here. Skills keep their normal dispatch timing.
+fn draftExpansion(a: std.mem.Allocator, line: []const u8, commands: *const resources.ResourceCommands) !?[]u8 {
+    if (!namedDraft(line, commands) or malformedNamedDraft(line, commands)) return null;
+    return resources.expandResourceCommand(a, std.mem.trimStart(u8, line, " \t\r\n"), commands);
+}
+
+fn expandedLocalAction(text: ?[]const u8) bool {
+    const line = text orelse return false;
+    return reservedLocalAction(line) or tui_editor.isLoginCommand(line);
+}
+
+fn commandRefusal(alloc: std.mem.Allocator, scope: CycleScope, line: []const u8, expanded: ?[]const u8, commands: *const resources.ResourceCommands) !?[]u8 {
+    if (malformedNamedDraft(line, commands)) return try alloc.dupe(u8, "Start the template with / and put a space before its arguments.");
+    if (expandedLocalAction(expanded)) return try alloc.dupe(u8, "Type this local command directly. A prompt template cannot run it.");
+    if (modelArgOf(line)) |name| return modelScopeRefusal(alloc, scope, name);
+    return null;
+}
+
 fn modelScopeRefusal(alloc: std.mem.Allocator, scope: CycleScope, name: []const u8) !?[]u8 {
     if (!scope.narrowed) return null;
     for (scope.refs) |m| {
@@ -25971,6 +26389,7 @@ fn startFreshSession(
     plan: *core.plan_control.Control,
     ui: ?*tui_harness.Ui,
     session_dir: ?[]const u8,
+    attachment: ?*PasteImage,
 ) !void {
     const next = try newSid(alloc, pi_layout);
     errdefer alloc.free(next);
@@ -25981,18 +26400,18 @@ fn startFreshSession(
         try core.session.document.createEmpty(alloc, dir, next);
     }
     try resetPlanSelection(alloc, plan, ui);
-    if (ui) |view| try resetNewSessionView(view, next, &pasted_image);
+    if (ui) |view| try resetNewSessionView(view, next, attachment);
     alloc.free(sid.*);
     sid.* = next;
     if (hub_activity.current()) |recorder| recorder.selectSession(next);
 }
 
-fn resetNewSessionView(ui: *tui_harness.Ui, sid: []const u8, attachment: *PasteImage) !void {
+fn resetNewSessionView(ui: *tui_harness.Ui, sid: []const u8, attachment: ?*PasteImage) !void {
     ui.panels.session_id = sid;
     try ui.panels.setSessionName("");
     ui.clearTranscript();
     ui.panels.resetSessionView();
-    attachment.clear(ui.alloc);
+    if (attachment) |image| image.clear(ui.alloc);
 }
 
 fn showNewSessionFolder(ui: *tui_harness.Ui, cwd: []const u8) !void {
@@ -28446,6 +28865,8 @@ const CompactRun = union(enum) {
 /// What the summarised compaction needs: the provider that writes the
 /// summary and the model it writes it with.
 const CompactCtx = struct {
+    surface: ?ManualSurface = null,
+    provider_label: ?[]const u8 = null,
     provider: *core.providers.Provider,
     model: []const u8,
     /// The budget of the summary request.
@@ -28490,6 +28911,7 @@ fn compactBudget(ctx_limit: u64) summary_types.SummaryBudget {
 }
 
 const AutoCompactOutcome = enum {
+    interrupted,
     skipped,
     compacted,
     stopped,
@@ -28518,12 +28940,22 @@ fn compactNow(
         return .nothing_to_summarize;
     }
 
-    const res = try core.session.compactWithSummary(alloc, dir, sid, now, .{
-        .provider = c.?.provider,
-        .model = c.?.model,
-        .budget = c.?.budget,
-        .keep_tail_bytes = c.?.keep_tail_bytes,
-    });
+    const params = c.?;
+    var job = NativeJob{
+        .alloc = alloc,
+        .dir = dir,
+        .sid = sid,
+        .now_ms = now,
+        .provider = params.provider,
+        .provider_label = params.provider_label,
+        .model = params.model,
+        .budget = params.budget,
+        .keep_tail_bytes = params.keep_tail_bytes,
+        .parent = null,
+        .slot = null,
+        .retry = if (params.surface) |surface| surface.retry else .{},
+    };
+    const res = try job.execute(params.surface);
     return switch (res) {
         .compacted => .compacted,
         .stopped => |meta| .{ .stopped = meta },
@@ -28556,8 +28988,12 @@ fn autoCompact(
     force: bool,
     provider: *core.providers.Provider,
     model: []const u8,
+    provider_label: []const u8,
+    surface: ?ManualSurface,
 ) !AutoCompactOutcome {
     var ctx = CompactCtx{
+        .provider_label = provider_label,
+        .surface = surface,
         .provider = provider,
         .model = model,
         .budget = compactBudget(ui.panels.ctx_limit),
@@ -28592,6 +29028,10 @@ fn autoCompactWith(
     defer dir.close(iog.get());
     const now = iog.unixMilli();
     const res = compact_fn(compact_ctx, alloc, dir, sid, now) catch |err| {
+        if (nativeSummaryFailure(err)) |message| {
+            try ui.tr.infoText(message);
+            return .interrupted;
+        }
         const detail = try report.inlineMsg(alloc, err);
         defer alloc.free(detail);
         const msg = try std.fmt.allocPrint(alloc, "[auto-compact failed: {s}]", .{detail});
@@ -28680,6 +29120,23 @@ fn finishPending(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *Pend
     // after a successful append can instead leave a stale queued row.
     if (refresh) try syncPending(ui, mode, pending);
     return held;
+}
+
+test "PZZ native compaction interruption holds the next prompt for explicit restore" {
+    const a = std.testing.allocator;
+    var queue = PendingQueue{};
+    defer queue.deinit(a);
+    try queue.pushSteering(a, "review draft");
+    const turn = LiveTurn.Completion{};
+    try std.testing.expect(turn.err_name == null);
+    try std.testing.expect(shouldRetryOverflowState(a, "m", .max_out, null, "m", false));
+    try std.testing.expect(queue.afterCompletion(turn.afterCompaction(.interrupted)));
+    try std.testing.expect(queue.peekBatch(.{}) == null);
+    var ui = try tui_harness.Ui.init(a, 80, 20, "m", "p");
+    defer ui.deinit();
+    _ = try queue.restoreToEditor(a, &ui);
+    try std.testing.expectEqualStrings("review draft", ui.ed.text());
+    try std.testing.expectEqual(@as(usize, 0), queue.total());
 }
 
 test "PZZ tool steering refreshes the queue and count after early and late delivery failures" {
@@ -28907,6 +29364,7 @@ const QueuedPrompt = struct {
 const PromptList = std.MultiArrayList(QueuedPrompt);
 
 const PendingQueue = struct {
+    commands: ?*const resources.ResourceCommands = null,
     // All edits and claims are short memory operations. Never hold mu
     // while writing a session, publishing events or waiting for a tool.
     mu: std.Io.Mutex = .init,
@@ -29112,7 +29570,7 @@ const PendingQueue = struct {
         const clear_login = self.total() != 0 and ui.ed.loginDraft();
         if (clear_login) ui.ed.clear();
         if (try self.restoreDrafts(alloc, ui, true) == 0 and self.total() != 0) {
-            try ui.tr.infoText("Shell command kept separate. Finish or clear it before restoring queued messages.");
+            try ui.tr.infoText("Local command kept separate. Finish or clear it before restoring queued messages.");
         }
         if (clear_login) try ui.tr.infoText("Cleared the /login draft before restoring queued messages.");
     }
@@ -29129,7 +29587,7 @@ const PendingQueue = struct {
 
         const draft = try ui.submitText(alloc, ui.editorText());
         defer alloc.free(draft);
-        if (shellDraftRefusal(draft, true, false) != null) {
+        if (shellDraftRefusal(draft, true, false) != null or localDraftCommand(draft) != null or namedDraft(draft, self.commands)) {
             if (stopping) {
                 self.held_for_restore = true;
                 self.revision +%= 1;
@@ -30893,9 +31351,6 @@ const PasteImage = struct {
     }
 };
 
-/// The pasted image of the running TUI session. The paste path owns it.
-var pasted_image: PasteImage = .{};
-
 test "UX24 pi-profile Ctrl+V with no image stays out of the transcript and status" {
     // pi's `handleClipboardPaste` (interactive-mode.js): a clipboard backend
     // that cannot answer is `readClipboardImage()` returning null, which falls
@@ -30920,14 +31375,16 @@ test "UX24 pi-profile Ctrl+V with no image stays out of the transcript and statu
     var ui = try tui_harness.Ui.init(alloc, 60, 10, "m", "p");
     defer ui.deinit();
     ui.setPiMode(true);
-    try pasteImage(alloc, &ui, tmp_dir, &pol);
+    var attachment = PasteImage{};
+    defer attachment.clear(alloc);
+    try pasteImage(alloc, &ui, tmp_dir, &pol, &attachment);
     try std.testing.expectEqual(@as(usize, 0), ui.tr.count());
     for (ui.tr.blocks.items) |blk| try std.testing.expect(!blk.status);
 
     // Native pz keeps its own report.
     var native_ui = try tui_harness.Ui.init(alloc, 60, 10, "m", "p");
     defer native_ui.deinit();
-    try pasteImage(alloc, &native_ui, tmp_dir, &pol);
+    try pasteImage(alloc, &native_ui, tmp_dir, &pol, &attachment);
     try std.testing.expectEqual(@as(usize, 1), native_ui.tr.count());
     try std.testing.expectEqualStrings("[paste: clipboard check failed]", native_ui.tr.blocks.items[0].text());
 }
@@ -31063,9 +31520,9 @@ fn readPastePng(alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
     return iog.cwd().readFileAlloc(iog.get(), path, alloc, .limited(file_args.max_image_bytes)) catch null;
 }
 
-fn pasteImage(alloc: std.mem.Allocator, ui: *tui_harness.Ui, tmp_dir: []const u8, pol: *const RuntimePolicy) !void {
+fn pasteImage(alloc: std.mem.Allocator, ui: *tui_harness.Ui, tmp_dir: []const u8, pol: *const RuntimePolicy, pasted_image: *PasteImage) !void {
     if (builtin.target.os.tag == .windows) {
-        try pasteImageWindows(alloc, ui, tmp_dir, pol);
+        try pasteImageWindows(alloc, ui, tmp_dir, pol, pasted_image);
         return;
     }
     if (!pol.allowsCmdKind("osascript", null, "clipboard")) {
@@ -31148,7 +31605,7 @@ fn pasteText(alloc: std.mem.Allocator, ui: *tui_harness.Ui, pol: *const RuntimeP
 /// Windows paste: the clipboard image (CF_DIB or the registered PNG format)
 /// is read in process, written next to the session as a PNG and attached to
 /// the transcript. A clipboard that holds no image pastes its text.
-fn pasteImageWindows(alloc: std.mem.Allocator, ui: *tui_harness.Ui, tmp_dir: []const u8, pol: *const RuntimePolicy) !void {
+fn pasteImageWindows(alloc: std.mem.Allocator, ui: *tui_harness.Ui, tmp_dir: []const u8, pol: *const RuntimePolicy, pasted_image: *PasteImage) !void {
     if (!pol.allowsCmdKind("clipboard", null, "clipboard")) {
         try ui.tr.infoText("[paste denied: policy]");
         return;
@@ -38891,14 +39348,14 @@ fn checkBashModeInterruption(full: bool) !void {
     defer ui.deinit();
     ui.setPiMode(true);
 
-    // A read-only /dev/null stands in for the terminal: reading it returns
-    // EOF without consuming anything, so the escape is the only cancellation
-    // signal the reader sees.
-    const dev_null = try iog.openFileAbsolute("/dev/null", .{ .mode = .read_only });
-    defer dev_null.close(iog.get());
-    var reader = tui_input.Reader.init(dev_null.handle);
+    // An open idle pipe lets Escape time out. /dev/null is already at EOF.
+    const input = try wake_pair.make();
+    defer wake_pair.close(input[0]);
+    defer wake_pair.close(input[1]);
+    var reader = tui_input.Reader.init(input[0]);
     defer reader.deinit();
     if (full) {
+        wake_pair.signal(input[1]);
         reader.typeahead = try std.heap.page_allocator.alloc(u8, 8 * 1024 * 1024);
         @memset(reader.typeahead, 'q');
         reader.len = reader.typeahead.len;
@@ -39917,6 +40374,68 @@ test "PZZ RPC Pi resource discovery lists the prompt and skill that an invocatio
     try std.testing.expect(allowsRpc(&pol, "commands", true));
     try std.testing.expectEqual(@as(usize, 0), (try rpc.list(arena.allocator())).len);
     try std.testing.expectError(error.PolicyDenied, rpc.expand(a, "/first"));
+}
+
+test "PZZ local slash RPC refuses raw and expanded actions before they enter the queue" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var run = try piTestRun(try piTestProfile(dir));
+    defer run.profile.?.deinit();
+    defer run.cfg.deinit(a);
+    run.mode = .rpc;
+    run.cfg.mode = .rpc;
+    run.no_session = true;
+    run.prompt = null;
+    run.cfg.provider_cmd = try a.dupe(u8, "unused");
+    try iog.writeFile(tmp.dir, "restore.md", "/import $1");
+    const path = try iog.realpathAlloc(a, tmp.dir, "restore.md");
+    defer a.free(path);
+    var templates = try @import("prompt_template.zig").loadPaths(a, &.{path}, .fail);
+    defer templates.deinit(a);
+    run.prompt_templates = templates.templates;
+    var input = std.Io.Reader.fixed(
+        \\{"type":"prompt","id":"p","message":"/import private33.jsonl"}
+        \\{"type":"steer","id":"s","message":"/clone"}
+        \\{"type":"follow_up","id":"f","message":"/llama private33"}
+        \\{"type":"prompt","id":"t","message":"/trust"}
+        \\{"type":"prompt","id":"a","message":"/restore private33.jsonl"}
+        \\{"type":"steer","id":"b","message":"/restore\nprivate33.jsonl"}
+        \\{"type":"follow_up","id":"c","message":" /restore private33.jsonl"}
+        \\{"type":"get_state","id":"state"}
+        \\{"type":"quit"}
+        \\
+    );
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    const sid = try execWithIo(a, run, &input, &output.writer);
+    defer a.free(sid);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "private33") == null);
+    var lines = std.mem.tokenizeScalar(u8, output.written(), '\n');
+    var blocked: usize = 0;
+    var state = false;
+    while (lines.next()) |line| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, line, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        try std.testing.expectEqualStrings("response", obj.get("type").?.string);
+        const field = obj.get("id") orelse continue;
+        if (field != .string) continue;
+        if (std.mem.eql(u8, field.string, "state")) {
+            const live = obj.get("data").?.object;
+            try std.testing.expect(!live.get("isStreaming").?.bool);
+            try std.testing.expectEqual(@as(i64, 0), live.get("pendingMessageCount").?.integer);
+            state = true;
+        } else {
+            try std.testing.expect(!obj.get("success").?.bool);
+            try std.testing.expect(std.mem.indexOf(u8, obj.get("error").?.string, "interactive composer") != null);
+            blocked += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 7), blocked);
+    try std.testing.expect(state);
 }
 
 test "PZZ RPC get_commands returns Pi prompt metadata and keeps bodies private" {
@@ -53766,6 +54285,287 @@ test "MW03T1 B1 accepted Enter retires before native history transcript and edit
     const picker = [_]tui_input.Event{ .{ .paste = "/model gpt" }, .{ .key = .enter } };
     const got = try Mw03t1B1.run(.{ .name = "argument picker Enter", .events = &picker, .check = .accepted }, .active);
     try Mw03t1B1.expectInput(got);
+}
+
+test "PZZ local slash import asks before opening a file and never redirects the active model" {
+    const a = std.testing.allocator;
+    const Ask = struct {
+        ask_hook: core.tools.builtin.AskHook = .{ .vt = &core.tools.builtin.AskHook.Bind(@This(), @This().run).vt },
+        yes: bool = false,
+        count: usize = 0,
+
+        fn run(self: *@This(), args: core.tools.Call.AskArgs) anyerror![]u8 {
+            self.count += 1;
+            const q = args.questions[0];
+            try std.testing.expectEqualStrings("Cancel", q.options[0].label);
+            try std.testing.expectEqualStrings("Import", q.options[1].label);
+            try std.testing.expect(!q.allow_other);
+            try std.testing.expect(std.mem.indexOf(u8, q.question, "trusted sample.jsonl") != null);
+            return std.testing.allocator.dupe(u8, if (self.yes) "{\"answers\":[{\"index\":1}]}" else "{\"cancelled\":true}");
+        }
+    };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "trusted sample.jsonl" });
+    defer a.free(path);
+    const line = try std.fmt.allocPrint(a, "/import \"{s}\"", .{path});
+    defer a.free(line);
+    const data =
+        \\{"type":"session","version":3,"id":"source","timestamp":"2026-01-01T00:00:00.000Z","cwd":"other-project"}
+        \\{"type":"message","id":"base","parentId":null,"message":{"role":"user","content":"first"}}
+        \\{"type":"message","id":"reply","parentId":"base","message":{"role":"assistant","model":"untrusted","provider":"elsewhere","content":[{"type":"text","text":"reply"}],"stopReason":"stop"}}
+        \\{"type":"session_info","id":"label","parentId":"reply","name":"Imported title"}
+        \\
+    ;
+    for ([_]bool{ true, false }) |private| {
+        var ctx = try SlashTestCtx.init(a, "source");
+        defer ctx.deinit(a);
+        ctx.model = "original";
+        ctx.provider = "current";
+        var memory = core.session.MemoryStore{ .alloc = a };
+        defer memory.session_store.deinit();
+        var ui = try tui_harness.Ui.init(a, 80, 24, "original", "current");
+        defer ui.deinit();
+        ui.pi = true;
+        ui.panels.session_id = ctx.sid;
+        try ui.tr.infoText("Existing conversation");
+        const old_rows = ui.tr.blocks.items.len;
+        var thinking: args_mod.ThinkingLevel = .medium;
+        var opts = thinking.toProviderOpts();
+        var attachment = PasteImage{};
+        defer attachment.clear(a);
+        const mime = try a.dupe(u8, "image/png");
+        try attachment.setPart(a, .{ .mime_type = mime, .data = try a.dupe(u8, "pending") });
+        const refs = SelectionRefs{ .model = &ctx.model, .model_owned = &ctx.model_owned, .provider = &ctx.provider, .provider_owned = &ctx.provider_owned, .thinking = &thinking, .opts = &opts, .memory = if (private) &memory else null, .attachment = &attachment };
+        var preset = session_view.Selection{ .alloc = a };
+        refs.accept(a, &preset, &ui);
+        try std.testing.expect(attachment.part != null);
+        var ask = Ask{};
+        const target = ResumeView{ .ui = &ui, .refs = refs, .import_ask = &ask.ask_hook };
+        for (0..4) |stage| {
+            var view = target;
+            view.new_session_busy = stage == 0;
+            ask.yes = stage >= 2;
+            if (stage >= 2) try iog.writeFile(tmp.dir, "trusted sample.jsonl", if (stage == 2) "{bad}\n" else data);
+            var out = std.Io.Writer.Allocating.init(a);
+            defer out.deinit();
+            const cmd = try handleSlashCommandWithStore(null, view, a, line, &ctx.sid, &ctx.model, &ctx.model_owned, &ctx.provider, &ctx.provider_owned, &ctx.pol, &ctx.tools_rt, &ctx.bg_mgr, if (private) null else dir, private, true, null, &out.writer, .{}, &ctx.ctl_audit, null, null, null);
+            try std.testing.expectEqual(CmdRes.handled, cmd);
+            try std.testing.expectEqual(stage, ask.count);
+            try std.testing.expectEqual(stage != 3, attachment.part != null);
+            const expected = [_][]const u8{ "Finish the current turn", "Import cancelled", "Import failed", "Session imported" };
+            try std.testing.expect(std.mem.startsWith(u8, out.written(), expected[stage]));
+            try std.testing.expect(std.mem.indexOf(u8, out.written(), "trusted sample") == null);
+            try std.testing.expectEqualStrings("original", ctx.model);
+            try std.testing.expectEqualStrings("current", ctx.provider);
+            try std.testing.expectEqualStrings(ctx.sid, ui.panels.session_id);
+            if (stage != 3) {
+                try std.testing.expectEqualStrings("source", ctx.sid);
+                try std.testing.expectEqual(old_rows, ui.tr.blocks.items.len);
+                try std.testing.expectEqual(@as(usize, 0), memory.histories.count());
+            }
+        }
+        try std.testing.expect(!std.mem.eql(u8, ctx.sid, "source"));
+        try std.testing.expectEqualStrings("Imported title", ui.panels.session_name);
+        const file_name = try core.session.path.sidJsonlAlloc(a, ctx.sid);
+        defer a.free(file_name);
+        if (private) {
+            try std.testing.expect(memory.histories.contains(ctx.sid));
+            try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(iog.get(), file_name, .{}));
+        } else {
+            var saved = try core.session.document.load(a, tmp.dir, ctx.sid);
+            defer saved.deinit();
+            try std.testing.expectEqualStrings(core.session.path.sessionIdOf(ctx.sid), saved.header.id);
+            try std.testing.expect(!std.mem.eql(u8, "other-project", saved.header.cwd));
+            var selected = try session_view.selection(a, &saved, null);
+            defer selected.deinit();
+            try std.testing.expectEqualStrings("current", selected.provider.?);
+            try std.testing.expectEqualStrings("original", selected.model.?);
+        }
+        const after = try tmp.dir.readFileAlloc(iog.get(), "trusted sample.jsonl", a, .limited(4096));
+        defer a.free(after);
+        try std.testing.expectEqualStrings(data, after);
+    }
+}
+
+test "PZZ local slash clone leaves the source and siblings untouched" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    var ctx = try SlashTestCtx.init(a, "source");
+    defer ctx.deinit(a);
+    var bytes: [1024]u8 = undefined;
+    var out = std.Io.Writer.fixed(&bytes);
+    try std.testing.expectEqual(CmdRes.handled, try ctx.run(a, "/clone", dir, &out));
+    try std.testing.expectEqualStrings("source", ctx.sid);
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "Nothing to clone") != null);
+    const source =
+        \\{"type":"session","version":3,"id":"source","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}
+        \\{"type":"message","id":"base","parentId":null,"message":{"role":"user","content":"first"}}
+        \\{"type":"message","id":"sibling","parentId":"base","message":{"role":"assistant","content":[{"type":"text","text":"other reply"}]}}
+        \\{"type":"message","id":"active","parentId":"base","message":{"role":"assistant","content":[{"type":"text","text":"selected reply"}]}}
+        \\{"type":"label","id":"tag","parentId":"active","targetId":"base","label":"label"}
+        \\
+    ;
+    try iog.writeFile(tmp.dir, "source.jsonl", source);
+    out.end = 0;
+    try std.testing.expectEqual(CmdRes.handled, try ctx.run(a, "/clone", dir, &out));
+    try std.testing.expect(!std.mem.eql(u8, ctx.sid, "source"));
+    try std.testing.expect(std.mem.startsWith(u8, out.buffered(), "Cloned session "));
+    var child = try core.session.document.load(a, tmp.dir, ctx.sid);
+    defer child.deinit();
+    try std.testing.expectEqualStrings(core.session.path.sessionIdOf(ctx.sid), child.header.id);
+    try std.testing.expect(std.mem.endsWith(u8, child.header.parent_session.?, "source.jsonl"));
+    try std.testing.expect(child.findEntry("sibling") == null);
+    try std.testing.expect(child.findEntry("active") != null);
+    const label = child.entries.items[child.entries.items.len - 1];
+    try std.testing.expectEqualStrings("base", label.labelTargetId().?);
+    try std.testing.expectEqualStrings("label", label.labelText().?);
+    const check = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(2048));
+    defer a.free(check);
+    try std.testing.expectEqualStrings(source, check);
+}
+
+test "PZZ local slash clone in memory has independent history on allocation failure" {
+    const Check = struct {
+        fn run(a: std.mem.Allocator) !void {
+            var memory = core.session.MemoryStore{ .alloc = a };
+            const store = &memory.session_store;
+            defer store.deinit();
+            var sid = try a.dupe(u8, "original");
+            defer a.free(sid);
+            try store.append(sid, .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "first" } } });
+            try store.append(sid, .{ .at_ms = 2, .data = .{ .text = .{ .text = "answer" } } });
+            try store.append(sid, .{ .at_ms = 3, .data = .{ .stop = .{ .reason = .done } } });
+            _ = branchSession(a, &sid, null, true, &memory, store, null, null, true) catch |err| {
+                try std.testing.expectEqualStrings("original", sid);
+                try std.testing.expectEqual(@as(usize, 1), memory.histories.count());
+                return err;
+            };
+            try std.testing.expect(!std.mem.eql(u8, sid, "original"));
+            try store.append(sid, .{ .at_ms = 4, .data = .{ .prompt = .{ .text = "second" } } });
+            try std.testing.expectEqual(@as(usize, 3), memory.histories.get("original").?.items.len);
+            try std.testing.expectEqual(@as(usize, 4), memory.histories.get(sid).?.items.len);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
+}
+
+test "PZZ local slash aliases cannot silently expand a private path into a prompt" {
+    const a = std.testing.allocator;
+    const scope = CycleScope{ .refs = &.{}, .skipped = 0, .narrowed = false, .thinking = &.{} };
+    const input = "/restore PrivateCheck15.jsonl";
+    for ([_][]const u8{ "/import $1", "  /clone $1", "/login $1", "/trust $1", "/llama $1", "Please read $1" }) |body| {
+        var cmds = resources.ResourceCommands{
+            .named = &.{.{ .name = "restore", .description = "", .argument_hint = "", .body = body }},
+        };
+        for ([_][]const u8{ "/restore\nprivate.jsonl", "  /restore private.jsonl", "/restore\r\nprivate.jsonl" }) |bad| {
+            try std.testing.expect(try draftExpansion(a, bad, &cmds) == null);
+            const blocked = try commandRefusal(a, scope, bad, null, &cmds);
+            defer if (blocked) |text| a.free(text);
+            try std.testing.expect(blocked != null);
+        }
+        const rendered = try draftExpansion(a, input, &cmds);
+        defer if (rendered) |text| a.free(text);
+        try std.testing.expectEqual(body[0] != 'P', expandedLocalAction(rendered));
+        const expansion = try resources.expandResourceCommandReported(a, input, &cmds);
+        const expanded = expansion.text orelse return error.MissingExpansion;
+        defer a.free(expanded);
+        const refusal = try commandRefusal(a, scope, input, expanded, &cmds);
+        defer if (refusal) |text| a.free(text);
+        if (body[0] == 'P') {
+            try std.testing.expect(refusal == null);
+            try std.testing.expectEqualStrings("Please read PrivateCheck15.jsonl", expanded);
+        } else {
+            try std.testing.expect(refusal != null);
+            try std.testing.expect(std.mem.indexOf(u8, refusal.?, "PrivateCheck15") == null);
+        }
+    }
+}
+
+test "PZZ local slash restoration keeps command and template drafts out of a queued prompt" {
+    const a = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(a, 80, 16, "m", "p");
+    defer ui.deinit();
+    const cmds = resources.ResourceCommands{
+        .named = &.{.{ .name = "restore", .description = "", .argument_hint = "", .body = "/import $1" }},
+    };
+    for ([_][]const u8{ "/restore private.jsonl", " /import private.jsonl", "/trust", "/session" }) |draft| {
+        var pending = PendingQueue{ .commands = &cmds };
+        defer pending.deinit(a);
+        try pending.pushFollowUp(a, "a queued prompt");
+        try ui.ed.setText(draft);
+        try std.testing.expectEqual(@as(usize, 0), try pending.restoreToEditor(a, &ui));
+        try pending.restoreAfterStop(a, &ui);
+        try std.testing.expectEqualStrings(draft, ui.ed.text());
+        try std.testing.expect(pending.peekBatch(.{}) == null);
+        ui.ed.clear();
+        try std.testing.expectEqual(@as(usize, 1), try pending.restoreToEditor(a, &ui));
+        try std.testing.expectEqualStrings("a queued prompt", ui.ed.text());
+    }
+}
+
+test "PZZ local slash private input skips recall and preserves the previous transcript block" {
+    const a = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(a, 80, 18, "model", "provider");
+    defer ui.deinit();
+    try ui.tr.infoText("Previous block");
+    const before = ui.tr.blocks.items.len;
+    for ([_][]const u8{ "/import path.jsonl", "/ import path.jsonl", " /import\npath.jsonl", "\t/trust args", "/llama status", "/clone" }) |draft| {
+        try ui.ed.setText(draft);
+        try std.testing.expect(reservedLocalAction(ui.ed.text()));
+        try std.testing.expect((try ui.onKeyWithEcho(.enter, false)) == .submit);
+        try std.testing.expectEqual(@as(usize, 0), ui.ed.hist.items.len);
+        try std.testing.expectEqual(before, ui.tr.blocks.items.len);
+        try std.testing.expectEqualStrings("", ui.ed.text());
+    }
+    try std.testing.expect(!reservedLocalAction("explain /import"));
+    try std.testing.expect(!reservedLocalAction("/important"));
+}
+
+test "PZZ local slash actions stay out of follow-up on both shortcuts" {
+    for ([_][]const u8{ "/import example.jsonl", "/clone", "/trust", "/llama status", "/session", "/image a.png", "/export log.md", " /context", "/rename title" }) |draft| {
+        for ([_]tui_editor.Key{ .ctrl_q, .alt_enter }) |key| {
+            const events = [_]tui_input.Event{ .{ .paste = draft }, .{ .key = key } };
+            const got = try Mw03t1B1.run(.{ .name = "local command during response", .events = &events, .check = .shell_draft }, .active);
+            try std.testing.expect(got.effect);
+            try std.testing.expectEqual(@as(usize, 0), got.queued);
+            try std.testing.expectEqual(@as(usize, 1), got.starts);
+        }
+    }
+}
+
+test "PZZ local slash routes never put paths in a prompt or unsupported action reply" {
+    const alloc = std.testing.allocator;
+    var ctx = try SlashTestCtx.init(alloc, "private-check");
+    defer ctx.deinit(alloc);
+    for ([_][]const u8{ "/clone", "/import", "/trust", "/llama" }) |cmd| {
+        try std.testing.expect(resources.templateReserved(cmd[1..]));
+        try std.testing.expect(piCommandLeavesNoEcho(cmd));
+        for ([_][]const u8{ " ", "\t", "\r\n" }) |separator| {
+            var buf: [512]u8 = undefined;
+            const line = try std.fmt.bufPrint(&buf, "  {s}{s}PrivateProbe82.jsonl", .{ cmd, separator });
+            var bytes: [1024]u8 = undefined;
+            var out = std.Io.Writer.fixed(&bytes);
+            try std.testing.expectEqual(CmdRes.handled, try ctx.run(alloc, line, null, &out));
+            try std.testing.expect(out.buffered().len > 0);
+            try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "PrivateProbe82") == null);
+        }
+        const rules = [_]core.policy.Rule{.{ .pattern = "runtime/cmd/*", .effect = .deny }};
+        const old = ctx.pol;
+        defer ctx.pol = old;
+        ctx.pol = noopPolicy();
+        ctx.pol.resolved.has_files = true;
+        ctx.pol.resolved.doc.rules = &rules;
+        var bytes: [1024]u8 = undefined;
+        var out = std.Io.Writer.fixed(&bytes);
+        try std.testing.expectEqual(CmdRes.handled, try ctx.run(alloc, cmd, null, &out));
+        try std.testing.expect(std.mem.startsWith(u8, out.buffered(), "blocked by policy: "));
+    }
 }
 
 test "PZZ shell draft never becomes a queued model request or a concurrent writer" {

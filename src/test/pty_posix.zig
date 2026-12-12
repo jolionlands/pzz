@@ -2477,9 +2477,30 @@ fn privateKib(pid: c.pid_t) u64 {
     return total;
 }
 
-fn killChild(pid: c.pid_t) void {
-    _ = c.kill(pid, c.SIGKILL);
-    _ = c.waitpid(pid, null, 0);
+fn waitPtyChild(pid: c.pid_t, options: c_int) !?std.process.Child.Term {
+    var status: c_int = undefined;
+    while (true) {
+        const got = c.waitpid(pid, &status, options);
+        if (got == pid) return mapWaitStatus(status);
+        if (got == 0) return null;
+        switch (std.posix.errno(got)) {
+            .INTR => continue,
+            .CHILD => return error.NoChild,
+            else => return error.WaitFailed,
+        }
+    }
+}
+
+fn stopPtyChild(pid: c.pid_t) !std.process.Child.Term {
+    // Only an unreaped child returning WNOHANG=0 can be signaled safely.
+    if (try waitPtyChild(pid, c.WNOHANG)) |term| return term;
+    const sent = c.kill(pid, c.SIGKILL);
+    if (sent != 0 and std.posix.errno(sent) != .SRCH) return error.KillFailed;
+    return try waitPtyChild(pid, 0) orelse error.WaitFailed;
+}
+
+test "PZZ terminal hangup does not report a missing child as exit zero" {
+    try std.testing.expectError(error.NoChild, waitPtyChild(std.math.maxInt(c.pid_t), c.WNOHANG));
 }
 
 /// The TUI walkthroughs exercise rendering, not configuration or auth. A run
@@ -2502,6 +2523,28 @@ pub fn runPtyInteractive(
     env: *const std.process.Environ.Map,
     pz_args: []const []const u8,
     steps: []const InteractiveStep,
+) !InteractiveOut {
+    return runPty(alloc, cwd, env, pz_args, steps, false);
+}
+
+/// Use a detached PTY so closing the master tests EOF, independent of SIGHUP.
+pub fn runDetachedHangup(
+    alloc: std.mem.Allocator,
+    cwd: []const u8,
+    env: *const std.process.Environ.Map,
+    pz_args: []const []const u8,
+    steps: []const InteractiveStep,
+) !InteractiveOut {
+    return runPty(alloc, cwd, env, pz_args, steps, true);
+}
+
+fn runPty(
+    alloc: std.mem.Allocator,
+    cwd: []const u8,
+    env: *const std.process.Environ.Map,
+    pz_args: []const []const u8,
+    steps: []const InteractiveStep,
+    hangup: bool,
 ) !InteractiveOut {
     const pz_bin = try pzBinAlloc(alloc);
     defer alloc.free(pz_bin);
@@ -2549,7 +2592,7 @@ pub fn runPtyInteractive(
         // ── Child ──
         _ = c.close(master);
         _ = c.setsid();
-        _ = c.ioctl(slave, c.TIOCSCTTY, @as(c_int, 0));
+        if (!hangup) _ = c.ioctl(slave, c.TIOCSCTTY, @as(c_int, 0));
         _ = c.dup2(slave, 0);
         _ = c.dup2(slave, 1);
         _ = c.dup2(slave, 2);
@@ -2563,6 +2606,14 @@ pub fn runPtyInteractive(
 
     // ── Parent ──
     _ = c.close(slave);
+    var master_open = true;
+    defer if (master_open) {
+        _ = c.close(master);
+    };
+    var reaped = false;
+    defer if (!reaped) {
+        _ = stopPtyChild(pid) catch |err| std.debug.print("PTY child cleanup failed ({s})\n", .{@errorName(err)});
+    };
 
     // Set master fd non-blocking.
     const flags = c.fcntl(master, c.F_GETFL);
@@ -2577,9 +2628,6 @@ pub fn runPtyInteractive(
         for (snaps.items) |snap| alloc.free(snap.grid);
         snaps.deinit(alloc);
     }
-
-    var succeeded = false;
-    defer if (!succeeded) killChild(pid);
 
     for (steps) |step| {
         switch (step) {
@@ -2655,6 +2703,7 @@ pub fn runPtyInteractive(
                 // Force VScreen snapshot into plain buffer after wait_for succeeds.
                 // The text may have been found in VScreen grid but not yet in plain
                 // (hash dedup can skip if the frame didn't change visually).
+                if (hangup and !(try screen.hasText(wf.text)) and std.mem.indexOf(u8, screen.plain.items, wf.text) == null) return error.PrematureExit;
                 try screen.snapshotForce();
             },
             .snapshot => |label| {
@@ -2732,7 +2781,10 @@ pub fn runPtyInteractive(
     }
 
     // Drain remaining output.
-    {
+    if (hangup) {
+        _ = c.close(master);
+        master_open = false;
+    } else {
         const drain_deadline = iog.unixMilli() + 2000;
         while (iog.unixMilli() < drain_deadline) {
             var buf: [4096]u8 = undefined;
@@ -2749,18 +2801,14 @@ pub fn runPtyInteractive(
         }
     }
 
-    // Collect child exit status.
-    var status: c_int = 0;
-    const wpid = c.waitpid(pid, &status, c.WNOHANG);
-    const term = if (wpid == pid)
-        mapWaitStatus(status)
-    else blk: {
-        _ = c.kill(pid, c.SIGKILL);
-        _ = c.waitpid(pid, &status, 0);
-        break :blk mapWaitStatus(status);
-    };
-
-    _ = c.close(master);
+    const deadline = iog.unixMilli() + 2000;
+    var result = try waitPtyChild(pid, c.WNOHANG);
+    while (hangup and result == null and iog.unixMilli() < deadline) {
+        try iog.sleepNs(10 * std.time.ns_per_ms);
+        result = try waitPtyChild(pid, c.WNOHANG);
+    }
+    const term = result orelse try stopPtyChild(pid);
+    reaped = true;
 
     // Final VScreen snapshot to capture any remaining content.
     try screen.snapshotIfChanged();
@@ -2770,7 +2818,6 @@ pub fn runPtyInteractive(
     const raw = try alloc.dupe(u8, screen.raw.items);
     errdefer alloc.free(raw);
     const snap_slice = try snaps.toOwnedSlice(alloc);
-    succeeded = true;
 
     return .{
         .output = output,
@@ -2813,6 +2860,79 @@ fn setupInteractiveEnv(alloc: std.mem.Allocator) !InteractiveEnv {
         .env = env,
         .alloc = alloc,
     };
+}
+
+test "PZZ native compaction PTY Escape preserves typeahead and the original history" {
+    try nativeCompactionPty(false);
+}
+
+test "PZZ native compaction PTY a disconnected terminal cancels a pending summary" {
+    try nativeCompactionPty(true);
+}
+
+fn nativeCompactionPty(disconnect: bool) !void {
+    const a = std.testing.allocator;
+    var env = try setupInteractiveEnv(a);
+    defer env.deinit();
+    const io = iog.get();
+    {
+        const writer = @import("../core/session/writer.zig");
+        var w = try writer.Writer.init(a, env.tmp.dir, .{});
+        defer w.deinit();
+        const text = try a.alloc(u8, 21000);
+        defer a.free(text);
+        @memset(text, 'x');
+        var i: i64 = 0;
+        while (i < 6) : (i += 1) {
+            try w.append("native", .{ .at_ms = i * 10 + 1, .data = .{ .prompt = .{ .text = text } } });
+            try w.append("native", .{ .at_ms = i * 10 + 2, .data = .{ .text = .{ .text = if (i == 5) "summary ready" else text } } });
+            try w.append("native", .{ .at_ms = i * 10 + 3, .data = .{ .stop = .{ .reason = .done } } });
+        }
+    }
+    const file = try iog.realpathAlloc(a, env.tmp.dir, "native.jsonl");
+    defer a.free(file);
+    const original = try env.tmp.dir.readFileAlloc(io, "native.jsonl", a, .limited(1 << 20));
+    defer a.free(original);
+    try env.tmp.dir.createDirPath(io, "started");
+    const marker = try iog.realpathAlloc(a, env.tmp.dir, "started");
+    defer a.free(marker);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "summary ready", .timeout_ms = 18000 } },
+        .{ .inject = "/compact\n" },
+        .{ .wait_for_session_file = .{ .dir = marker, .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "ompacting", .timeout_ms = 3000 } },
+        .{ .inject = "next draft88\x1b" },
+        .{ .wait_for = .{ .text = "Compaction cancelled", .timeout_ms = 3500 } },
+        .{ .wait_for = .{ .text = "next draft88", .timeout_ms = 3000 } },
+        .{ .snapshot = "retained draft" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    const args = [_][]const u8{
+        "--no-config",
+        "--model",
+        "m",
+        "--session",
+        file,
+        "--provider-cmd",
+        "cat >/dev/null; printf '1\\n2\\n' > started/request.jsonl; exec sleep 8",
+    };
+    var result = if (disconnect)
+        try runDetachedHangup(a, env.cwd_abs, &env.env, &args, steps[0..4])
+    else
+        try runPtyInteractive(a, env.cwd_abs, &env.env, &args, &steps);
+    defer result.deinit(a);
+    try std.testing.expect(result.term == .exited);
+    try std.testing.expectEqual(@as(u8, 0), result.term.exited);
+    try std.testing.expect(std.mem.indexOf(u8, result.raw, "extractFileOps:") == null);
+    if (!disconnect) {
+        try std.testing.expect(std.mem.indexOf(u8, result.output, "Compaction cancelled") != null);
+        try std.testing.expectEqual(@as(usize, 1), result.snapshots.len);
+        try std.testing.expect(std.mem.indexOf(u8, result.snapshots[0].grid, "next draft88") != null);
+    }
+    const after = try env.tmp.dir.readFileAlloc(io, "native.jsonl", a, .limited(1 << 20));
+    defer a.free(after);
+    try std.testing.expectEqualSlices(u8, original, after);
 }
 
 test "runPtyInteractive: fake provider round-trip with wait_for and snapshot" {

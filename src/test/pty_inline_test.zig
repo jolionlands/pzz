@@ -1468,6 +1468,210 @@ test "PZZ prompt history PTY cancels and recalls an older prompt for editing in 
     }
 }
 
+test "PZZ local slash PTY cancels and confirms a local JSONL import" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{"UNEXPECTED_REPLY"});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const data =
+        \\{"type":"session","version":3,"id":"import","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}
+        \\{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"question"}}
+        \\{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","provider":"remote","model":"changed","content":[{"type":"text","text":"RestoredReply95"}],"stopReason":"stop"}}
+        \\
+    ;
+    try fx.tmp.dir.writeFile(iog.get(), .{ .sub_path = "source.jsonl", .data = data });
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/import missing.jsonl" ++ enter },
+        .{ .wait_for = .{ .text = "Submit answers", .timeout_ms = 6000 } },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "Import cancelled", .timeout_ms = 6000 } },
+        .{ .inject = "/import source.jsonl" ++ enter },
+        .{ .wait_for = .{ .text = "Submit answers", .timeout_ms = 6000 } },
+        .{ .inject = "\x1b[B" ++ enter },
+        .{ .wait_for = .{ .text = "[x] Import", .timeout_ms = 6000 } },
+        .{ .inject = "\x1b[B" ++ enter },
+        .{ .wait_for = .{ .text = "Session imported", .timeout_ms = 6000 } },
+        .{ .snapshot = "child" },
+        .{ .inject = "/status" ++ enter },
+        .{ .wait_for = .{ .text = "File: In-memory", .timeout_ms = 6000 } },
+        .{ .snapshot = "status" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "RestoredReply95") != null);
+    for ([_][]const u8{ "User: 1", "Assistant: 1", "Provider: acme", "Model: m" }) |text|
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, text) != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "UNEXPECTED_REPLY") == null);
+    const after = try fx.tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(4096));
+    defer a.free(after);
+    try std.testing.expectEqualStrings(data, after);
+}
+
+test "PZZ terminal hangup exits a detached PTY without SIGKILL" {
+    try detachedHangup("still editable", "still editable");
+}
+
+test "PZZ terminal hangup leaves a pending local import unconfirmed" {
+    try detachedHangup("/import closed.jsonl" ++ enter, "History may reach");
+}
+
+test "PZZ terminal hangup stops a running local shell without redrawing" {
+    try detachedHangup("!!exec sleep 8" ++ enter, "to cancel)");
+}
+
+fn detachedHangup(input: []const u8, visible: []const u8) !void {
+    if (comptime is_win) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{"unused"});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    H.initial_cols = cols;
+    H.initial_rows = rows;
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = input },
+        .{ .wait_for = .{ .text = visible, .timeout_ms = 5000 } },
+    };
+    var out = try H.runDetachedHangup(a, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expect(out.term == .exited);
+    try std.testing.expectEqual(@as(u8, 0), out.term.exited);
+}
+
+test "PZZ local slash PTY keeps paths and commands away from the provider" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{"UNEXPECTED_REPLY"});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/import PrivateCheck15.jsonl\x11" },
+        .{ .wait_for = .{ .text = "Local commands cannot be queued", .timeout_ms = 5000 } },
+        .{ .inject = "_kept" },
+        .{ .wait_for = .{ .text = "PrivateCheck15.jsonl_kept", .timeout_ms = 5000 } },
+        .{ .inject = "\x03" },
+        .{ .inject = "/trust" ++ enter },
+        .{ .wait_for = .{ .text = "--no-approve", .timeout_ms = 5000 } },
+        .{ .inject = "/llama status" ++ enter },
+        .{ .wait_for = .{ .text = "llama.cpp router control", .timeout_ms = 5000 } },
+        .{ .inject = "/import" ++ enter },
+        .{ .wait_for = .{ .text = "Usage: /import", .timeout_ms = 5000 } },
+        .{ .inject = "/clone extra" ++ enter },
+        .{ .wait_for = .{ .text = "Usage: /clone", .timeout_ms = 5000 } },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "UNEXPECTED_REPLY") == null);
+}
+
+test "PZZ local slash PTY clones the current conversation without writing a session file" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{"BranchReply33"});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "go" ++ enter },
+        .{ .wait_for = .{ .text = "BranchReply33", .timeout_ms = 40000 } },
+        .{ .sleep = 500 },
+        .{ .inject = "/clone" ++ enter },
+        .{ .wait_for = .{ .text = "Cloned session ", .timeout_ms = 10000 } },
+        .{ .inject = "/status" ++ enter },
+        .{ .wait_for = .{ .text = "File: In-memory", .timeout_ms = 10000 } },
+        .{ .snapshot = "memory" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
+    for ([_][]const u8{ "User: 1", "Assistant: 1", "32,000", "Context" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
+}
+
+test "PZZ model route PTY honors the active provider after reload and an explicit switch" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data =
+        \\{"providers":{
+        \\ "other":{"baseUrl":"http://127.0.0.1:1","api":"openai-completions","apiKey":"fixture","models":[{"id":"m64","contextWindow":128000}]},
+        \\ "acme":{"baseUrl":"http://127.0.0.1:2","api":"openai-completions","models":[{"id":"m"},{"id":"m64","contextWindow":64000}]}
+        \\}}
+    });
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = cols;
+        harness.conpty.screen_rows = rows;
+    } else {
+        harness.tui.initial_cols = cols;
+        harness.tui.initial_rows = rows;
+    }
+    const args = fx.argv()[0..9].* ++ [_][]const u8{ "--api-key", "fixture" };
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/reload" ++ enter },
+        .{ .sleep = 700 },
+        .{ .inject = "/model m64" ++ enter },
+        .{ .wait_for = .{ .text = "/64k", .timeout_ms = 10000 } },
+        .{ .snapshot = "exact" },
+        .{ .inject = "/provider other" ++ enter },
+        .{ .wait_for = .{ .text = "/128k", .timeout_ms = 10000 } },
+        .{ .inject = "/model other/m64" ++ enter },
+        .{ .sleep = 400 },
+        .{ .inject = "/provider acme" ++ enter },
+        .{ .sleep = 400 },
+        .{ .snapshot = "switched" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runPtyInteractive(a, fx.cwd, &env, &args, &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    for (out.snapshots) |snap| {
+        try std.testing.expect(std.mem.indexOf(u8, snap.grid, "(acme) m64") != null);
+        try std.testing.expect(std.mem.indexOf(u8, snap.grid, "/64k") != null);
+    }
+}
+
 test "PZZ session report PTY shows in-memory messages and the active model window" {
     const a = std.testing.allocator;
     var fx = try Fixture.init(a, &.{"ReplyFromMemory81"});

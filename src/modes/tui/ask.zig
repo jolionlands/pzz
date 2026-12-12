@@ -152,7 +152,7 @@ pub const AskUiCtx = struct {
             if (self.ui.ov) |*ov| {
                 ov.deinit(self.alloc);
                 self.ui.ov = null;
-                self.ui.draw(self.out) catch {}; // cleanup: propagation impossible
+                if (!reader.input_closed) self.ui.draw(self.out) catch {}; // cleanup: propagation impossible
             }
         }
 
@@ -223,6 +223,7 @@ pub const AskUiCtx = struct {
                     }
                 }
                 const input_event = reader.nextSized(self.ui.frm.w, self.ui.frm.h);
+                if (reader.input_closed) return buildAskResult(self.alloc, true, &.{});
                 // Keep the existing frame while waiting for a key or a remote answer.
                 if (input_event != .none and input_event != .notify) break input_event;
             };
@@ -347,8 +348,9 @@ pub const AskUiCtx = struct {
     }
 
     fn setStoredAnswer(self: *AskUiCtx, dst: *StoredAnswer, text: []const u8, index: usize) !void {
+        const next = try self.alloc.dupe(u8, text);
         if (dst.answer) |old| self.alloc.free(old);
-        dst.answer = try self.alloc.dupe(u8, text);
+        dst.answer = next;
         dst.index = index;
     }
 };
@@ -407,6 +409,9 @@ pub fn buildAskRows(
         rows.deinit(alloc);
     }
 
+    // Reserve space for all options, a free-text row and both navigation
+    // rows before creating any labels that need to transfer ownership.
+    try rows.ensureTotalCapacity(alloc, try std.math.add(usize, q.options.len, 3));
     for (q.options, 0..) |opt, idx| {
         const is_sel = selected.index != null and selected.index.? == idx;
         const prefix = if (is_sel) "[x]" else "[ ]";
@@ -418,7 +423,7 @@ pub fn buildAskRows(
             try std.fmt.allocPrint(alloc, "{s} {s}", .{ prefix, option_label })
         else
             try std.fmt.allocPrint(alloc, "{s} {s} - {s}", .{ prefix, option_label, description });
-        try rows.append(alloc, .{
+        rows.appendAssumeCapacity(.{
             .label = label,
             .kind = .{ .option = idx },
         });
@@ -433,19 +438,19 @@ pub fn buildAskRows(
             try std.fmt.allocPrint(alloc, "{s} Type something else: {s}", .{ prefix, selected.answer.? })
         else
             try std.fmt.allocPrint(alloc, "{s} Type something else", .{prefix});
-        try rows.append(alloc, .{
+        rows.appendAssumeCapacity(.{
             .label = label,
             .kind = .other,
         });
     }
 
     if (!is_first) {
-        try rows.append(alloc, .{
+        rows.appendAssumeCapacity(.{
             .label = try alloc.dupe(u8, "Previous question"),
             .kind = .prev,
         });
     }
-    try rows.append(alloc, .{
+    rows.appendAssumeCapacity(.{
         .label = try alloc.dupe(u8, if (is_last) "Submit answers" else "Next question"),
         .kind = if (is_last) .submit else .next,
     });
@@ -532,11 +537,35 @@ test "dashboard answer editor submits the selected original label and preserves 
     try std.testing.expect(!ctl.paused and ui.ov == null);
 }
 
+test "PZZ local slash confirmation releases partial rows and can change a selection on allocation failure" {
+    const Check = struct {
+        fn run(a: std.mem.Allocator) !void {
+            const q = core.tools.Call.AskArgs.Question{
+                .id = "import",
+                .question = "Open a new session?",
+                .options = &.{ .{ .label = "Cancel" }, .{ .label = "Import" } },
+                .allow_other = true,
+            };
+            var ctx = AskUiCtx{ .alloc = a, .ui = undefined, .pause = undefined, .out = undefined };
+            var stored: AskUiCtx.StoredAnswer = .{};
+            defer if (stored.answer) |answer| a.free(answer);
+            try ctx.setStoredAnswer(&stored, "Cancel", 0);
+            try ctx.setStoredAnswer(&stored, "Import", 1);
+            var rows = try buildAskRows(a, q, stored, false, true);
+            defer rows.deinit(a);
+            try std.testing.expectEqual(@as(usize, 5), rows.items.len);
+            try std.testing.expectEqualStrings("[x] Import", rows.items[1]);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
+}
+
 test "resizing an open question retains its selected option and the underlying draft" {
     const a = std.testing.allocator;
     const Script = struct {
         index: usize = 0,
         resized: bool = false,
+        input_closed: bool = false,
         fn nextSized(self: *@This(), w: usize, h: usize) tui_input.Event {
             const step = self.index;
             self.index += 1;
@@ -571,6 +600,16 @@ test "resizing an open question retains its selected option and the underlying d
         defer a.free(result);
         try std.testing.expect(input.resized);
         try std.testing.expectEqualStrings("{\"cancelled\":false,\"answers\":[{\"id\":\"item\",\"answer\":\"Second\",\"index\":1}]}", result);
+        try std.testing.expectEqualStrings("retained draft", ui.ed.text());
+
+        // The script now returns .err. A setup error must not grant or
+        // cancel a decision. A real disconnect must return no answers.
+        try std.testing.expectError(error.TerminalSetupFailed, ctx.runWithReader(&input, args, .local));
+        input.input_closed = true;
+        const closed = try ctx.runWithReader(&input, args, .local);
+        defer a.free(closed);
+        try std.testing.expectEqualStrings("{\"cancelled\":true,\"answers\":[]}", closed);
+        try std.testing.expect(ui.ov == null);
         try std.testing.expectEqualStrings("retained draft", ui.ed.text());
     }
 }

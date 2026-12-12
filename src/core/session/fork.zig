@@ -138,11 +138,13 @@ pub fn retainBranch(session: *pi.Session, leaf: ?[]const u8) !void {
     // Retain the latest label for a surviving target, including updates
     // written from another branch. Discard deleted labels and old revisions.
     var labels: std.ArrayList(pi.Entry) = .empty;
+    var latest_title: ?pi.Entry = null;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     var pos = session.entries.items.len;
     while (pos != 0) {
         pos -= 1;
         const entry = session.entries.items[pos];
+        if (entry.kind == .session_info and latest_title == null) latest_title = entry;
         if (entry.kind != .label) continue;
         const target = entry.labelTargetId() orelse continue;
         if ((try seen.getOrPut(a, target)).found_existing) continue;
@@ -162,6 +164,16 @@ pub fn retainBranch(session: *pi.Session, leaf: ?[]const u8) !void {
         try pi.appendEntry(session, entry.*);
         parent = entry.id();
     }
+    // A rename or clear applies to all branches. Keep its metadata even
+    // when the event was written on a sibling whose messages we discarded.
+    if (latest_title) |title| {
+        if (session.findEntry(title.id().?) == null) {
+            var copy = title;
+            try copy.obj.put(a, "parentId", if (parent) |id| .{ .string = id } else .null);
+            try pi.appendEntry(session, copy);
+            parent = copy.id();
+        }
+    }
     std.mem.reverse(pi.Entry, labels.items);
     const seed: u64 = @bitCast(iog.unixMilli());
     for (labels.items, 0..) |*label, i| {
@@ -170,6 +182,29 @@ pub fn retainBranch(session: *pi.Session, leaf: ?[]const u8) !void {
         const id = try document.nextId(session, seed +% i);
         try pi.appendEntry(session, try pi.newLabel(a, id, parent, label.timestamp() orelse session.header.timestamp, target, label.labelText()));
         parent = id;
+    }
+}
+
+test "PZZ local slash clone keeps the last session-wide title including an explicit clear" {
+    const raw =
+        \\{"type":"session","version":3,"id":"src","cwd":".","timestamp":"2026-01-01T00:00:00.000Z"}
+        \\{"type":"session_info","id":"a","parentId":null,"name":"earlier"}
+        \\{"type":"message","id":"b","parentId":"a","message":{"role":"user","content":"sibling"}}
+        \\{"type":"session_info","id":"c","parentId":"b","name":"current"}
+        \\{"type":"message","id":"d","parentId":"a","message":{"role":"user","content":"active"}}
+        \\
+    ;
+    for ([_]bool{ false, true }) |clear| {
+        var doc = try pi.parseSession(std.testing.allocator, raw);
+        defer doc.deinit();
+        if (clear) try pi.appendEntry(&doc, try pi.newSessionInfo(doc.allocator(), "e", "b", doc.header.timestamp, null));
+        try retainBranch(&doc, "d");
+        try pi.validate(&doc);
+        try std.testing.expect(doc.findEntry("b") == null);
+        const last = doc.entries.items[doc.entries.items.len - 1];
+        try std.testing.expect(last.kind == .session_info);
+        try std.testing.expectEqualStrings("d", last.parentId().?);
+        try std.testing.expectEqualStrings(if (clear) "" else "current", last.sessionName() orelse "");
     }
 }
 

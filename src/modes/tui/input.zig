@@ -146,6 +146,7 @@ pub const Reader = struct {
     /// Poll cancellation without consuming editor keys or escape sequences.
     /// Bound the work per poll even when stdin stays readable.
     pub fn pollCancel(self: *Reader) !bool {
+        if (self.input_closed) return true;
         self.compact();
         var budget: usize = 16 * 1024;
         while (true) {
@@ -156,6 +157,10 @@ pub const Reader = struct {
             // A partial paste terminator also starts with ESC.
             const lone = !scan.in_paste and self.len - scan.pos == 1 and self.buffer()[scan.pos] == 0x1b;
             const count = try self.readCancelReady(if (lone) 20 else 0, budget);
+            if (count == read_eof) {
+                self.input_closed = true;
+                return true;
+            }
             if (count == 0) return lone and self.cancelBuffered(true);
             self.len += count;
             budget -|= count;
@@ -178,6 +183,20 @@ pub const Reader = struct {
         return self.buffer()[self.len..];
     }
 
+    /// A write can fail between an input poll and the next redraw.
+    /// Check for a real hangup without consuming the user's pending keys.
+    pub fn pollHangup(self: *Reader) !bool {
+        if (builtin.os.tag == .windows) return self.input_closed;
+        if (self.input_closed) return true;
+        var fds = [_]std.posix.pollfd{.{ .fd = self.fd, .events = 0, .revents = 0 }};
+        if (try std.posix.poll(&fds, 0) == 0) return false;
+        const flags = fds[0].revents;
+        if ((flags & std.posix.POLL.NVAL) != 0) return error.InvalidInput;
+        if ((flags & std.posix.POLL.HUP) == 0) return false;
+        self.input_closed = true;
+        return true;
+    }
+
     fn readCancelReady(self: *Reader, timeout_ms: u32, budget: usize) !usize {
         if (builtin.os.tag == .windows) {
             if (self.console_text.pos < self.console_text.len) return self.console_text.drain(try self.cancelSpace());
@@ -196,9 +215,18 @@ pub const Reader = struct {
             }
         }
         var fds = [_]std.posix.pollfd{.{ .fd = self.fd, .events = std.posix.POLL.IN, .revents = 0 }};
-        if (try std.posix.poll(&fds, @intCast(timeout_ms)) == 0 or (fds[0].revents & std.posix.POLL.IN) == 0) return 0;
+        if (try std.posix.poll(&fds, @intCast(timeout_ms)) == 0) return 0;
+        // A disconnected terminal cannot authorize more queued work.
+        const events = fds[0].revents;
+        if ((events & std.posix.POLL.NVAL) != 0) return error.InvalidInput;
+        if ((events & std.posix.POLL.HUP) != 0) return read_eof;
+        if ((events & std.posix.POLL.ERR) != 0) return error.InputOutput;
+        if ((events & std.posix.POLL.IN) == 0) return 0;
         const dest = try self.cancelSpace();
-        return std.posix.read(self.fd, dest[0..@min(dest.len, budget)]);
+        return self.readPolled(events, dest[0..@min(dest.len, budget)]) catch |err| switch (err) {
+            error.WouldBlock => 0,
+            else => return err,
+        };
     }
 
     fn cancelBuffered(self: *Reader, allow_lone_esc: bool) bool {
@@ -295,7 +323,7 @@ pub const Reader = struct {
             if (n == read_eof) self.input_closed = true;
             if (n == 0 or self.input_closed) {
                 if (self.in_paste) {
-                    self.appendPaste(self.buf[self.pos..self.len]) catch return .err;
+                    self.appendPaste(self.buffer()[self.pos..self.len]) catch return .err;
                     self.pos = self.len;
                     self.in_paste = false;
                     if (self.paste_len != 0) return .{ .paste = self.pasteText() };
@@ -377,7 +405,7 @@ pub const Reader = struct {
     fn onReadTimeout(self: *Reader) Event {
         // Only a single pending ESC becomes a key after the ambiguity window.
         // Incomplete terminal sequences remain buffered for their continuation.
-        if (!self.in_paste and self.pos < self.len and self.len - self.pos == 1 and self.buf[self.pos] == 0x1b) {
+        if (!self.in_paste and self.pos < self.len and self.len - self.pos == 1 and self.buffer()[self.pos] == 0x1b) {
             self.pos += 1;
             self.esc_since_ns = null;
             return .{ .key = .esc };
@@ -395,9 +423,6 @@ pub const Reader = struct {
     fn readReady(self: *Reader) !usize {
         if (builtin.os.tag == .windows) {
             return self.readReadyWindows();
-        }
-        if (!self.in_paste and self.notify_fd_a == null and self.notify_fd_b == null) {
-            return std.posix.read(self.fd, self.buf[self.len..]);
         }
 
         var fds: [3]std.posix.pollfd = undefined;
@@ -436,22 +461,49 @@ pub const Reader = struct {
         const ready = try std.posix.poll(fds[0..n_fds], @intCast(self.wait_ms));
         if (ready == 0) return error.WouldBlock;
 
+        // A hot worker must not keep the UI alive after the terminal closes.
+        const input = fds[stdin_idx].revents;
+        if (pollEnded(input)) return self.readPolled(input, self.buffer()[self.len..]);
         if (notify_a_idx) |idx| {
-            if ((fds[idx].revents & std.posix.POLL.IN) != 0) {
-                self.drainNotify(self.notify_fd_a.?);
-                return read_notify;
-            }
+            if (self.takeWake(&self.notify_fd_a, fds[idx].revents)) return read_notify;
         }
         if (notify_b_idx) |idx| {
-            if ((fds[idx].revents & std.posix.POLL.IN) != 0) {
-                self.drainNotify(self.notify_fd_b.?);
-                return read_notify;
-            }
+            if (self.takeWake(&self.notify_fd_b, fds[idx].revents)) return read_notify;
         }
-        if ((fds[stdin_idx].revents & (std.posix.POLL.IN | std.posix.POLL.HUP)) != 0) {
-            return std.posix.read(self.fd, self.buf[self.len..]);
-        }
+        if ((input & std.posix.POLL.IN) != 0) return self.readPolled(input, self.buffer()[self.len..]);
         return error.WouldBlock;
+    }
+
+    fn pollEnded(events: i16) bool {
+        const poll = std.posix.POLL;
+        return (events & (poll.HUP | poll.ERR | poll.NVAL)) != 0;
+    }
+
+    // With VMIN=0, a direct timed read can return zero while the terminal
+    // is idle. Poll first. Once readable, drain bytes before reporting EOF.
+    fn readPolled(self: *Reader, events: i16, dest: []u8) !usize {
+        const poll = std.posix.POLL;
+        if ((events & poll.NVAL) != 0) return error.InvalidInput;
+        if ((events & poll.IN) == 0) return if ((events & poll.HUP) != 0) read_eof else error.InputOutput;
+        if (dest.len == 0) return error.TypeaheadFull;
+        const count = std.posix.read(self.fd, dest) catch |err| {
+            if ((events & poll.HUP) != 0 and (err == error.InputOutput or err == error.WouldBlock)) return read_eof;
+            return err;
+        };
+        return if (count == 0) read_eof else count;
+    }
+
+    fn takeWake(self: *Reader, watched: *?std.posix.fd_t, events: i16) bool {
+        const fd = watched.* orelse return false;
+        if (pollEnded(events)) {
+            // The owner closes its descriptor. Deliver one final notification
+            // and stop polling the permanently ready descriptor.
+            watched.* = null;
+            return true;
+        }
+        if ((events & std.posix.POLL.IN) == 0) return false;
+        self.drainNotify(fd);
+        return true;
     }
 
     fn drainNotify(self: *Reader, fd: std.posix.fd_t) void {
@@ -2647,6 +2699,123 @@ test "parse plain ASCII char" {
         },
         else => return error.TestUnexpectedResult,
     }
+}
+
+test "PZZ terminal hangup distinguishes idle polls from EOF with and without notifications" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |watch| {
+        const source = try testPipe();
+        defer _ = std.c.close(source[0]);
+        var open = true;
+        defer if (open) {
+            _ = std.c.close(source[1]);
+        };
+        const wake = try testPipe();
+        defer _ = std.c.close(wake[0]);
+        defer _ = std.c.close(wake[1]);
+        var reader = if (watch) Reader.initWithNotify(source[0], wake[0]) else Reader.init(source[0]);
+        defer reader.deinit();
+        reader.wait_override_ms = 1;
+        try std.testing.expect(reader.next() == .none);
+        try std.testing.expect(!reader.input_closed);
+        try testWrite(source[1], "xy");
+        _ = std.c.close(source[1]);
+        open = false;
+        try expectKey(reader.next(), .{ .char = 'x' });
+        try expectKey(reader.next(), .{ .char = 'y' });
+        try std.testing.expect(reader.next() == .err);
+        try std.testing.expect(reader.input_closed);
+        try std.testing.expect(reader.next() == .err);
+    }
+}
+
+test "PZZ terminal hangup retires a dead wake pipe and prioritizes a closed terminal" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const source = try testPipe();
+    defer _ = std.c.close(source[0]);
+    var open = true;
+    defer if (open) {
+        _ = std.c.close(source[1]);
+    };
+    const ended = try testPipe();
+    defer _ = std.c.close(ended[0]);
+    _ = std.c.close(ended[1]);
+    const wake = try testPipe();
+    defer _ = std.c.close(wake[0]);
+    defer _ = std.c.close(wake[1]);
+    var reader = Reader.initWithNotify2(source[0], ended[0], wake[0]);
+    defer reader.deinit();
+    reader.wait_override_ms = 1;
+    try std.testing.expect(reader.next() == .notify);
+    try std.testing.expect(reader.notify_fd_a == null);
+    try std.testing.expect(reader.next() == .none);
+    try testWrite(wake[1], "a");
+    try std.testing.expect(reader.next() == .notify);
+    _ = std.c.close(source[1]);
+    open = false;
+    try testWrite(wake[1], "b");
+    try std.testing.expect(reader.next() == .err);
+    try std.testing.expect(reader.input_closed);
+}
+
+test "PZZ terminal hangup flushes an unfinished bracketed paste once" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const source = try testPipe();
+    defer _ = std.c.close(source[0]);
+    {
+        defer _ = std.c.close(source[1]);
+        try testWrite(source[1], "\x1b[200~hi\x1b[20");
+    }
+    var reader = Reader.init(source[0]);
+    defer reader.deinit();
+    switch (reader.next()) {
+        .paste => |bytes| try std.testing.expectEqualStrings("hi\x1b[20", bytes),
+        else => return error.TestUnexpectedResult,
+    }
+    try std.testing.expect(reader.next() == .err);
+}
+
+test "PZZ native compaction polls a redraw failure without consuming input" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const source = try testPipe();
+    defer _ = std.c.close(source[0]);
+    var reader = Reader.init(source[0]);
+    defer reader.deinit();
+    {
+        defer _ = std.c.close(source[1]);
+        try testWrite(source[1], "q");
+        try std.testing.expect(!try reader.pollHangup());
+        try expectKey(reader.next(), .{ .char = 'q' });
+    }
+    try std.testing.expect(try reader.pollHangup());
+    try std.testing.expect(reader.input_closed);
+}
+
+test "PZZ terminal hangup distinguishes an invalid descriptor from a foreground disconnect" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var reader = Reader.init(std.math.maxInt(std.posix.fd_t));
+    defer reader.deinit();
+    try std.testing.expectError(error.InvalidInput, reader.pollCancel());
+    try std.testing.expect(!reader.input_closed);
+    try std.testing.expect(reader.next() == .err);
+    try std.testing.expect(!reader.input_closed);
+}
+
+test "PZZ terminal hangup cancels a foreground job without replaying typeahead" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const source = try testPipe();
+    defer _ = std.c.close(source[0]);
+    var reader = Reader.init(source[0]);
+    defer reader.deinit();
+    {
+        defer _ = std.c.close(source[1]);
+        try std.testing.expect(!try reader.pollCancel());
+        try testWrite(source[1], "draft\r");
+    }
+    try std.testing.expect(try reader.pollCancel());
+    try std.testing.expect(reader.input_closed);
+    try std.testing.expect(try reader.pollCancel());
+    try std.testing.expect(reader.next() == .err);
 }
 
 fn testPipe() ![2]std.posix.fd_t {
