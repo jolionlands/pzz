@@ -231,13 +231,13 @@ pub const Entry = struct {
     }
 };
 
-/// A pi session: the header plus the entries, in file order.
-/// Keep the physical position even for canonical lines so whitespace and
-/// the source endpoint survive appends and shallow prefix views.
+/// Canonical lines need only their preceding whitespace and tail provenance.
+/// Noncanonical lines also own their exact bytes and an independent baseline.
 const OriginalLine = struct {
     before: []const u8,
     physical: []const u8,
     baseline: ?[]const u8,
+    tail_anchor: ?[*]const u8 = null,
 
     /// Only exact canonical JSON followed by LF can always be regenerated.
     /// Compare the untrimmed line, including any CR. Other spellings need a
@@ -482,6 +482,7 @@ test "pi session stable arena keeps blocks and adjusts only the newest slice" {
     try std.testing.expectEqual(@as(usize, 0), (try a.alloc(u8, 0)).len);
 }
 
+/// A Pi session stores the header and the entries in file order.
 pub const Session = struct {
     /// The allocator the session's own memory came from.
     owner: std.mem.Allocator,
@@ -655,9 +656,8 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
     var header: ?Header = null;
     var first = true;
 
-    const source = if (mode == .editable) try arena.dupe(u8, bytes) else bytes;
     var previous_end: usize = 0;
-    var lines = std.mem.splitScalar(u8, source, '\n');
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
     while (lines.next()) |line| {
         diagnostic.line += 1;
         const trimmed = std.mem.trim(u8, line, " \t\r");
@@ -682,16 +682,17 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
         // including opaque fields, abandoned branches and compacted history.
         const baseline_size = try json_depth.valueSize(value, 0, max_session_bytes);
         const original: ?OriginalLine = if (mode == .editable) blk: {
-            const start = @intFromPtr(line.ptr) - @intFromPtr(source.ptr);
+            const start = @intFromPtr(line.ptr) - @intFromPtr(bytes.ptr);
             const end = start + line.len + 1;
             const baseline = OriginalLine.capture(arena, line, value, baseline_size) catch |err| switch (err) {
                 error.InvalidUtf8, error.InvalidNumber, error.InvalidSessionJson => return error.MalformedSessionLine,
                 error.Depth => return error.SessionJsonDepthExceeded,
                 else => |other| return other,
             };
-            const before = source[previous_end..start];
+            const before: []const u8 = if (start > previous_end) try arena.dupe(u8, bytes[previous_end..start]) else "";
+            const physical: []const u8 = if (baseline != null) try arena.dupe(u8, bytes[start..end]) else "";
             previous_end = end;
-            break :blk .{ .before = before, .physical = source[start..end], .baseline = baseline };
+            break :blk .{ .before = before, .physical = physical, .baseline = baseline };
         } else null;
         if (first) {
             session.original_header = original;
@@ -729,8 +730,17 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
         });
     }
 
-    if (mode == .editable) session.original_tail = source[previous_end..];
     session.header = header orelse return error.NotPiSession;
+    if (mode == .editable and previous_end < bytes.len) {
+        session.original_tail = try arena.dupe(u8, bytes[previous_end..]);
+        // Only this source endpoint may claim the tail. The arena pointer
+        // remains stable when appending entries moves the backing array.
+        const endpoint = if (session.entries.items.len == 0)
+            &session.original_header.?
+        else
+            &session.entries.items[session.entries.items.len - 1].original.?;
+        endpoint.tail_anchor = session.original_tail.ptr;
+    }
     try session.rememberHeader();
     session.source_version = session.header.version;
     try migrateSession(&session);
@@ -990,11 +1000,11 @@ fn retainedOriginalTail(session: *const Session) []const u8 {
     const tail = session.original_tail;
     if (tail.len == 0) return tail;
     if (session.original_header) |raw| {
-        if (raw.physical.ptr + raw.physical.len == tail.ptr) return tail;
+        if (raw.tail_anchor == tail.ptr) return tail;
     }
     for (session.entries.items) |entry| {
         if (entry.original) |raw| {
-            if (raw.physical.ptr + raw.physical.len == tail.ptr) return tail;
+            if (raw.tail_anchor == tail.ptr) return tail;
         }
     }
     return "";
