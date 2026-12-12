@@ -1,5 +1,18 @@
 # Lessons Learned
 
+## Per-model thinking levels in the settings panel
+
+Honouring modelThinkingLevels during RPC selection exposed a map as an
+editable scalar in the terminal. The editable-row test caught the mismatch
+on Linux and Windows ARM64. Show the profile entry count and explain where
+to edit the map. The panel never cycles this row or shows its provider keys.
+The model selector still resolves project and global overrides separately.
+
+On Linux with Zig 0.17.0, 103 combined tests passed. A mock terminal checked
+the value and file contents before and after Enter. The keyboard test
+selected the row, read the edit guidance and confirmed byte-for-byte
+preservation of the profile.
+
 ## Isolated staging for session writes and exports
 
 A nested writer could consume the outer writer's temporary file. Create

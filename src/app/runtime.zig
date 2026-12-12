@@ -14823,7 +14823,7 @@ fn buildPiSettingsOverlay(alloc: std.mem.Allocator, run_cmd: *const cli.Run) !tu
         // back the way pi reads it (`valueText`), so a boolean and a number
         // both show what pi's selector shows. The text is owned by the
         // overlay's allocator either way.
-        if (editable) {
+        if (editable or row.part_reason.len != 0) {
             const override = displaySettingsOverride(run_cmd, row.key.?);
             const from_cursor_env = std.mem.eql(u8, row.id, "show-hardware-cursor") and
                 pi_settings.readJson(settings, row.key.?) == null and override == null;
@@ -14836,7 +14836,7 @@ fn buildPiSettingsOverlay(alloc: std.mem.Allocator, run_cmd: *const cli.Run) !tu
                     try alloc.dupe(u8, if (run_cmd.show_hardware_cursor) "true" else "false")
                 else
                     @constCast(try pi_settings.valueText(alloc, override orelse settings, row)),
-                .values = if (override != null) &.{} else row.values,
+                .values = if (!editable or override != null) &.{} else row.values,
             };
         } else {
             slot.* = .{
@@ -14945,6 +14945,39 @@ fn displaySettingsOverride(run_cmd: *const cli.Run, key: []const u8) ?std.json.V
         break;
     }
     return null;
+}
+
+test "PZZ Pi model thinking levels mock panel does not replace the map with a scalar" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const original = "{\"modelThinkingLevels\":{\"acme/m\":\"high\"}}";
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "settings.json", .data = original });
+    const path = try iog.realpathAlloc(a, tmp.dir, "settings.json");
+    defer a.free(path);
+    var profile: pi_profile.Profile = undefined;
+    profile.settings_path = path;
+    var run: cli.Run = undefined;
+    run.profile = profile;
+    run.show_hardware_cursor = false;
+    run.cfg.global_settings = null;
+    run.cfg.project_settings = null;
+    var ui = try tui_harness.Ui.init(a, 100, 24, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    ui.ov = try buildSettingsOverlay(a, &ui, &run, false, "per model");
+    const row = ui.ov.?.settingRow(0) orelse return error.MissingSetting;
+    try std.testing.expectEqualStrings("model-thinking", row.id);
+    try std.testing.expectEqualStrings("1 entry", row.value);
+    try std.testing.expectEqual(@as(usize, 0), row.values.len);
+    try std.testing.expect(std.mem.indexOf(u8, row.description, "settings.json") != null);
+    try ui.ov.?.renderPiSlot(&ui.frm, 0, 100, 24);
+    var ctx: TurnCtx = undefined;
+    try changePiSetting(a, &ui, &run, &ctx);
+    try std.testing.expectEqualStrings("1 entry", ui.ov.?.settingRow(0).?.value);
+    const saved = try tmp.dir.readFileAlloc(iog.get(), "settings.json", a, .limited(4096));
+    defer a.free(saved);
+    try std.testing.expectEqualStrings(original, saved);
 }
 
 test "PZZ live queue modes show project overrides and update watchdog delivery" {
