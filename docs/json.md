@@ -10,9 +10,40 @@ pz --mode json "summarize this repo"
 With no prompt, the mode reads the standard input and takes one prompt per
 line.
 
-## The shape of a line
+## Reading a Pi stream
 
-Every line has the same two fields:
+Use `--pi-profile` to select a Pi profile. A session header, when present,
+precedes the first run in JSON mode. RPC omits the header. Both modes use
+Pi event names and fields for the run.
+
+Read `message_update` records for live output. At `message_end` inspect the
+assistant's `stopReason` and optional `errorMessage`. A request deadline
+(`retry.provider.timeoutMs`) and a network stall (`httpIdleTimeoutMs`)
+both produce `error` with a diagnostic naming the relevant setting. This
+also works before the first text arrives. The terminal message retains any
+partial output. The same message appears in `turn_end.message` and the
+`agent_end.messages` list.
+
+A failed attempt can be followed by `auto_retry_start`. Wait for
+`agent_settled` before treating the run as finished. Its `aborted` flag
+distinguishes cancellation, including cancellation during a retry delay.
+A tool call in assistant content is a proposal. Use `tool_execution_start`
+to track dispatch. A failed save or cancellation can prevent a proposed
+call from running.
+
+A separate record warns that an update could be missing from history.
+
+```json
+{"type":"session_write_err","event":"DiskFull"}
+```
+
+A run may report multiple failed writes. If a save failure ends an active
+run, pz finishes the event stream while stdout remains writable. Check
+the process exit code as well as the events.
+
+## Native line format
+
+Without a Pi profile, lines contain two fields.
 
 ```json
 {"type": "provider", "event": {"text": "hello"}}

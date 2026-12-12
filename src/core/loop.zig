@@ -394,7 +394,7 @@ pub const PiRetry = struct {
 /// (`agent-session.js:2286-2331`, `:796-804`, `:410-416`). Slices are borrowed for the push.
 pub const RetryEv = union(enum) {
     start: struct { attempt: u32, max_attempts: u32, delay_ms: u64, error_message: []const u8 },
-    end: struct { success: bool, attempt: u32, final_error: ?[]const u8 = null },
+    end: struct { success: bool, attempt: u32, final_error: ?[]const u8 = null, canceled: bool = false },
 };
 
 /// An abortable wait for the retry backoff (`sleep(delayMs, signal)` of pi-ai `utils/sleep.js`).
@@ -445,6 +445,9 @@ pub const nodeTimerMs = pi_errors.timerMs;
 
 pub const ModeSink = struct {
     vt: *const Vt,
+    /// A failed finish hook can prevent the canceled stop and ordinary
+    /// settlement from reaching the sink. Retain the loop's decision.
+    failed_abort: ?*const fn (*ModeSink) void = null,
 
     pub const Vt = struct {
         push: *const fn (self: *ModeSink, ev: ModeEv) anyerror!void,
@@ -898,12 +901,53 @@ const PreparedCustom = struct {
     }
 };
 
+/// Borrow the store for plan and memory publishers on the loop thread.
+/// Defer notification until the publisher has released its locks.
+pub const AuxiliaryStore = struct {
+    session_store: session.SessionStore = .{ .vt = &session.SessionStore.BindThrough(@This(), append, replay, deinit).vt },
+    inner: *session.SessionStore,
+    failure: ?anyerror = null,
+
+    fn append(self: *@This(), sid: []const u8, event: session.Event) !void {
+        self.inner.append(sid, event) catch |err| {
+            if (self.failure == null) self.failure = err;
+            return err;
+        };
+    }
+    fn replay(self: *@This(), sid: []const u8) !*session.Reader {
+        return self.inner.replay(sid);
+    }
+    fn deinit(_: *@This()) void {}
+
+    pub fn reportFailure(self: *@This(), mode: *ModeSink) void {
+        const failure = self.failure orelse return;
+        self.failure = null;
+        reportWriteFailure(mode, failure);
+    }
+};
+
+// Custom messages use a commit receipt to decide whether the caller may
+// retry them. Surface the save failure before unwinding the open run and
+// leave the receipt unset, even if the diagnostic channel also fails.
+fn storeCustom(store: *session.SessionStore, sid: []const u8, mode: *ModeSink, ev: session.Event) !void {
+    store.append(sid, ev) catch |append_err| {
+        reportWriteFailure(mode, append_err);
+        return append_err;
+    };
+}
+
+fn reportWriteFailure(mode: *ModeSink, err: anyerror) void {
+    mode.push(.{ .session_write_err = @errorName(err) }) catch |sink_err| {
+        std.log.err("could not report session save failure {s}: {s}", .{ @errorName(err), @errorName(sink_err) });
+    };
+}
+
 /// Persist/render custom context while idle without starting a provider.
 pub fn appendCustom(alloc: std.mem.Allocator, sid: []const u8, store: *session.SessionStore, mode: *ModeSink, at: i64, message: QueuedMessage, committed: *bool) !void {
     var prepared = try PreparedCustom.init(alloc, message, null);
     defer prepared.deinit(alloc);
     const ev = prepared.event(at);
-    try store.append(sid, ev);
+    try storeCustom(store, sid, mode, ev);
     committed.* = true;
     try mode.push(.{ .session = ev });
 }
@@ -1884,7 +1928,7 @@ pub const LoopCtx = struct {
                 var local_receipt = false;
                 const receipt = opts.start_committed orelse &local_receipt;
                 const ev = custom.?.event(start_at);
-                try opts.store.append(opts.sid, ev);
+                try storeCustom(opts.store, opts.sid, opts.mode, ev);
                 receipt.* = true;
                 try onSessionAppend(opts, &append_ct, &hist, true);
                 try opts.mode.push(.{ .session = ev });
@@ -2075,9 +2119,10 @@ pub const LoopCtx = struct {
                 self.hist.dropFailedTail(self.response_turn);
                 const sleeper = self.opts.sleeper orelse return error.MissingSleeper;
                 if (sleeper.sleep(nodeTimerMs(delay)) == .canceled) {
+                    self.abort_requested = true;
                     const attempt = self.retry_attempt;
                     self.retry_attempt = 0;
-                    try self.pushRetry(.{ .end = .{ .success = false, .attempt = attempt, .final_error = "Retry cancelled" } });
+                    try self.pushRetry(.{ .end = .{ .success = false, .attempt = attempt, .final_error = "Retry cancelled", .canceled = true } });
                     return .done;
                 }
                 return .retry;
@@ -2168,7 +2213,7 @@ pub const LoopCtx = struct {
         defer prepared.deinit(self.opts.alloc);
         const at = nowMs(self.opts);
         const ev = prepared.event(at);
-        try self.opts.store.append(self.opts.sid, ev);
+        try storeCustom(self.opts.store, self.opts.sid, self.opts.mode, ev);
         committed.* = true;
         prepared.install(&self.hist, at);
         try onSessionAppend(self.opts, &self.append_ct, &self.hist, true);
@@ -2378,6 +2423,9 @@ pub const LoopCtx = struct {
     /// including direct allocation errors while cloning or queuing held calls.
     pub fn spin(self: *LoopCtx) (Err || anyerror)!RunOut {
         return self.spinInner() catch |err| {
+            if (self.abort_requested) {
+                if (self.opts.mode.failed_abort) |observe| observe(self.opts.mode);
+            }
             if (self.opts.pi_turns and self.capture_active) return self.failPiCapture(self.capture_stage, err);
             return err;
         };
@@ -2549,7 +2597,9 @@ pub const LoopCtx = struct {
                     }
                     if (self.opts.plan) |control| {
                         if (self.assistant_persisted and self.assistant_valid and (control.mode() != .plan or !self.saw_tool_call)) {
-                            const publisher: PlanPublisher = .{ .store = self.opts.store, .sid = self.opts.sid, .at_ms = nowMs(self.opts) };
+                            var plan_store = AuxiliaryStore{ .inner = self.opts.store };
+                            defer plan_store.reportFailure(self.opts.mode);
+                            const publisher: PlanPublisher = .{ .store = &plan_store.session_store, .sid = self.opts.sid, .at_ms = nowMs(self.opts) };
                             self.capture_stage = .store_append;
                             _ = (if (self.saw_tool_call) control.observeTurn(self.assistant_text.items, publisher) else control.observeAssistant(self.assistant_text.items, publisher)) catch |save_err| {
                                 if (self.opts.pi_turns) return save_err;

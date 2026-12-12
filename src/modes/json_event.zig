@@ -74,23 +74,31 @@ pub fn priceUsage(u: core.providers.Usage, price: core.providers.models_json.Cos
 const Block = union(enum) {
     text: std.ArrayListUnmanaged(u8),
     thinking: std.ArrayListUnmanaged(u8),
-    tool_call: struct { id: []u8, name: []u8, args: []u8 },
+    tool_call: ToolCallRef,
 
     fn deinit(self: *Block, alloc: std.mem.Allocator) void {
         switch (self.*) {
             .text => |*b| b.deinit(alloc),
             .thinking => |*b| b.deinit(alloc),
-            .tool_call => |tc| {
-                alloc.free(tc.id);
-                alloc.free(tc.name);
-                alloc.free(tc.args);
-            },
+            .tool_call => {}, // Borrowed from Writer.calls until turn_end.
         }
     }
 };
 
-/// A tool call that ran, for `tool_execution_end`'s `result` and `turn_end`'s `toolResults`.
-const ToolCallRef = struct { id: []u8, name: []u8, args: []u8 };
+/// An assistant tool proposal retained until the end of its turn.
+const ToolCallRef = struct {
+    id: []u8,
+    name: []u8,
+    args: []u8,
+
+    fn init(alloc: std.mem.Allocator, id: []const u8, name: []const u8, args: []const u8) !ToolCallRef {
+        const call_id = try alloc.dupe(u8, id);
+        errdefer alloc.free(call_id);
+        const call_name = try alloc.dupe(u8, name);
+        errdefer alloc.free(call_name);
+        return .{ .id = call_id, .name = call_name, .args = try alloc.dupe(u8, args) };
+    }
+};
 
 pub const Writer = struct {
     mode_sink: core.loop.ModeSink = .{ .vt = &core.loop.ModeSink.Bind(@This(), push).vt },
@@ -103,6 +111,10 @@ pub const Writer = struct {
     // ---- run state -------------------------------------------------------
     started: bool = false,
     turn_open: bool = false,
+    executable_calls: bool = true,
+    save_failed: bool = false,
+    observed_abort: bool = false,
+    output_failed: bool = false,
     /// The open assistant message (`message_start` went out, `message_end` has not).
     assistant_open: bool = false,
     blocks: std.ArrayListUnmanaged(Block) = .empty,
@@ -136,9 +148,9 @@ pub const Writer = struct {
         self.run_messages.deinit(self.alloc);
     }
 
-    fn clearRun(self: *Writer) void {
-        for (self.blocks.items) |*b| b.deinit(self.alloc);
-        self.blocks.clearRetainingCapacity();
+    // Call IDs are scoped to the turn. A retry or a later response can
+    // legitimately reuse the same ID with different arguments or tools.
+    fn clearCalls(self: *Writer) void {
         for (self.calls.items) |tc| {
             self.alloc.free(tc.id);
             self.alloc.free(tc.name);
@@ -149,6 +161,13 @@ pub const Writer = struct {
         self.started_calls.clearRetainingCapacity();
         for (self.durations.items) |d| self.alloc.free(d.id);
         self.durations.clearRetainingCapacity();
+        self.executable_calls = true;
+    }
+
+    fn clearRun(self: *Writer) void {
+        for (self.blocks.items) |*b| b.deinit(self.alloc);
+        self.blocks.clearRetainingCapacity();
+        self.clearCalls();
         if (self.turn_message) |text| self.alloc.free(text);
         self.turn_message = null;
         for (self.turn_results.items) |text| self.alloc.free(text);
@@ -158,6 +177,8 @@ pub const Writer = struct {
         if (self.last_error) |text| self.alloc.free(text);
         self.last_error = null;
         self.started = false;
+        self.save_failed = false;
+        self.observed_abort = false;
         self.turn_open = false;
         self.assistant_open = false;
         self.usage = null;
@@ -192,7 +213,18 @@ pub const Writer = struct {
             .provider => |p| try self.onProvider(p),
             .tool => |t| try self.onTool(t),
             // pz's own diagnostics. Pi has no record for them.
-            .session_write_err, .agent_status => {},
+            .session_write_err => |name| {
+                self.save_failed = true;
+                // A storage warning is independent of the model's response.
+                var obj = try Obj.init(self.alloc);
+                defer obj.deinit();
+                try obj.field("type", "session_write_err");
+                try obj.field("event", name);
+                const line = try obj.finish();
+                defer self.alloc.free(line);
+                try self.writeLine(line);
+            },
+            .agent_status => {},
             .retry => |r| try self.onRetry(r),
             .compaction => |c| try self.onCompaction(c),
             .agent_settled => |s| try self.onSettled(s.aborted),
@@ -263,26 +295,27 @@ pub const Writer = struct {
                 try self.ensureAssistant();
                 try self.closeBlock();
                 const index = self.blocks.items.len;
-                try self.blocks.append(self.alloc, .{ .tool_call = .{
-                    .id = try self.alloc.dupe(u8, tc.id),
-                    .name = try self.alloc.dupe(u8, tc.name),
-                    .args = try self.alloc.dupe(u8, tc.args),
-                } });
-                // The call outlives the content blocks: the tool result's `tool_execution_end`
-                // and its toolResult message name the tool after `message_end` has reset them.
-                try self.calls.append(self.alloc, .{
-                    .id = try self.alloc.dupe(u8, tc.id),
-                    .name = try self.alloc.dupe(u8, tc.name),
-                    .args = try self.alloc.dupe(u8, tc.args),
-                });
+                // The call belongs to the turn. Its name and arguments outlive
+                // the streaming blocks and are still needed at dispatch.
+                try self.calls.ensureUnusedCapacity(self.alloc, 1);
+                try self.blocks.ensureUnusedCapacity(self.alloc, 1);
+                const call = try ToolCallRef.init(self.alloc, tc.id, tc.name, tc.args);
+                self.calls.appendAssumeCapacity(call);
+                self.blocks.appendAssumeCapacity(.{ .tool_call = call });
                 try self.writeToolCallStart(index, tc.id, tc.name);
                 try self.writeToolCallEnd(index, tc.id, tc.name, tc.args);
             },
             .usage => |u| self.usage = u,
             // The terminal stop is not a session event of its own: `message_end` carries it
             // (`agent-loop.js:296-305` emits it with the finished message).
-            .stop => {},
+            .stop => |stop| {
+                // Cancellation before the first delta still closes a turn.
+                try self.ensureAssistant();
+                self.last_stop = core.providers.StopReason.merge(self.last_stop, stop.reason);
+            },
             .err => |text| {
+                try self.ensureAssistant();
+                self.last_stop = .err;
                 const copy = try self.alloc.dupe(u8, text);
                 if (self.last_error) |old| self.alloc.free(old);
                 self.last_error = copy;
@@ -293,15 +326,9 @@ pub const Writer = struct {
 
     fn onTool(self: *Writer, ev: core.tools.Event) !void {
         switch (ev) {
-            // The assistant message's end already wrote `tool_execution_start` for every call it
-            // carried, the way `agent-loop.js:380-410` starts them after the message. A call with
-            // no content block (a replayed or foreign call) gets its start here.
-            .start => |s| {
-                if (self.hasStarted(s.call.id)) return;
-                try self.writeToolStart(s.call.id, @tagName(s.call.kind), "{}");
-            },
+            .start => |s| try self.ensureToolStart(s.call.id, @tagName(s.call.kind)),
             .output => |o| {
-                if (!self.hasStarted(o.call_id)) try self.writeToolStart(o.call_id, "", "{}");
+                try self.ensureToolStart(o.call_id, "");
                 try self.writeToolUpdate(o.call_id, o.chunk);
             },
             // Pi's `tool_execution_update` for an `onUpdate` snapshot: `partialResult` is
@@ -309,13 +336,14 @@ pub const Writer = struct {
             // running call list — the same `details` the finished result will hold
             // (`agent-session.js:963-972` puts it on the event stream `--mode json` writes).
             .update => |u| {
-                if (!self.hasStarted(u.call_id)) try self.writeToolStart(u.call_id, "", "{}");
+                try self.ensureToolStart(u.call_id, "");
                 try self.writeToolDetailsUpdate(u.call_id, u.details_json);
             },
             .finish => |f| {
                 const ms = f.duration_ms;
                 if (ms == 0) return;
-                try self.durations.append(self.alloc, .{ .id = try self.alloc.dupe(u8, f.call_id), .ms = ms });
+                try self.durations.ensureUnusedCapacity(self.alloc, 1);
+                self.durations.appendAssumeCapacity(.{ .id = try self.alloc.dupe(u8, f.call_id), .ms = ms });
             },
         }
     }
@@ -323,8 +351,12 @@ pub const Writer = struct {
     fn onToolResult(self: *Writer, tr: core.providers.ToolResult) !void {
         try self.closeAssistant(null, self.now());
         const name = self.callName(tr.id) orelse "";
-        if (!self.hasStarted(tr.id)) try self.writeToolStart(tr.id, name, self.callArgs(tr.id) orelse "{}");
-        try self.writeToolEnd(tr, name);
+        // A length-limited response produces explanatory tool results without
+        // executing its held calls. Still include the results in the transcript.
+        if (self.executable_calls) {
+            try self.ensureToolStart(tr.id, name);
+            try self.writeToolEnd(tr, name);
+        }
         const bytes = try self.toolResultMessageBytes(tr, name, self.now());
         defer self.alloc.free(bytes);
         try self.writeMessage("message_start", bytes);
@@ -338,6 +370,9 @@ pub const Writer = struct {
         defer obj.deinit();
         switch (ev) {
             .start => |st| {
+                // A failed append can leave the terminal session event absent.
+                try self.closeAssistant(null, self.now());
+                try self.closeTurn();
                 try obj.field("type", "auto_retry_start");
                 try obj.field("attempt", st.attempt);
                 try obj.field("maxAttempts", st.max_attempts);
@@ -345,6 +380,7 @@ pub const Writer = struct {
                 try obj.field("errorMessage", st.error_message);
             },
             .end => |en| {
+                if (en.canceled) self.observed_abort = true;
                 try obj.field("type", "auto_retry_end");
                 try obj.field("success", en.success);
                 try obj.field("attempt", en.attempt);
@@ -386,7 +422,16 @@ pub const Writer = struct {
 
     /// `agent-session.js:689-690`: `agent_settled` closes the run with `aborted`, after the last
     /// `turn_end` and `agent_end`.
+    /// A failed terminal append can bypass both the session stop and the
+    /// ordinary settlement event. Only finish a run that is still open.
+    pub fn finishFailedSave(self: *Writer) !void {
+        if (!self.save_failed or !self.started or self.output_failed) return;
+        if (self.assistant_open and self.last_stop == null) self.last_stop = .err;
+        try self.onSettled(self.observed_abort or self.last_stop == .canceled);
+    }
+
     fn onSettled(self: *Writer, aborted: bool) !void {
+        if (aborted and self.assistant_open) self.last_stop = core.providers.StopReason.merge(self.last_stop, .canceled);
         try self.closeAssistant(null, self.now());
         try self.closeTurn();
         if (self.started) {
@@ -443,6 +488,7 @@ pub const Writer = struct {
         self.turn_message = null;
         for (self.turn_results.items) |text| self.alloc.free(text);
         self.turn_results.clearRetainingCapacity();
+        self.clearCalls();
     }
 
     fn ensureAssistant(self: *Writer) !void {
@@ -462,6 +508,11 @@ pub const Writer = struct {
     }
 
     /// Close the open assistant message with Pi's authoritative message.
+    fn terminalReason(self: *const Writer, snapshot: ?*const api.PiAssistant) core.providers.StopReason {
+        if (snapshot) |snap| if (snap.stop_reason) |reason| return reason;
+        return self.last_stop orelse .done;
+    }
+
     fn closeAssistant(self: *Writer, snapshot: ?*const api.PiAssistant, ts: i64) !void {
         if (!self.assistant_open) return;
         self.assistant_open = false;
@@ -471,15 +522,15 @@ pub const Writer = struct {
         try self.writeMessage("message_end", bytes);
         try self.rememberMessage(bytes);
         // The turn's assistant message, held for `turn_end`.
+        const saved = try self.alloc.dupe(u8, bytes);
         if (self.turn_message) |old| self.alloc.free(old);
-        self.turn_message = try self.alloc.dupe(u8, bytes);
+        self.turn_message = saved;
         // Pi executes the calls after the message ends (`agent-loop.js:380-410`), and pz
         // dispatches them after the terminal as well.
-        for (self.blocks.items) |block| switch (block) {
-            .tool_call => |tc| if (!self.hasStarted(tc.id))
-                try self.writeToolStart(tc.id, tc.name, tc.args),
-            else => {},
-        };
+        // Held calls on a failed or incomplete assistant are never dispatched.
+        const stop = self.terminalReason(snapshot);
+        if (stop == .canceled) self.observed_abort = true;
+        self.executable_calls = stop == .tool or stop == .done;
         for (self.blocks.items) |*b| b.deinit(self.alloc);
         self.blocks.clearRetainingCapacity();
         if (self.last_error) |text| self.alloc.free(text);
@@ -541,11 +592,13 @@ pub const Writer = struct {
     }
 
     fn rememberMessage(self: *Writer, bytes: []const u8) !void {
-        try self.run_messages.append(self.alloc, try self.alloc.dupe(u8, bytes));
+        try self.run_messages.ensureUnusedCapacity(self.alloc, 1);
+        self.run_messages.appendAssumeCapacity(try self.alloc.dupe(u8, bytes));
     }
 
     fn rememberTurnResult(self: *Writer, bytes: []const u8) !void {
-        try self.turn_results.append(self.alloc, try self.alloc.dupe(u8, bytes));
+        try self.turn_results.ensureUnusedCapacity(self.alloc, 1);
+        self.turn_results.appendAssumeCapacity(try self.alloc.dupe(u8, bytes));
     }
 
     fn now(self: *Writer) i64 {
@@ -557,6 +610,7 @@ pub const Writer = struct {
     // -----------------------------------------------------------------------
 
     fn writeLine(self: *Writer, line: []const u8) !void {
+        errdefer self.output_failed = true;
         try self.out.writeAll(line);
         try self.out.writeAll("\n");
         try self.out.flush();
@@ -634,6 +688,14 @@ pub const Writer = struct {
         try self.writeUpdate(ev);
     }
 
+    // A proposed tool can still be refused at commit or canceled before
+    // dispatch. Wait for a tool event or an executable result. Recover the
+    // original name and arguments even when the runner resolves an alias.
+    fn ensureToolStart(self: *Writer, id: []const u8, fallback_name: []const u8) !void {
+        if (self.hasStarted(id)) return;
+        try self.writeToolStart(id, self.callName(id) orelse fallback_name, self.callArgs(id) orelse "{}");
+    }
+
     fn writeToolStart(self: *Writer, id: []const u8, name: []const u8, args: []const u8) !void {
         const arguments = try self.argsJson(args);
         defer self.alloc.free(arguments);
@@ -646,7 +708,8 @@ pub const Writer = struct {
         const line = try obj.finish();
         defer self.alloc.free(line);
         try self.writeLine(line);
-        try self.started_calls.append(self.alloc, try self.alloc.dupe(u8, id));
+        try self.started_calls.ensureUnusedCapacity(self.alloc, 1);
+        self.started_calls.appendAssumeCapacity(try self.alloc.dupe(u8, id));
     }
 
     fn writeToolUpdate(self: *Writer, id: []const u8, chunk: []const u8) !void {
@@ -733,9 +796,9 @@ pub const Writer = struct {
             for (list.items) |item| self.alloc.free(item);
             list.deinit(self.alloc);
         }
-        const block = try self.textBlock(text);
-        try list.append(self.alloc, block);
-        for (images) |image| try list.append(self.alloc, try self.imageBlock(image));
+        try list.ensureUnusedCapacity(self.alloc, images.len + 1);
+        list.appendAssumeCapacity(try self.textBlock(text));
+        for (images) |image| list.appendAssumeCapacity(try self.imageBlock(image));
         return self.arrayJson(list.items);
     }
 
@@ -799,8 +862,10 @@ pub const Writer = struct {
 
     fn argsJson(self: *Writer, text: []const u8) ![]u8 {
         if (text.len == 0) return self.alloc.dupe(u8, "{}");
-        var parsed = std.json.parseFromSlice(std.json.Value, self.alloc, text, .{}) catch
-            return self.alloc.dupe(u8, "{}");
+        var parsed = std.json.parseFromSlice(std.json.Value, self.alloc, text, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return self.alloc.dupe(u8, "{}"),
+        };
         defer parsed.deinit();
         return std.json.Stringify.valueAlloc(self.alloc, parsed.value, .{});
     }
@@ -821,14 +886,7 @@ pub const Writer = struct {
         if (images.len == 0) {
             try obj.field("content", prompt.text);
         } else {
-            var list = std.ArrayList([]const u8).empty;
-            defer {
-                for (list.items) |item| self.alloc.free(item);
-                list.deinit(self.alloc);
-            }
-            try list.append(self.alloc, try self.textBlock(prompt.text));
-            for (images) |image| try list.append(self.alloc, try self.imageBlock(image));
-            const content = try self.arrayJson(list.items);
+            const content = try self.textContent(prompt.text, images);
             defer self.alloc.free(content);
             try obj.fieldRaw("content", content);
         }
@@ -866,9 +924,8 @@ pub const Writer = struct {
         if (pending) {
             try obj.field("stopReason", "pending");
         } else {
-            const reason: ?core.providers.StopReason = if (snapshot) |snap| snap.stop_reason else self.last_stop;
-            try obj.field("stopReason", stopReasonName(reason));
-            const message = if (snapshot) |snap| snap.error_message else self.last_error;
+            try obj.field("stopReason", stopReasonName(self.terminalReason(snapshot)));
+            const message = if (snapshot) |snap| snap.error_message orelse self.last_error else self.last_error;
             if (message) |text| try obj.field("errorMessage", text);
         }
         try obj.field("timestamp", ts);
@@ -881,10 +938,11 @@ pub const Writer = struct {
             for (list.items) |item| self.alloc.free(item);
             list.deinit(self.alloc);
         }
+        try list.ensureUnusedCapacity(self.alloc, content.len);
         for (content) |block| switch (block) {
-            .text => |text| try list.append(self.alloc, try self.textBlock(text)),
-            .thinking => |t| try list.append(self.alloc, try self.thinkingBlock(t.text, t.signature, t.redacted)),
-            .tool_call => |tc| try list.append(self.alloc, try self.toolCallBlock(tc.call.id, tc.call.name, tc.call.args, tc.thought_signature)),
+            .text => |text| list.appendAssumeCapacity(try self.textBlock(text)),
+            .thinking => |t| list.appendAssumeCapacity(try self.thinkingBlock(t.text, t.signature, t.redacted)),
+            .tool_call => |tc| list.appendAssumeCapacity(try self.toolCallBlock(tc.call.id, tc.call.name, tc.call.args, tc.thought_signature)),
         };
         return self.arrayJson(list.items);
     }
@@ -895,10 +953,11 @@ pub const Writer = struct {
             for (list.items) |item| self.alloc.free(item);
             list.deinit(self.alloc);
         }
+        try list.ensureUnusedCapacity(self.alloc, self.blocks.items.len);
         for (self.blocks.items) |block| switch (block) {
-            .text => |text| try list.append(self.alloc, try self.textBlock(text.items)),
-            .thinking => |t| try list.append(self.alloc, try self.thinkingBlock(t.items, null, null)),
-            .tool_call => |tc| try list.append(self.alloc, try self.toolCallBlock(tc.id, tc.name, tc.args, null)),
+            .text => |text| list.appendAssumeCapacity(try self.textBlock(text.items)),
+            .thinking => |t| list.appendAssumeCapacity(try self.thinkingBlock(t.items, null, null)),
+            .tool_call => |tc| list.appendAssumeCapacity(try self.toolCallBlock(tc.id, tc.name, tc.args, null)),
         };
         return self.arrayJson(list.items);
     }
@@ -1447,6 +1506,354 @@ test "P20 JSON usage: invalid model prices fail the record instead of emitting a
     var writer = Writer.init(std.testing.allocator, &output.writer, .{ .cost_for = Prices.get });
     defer writer.deinit();
     try std.testing.expectError(error.InvalidModelCost, writer.usageBytes(.{ .in_tok = 1 }));
+}
+
+test "PZZ JSON terminal errors reach message, turn and agent records even before the first delta" {
+    for ([_]bool{ false, true }) |partial| {
+        const alloc = testing.allocator;
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        var w = Writer.init(alloc, &out.writer, .{});
+        defer w.deinit();
+        try w.push(.{ .session = .{ .at_ms = 11, .data = .{ .prompt = .{ .text = "hi" } } } });
+        if (partial) try w.push(.{ .provider = .{ .text = "kept" } });
+        const text = "Request timed out. Retry or increase retry.provider.timeoutMs.";
+        try w.push(.{ .provider = .{ .err = text } });
+        try w.push(.{ .provider = .{ .stop = .{ .reason = .err } } });
+        try w.push(.{ .session = .{ .at_ms = 22, .data = .{ .stop = .{ .reason = .err } } } });
+        try w.push(.{ .agent_settled = .{ .aborted = false } });
+        const lines = try lineObjects(alloc, out.written());
+        defer freeLines(alloc, lines);
+        const pending = messageOf(lines, "message_start", "assistant") orelse return error.MissingAssistant;
+        try testing.expectEqualStrings("pending", pending.object.get("stopReason").?.string);
+        const terminal = messageOf(lines, "message_end", "assistant") orelse return error.MissingTerminal;
+        var turns: usize = 0;
+        var agents: usize = 0;
+        for (lines) |line| {
+            const typ = typeOf(line.value);
+            if (std.mem.eql(u8, typ, "turn_end")) {
+                turns += 1;
+                try testing.expectEqualStrings(text, line.value.object.get("message").?.object.get("errorMessage").?.string);
+            }
+            if (std.mem.eql(u8, typ, "agent_end")) {
+                agents += 1;
+                const msgs = line.value.object.get("messages").?.array.items;
+                try testing.expectEqual(@as(usize, 2), msgs.len);
+                try testing.expectEqualStrings(text, msgs[1].object.get("errorMessage").?.string);
+            }
+        }
+        try testing.expectEqual(@as(usize, 1), turns);
+        try testing.expectEqual(@as(usize, 1), agents);
+        try testing.expectEqualStrings("error", terminal.object.get("stopReason").?.string);
+        try testing.expectEqualStrings(text, terminal.object.get("errorMessage").?.string);
+        const blocks = terminal.object.get("content").?.array.items;
+        try testing.expectEqual(@as(usize, @intFromBool(partial)), blocks.len);
+        if (partial) try testing.expectEqualStrings("kept", blocks[0].object.get("text").?.string);
+        try testing.expectEqualStrings("agent_settled", typeOf(lines[lines.len - 1].value));
+    }
+}
+
+test "PZZ JSON terminal fallback preserves stop reason even when the session append failed" {
+    const alloc = testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var w = Writer.init(alloc, &out.writer, .{});
+    defer w.deinit();
+    for ([_]core.providers.StopReason{ .canceled, .max_out, .tool, .done }, [_][]const u8{ "aborted", "length", "toolUse", "stop" }) |reason, label| {
+        const begin = out.written().len;
+        try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "go" } } } });
+        if (reason != .canceled) try w.push(.{ .provider = .{ .text = "answer" } });
+        try w.push(.{ .provider = .{ .stop = .{ .reason = reason } } });
+        try w.push(.{ .session_write_err = "DiskFull" });
+        try w.push(.{ .agent_settled = .{ .aborted = reason == .canceled } });
+        const lines = try lineObjects(alloc, out.written()[begin..]);
+        defer freeLines(alloc, lines);
+        const terminal = messageOf(lines, "message_end", "assistant") orelse return error.MissingTerminal;
+        try testing.expectEqualStrings(label, terminal.object.get("stopReason").?.string);
+        try testing.expect(terminal.object.get("errorMessage") == null);
+        var warnings: usize = 0;
+        for (lines) |line| if (std.mem.eql(u8, typeOf(line.value), "session_write_err")) {
+            try testing.expectEqualStrings("DiskFull", line.value.object.get("event").?.string);
+            warnings += 1;
+        };
+        try testing.expectEqual(@as(usize, 1), warnings);
+    }
+}
+
+test "PZZ JSON terminal failed save is visible without inventing an assistant turn" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var writer = Writer.init(testing.allocator, &out.writer, .{});
+    defer writer.deinit();
+    try writer.push(.{ .session_write_err = "AccessDenied" });
+    try testing.expectEqualStrings("{\"type\":\"session_write_err\",\"event\":\"AccessDenied\"}\n", out.written());
+    try testing.expect(!writer.started);
+}
+
+test "PZZ JSON terminal rejects phantom tool starts on an interrupted response" {
+    const alloc = testing.allocator;
+    inline for (.{ .err, .canceled, .max_out }) |reason| {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        var w = Writer.init(alloc, &out.writer, .{});
+        defer w.deinit();
+        try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "check" } } } });
+        try w.push(.{ .provider = .{ .tool_call = .{ .id = "held", .name = "read", .args = "{}" } } });
+        try w.push(.{ .provider = .{ .stop = .{ .reason = reason } } });
+        try w.push(.{ .session = .{ .at_ms = 2, .data = .{ .stop = .{ .reason = reason } } } });
+        // The loop returns a synthetic result to explain why a length-limited
+        // tool call was rejected, even though no tool executed.
+        if (reason == .max_out) try w.push(.{ .provider = .{ .tool_result = .{ .id = "held", .output = "arguments truncated", .is_err = true } } });
+        try w.push(.{ .agent_settled = .{ .aborted = reason == .canceled } });
+        const lines = try lineObjects(alloc, out.written());
+        defer freeLines(alloc, lines);
+        try testing.expect(messageOf(lines, "message_end", "assistant") != null);
+        var results: usize = 0;
+        for (lines) |line| {
+            try testing.expect(!std.mem.startsWith(u8, typeOf(line.value), "tool_execution_"));
+            if (std.mem.eql(u8, typeOf(line.value), "turn_end")) results += line.value.object.get("toolResults").?.array.items.len;
+        }
+        try testing.expectEqual(@as(usize, @intFromBool(reason == .max_out)), results);
+        if (reason == .max_out) {
+            const kept = messageOf(lines, "message_end", "toolResult") orelse return error.MissingToolResult;
+            try testing.expect(kept.object.get("isError").?.bool);
+            try testing.expectEqualStrings("held", kept.object.get("toolCallId").?.string);
+        }
+    }
+}
+
+test "PZZ JSON terminal closes a failed attempt before a successful retry" {
+    const alloc = testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var w = Writer.init(alloc, &out.writer, .{});
+    defer w.deinit();
+    try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "try" } } } });
+    try w.push(.{ .provider = .{ .err = "reader stalled" } });
+    try w.push(.{ .provider = .{ .stop = .{ .reason = .err } } });
+    try w.push(.{ .session = .{ .at_ms = 2, .data = .{ .stop = .{ .reason = .err } } } });
+    try w.push(.{ .retry = .{ .start = .{ .attempt = 1, .max_attempts = 1, .delay_ms = 5, .error_message = "reader stalled" } } });
+    try w.push(.{ .provider = .{ .text = "ok" } });
+    try w.push(.{ .provider = .{ .stop = .{ .reason = .done } } });
+    try w.push(.{ .session = .{ .at_ms = 3, .data = .{ .stop = .{ .reason = .done } } } });
+    try w.push(.{ .agent_settled = .{ .aborted = false } });
+    const lines = try lineObjects(alloc, out.written());
+    defer freeLines(alloc, lines);
+    var count: usize = 0;
+    for (lines) |line| {
+        if (std.mem.eql(u8, typeOf(line.value), "auto_retry_start")) try testing.expectEqual(@as(usize, 1), count);
+        if (!std.mem.eql(u8, typeOf(line.value), "turn_end")) continue;
+        const msg = line.value.object.get("message").?.object;
+        if (count == 0) {
+            try testing.expectEqualStrings("error", msg.get("stopReason").?.string);
+            try testing.expectEqualStrings("reader stalled", msg.get("errorMessage").?.string);
+        } else {
+            try testing.expectEqualStrings("stop", msg.get("stopReason").?.string);
+            try testing.expect(msg.get("errorMessage") == null);
+        }
+        count += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), count);
+}
+
+test "PZZ JSON terminal scopes repeated tool IDs to their own turn" {
+    const alloc = testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var w = Writer.init(alloc, &out.writer, .{});
+    defer w.deinit();
+    try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "check" } } } });
+    try w.push(.{ .provider = .{ .tool_call = .{ .id = "same", .name = "old", .args = "{}" } } });
+    try w.push(.{ .provider = .{ .stop = .{ .reason = .err } } });
+    try w.push(.{ .session = .{ .at_ms = 2, .data = .{ .stop = .{ .reason = .err } } } });
+    try w.push(.{ .retry = .{ .start = .{ .attempt = 1, .max_attempts = 1, .delay_ms = 5, .error_message = "transient" } } });
+    const begin = out.written().len;
+    for ([_][]const u8{ "read", "list" }) |name| {
+        try w.push(.{ .provider = .{ .tool_call = .{ .id = "same", .name = name, .args = "{}" } } });
+        try w.push(.{ .provider = .{ .stop = .{ .reason = .tool } } });
+        try w.push(.{ .session = .{ .at_ms = 4, .data = .{ .stop = .{ .reason = .tool } } } });
+        try w.push(.{ .provider = .{ .tool_result = .{ .id = "same", .output = "ok" } } });
+    }
+    try w.push(.{ .agent_settled = .{ .aborted = false } });
+    const lines = try lineObjects(alloc, out.written()[begin..]);
+    defer freeLines(alloc, lines);
+    var starts: usize = 0;
+    var ends: usize = 0;
+    for (lines) |line| {
+        const typ = typeOf(line.value);
+        if (std.mem.eql(u8, typ, "tool_execution_start")) starts += 1;
+        if (std.mem.eql(u8, typ, "tool_execution_end")) {
+            try testing.expectEqualStrings(if (ends == 0) "read" else "list", line.value.object.get("toolName").?.string);
+            ends += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 2), starts);
+    try testing.expectEqual(@as(usize, 2), ends);
+}
+
+fn toolStreamAllocations(alloc: std.mem.Allocator) !void {
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var w = Writer.init(alloc, &out.writer, .{});
+    defer w.deinit();
+    w.clock = struct {
+        fn now() i64 {
+            return 3;
+        }
+    }.now;
+    try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "check" } } } });
+    try w.push(.{ .provider = .{ .tool_call = .{ .id = "first", .name = "read", .args = "{\"path\":\"x\"}" } } });
+    try w.push(.{ .provider = .{ .stop = .{ .reason = .tool } } });
+    try w.push(.{ .session = .{ .at_ms = 2, .data = .{ .stop = .{ .reason = .tool } } } });
+    try w.push(.{ .tool = .{ .finish = .{
+        .call_id = "first",
+        .started_at_ms = 3,
+        .ended_at_ms = 9,
+        .out = &.{},
+        .final = .{ .ok = .{} },
+        .duration_ms = 6,
+    } } });
+    try w.push(.{ .provider = .{ .tool_result = .{ .id = "first", .output = "ok" } } });
+    try w.push(.{ .provider = .{ .text = "answer" } });
+    try w.push(.{ .provider = .{ .err = "timed out" } });
+    try w.push(.{ .session_write_err = "DiskFull" });
+    try w.finishFailedSave();
+}
+
+test "PZZ JSON terminal releases tool and partial reply data at every allocation failure" {
+    var fixed = @import("../core/no_grow.zig").NoGrow.init(testing.allocator);
+    try testing.checkAllAllocationFailures(fixed.allocator(), struct {
+        fn run(alloc: std.mem.Allocator) !void {
+            // The sole output device in this fixture is an allocating writer.
+            toolStreamAllocations(alloc) catch |err| switch (err) {
+                error.WriteFailed => return error.OutOfMemory,
+                else => return err,
+            };
+        }
+    }.run, .{});
+}
+
+test "PZZ JSON terminal abort between calls only reports the dispatched tool" {
+    const alloc = testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var w = Writer.init(alloc, &out.writer, .{});
+    defer w.deinit();
+    try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "check" } } } });
+    try w.push(.{ .provider = .{ .tool_call = .{ .id = "first", .name = "read_alias", .args = "{\"path\":\"x\"}" } } });
+    try w.push(.{ .provider = .{ .tool_call = .{ .id = "second", .name = "read", .args = "{}" } } });
+    try w.push(.{ .provider = .{ .stop = .{ .reason = .tool } } });
+    try w.push(.{ .session = .{ .at_ms = 2, .data = .{ .stop = .{ .reason = .tool } } } });
+    try testing.expect(std.mem.indexOf(u8, out.written(), "tool_execution_") == null);
+    try w.push(.{ .tool = .{ .start = .{
+        .call = .{ .id = "first", .kind = .read, .args = .{ .read = .{ .path = "x" } }, .src = .model, .at_ms = 3 },
+        .at_ms = 3,
+    } } });
+    try testing.expect(std.mem.indexOf(u8, out.written(), "tool_execution_start") != null);
+    try w.push(.{ .provider = .{ .tool_result = .{ .id = "first", .output = "ok" } } });
+    try w.push(.{ .agent_settled = .{ .aborted = true } });
+
+    const lines = try lineObjects(alloc, out.written());
+    defer freeLines(alloc, lines);
+    var starts: usize = 0;
+    var ends: usize = 0;
+    for (lines) |line| {
+        const typ = typeOf(line.value);
+        if (!std.mem.startsWith(u8, typ, "tool_execution_")) continue;
+        const obj = line.value.object;
+        try testing.expectEqualStrings("first", obj.get("toolCallId").?.string);
+        try testing.expectEqualStrings("read_alias", obj.get("toolName").?.string);
+        if (std.mem.eql(u8, typ, "tool_execution_start")) {
+            starts += 1;
+            try testing.expectEqualStrings("x", obj.get("args").?.object.get("path").?.string);
+        }
+        if (std.mem.eql(u8, typ, "tool_execution_end")) ends += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), starts);
+    try testing.expectEqual(@as(usize, 1), ends);
+}
+
+test "PZZ JSON terminal a failed tool commit cannot announce dispatch on settlement" {
+    const alloc = testing.allocator;
+    inline for (.{ .tool, .done }) |reason| {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        var w = Writer.init(alloc, &out.writer, .{});
+        defer w.deinit();
+        try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "check" } } } });
+        try w.push(.{ .provider = .{ .tool_call = .{ .id = "held", .name = "read", .args = "{}" } } });
+        try w.push(.{ .provider = .{ .stop = .{ .reason = reason } } });
+        try w.push(.{ .session_write_err = "AccessDenied" });
+        try w.finishFailedSave();
+        try w.finishFailedSave();
+
+        const lines = try lineObjects(alloc, out.written());
+        defer freeLines(alloc, lines);
+        const msg = messageOf(lines, "message_end", "assistant") orelse return error.MissingTerminal;
+        try testing.expectEqualStrings(if (reason == .tool) "toolUse" else "stop", msg.object.get("stopReason").?.string);
+        var warnings: usize = 0;
+        var settlements: usize = 0;
+        for (lines) |line| {
+            const typ = typeOf(line.value);
+            try testing.expect(!std.mem.startsWith(u8, typ, "tool_execution_"));
+            if (std.mem.eql(u8, typ, "agent_settled")) settlements += 1;
+            if (std.mem.eql(u8, typ, "session_write_err")) warnings += 1;
+        }
+        try testing.expectEqual(@as(usize, 1), warnings);
+        try testing.expectEqual(@as(usize, 1), settlements);
+    }
+}
+
+test "PZZ JSON terminal cleanup preserves an abort before a failing context save" {
+    const alloc = testing.allocator;
+    inline for (.{ false, true }) |backoff| {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        var w = Writer.init(alloc, &out.writer, .{});
+        defer w.deinit();
+        try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "check" } } } });
+        const reason = if (backoff) .err else .canceled;
+        try w.push(.{ .provider = .{ .stop = .{ .reason = reason } } });
+        try w.push(.{ .session = .{ .at_ms = 2, .data = .{ .stop = .{ .reason = reason } } } });
+        if (backoff) {
+            try w.push(.{ .retry = .{ .start = .{ .attempt = 1, .max_attempts = 1, .delay_ms = 5, .error_message = "transient" } } });
+            try w.push(.{ .retry = .{ .end = .{ .success = false, .attempt = 1, .canceled = true } } });
+        }
+        try w.push(.{ .session_write_err = "DiskFull" });
+        try w.finishFailedSave();
+        try testing.expect(std.mem.endsWith(u8, out.written(), "{\"type\":\"agent_settled\",\"aborted\":true}\n"));
+    }
+}
+
+test "PZZ JSON terminal a fatal save closes the open assistant and settles exactly once" {
+    const alloc = testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var w = Writer.init(alloc, &out.writer, .{});
+    defer w.deinit();
+    try w.push(.{ .session = .{ .at_ms = 1, .data = .{ .prompt = .{ .text = "go" } } } });
+    try w.push(.{ .provider = .{ .text = "retained output" } });
+    // An unrelated error path must not manufacture a completed assistant.
+    const before = out.written().len;
+    try w.finishFailedSave();
+    try testing.expectEqual(before, out.written().len);
+    try w.push(.{ .provider = .{ .stop = .{ .reason = .canceled } } });
+    try w.push(.{ .session_write_err = "AccessDenied" });
+    try w.push(.{ .session_write_err = "DiskFull" });
+    try w.finishFailedSave();
+    const after = out.written().len;
+    try w.finishFailedSave();
+    try testing.expectEqual(after, out.written().len);
+    const lines = try lineObjects(alloc, out.written());
+    defer freeLines(alloc, lines);
+    const msg = messageOf(lines, "message_end", "assistant") orelse return error.MissingTerminal;
+    try testing.expectEqualStrings("aborted", msg.object.get("stopReason").?.string);
+    try testing.expectEqualStrings("retained output", msg.object.get("content").?.array.items[0].object.get("text").?.string);
+    const final = lines[lines.len - 3 ..];
+    try testing.expectEqualStrings("turn_end", typeOf(final[0].value));
+    try testing.expectEqualStrings("agent_end", typeOf(final[1].value));
+    try testing.expectEqualStrings("agent_settled", typeOf(final[2].value));
+    try testing.expect(final[2].value.object.get("aborted").?.bool);
 }
 
 test "JSON-IDLE custom context emits message events without starting a run" {

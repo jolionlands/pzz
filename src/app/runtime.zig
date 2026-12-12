@@ -3786,8 +3786,93 @@ fn freeProviderEv(alloc: std.mem.Allocator, ev: core.providers.Event) void {
     }
 }
 
+test "PZZ JSON terminal plan and memory saves and cancellation settle with the original failure" {
+    const alloc = std.testing.allocator;
+    const Fixture = struct {
+        session_store: core.session.SessionStore = .{ .vt = &core.session.SessionStore.Bind(@This(), append, replay, deinit).vt },
+        reader: core.session.Reader = .{ .vt = &core.session.Reader.Bind(@This(), next, close).vt },
+        fail: bool = false,
+        stopped: bool = false,
+        early_abort: bool,
+        saves: usize = 0,
+
+        fn append(self: *@This(), _: []const u8, event: core.session.Event) !void {
+            if (event.data == .stop) self.stopped = true;
+            if (self.fail and event.custom != null) {
+                try std.testing.expect(self.stopped != self.early_abort);
+                self.saves += 1;
+                return error.FixtureCustomSaveFailed;
+            }
+        }
+        fn replay(self: *@This(), _: []const u8) !*core.session.Reader {
+            return &self.reader;
+        }
+        fn deinit(_: *@This()) void {}
+        fn next(_: *@This()) !?core.session.Event {
+            return null;
+        }
+        fn close(_: *@This()) void {}
+
+        fn finish(ctx: ?*anyopaque, _: *const core.loop.CompletedTurn) !?core.loop.TurnDecision {
+            const store: *core.session.SessionStore = @ptrCast(@alignCast(ctx.?));
+            const records = [_]core.session.Event.Custom{.{ .custom_type = "memory", .data_json = "{}" }};
+            try store.append("work", .{ .at_ms = 1, .custom = &records });
+            return null;
+        }
+    };
+    const Phase = enum { plan, memory, canceled };
+    for ([_]Phase{ .plan, .memory, .canceled }) |phase| {
+        const plan = phase == .plan;
+        var flag: TurnCancelFlag = .{};
+        if (phase == .canceled) flag.request();
+        var fixture: Fixture = .{ .early_abort = phase == .canceled };
+        var buf: std.Io.Writer.Allocating = .init(alloc);
+        defer buf.deinit();
+        var writer = json_event.Writer.init(alloc, &buf.writer, .{});
+        defer writer.deinit();
+        var sink = JsonSink{ .alloc = alloc, .out = &buf.writer, .pi = &writer };
+        var extra: core.loop.AuxiliaryStore = .{ .inner = &fixture.session_store };
+        var control = core.plan_control.Control.init(alloc);
+        defer control.deinit();
+        if (plan) try control.change(.enter, core.loop.PlanPublisher{ .store = &fixture.session_store, .sid = "work", .at_ms = 1 });
+        fixture.fail = true;
+        const mock_provider = @import("../test/provider_mock.zig");
+        var provider = try mock_provider.ScriptedProvider.init(&.{
+            .{ .ev = .{ .text = "Plan:\n1. Inspect the runtime\n2. Verify the result" } },
+            .{ .ev = .{ .stop = .{ .reason = .done } } },
+        });
+        defer provider.deinit();
+        const result = core.loop.run(.{
+            .alloc = alloc,
+            .sid = "work",
+            .prompt = "Design the change",
+            .model = "mock",
+            .pi_turns = true,
+            .cancel = &flag.cancel_src,
+            .provider = &provider.provider,
+            .store = &fixture.session_store,
+            .reg = core.tools.Registry.init(&.{}),
+            .mode = &sink.mode_sink,
+            .plan = if (plan) &control else null,
+            .hooks = if (plan) .{} else .{ .context = &extra.session_store, .finish_turn = Fixture.finish },
+        });
+        extra.reportFailure(&sink.mode_sink);
+        try std.testing.expectError(error.FixtureCustomSaveFailed, result);
+        try writer.finishFailedSave();
+        try std.testing.expectEqual(@as(usize, 1), fixture.saves);
+        const output = buf.written();
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output, "{\"type\":\"session_write_err\",\"event\":\"FixtureCustomSaveFailed\"}"));
+        try std.testing.expectEqual(@as(usize, @intFromBool(!fixture.early_abort)), std.mem.count(u8, output, "{\"type\":\"turn_end\""));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output, "{\"type\":\"agent_settled\""));
+        try std.testing.expect(std.mem.endsWith(u8, output, if (fixture.early_abort) "\"aborted\":true}\n" else "\"aborted\":false}\n"));
+        var state = try control.snapshot();
+        defer state.deinit();
+        try std.testing.expectEqual(@as(usize, 0), state.steps.items.len);
+    }
+}
+
 const JsonSink = struct {
-    mode_sink: core.loop.ModeSink = .{ .vt = &core.loop.ModeSink.Bind(@This(), @This().push).vt },
+    mode_sink: core.loop.ModeSink = .{ .vt = &core.loop.ModeSink.Bind(@This(), @This().push).vt, .failed_abort = observeFailedAbort },
     alloc: std.mem.Allocator,
     out: *std.Io.Writer,
     /// A Pi-profile run speaks Pi 1.4.0's record vocabulary (`modes/json_event.zig`, CLI-11).
@@ -3837,7 +3922,7 @@ const JsonSink = struct {
             .agent_status => |as| try self.emit("agent_status", as),
             .retry => |r| switch (r) {
                 .start => |st| try self.emit("auto_retry_start", st),
-                .end => |en| try self.emit("auto_retry_end", en),
+                .end => |en| try self.emit("auto_retry_end", .{ .success = en.success, .attempt = en.attempt, .final_error = en.final_error }),
             },
             .compaction => |c| switch (c) {
                 .start => |reason| try self.emit("compaction_start", .{ .reason = @tagName(reason) }),
@@ -3846,6 +3931,11 @@ const JsonSink = struct {
             },
             .agent_settled => |settled| try self.emit("agent_settled", settled),
         }
+    }
+
+    fn observeFailedAbort(mode: *core.loop.ModeSink) void {
+        const self: *JsonSink = @fieldParentPtr("mode_sink", mode);
+        if (self.pi) |writer| writer.observed_abort = true;
     }
 
     fn emit(self: *JsonSink, typ: []const u8, payload: anytype) !void {
@@ -6871,6 +6961,11 @@ fn runJson(
     const home = run_cmd.home;
     var pi_events: ?json_event.Writer = if (run_cmd.profile != null) json_event.Writer.init(alloc, out, pi_info) else null;
     defer if (pi_events) |*writer| writer.deinit();
+    errdefer if (pi_events) |*writer| {
+        writer.finishFailedSave() catch |err| {
+            std.log.err("could not finish the session error stream: {s}", .{@errorName(err)});
+        };
+    };
     var sink_impl = JsonSink{
         .alloc = alloc,
         .out = out,
@@ -7182,8 +7277,8 @@ const McpStatusRow = struct {
     /// The text the transcript's status line currently carries.
     text: [192]u8 = @splat(0),
     len: usize = 0,
-    /// Frames the settled check line has been on screen for.
-    done_ticks: u8 = 0,
+    /// Time of the first successfully rendered connection summary.
+    done_since_ns: ?i96 = null,
     /// Whether the line on screen is this row's.
     shown: bool = false,
     seq: u64 = 0,
@@ -7192,12 +7287,16 @@ const McpStatusRow = struct {
     /// The settled line was already retired: it does not come back.
     retired: bool = false,
 
-    /// Frames the settled line stays on screen: `a few ticks`.
-    const done_frames: u8 = 4;
+    // A burst of redraws can consume several ticks in a single frame.
+    const visible_ns = std.time.ns_per_s;
 
     /// One frame. Returns whether the screen has to be redrawn.
     fn tick(self: *McpStatusRow, ui: *tui_harness.Ui, mgr: ?*core.mcp.manager.Manager) !bool {
         const manager = mgr orelse return self.clear(ui);
+        return self.tickAt(ui, manager, std.Io.Clock.now(.awake, iog.get()).nanoseconds);
+    }
+
+    fn tickAt(self: *McpStatusRow, ui: *tui_harness.Ui, manager: *core.mcp.manager.Manager, now_ns: i96) !bool {
         var changed = false;
         // Pi's `before_agent_start` notice (`extensions/mcp/index.js:1009`),
         // once, when the first prompt's wait ran out.
@@ -7215,7 +7314,7 @@ const McpStatusRow = struct {
         if (!self.failed) self.dismissed_failure = null;
         if (connecting != 0 or failed != 0) {
             self.retired = false;
-            self.done_ticks = 0;
+            self.done_since_ns = null;
         }
         const next: ?[]const u8 = blk: {
             if (connecting != 0) {
@@ -7238,15 +7337,15 @@ const McpStatusRow = struct {
                     @errorName(first.failure()),
                 }) catch null;
             }
-            // Every server is connected: the check line stays for a few
-            // frames of the clock the run already has, then goes away. It
-            // stays away, even though a later frame would draw it again.
+            // Retire the success row once its display interval elapses.
+            // Only a new connection or failure can bring the row back.
             if (self.retired) return self.clear(ui) or changed;
-            if (self.done_ticks >= done_frames) {
-                self.retired = true;
-                return self.clear(ui) or changed;
+            if (self.done_since_ns) |since| {
+                if (now_ns - since >= visible_ns) {
+                    self.retired = true;
+                    return self.clear(ui) or changed;
+                }
             }
-            self.done_ticks += 1;
             const servers = manager.connectedCount() + idle;
             const tools = manager.toolCount();
             if (idle != 0) break :blk std.fmt.bufPrint(&buf, "\u{2713} {d} MCP server{s} \u{00b7} {d} tool{s} \u{00b7} {d} not started", .{
@@ -7259,7 +7358,8 @@ const McpStatusRow = struct {
         const text = next orelse return self.clear(ui) or changed;
         if (self.failed and self.dismissed_failure == std.hash.Wyhash.hash(0, text)) return self.clear(ui) or changed;
         if (self.shown and std.mem.eql(u8, self.text[0..self.len], text)) return changed;
-        self.show(ui, text) catch return changed;
+        try self.show(ui, text);
+        if (connecting == 0 and failed == 0 and self.done_since_ns == null) self.done_since_ns = now_ns;
         return true;
     }
 
@@ -7283,12 +7383,13 @@ const McpStatusRow = struct {
         const len = self.len;
         self.shown = false;
         self.len = 0;
-        self.done_ticks = 0;
+        self.done_since_ns = null;
         if (!ours) return false;
         return ui.tr.piClearOwnedStatus(self.seq, self.text[0..len]);
     }
 
     fn dismiss(self: *McpStatusRow, ui: *tui_harness.Ui) bool {
+        if (self.done_since_ns != null) self.retired = true;
         if (self.shown and self.failed) self.dismissed_failure = std.hash.Wyhash.hash(0, self.text[0..self.len]);
         return self.clear(ui);
     }
@@ -7326,12 +7427,28 @@ test "MCP-LAZY-UI the status row counts the servers that start on first use" {
     var ui = try tui_harness.Ui.init(a, 80, 24, "local", "test");
     defer ui.deinit();
     var row: McpStatusRow = .{};
-    try std.testing.expect(try row.tick(&ui, mgr));
+    try std.testing.expect(try row.tickAt(&ui, mgr, 0));
     // Two servers whose four tools the model is told about, neither of them running: not
     // "connecting", not "0 MCP servers", and not a failure.
     try std.testing.expectEqualStrings("\u{2713} 2 MCP servers \u{00b7} 4 tools \u{00b7} 2 not started", ui.tr.piStatusText().?);
     try std.testing.expectEqual(@as(usize, 0), mgr.connectingCount());
     try std.testing.expectEqual(@as(usize, 0), mgr.failedCount());
+
+    // Replay a burst of polling and resize events without advancing time.
+    for (0..128) |_| try std.testing.expect(!try row.tickAt(&ui, mgr, 0));
+    try std.testing.expect(!try row.tickAt(&ui, mgr, std.time.ns_per_s - 1));
+    try std.testing.expect(ui.tr.piStatusText() != null);
+    try std.testing.expect(try row.tickAt(&ui, mgr, std.time.ns_per_s));
+    try std.testing.expect(ui.tr.piStatusText() == null);
+    try std.testing.expect(!try row.tickAt(&ui, mgr, 2 * std.time.ns_per_s));
+    try std.testing.expect(ui.tr.piStatusText() == null);
+
+    var dismissed: McpStatusRow = .{};
+    try std.testing.expect(try dismissed.tickAt(&ui, mgr, 0));
+    try std.testing.expect(dismissed.dismiss(&ui));
+    try ui.tr.piShowStatus("model switched");
+    try std.testing.expect(!try dismissed.tickAt(&ui, mgr, 2 * std.time.ns_per_s));
+    try std.testing.expectEqualStrings("model switched", ui.tr.piStatusText().?);
 }
 
 test "MCP failure is retired even after prompt echo and never removes another status" {
@@ -10755,6 +10872,11 @@ fn runRpc(
 
     var thinking = run_cmd.thinking;
     var popts = thinking.toProviderOpts();
+    errdefer if (pi_events) |*writer| {
+        writer.finishFailedSave() catch |err| {
+            std.log.err("could not finish the session error stream: {s}", .{@errorName(err)});
+        };
+    };
     const selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
@@ -29604,13 +29726,14 @@ const TurnCtx = struct {
             .abort_slot = abort_slot,
             .blackhole = blackhole_cmd.enabled(),
         };
+        var memory_store = core.loop.AuxiliaryStore{ .inner = self.store };
         var memory_hooks: blackhole_hooks_mod.Hooks = .{
             .alloc = self.alloc,
             .notices = self.notices,
             .base = self.audit_hooks.run_hooks.agent,
             .active = self.pi_turns and blackhole_cmd.enabled(),
             .http_idle_timeout_ms = self.pi_retry.httpIdleMs(),
-            .store = self.store,
+            .store = &memory_store.session_store,
             .session_dir = if (self.audit_hooks.blackhole_settings_source) |source| source.dir_path else if (self.tools_rt.pi) |pi| pi.session_dir orelse "" else "",
             .sid = opts.sid,
             .agent_dir = blackhole_cmd.agentDir(),
@@ -29661,6 +29784,7 @@ const TurnCtx = struct {
             .approver = self.approver,
             .skip_prompt_guard = skip_prompt_guard,
         });
+        memory_store.reportFailure(self.mode);
         if (self.audit_hooks.watchdog_messages) |bridge| try bridge.checkError();
         _ = try loop_result;
     }
