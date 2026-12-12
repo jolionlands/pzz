@@ -1199,7 +1199,7 @@ pub const Ui = struct {
         const active = self.panels.run_state == .streaming or self.panels.run_state == .tool or self.panels.finishing_turn or compact_on;
         if (active) self.spin +%= 1;
 
-        if (self.pi) return self.drawPiBorderStatus(y, compact_on);
+        if (self.pi or self.manual_compaction != .off) return self.drawPiBorderStatus(y, compact_on);
 
         var lbl_buf: [128]u8 = undefined;
         const status: ?BorderStatus = if (self.panels.finishing_turn)
@@ -5242,9 +5242,17 @@ test "PZZ finishing keeps the observed stop separate from a joined turn" {
 }
 
 test "PZZ manual compaction announces the pending request, countdown and cancellation" {
+    try verifyCompactionStatus(true);
+}
+
+test "PZZ native compaction displays time left, cancel and saving states" {
+    try verifyCompactionStatus(false);
+}
+
+fn verifyCompactionStatus(pi_mode: bool) !void {
     var ui = try Ui.init(std.testing.allocator, 88, 16, "m", "p");
     defer ui.deinit();
-    ui.setPiMode(true);
+    ui.setPiMode(pi_mode);
     ui.panels.run_state = .streaming;
     ui.manual_compaction = .running;
     var raw: [65536]u8 = undefined;

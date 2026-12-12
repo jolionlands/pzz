@@ -1,5 +1,23 @@
 # Lessons Learned
 
+## Keep native compaction responsive through the save decision
+
+Run native and Pi compaction through the same interactive worker lifecycle.
+A terminal interrupt stops the provider until the atomic save begins.
+Use the native request format and route, report timeouts and leave the
+source log intact on cancellation. A maximum-output stop may have no
+error. Run at most one compaction for it, and hold follow-up prompts if
+that attempt is interrupted. Check for a real hangup when a redraw fails.
+
+On Linux with Zig 0.17.0, a delayed provider on a synthetic seven-turn log
+was still active 1.15 s after Escape and 1.1 s after terminal disconnect.
+Both PTY checks failed waiting for a progress indication. After the fix,
+193 focused tests passed, including a timeout with no file changes and a
+successful save. All 37 terminal and compaction checks passed again after
+isolating the Windows path from the POSIX hangup poll. TLC rechecked 35 states in ManualCompaction and rejected
+both the missing join and the canceled save. The rename remains final
+once the saving phase begins.
+
 ## Distinguish terminal hangup from an idle poll
 
 Timed terminal reads can return zero without a hangup. Poll first, drain

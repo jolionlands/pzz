@@ -183,6 +183,20 @@ pub const Reader = struct {
         return self.buffer()[self.len..];
     }
 
+    /// A write can fail between an input poll and the next redraw.
+    /// Check for a real hangup without consuming the user's pending keys.
+    pub fn pollHangup(self: *Reader) !bool {
+        if (builtin.os.tag == .windows) return self.input_closed;
+        if (self.input_closed) return true;
+        var fds = [_]std.posix.pollfd{.{ .fd = self.fd, .events = 0, .revents = 0 }};
+        if (try std.posix.poll(&fds, 0) == 0) return false;
+        const flags = fds[0].revents;
+        if ((flags & std.posix.POLL.NVAL) != 0) return error.InvalidInput;
+        if ((flags & std.posix.POLL.HUP) == 0) return false;
+        self.input_closed = true;
+        return true;
+    }
+
     fn readCancelReady(self: *Reader, timeout_ms: u32, budget: usize) !usize {
         if (builtin.os.tag == .windows) {
             if (self.console_text.pos < self.console_text.len) return self.console_text.drain(try self.cancelSpace());
@@ -2759,6 +2773,22 @@ test "PZZ terminal hangup flushes an unfinished bracketed paste once" {
         else => return error.TestUnexpectedResult,
     }
     try std.testing.expect(reader.next() == .err);
+}
+
+test "PZZ native compaction polls a redraw failure without consuming input" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const source = try testPipe();
+    defer _ = std.c.close(source[0]);
+    var reader = Reader.init(source[0]);
+    defer reader.deinit();
+    {
+        defer _ = std.c.close(source[1]);
+        try testWrite(source[1], "q");
+        try std.testing.expect(!try reader.pollHangup());
+        try expectKey(reader.next(), .{ .char = 'q' });
+    }
+    try std.testing.expect(try reader.pollHangup());
+    try std.testing.expect(reader.input_closed);
 }
 
 test "PZZ terminal hangup distinguishes an invalid descriptor from a foreground disconnect" {

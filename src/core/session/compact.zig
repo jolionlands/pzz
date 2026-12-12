@@ -112,7 +112,7 @@ test "summarised compaction retains the original document and selected tail" {
     defer original.deinit();
     const before = try pi.writeSessionAlloc(alloc, &original);
     defer alloc.free(before);
-    _ = try writeCompacted(alloc, tmp.dir, "source", &original, "fresh summary", "e000000a", 2, 9, 4242);
+    _ = try writeCompacted(alloc, tmp.dir, "source", &original, "fresh summary", "e000000a", 2, 9, 4242, .{});
     var retained = try pi.readSessionFile(alloc, tmp.dir, "source.jsonl");
     defer retained.deinit();
     try std.testing.expectEqual(@as(usize, 13), retained.entries.items.len);
@@ -810,21 +810,56 @@ fn buildSummaryCall(
     };
 }
 
-fn collectSummaryText(alloc: std.mem.Allocator, provider: *providers.Provider, req: providers.Request) ![]u8 {
-    const stream = try provider.start(req);
-    defer stream.deinit();
+fn checkSummaryRead(control: SummaryControl, deadline: *timing.Deadline) !void {
+    try control.checkCanceled();
+    if (deadline.expired()) return if (deadline.idleExpired()) error.SummaryIdleTimeout else error.SummaryTimedOut;
+}
+
+fn collectSummaryText(
+    alloc: std.mem.Allocator,
+    provider: *providers.Provider,
+    req: providers.Request,
+    control: SummaryControl,
+) ![]u8 {
+    const interrupt = control.interrupt;
+    try control.checkCanceled();
+    var deadline: timing.Deadline = .{};
+    try deadline.begin(interrupt.provider_retry.timeout_ms, control.idle_ms, control.request_clock, interrupt.slot, interrupt.cancel);
+    var opened: ?*prov_api.Stream = null;
+    defer {
+        deadline.end();
+        if (interrupt.slot) |slot| slot.set(null);
+        if (opened) |stream| stream.deinit();
+    }
+    const stream = deadline.open(provider, req, .{
+        .slot = deadline.slot,
+        .cancel = deadline.poll(),
+        .provider_retry = interrupt.provider_retry,
+    }) catch |err| {
+        try checkSummaryRead(control, &deadline);
+        return err;
+    };
+    opened = stream;
+    if (deadline.slot) |slot| slot.set(stream.aborter());
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(alloc);
-
-    while (try stream.next()) |ev| switch (ev) {
-        .text => |text| try out.appendSlice(alloc, text),
-        .stop => |stop| if (stop.reason != .done) return error.SummaryFailed,
-        .err => return error.SummaryFailed,
-        .tool_call, .tool_result => return error.SummaryFailed,
-        .thinking, .usage => {},
-    };
-
+    while (true) {
+        try checkSummaryRead(control, &deadline);
+        const read = deadline.next(stream);
+        try checkSummaryRead(control, &deadline);
+        const ev = try read orelse break;
+        switch (ev) {
+            .text => |text| {
+                deadline.streaming();
+                try out.appendSlice(alloc, text);
+            },
+            .stop => |stop| if (stop.reason != .done) return error.SummaryFailed,
+            .err, .tool_call, .tool_result => return error.SummaryFailed,
+            .thinking => deadline.streaming(),
+            .usage => {},
+        }
+    }
     return try out.toOwnedSlice(alloc);
 }
 
@@ -838,7 +873,7 @@ pub fn generateSummaryWithProvider(
     const generated = (try generateSummary(alloc, events)) orelse return null;
     defer freeGeneratedSummary(alloc, generated);
 
-    return try summarizeWithProvider(alloc, provider, model, events, generated, budget orelse generated.req.budget);
+    return try summarizeWithProvider(alloc, provider, model, events, generated, budget orelse generated.req.budget, null, .{});
 }
 
 /// Ask the provider for the summary of `events`.
@@ -852,6 +887,8 @@ fn summarizeWithProvider(
     events: []const schema.Event,
     generated: GeneratedSummary,
     budget: summary_types.SummaryBudget,
+    provider_label: ?[]const u8,
+    control: SummaryControl,
 ) !summary_types.SummaryResult {
     var req = generated.req;
     req.budget = budget;
@@ -859,7 +896,9 @@ fn summarizeWithProvider(
     const call = try buildSummaryCall(alloc, model, req);
     defer freeSummaryCall(alloc, call);
 
-    const text = try collectSummaryText(alloc, provider, call.req);
+    var request = call.req;
+    request.provider = provider_label;
+    const text = try collectSummaryText(alloc, provider, request, control);
     defer alloc.free(text);
 
     const trimmed = std.mem.trim(u8, text, " \n\t");
@@ -882,6 +921,8 @@ pub const default_keep_tail_bytes: u64 = 80 * 1024;
 
 /// What a summarised compaction needs.
 pub const SummaryCompactOptions = struct {
+    control: SummaryControl = .{},
+    provider_label: ?[]const u8 = null,
     /// The provider that writes the summary. It is called with thinking off.
     provider: *providers.Provider,
     /// The model that writes the summary.
@@ -1003,6 +1044,7 @@ fn writeCompacted(
     kept_events: usize,
     in_lines: usize,
     now_ms: i64,
+    control: SummaryControl,
 ) !Checkpoint {
     var ck = Checkpoint{
         .in_lines = @intCast(in_lines),
@@ -1029,7 +1071,11 @@ fn writeCompacted(
     const bytes = try pi.writeSessionAlloc(alloc, session);
     defer alloc.free(bytes);
     ck.out_bytes = bytes.len;
-    try document.save(alloc, dir, sid, session);
+    try control.checkCanceled();
+    try document.saveGuarded(alloc, dir, sid, session, .{
+        .context = &control,
+        .check = SummaryControl.beforeReplace,
+    });
     return ck;
 }
 
@@ -1049,6 +1095,7 @@ pub fn compactWithSummary(
     now_ms: i64,
     opts: SummaryCompactOptions,
 ) !SummaryCompactRun {
+    try opts.control.checkCanceled();
     var session = try document.load(alloc, dir, sid);
     defer session.deinit();
     const events = try interop.importEvents(alloc, &session);
@@ -1098,13 +1145,13 @@ pub fn compactWithSummary(
 
     // The provider is called before anything is written: when it fails, the
     // session file is still the one that was there.
-    const result = summarizeWithProvider(alloc, opts.provider, opts.model, old, generated, budget) catch |err| switch (err) {
+    const result = summarizeWithProvider(alloc, opts.provider, opts.model, old, generated, budget, opts.provider_label, opts.control) catch |err| switch (err) {
         error.SummaryInputOverBudget => return .{ .stopped = overBudgetMeta(generated, budget) },
         else => return err,
     };
     defer alloc.free(result.summary);
 
-    const ck = try writeCompacted(alloc, dir, sid, &session, result.summary, first_kept_id, tail.len, events.len, now_ms);
+    const ck = try writeCompacted(alloc, dir, sid, &session, result.summary, first_kept_id, tail.len, events.len, now_ms, opts.control);
 
     return .{ .compacted = .{
         .shape = if (tail.len == 0) .old else .middle,
@@ -1176,6 +1223,7 @@ pub const SummaryControl = struct {
     }
 
     fn checkCanceled(self: SummaryControl) error{SummaryCanceled}!void {
+        if (self.publication) |publication| if (publication.state.load(.acquire) == .canceled) return error.SummaryCanceled;
         if (self.interrupt.cancel) |cancel| if (cancel.isCanceled()) return error.SummaryCanceled;
         if (self.is_canceled) |canceled| if (canceled(self.context)) return error.SummaryCanceled;
     }
@@ -2695,6 +2743,69 @@ test "summarised compaction replaces the old conversation with the summary and t
     try std.testing.expect(std.mem.indexOf(u8, raw, "old answer one") != null);
     try std.testing.expect(std.mem.indexOf(u8, raw, "old prompt two") != null);
     try std.testing.expect(std.mem.indexOf(u8, raw, "old answer two") != null);
+}
+
+test "PZZ native compaction cancels before open and times out without publishing" {
+    const Probe = struct {
+        provider: providers.Provider = .{ .vt = &providers.Provider.Bind(@This(), start).vt },
+        launches: usize = 0,
+        fn start(self: *@This(), req: providers.Request) !*providers.Stream {
+            self.launches += 1;
+            if (!std.mem.eql(u8, req.provider orelse return error.NoProvider, "mock")) return error.WrongProvider;
+            const poll = prov_api.start_interrupt.cancel orelse return error.MissingCancellation;
+            const end = timing.nowMs() + 2000;
+            while (!poll.isCanceled()) {
+                if (timing.nowMs() >= end) return error.MissedDeadline;
+                try iog.sleepNs(std.time.ns_per_ms);
+            }
+            return error.Canceled;
+        }
+    };
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tail = try sizedText(a, 100);
+    defer a.free(tail);
+    try writeCompactionFixture(a, tmp.dir, "s1", tail, tail);
+    const before = try readSessionBytes(a, tmp.dir, "s1");
+    defer a.free(before);
+    var probe = Probe{};
+    var slot = prov_api.AbortSlot{};
+    var clock = timing.RequestClock{};
+    var publication = SummaryPublication{};
+    var opts = SummaryCompactOptions{
+        .provider = &probe.provider,
+        .provider_label = "mock",
+        .model = "m",
+        .keep_tail_bytes = 200,
+        .control = .{
+            .request_clock = &clock,
+            .publication = &publication,
+            .interrupt = .{ .slot = &slot, .cancel = null, .provider_retry = .{ .timeout_ms = 100 } },
+        },
+    };
+    try std.testing.expect(publication.cancel());
+    try std.testing.expectError(error.SummaryCanceled, compactWithSummary(a, tmp.dir, "s1", 100, opts));
+    try std.testing.expectEqual(@as(usize, 0), probe.launches);
+
+    publication = .{};
+    try std.testing.expectError(error.SummaryTimedOut, compactWithSummary(a, tmp.dir, "s1", 101, opts));
+    try std.testing.expectEqual(@as(usize, 1), probe.launches);
+    try std.testing.expect(slot.cur == null);
+    try std.testing.expectEqual(@as(i64, 0), clock.read());
+    try std.testing.expect(publication.state.load(.acquire) == .preparing);
+    const after = try readSessionBytes(a, tmp.dir, "s1");
+    defer a.free(after);
+    try std.testing.expectEqualSlices(u8, before, after);
+
+    var fixed = FixedSummaryProvider{};
+    opts.provider = &fixed.provider;
+    opts.control.interrupt.provider_retry.timeout_ms = null;
+    const result = try compactWithSummary(a, tmp.dir, "s1", 102, opts);
+    try std.testing.expect(result == .compacted);
+    try std.testing.expect(!publication.cancel());
+    try std.testing.expect(publication.state.load(.acquire) == .saving);
+    try std.testing.expectEqual(@as(usize, 1), fixed.calls);
 }
 
 test "summarised compaction leaves the session byte for byte when the provider fails" {

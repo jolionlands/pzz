@@ -2862,6 +2862,73 @@ fn setupInteractiveEnv(alloc: std.mem.Allocator) !InteractiveEnv {
     };
 }
 
+test "PZZ native compaction PTY Escape preserves typeahead and the original history" {
+    try nativeCompactionPty(false);
+}
+
+test "PZZ native compaction PTY a disconnected terminal cancels a pending summary" {
+    try nativeCompactionPty(true);
+}
+
+fn nativeCompactionPty(disconnect: bool) !void {
+    const a = std.testing.allocator;
+    var env = try setupInteractiveEnv(a);
+    defer env.deinit();
+    const io = iog.get();
+    {
+        const writer = @import("../core/session/writer.zig");
+        var w = try writer.Writer.init(a, env.tmp.dir, .{});
+        defer w.deinit();
+        const text = try a.alloc(u8, 21000);
+        defer a.free(text);
+        @memset(text, 'x');
+        var i: i64 = 0;
+        while (i < 6) : (i += 1) {
+            try w.append("native", .{ .at_ms = i * 10 + 1, .data = .{ .prompt = .{ .text = text } } });
+            try w.append("native", .{ .at_ms = i * 10 + 2, .data = .{ .text = .{ .text = if (i == 5) "summary ready" else text } } });
+            try w.append("native", .{ .at_ms = i * 10 + 3, .data = .{ .stop = .{ .reason = .done } } });
+        }
+    }
+    const file = try iog.realpathAlloc(a, env.tmp.dir, "native.jsonl");
+    defer a.free(file);
+    const original = try env.tmp.dir.readFileAlloc(io, "native.jsonl", a, .limited(1 << 20));
+    defer a.free(original);
+    try env.tmp.dir.createDirPath(io, "started");
+    const marker = try iog.realpathAlloc(a, env.tmp.dir, "started");
+    defer a.free(marker);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "summary ready", .timeout_ms = 18000 } },
+        .{ .inject = "/compact\n" },
+        .{ .wait_for_session_file = .{ .dir = marker, .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "ompacting", .timeout_ms = 3000 } },
+        .{ .inject = "next draft88\x1b" },
+        .{ .wait_for = .{ .text = "Compaction cancelled", .timeout_ms = 3500 } },
+        .{ .wait_for = .{ .text = "next draft88", .timeout_ms = 3000 } },
+        .{ .snapshot = "retained draft" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    const args = [_][]const u8{
+        "--no-config", "--model", "m", "--session", file, "--provider-cmd",
+        "cat >/dev/null; printf '1\\n2\\n' > started/request.jsonl; exec sleep 8",
+    };
+    var result = if (disconnect)
+        try runDetachedHangup(a, env.cwd_abs, &env.env, &args, steps[0..4])
+    else
+        try runPtyInteractive(a, env.cwd_abs, &env.env, &args, &steps);
+    defer result.deinit(a);
+    try std.testing.expect(result.term == .exited);
+    try std.testing.expectEqual(@as(u8, 0), result.term.exited);
+    if (!disconnect) {
+        try std.testing.expect(std.mem.indexOf(u8, result.output, "Compaction cancelled") != null);
+        try std.testing.expectEqual(@as(usize, 1), result.snapshots.len);
+        try std.testing.expect(std.mem.indexOf(u8, result.snapshots[0].grid, "next draft88") != null);
+    }
+    const after = try env.tmp.dir.readFileAlloc(io, "native.jsonl", a, .limited(1 << 20));
+    defer a.free(after);
+    try std.testing.expectEqualSlices(u8, original, after);
+}
+
 test "runPtyInteractive: fake provider round-trip with wait_for and snapshot" {
     const alloc = std.testing.allocator;
 

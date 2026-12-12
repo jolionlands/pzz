@@ -3487,11 +3487,18 @@ const LiveTurn = struct {
 
     const Completion = struct {
         err_name: ?[]const u8 = null,
+        summary_interrupted: bool = false,
         write_failed: bool = false,
         error_shown: bool = false,
 
+        fn afterCompaction(self: Completion, outcome: AutoCompactOutcome) Completion {
+            var completed = self;
+            completed.summary_interrupted = outcome == .interrupted;
+            return completed;
+        }
+
         fn keepDrafts(self: Completion) bool {
-            return self.write_failed and self.err_name != null;
+            return self.summary_interrupted or (self.write_failed and self.err_name != null);
         }
 
         fn reportError(self: Completion, ui: *tui_harness.Ui) !void {
@@ -8436,6 +8443,7 @@ fn runTui(
                 .settings_path = piSettingsPath(&run_cmd),
                 .import_ask = if (raw_on) &prompt_ask_ctx.ask_hook else null,
                 .compact_surface = if (raw_on) .{
+                    .retry = run_cmd.pi_retry,
                     .reader = &reader,
                     .out = out,
                     .ui = &ui,
@@ -9741,6 +9749,7 @@ fn runTui(
                                     .import_ask = if (raw_on) &prompt_ask_ctx.ask_hook else null,
                                     .new_session_busy = live_turn.isBusy() or settings_turn.current != null or pending.total() != 0,
                                     .compact_surface = if (raw_on) .{
+                                        .retry = run_cmd.pi_retry,
                                         .reader = &reader,
                                         .out = out,
                                         .ui = &ui,
@@ -10480,10 +10489,22 @@ fn runTui(
                         if (!retry_overflow) settings_turn.finishJoined(&live_turn);
                         try finishPlanUi(&ui, &tools_rt.plan, done.err_name == null);
                         var compact_out: AutoCompactOutcome = .skipped;
+                        const surface = ManualSurface{
+                            .reader = &reader,
+                            .out = out,
+                            .ui = &ui,
+                            .presence = &presence,
+                            .native_route = native_rt,
+                            .retry = live_tctx.pi_retry,
+                        };
 
-                        if (retry_overflow) {
-                            compact_out = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, true, provider, model);
-                            if (compact_out == .compacted) {
+                        // A max-output stop can have no error. Make one decision
+                        // before starting any summary so an interrupted overflow
+                        // cannot trigger a second threshold-driven attempt.
+                        if (retry_overflow or (done.err_name == null and auto_compact_on)) {
+                            compact_out = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, retry_overflow, provider, model, provider_label, surface);
+                            if (reader.input_closed) return;
+                            if (retry_overflow and compact_out == .compacted) {
                                 const retry_req = (try live_turn.cloneReq(alloc)) orelse return error.TestUnexpectedResult;
                                 defer {
                                     var req = retry_req;
@@ -10526,12 +10547,11 @@ fn runTui(
 
                         retried_overflow = false;
                         if (done.err_name != null) {
-                            if (compact_out != .stopped) try done.reportError(&ui);
-                        } else if (auto_compact_on) {
-                            _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model);
+                            if (compact_out != .stopped and compact_out != .interrupted) try done.reportError(&ui);
                         }
 
-                        if (try finishPending(&ui, input_mode, &pending, done)) {
+                        const completion = done.afterCompaction(compact_out);
+                        if (try finishPending(&ui, input_mode, &pending, completion)) {
                             ui.panels.run_state = .idle;
                             try ui.tr.infoText("Queued messages kept. Restore them to edit before retrying.");
                         } else if (pending.peekBatch(live_tctx.pi_queue_modes)) |batch| {
@@ -10882,7 +10902,7 @@ fn runTui(
                 .captured_input = false,
             });
             try finishPlanUi(&ui, &tools_rt.plan, true);
-            if (auto_compact_on) _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model);
+            if (auto_compact_on) _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model, provider_label, null);
             turn_ct += 1;
         }
         if (turn_ct == 0 and cmd_ct == 0 and run_cmd.prompt == null) return error.EmptyPrompt;
@@ -12863,6 +12883,8 @@ fn runRpc(
                 }
                 const run = core.session.compactWithSummary(alloc, dir, sid.*, audit_hooks.now_ms(), .{
                     .provider = provider,
+                    .provider_label = provider_label,
+                    .control = nativeSummaryControl(tctx.pi_retry, audit_hooks.run_hooks.cancel, audit_hooks.run_hooks.abort_slot, null),
                     .model = model,
                     .budget = compactBudget(0),
                     .keep_tail_bytes = compactTailBytes(0),
@@ -12878,6 +12900,10 @@ fn runRpc(
                         .{ .text = @errorName(err), .vis = .mask },
                         &.{},
                     );
+                    if (nativeSummaryFailure(err)) |text| {
+                        try responder.fail(req.id, raw_cmd, text);
+                        continue;
+                    }
                     const err_msg = try report.rpc(alloc, "compact session", err);
                     defer alloc.free(err_msg);
                     try responder.fail(req.id, raw_cmd, err_msg);
@@ -14275,12 +14301,22 @@ fn handleSlashCommandWithStore(
                     },
                 }
             }
-            const run = core.session.compactWithSummary(alloc, dir, sid.*, audit_hooks.now_ms(), .{
+            const terminal = if (resume_view) |view| view.compact_surface else null;
+            var native_job = NativeJob{
+                .alloc = alloc,
+                .dir = dir,
+                .sid = sid.*,
+                .now_ms = audit_hooks.now_ms(),
                 .provider = prov,
+                .provider_label = provider.*,
                 .model = model.*,
                 .budget = compactBudget(0),
                 .keep_tail_bytes = compactTailBytes(0),
-            }) catch |err| {
+                .parent = audit_hooks.run_hooks.cancel,
+                .slot = audit_hooks.run_hooks.abort_slot,
+                .retry = if (terminal) |surface| surface.retry else .{},
+            };
+            const run = native_job.execute(terminal) catch |err| {
                 try runtimeCtlAudit(
                     ctl_audit,
                     alloc,
@@ -14292,6 +14328,10 @@ fn handleSlashCommandWithStore(
                     .{ .text = @errorName(err), .vis = .mask },
                     &.{},
                 );
+                if (nativeSummaryFailure(err)) |text| {
+                    try writeTextLine(alloc, out, "{s}\n", .{text});
+                    return .handled;
+                }
                 const em = try report.cli(alloc, "compact session", err);
                 defer alloc.free(em);
                 try out.writeAll(em);
@@ -16878,6 +16918,7 @@ fn openLocalImage(alloc: std.mem.Allocator, ui: *tui_harness.Ui, pol: *const Run
 /// Only the terminal thread owns these handles. The worker borrows the job
 /// until join and publishes progress through the existing atomic request clock.
 const ManualSurface = struct {
+    retry: core.loop.PiRetry = .{},
     ui: *tui_harness.Ui,
     reader: ?*tui_input.Reader,
     out: *std.Io.Writer,
@@ -16892,119 +16933,182 @@ const ManualSurface = struct {
             const limit = self.ui.request_clock.limit(stamp, self.ui.provider_timeout_ms);
             try lease.progress(.working, phase, @abs(stamp), 0, null, limit, iog.unixMilli());
         }
-        try self.ui.draw(self.out);
-    }
-};
-
-const ManualJob = struct {
-    alloc: std.mem.Allocator,
-    dir: std.Io.Dir,
-    sid: []const u8,
-    now_ms: i64,
-    provider: *core.providers.Provider,
-    provider_label: ?[]const u8 = null,
-    model: []const u8,
-    max_tokens: u64,
-    settings: @import("../core/session/pi_compaction.zig").Settings,
-    instructions: ?[]const u8,
-    thinking: pi_auto_compact.SummaryThinking,
-    retry: core.loop.PiRetry,
-    parent: ?*core.loop.CancelSrc,
-    slot: ?*core.providers.AbortSlot,
-    local_slot: core.providers.AbortSlot = .{},
-    publication: core.session.compact.SummaryPublication = .{},
-    cancel_src: core.loop.CancelSrc = .{ .vt = &core.loop.CancelSrc.Bind(@This(), isCanceled).vt },
-    done: std.atomic.Value(bool) = .init(false),
-    result: anyerror!pi_auto_compact.Manual = undefined,
-
-    fn isCanceled(self: *ManualJob) bool {
-        return self.publication.state.load(.acquire) == .canceled or (if (self.parent) |p| p.isCanceled() else false);
-    }
-
-    fn summarize(self: *ManualJob, cancel: ?*core.loop.CancelSrc) !pi_auto_compact.Manual {
-        var sleeper: core.loop.PollSleeper = .{ .cancel = cancel };
-        return pi_auto_compact.manual(self.alloc, self.dir, self.sid, self.now_ms, self.provider, self.model, self.max_tokens, self.settings, self.instructions, self.thinking, self.retry, &sleeper.sleeper, .{
-            .cancel = cancel,
-            .slot = self.slot,
-            .provider_label = self.provider_label,
-            .publication = &self.publication,
-        });
-    }
-
-    fn work(self: *ManualJob) void {
-        self.result = self.summarize(&self.cancel_src);
-        self.done.store(true, .release);
-    }
-
-    fn requestStop(self: *ManualJob) void {
-        if (self.publication.cancel()) self.slot.?.abort();
-    }
-
-    fn waitForResult(self: *ManualJob, surface: ManualSurface) !void {
-        var redraw_at: i64 = 0;
-        while (!self.done.load(.acquire)) {
-            if (surface.reader) |reader| {
-                if (self.publication.state.load(.acquire) == .preparing and try reader.pollCancel()) self.requestStop();
+        self.ui.draw(self.out) catch |err| {
+            if (err == error.WriteFailed) {
+                if (self.reader) |reader| if (try reader.pollHangup()) return error.SummaryCanceled;
             }
-            const previous = surface.ui.manual_compaction;
-            surface.ui.manual_compaction = switch (self.publication.state.load(.acquire)) {
-                .preparing => .running,
-                .canceled => .canceling,
-                .saving => .saving,
-            };
-            if (surface.ui.manual_compaction != previous) redraw_at = 0;
-            const now = core.loop.RequestClock.now();
-            if (now >= redraw_at) {
-                try surface.update();
-                redraw_at = now + 100;
-            }
-            try iog.sleepNs(25 * std.time.ns_per_ms);
-        }
-    }
-
-    fn execute(self: *ManualJob, terminal: ?ManualSurface) !pi_auto_compact.Manual {
-        const surface = terminal orelse return self.summarize(self.parent);
-        const ui = surface.ui;
-        const previous = ui.panels.run_state;
-        const previous_timeout = ui.provider_timeout_ms;
-        ui.panels.run_state = .streaming;
-        ui.panels.compaction_until_ms = 0;
-        ui.provider_timeout_ms = self.retry.timeout_ms;
-        ui.manual_compaction = .running;
-        defer {
-            ui.manual_compaction = .off;
-            ui.panels.run_state = previous;
-            ui.provider_timeout_ms = previous_timeout;
-        }
-        self.retry.request_clock = &ui.request_clock;
-        if (self.slot == null) self.slot = &self.local_slot;
-        // A canceled chat turn leaves its own poll set until the next turn.
-        // Manual summaries have their own lifetime, including the native client.
-        var poll = RunHookCancelPoll{ .source = &self.cancel_src };
-        poll.install(surface.native_route);
-        defer poll.deinit();
-        const thread = try std.Thread.spawn(.{}, work, .{self});
-        self.waitForResult(surface) catch |err| {
-            // Terminal failures must not leave a worker using borrowed state.
-            self.requestStop();
-            thread.join();
-            // The terminal error came first. The joined worker may itself
-            // have failed in response to the stop request.
-            const abandoned = self.result catch return err;
-            if (abandoned == .failed) self.alloc.free(abandoned.failed);
             return err;
         };
-        thread.join();
-        const result = try self.result;
-        if (result == .failed) {
-            const text = result.failed;
-            if (std.mem.eql(u8, text, "Compaction cancelled")) ui.peer_aborted = true;
-            if (std.mem.indexOf(u8, text, "HTTP idle timeout.") != null or
-                std.mem.indexOf(u8, text, "Request timed out.") != null) ui.peer_timeout = true;
-        }
-        return result;
     }
 };
+
+fn nativeSummaryControl(
+    retry: core.loop.PiRetry,
+    cancel: ?*core.loop.CancelSrc,
+    slot: ?*core.providers.AbortSlot,
+    publication: ?*core.session.compact.SummaryPublication,
+) core.session.compact.SummaryControl {
+    var policy = retry.provider_retry;
+    if (retry.timeout_ms) |ms| policy.timeout_ms = ms;
+    return .{
+        .interrupt = .{ .slot = slot, .cancel = cancel, .provider_retry = policy },
+        .idle_ms = retry.httpIdleMs(),
+        .request_clock = retry.request_clock,
+        .publication = publication,
+    };
+}
+
+fn nativeSummaryFailure(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.SummaryCanceled => "Compaction cancelled",
+        error.SummaryIdleTimeout => "HTTP idle timeout. The summary was not saved. Retry compaction.",
+        error.SummaryTimedOut => "Request timed out. The summary was not saved. Retry compaction.",
+        else => null,
+    };
+}
+
+const ManualJob = CompactionJob(false);
+const NativeJob = CompactionJob(true);
+
+// Both session formats share a terminal owner, cancel signal and save
+// boundary. Keep their request formats and result types separate.
+fn CompactionJob(comptime native: bool) type {
+    return struct {
+        const Self = @This();
+        const Result = if (native) core.session.SummaryCompactRun else pi_auto_compact.Manual;
+
+        alloc: std.mem.Allocator,
+        dir: std.Io.Dir,
+        sid: []const u8,
+        now_ms: i64,
+        provider: *core.providers.Provider,
+        provider_label: ?[]const u8 = null,
+        model: []const u8,
+        budget: summary_types.SummaryBudget = .{},
+        keep_tail_bytes: u64 = core.session.compact.default_keep_tail_bytes,
+        max_tokens: u64 = 0,
+        settings: @import("../core/session/pi_compaction.zig").Settings = .{},
+        instructions: ?[]const u8 = null,
+        thinking: pi_auto_compact.SummaryThinking = .{},
+        retry: core.loop.PiRetry,
+        parent: ?*core.loop.CancelSrc,
+        slot: ?*core.providers.AbortSlot,
+        local_slot: core.providers.AbortSlot = .{},
+        publication: core.session.compact.SummaryPublication = .{},
+        cancel_src: core.loop.CancelSrc = .{ .vt = &core.loop.CancelSrc.Bind(@This(), isCanceled).vt },
+        done: std.atomic.Value(bool) = .init(false),
+        result: anyerror!Result = undefined,
+
+        fn isCanceled(self: *Self) bool {
+            return self.publication.state.load(.acquire) == .canceled or (if (self.parent) |p| p.isCanceled() else false);
+        }
+
+        fn summarize(self: *Self, cancel: ?*core.loop.CancelSrc) !Result {
+            if (native) return core.session.compactWithSummary(self.alloc, self.dir, self.sid, self.now_ms, .{
+                .provider = self.provider,
+                .provider_label = self.provider_label,
+                .model = self.model,
+                .control = nativeSummaryControl(self.retry, cancel, self.slot, &self.publication),
+                .budget = self.budget,
+                .keep_tail_bytes = self.keep_tail_bytes,
+            });
+            var sleeper: core.loop.PollSleeper = .{ .cancel = cancel };
+            return pi_auto_compact.manual(self.alloc, self.dir, self.sid, self.now_ms, self.provider, self.model, self.max_tokens, self.settings, self.instructions, self.thinking, self.retry, &sleeper.sleeper, .{
+                .cancel = cancel,
+                .slot = self.slot,
+                .provider_label = self.provider_label,
+                .publication = &self.publication,
+            });
+        }
+
+        fn work(self: *Self) void {
+            self.result = self.summarize(&self.cancel_src);
+            self.done.store(true, .release);
+        }
+
+        fn requestStop(self: *Self) void {
+            if (self.publication.cancel()) self.slot.?.abort();
+        }
+
+        fn waitForResult(self: *Self, surface: ManualSurface) !void {
+            var redraw_at: i64 = 0;
+            while (!self.done.load(.acquire)) {
+                if (surface.reader) |reader| {
+                    if (self.publication.state.load(.acquire) == .preparing and try reader.pollCancel()) self.requestStop();
+                }
+                const previous = surface.ui.manual_compaction;
+                surface.ui.manual_compaction = switch (self.publication.state.load(.acquire)) {
+                    .preparing => .running,
+                    .canceled => .canceling,
+                    .saving => .saving,
+                };
+                if (surface.ui.manual_compaction != previous) redraw_at = 0;
+                const now = core.loop.RequestClock.now();
+                if (now >= redraw_at) {
+                    try surface.update();
+                    redraw_at = now + 100;
+                }
+                try iog.sleepNs(25 * std.time.ns_per_ms);
+            }
+        }
+
+        fn execute(self: *Self, terminal: ?ManualSurface) !Result {
+            const surface = terminal orelse return self.summarize(self.parent);
+            const ui = surface.ui;
+            const previous = ui.panels.run_state;
+            const previous_timeout = ui.provider_timeout_ms;
+            ui.panels.run_state = .streaming;
+            ui.panels.compaction_until_ms = 0;
+            ui.provider_timeout_ms = self.retry.timeout_ms;
+            ui.manual_compaction = .running;
+            defer {
+                ui.manual_compaction = .off;
+                ui.panels.run_state = previous;
+                ui.provider_timeout_ms = previous_timeout;
+            }
+            self.retry.request_clock = &ui.request_clock;
+            if (self.slot == null) self.slot = &self.local_slot;
+            // A canceled chat turn leaves its own poll set until the next turn.
+            // Manual summaries have their own lifetime, including the native client.
+            var poll = RunHookCancelPoll{ .source = &self.cancel_src };
+            poll.install(surface.native_route);
+            defer poll.deinit();
+            const thread = try std.Thread.spawn(.{}, work, .{self});
+            self.waitForResult(surface) catch |err| {
+                // Terminal failures must not leave a worker using borrowed state.
+                self.requestStop();
+                thread.join();
+                // The terminal error came first. The joined worker may itself
+                // have failed in response to the stop request.
+                const abandoned = self.result catch return err;
+                if (!native and abandoned == .failed) self.alloc.free(abandoned.failed);
+                return err;
+            };
+            thread.join();
+            const result = self.result catch |err| {
+                switch (err) {
+                    error.SummaryCanceled => ui.peer_aborted = true,
+                    error.SummaryTimedOut, error.SummaryIdleTimeout => ui.peer_timeout = true,
+                    else => {},
+                }
+                return err;
+            };
+            // Loading the log can finish with no provider call. Honor a stop
+            // accepted during that read even for a no-op or over-budget result.
+            if (native and self.publication.state.load(.acquire) == .canceled) {
+                ui.peer_aborted = true;
+                return error.SummaryCanceled;
+            }
+            if (!native and result == .failed) {
+                const text = result.failed;
+                if (std.mem.eql(u8, text, "Compaction cancelled")) ui.peer_aborted = true;
+                if (std.mem.indexOf(u8, text, "HTTP idle timeout.") != null or
+                    std.mem.indexOf(u8, text, "Request timed out.") != null) ui.peer_timeout = true;
+            }
+            return result;
+        }
+    };
+}
 
 const ResumeView = struct {
     import_ask: ?*core.tools.builtin.AskHook = null,
@@ -28698,6 +28802,8 @@ const CompactRun = union(enum) {
 /// What the summarised compaction needs: the provider that writes the
 /// summary and the model it writes it with.
 const CompactCtx = struct {
+    surface: ?ManualSurface = null,
+    provider_label: ?[]const u8 = null,
     provider: *core.providers.Provider,
     model: []const u8,
     /// The budget of the summary request.
@@ -28742,6 +28848,7 @@ fn compactBudget(ctx_limit: u64) summary_types.SummaryBudget {
 }
 
 const AutoCompactOutcome = enum {
+    interrupted,
     skipped,
     compacted,
     stopped,
@@ -28770,12 +28877,22 @@ fn compactNow(
         return .nothing_to_summarize;
     }
 
-    const res = try core.session.compactWithSummary(alloc, dir, sid, now, .{
-        .provider = c.?.provider,
-        .model = c.?.model,
-        .budget = c.?.budget,
-        .keep_tail_bytes = c.?.keep_tail_bytes,
-    });
+    const params = c.?;
+    var job = NativeJob{
+        .alloc = alloc,
+        .dir = dir,
+        .sid = sid,
+        .now_ms = now,
+        .provider = params.provider,
+        .provider_label = params.provider_label,
+        .model = params.model,
+        .budget = params.budget,
+        .keep_tail_bytes = params.keep_tail_bytes,
+        .parent = null,
+        .slot = null,
+        .retry = if (params.surface) |surface| surface.retry else .{},
+    };
+    const res = try job.execute(params.surface);
     return switch (res) {
         .compacted => .compacted,
         .stopped => |meta| .{ .stopped = meta },
@@ -28808,8 +28925,12 @@ fn autoCompact(
     force: bool,
     provider: *core.providers.Provider,
     model: []const u8,
+    provider_label: []const u8,
+    surface: ?ManualSurface,
 ) !AutoCompactOutcome {
     var ctx = CompactCtx{
+        .provider_label = provider_label,
+        .surface = surface,
         .provider = provider,
         .model = model,
         .budget = compactBudget(ui.panels.ctx_limit),
@@ -28844,6 +28965,10 @@ fn autoCompactWith(
     defer dir.close(iog.get());
     const now = iog.unixMilli();
     const res = compact_fn(compact_ctx, alloc, dir, sid, now) catch |err| {
+        if (nativeSummaryFailure(err)) |message| {
+            try ui.tr.infoText(message);
+            return .interrupted;
+        }
         const detail = try report.inlineMsg(alloc, err);
         defer alloc.free(detail);
         const msg = try std.fmt.allocPrint(alloc, "[auto-compact failed: {s}]", .{detail});
@@ -28932,6 +29057,23 @@ fn finishPending(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *Pend
     // after a successful append can instead leave a stale queued row.
     if (refresh) try syncPending(ui, mode, pending);
     return held;
+}
+
+test "PZZ native compaction interruption holds the next prompt for explicit restore" {
+    const a = std.testing.allocator;
+    var queue = PendingQueue{};
+    defer queue.deinit(a);
+    try queue.pushSteering(a, "review draft");
+    const turn = LiveTurn.Completion{};
+    try std.testing.expect(turn.err_name == null);
+    try std.testing.expect(shouldRetryOverflowState(a, "m", .max_out, null, "m", false));
+    try std.testing.expect(queue.afterCompletion(turn.afterCompaction(.interrupted)));
+    try std.testing.expect(queue.peekBatch(.{}) == null);
+    var ui = try tui_harness.Ui.init(a, 80, 20, "m", "p");
+    defer ui.deinit();
+    _ = try queue.restoreToEditor(a, &ui);
+    try std.testing.expectEqualStrings("review draft", ui.ed.text());
+    try std.testing.expectEqual(@as(usize, 0), queue.total());
 }
 
 test "PZZ tool steering refreshes the queue and count after early and late delivery failures" {
