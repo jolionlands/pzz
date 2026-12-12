@@ -51,18 +51,23 @@ pub fn decodeFile(alloc: std.mem.Allocator, path: []const u8) ?Image {
 ///
 /// Null when the bytes are not a PNG this module can read.
 pub fn decodeBytes(alloc: std.mem.Allocator, bytes: []const u8) ?Image {
-    var png = parse(alloc, bytes) catch return null;
+    return decodePng(alloc, bytes) catch null;
+}
+
+/// The prompt pipeline must distinguish invalid bytes from allocation failures.
+pub fn decodePng(alloc: std.mem.Allocator, bytes: []const u8) !Image {
+    var png = try parse(alloc, bytes);
     defer png.deinit(alloc);
 
-    const raw = inflate(alloc, png.idat, png.raw_len) catch return null;
+    const raw = try inflate(alloc, png.idat, png.raw_len);
     defer alloc.free(raw);
 
-    if (png.interlace == 1) return toRgbaAdam7(alloc, raw, png) catch null;
+    if (png.interlace == 1) return toRgbaAdam7(alloc, raw, png);
 
-    const rows = unfilter(alloc, raw, png) catch return null;
+    const rows = try unfilter(alloc, raw, png);
     defer alloc.free(rows);
 
-    return toRgba(alloc, rows, png) catch null;
+    return toRgba(alloc, rows, png);
 }
 
 /// What the PNG file says about the picture.
