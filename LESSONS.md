@@ -1,5 +1,13 @@
 # Lessons Learned
 
+## Backspace in a ConPTY redraw
+
+A Windows x64 history test captured a trailing space, backspace, cursor
+control and an exclamation mark. The virtual screen kept the space.
+Move the cursor left by one cell, stop at the margin and clear deferred
+wrap. The regression failed with the original parser. The split redraw,
+both margins and the unchanged history keyboard test pass on Linux.
+
 ## Shell history and model context
 
 Keep Pi bashExecution metadata on the event through import, memory replay
