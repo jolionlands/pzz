@@ -1,5 +1,22 @@
 # Lessons Learned
 
+## Steering after a tool batch
+
+- Treat a steering message as delivered when its user entry is published.
+  Preserve an uncommitted message on failure. A display failure after
+  publication must never put that message back on the wire. A missing
+  session at this boundary is a conflict, even when a single user message
+  would otherwise be enough to create a new session.
+- Check the live request, the queue and the saved file together. A loopback
+  RPC run with one read tool, two corrections and one follow-up delivered
+  both corrections exactly once in all mode and just the first in single
+  mode. Before the fix the published count was one behind. With immediate
+  publication it matched the file at five and four messages respectively.
+  Neither request included the follow-up.
+- On Linux with Zig 0.17, the focused run passed 440 tests including mock
+  and PTY checks. TLC explored 92 distinct states for ToolSteering. Four
+  deliberate changes broke the corresponding invariants.
+
 ## Prompt search and queued drafts
 
 - Keep search in the same process-local history as Up and Down. Check both terminal layouts. Enter loads a match for editing, and closing search leaves draft text, cursor and paste markers untouched.

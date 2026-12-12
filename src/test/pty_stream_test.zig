@@ -61,6 +61,7 @@ pub const SlowSse = struct {
     /// starts a turn of its own, so a test that checks delivery needs a second
     /// answer.
     serves: usize = 1,
+    first_tool_event: ?[]const u8 = null,
     /// The second connection's request, head and body, whole, for the delivery test. The steered
     /// text is near the end of the body, after the system prompt, and that prompt carries the
     /// context files pz finds above its working directory: a test runs inside the checkout, so
@@ -154,6 +155,15 @@ pub const SlowSse = struct {
         }
         if (self.header_delay_ms != 0) iog.sleepNs(self.header_delay_ms * std.time.ns_per_ms) catch return false;
         send(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n") catch return false;
+        if (index == 0) if (self.first_tool_event) |event| {
+            send(fd, event) catch return false;
+            send(fd, "\n\ndata: [DONE]\n\n") catch return false;
+            conn.shutdown(iog.get(), .send) catch |err| {
+                std.debug.print("fixture shutdown failed: {s}\n", .{@errorName(err)});
+                return false;
+            };
+            return true;
+        };
         var buf: [256]u8 = undefined;
         for (self.thinking) |w| {
             const ev = std.fmt.bufPrint(&buf, "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"reasoning_content\":\"{s} \"}}}}]}}\n\n", .{w}) catch return false;

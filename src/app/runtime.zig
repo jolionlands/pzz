@@ -3054,6 +3054,7 @@ const LiveTurn = struct {
     const LiveEv = union(enum) {
         provider: core.providers.Event,
         custom: []u8,
+        steering: []u8,
         details: Details,
 
         const Details = struct {
@@ -3064,7 +3065,7 @@ const LiveTurn = struct {
         fn deinit(self: LiveEv, alloc: std.mem.Allocator) void {
             switch (self) {
                 .provider => |ev| freeProviderEv(alloc, ev),
-                .custom => |text| alloc.free(text),
+                .custom, .steering => |text| alloc.free(text),
                 .details => |d| {
                     alloc.free(d.call_id);
                     alloc.free(d.details_json);
@@ -3243,13 +3244,17 @@ const LiveTurn = struct {
         }
     }
 
-    fn enqueueCustom(self: *LiveTurn, text: []const u8) !void {
+    fn enqueueText(self: *LiveTurn, kind: enum { custom, steering }, text: []const u8) !void {
         const owned = try sanitizeUtf8LossyAlloc(self.alloc, text);
         errdefer self.alloc.free(owned);
         self.mu.lockUncancelable(iog.get());
         const seq = self.next_seq;
         self.next_seq += 1;
-        self.evs.append(self.alloc, .{ .seq = seq, .ev = .{ .custom = owned } }) catch |err| {
+        const ev: LiveEv = switch (kind) {
+            .custom => .{ .custom = owned },
+            .steering => .{ .steering = owned },
+        };
+        self.evs.append(self.alloc, .{ .seq = seq, .ev = ev }) catch |err| {
             self.mu.unlock(iog.get());
             return err;
         };
@@ -3666,7 +3671,7 @@ const LiveTurnSink = struct {
                 for (entries) |entry| if (entry.message and entry.display) {
                     var parsed = try @import("../core/pi_stream_json.zig").parseStrict(self.live.alloc, entry.data_json, .{});
                     defer parsed.deinit();
-                    if (parsed.value == .string) try self.live.enqueueCustom(parsed.value.string);
+                    if (parsed.value == .string) try self.live.enqueueText(.custom, parsed.value.string);
                 };
             },
             .session_write_err => |name| self.live.warnWrite(name, false),
@@ -4600,7 +4605,7 @@ const TuiTestView = struct {
     model: *const []const u8,
     provider: *const []const u8,
     thinking: *const args_mod.ThinkingLevel,
-    pending: *const PendingQueue,
+    pending: *PendingQueue,
     tools: *const core.tools.builtin.Runtime,
 };
 
@@ -8578,6 +8583,7 @@ fn runTui(
         live_tctx.approver = &live_approver_impl.approver;
         var pending = PendingQueue{};
         defer pending.deinit(alloc);
+        pending.bind(alloc, &live_tctx, &live_turn);
         var keys_parent: ?tui_overlay.Overlay = null;
         defer if (keys_parent) |*parent| parent.deinit(alloc);
         var mcp_panel: tui_mcp.Panel = .{ .alloc = alloc, .tools = tools_rt, .options = .{
@@ -10283,6 +10289,10 @@ fn runTui(
                                 try ui.tr.infoText(text);
                                 continue;
                             },
+                            .steering => |text| {
+                                try renderSteering(&ui, input_mode, &pending, text);
+                                continue;
+                            },
                         };
                         // P19: `pi.on("tool_result")` follows the file a
                         // finished write/edit names (`src/index.ts:237-240`,
@@ -10376,10 +10386,11 @@ fn runTui(
                             _ = try autoCompact(alloc, &ui, out, sid.*, session_dir_path, no_session, false, provider, model);
                         }
 
-                        if (pending.afterCompletion(done)) {
+                        if (try finishPending(&ui, input_mode, &pending, done)) {
                             ui.panels.run_state = .idle;
                             try ui.tr.infoText("Queued messages kept. Restore them to edit before retrying.");
                         } else if (pending.peekBatch(live_tctx.pi_queue_modes)) |batch| {
+                            pending.mu.lockUncancelable(iog.get());
                             live_turn.start(&live_tctx, .{
                                 .sid = sid.*,
                                 .prompt = batch.messages[0],
@@ -10392,6 +10403,7 @@ fn runTui(
                                 .settings_operation = null,
                                 .captured_input = false,
                             }) catch |start_err| {
+                                pending.mu.unlock(iog.get());
                                 const detail = try report.inlineMsg(alloc, start_err);
                                 defer alloc.free(detail);
                                 const msg = try std.fmt.allocPrint(alloc, "[queue start failed: {s}]", .{detail});
@@ -10405,11 +10417,14 @@ fn runTui(
                             };
                             // Pi removed the initial editor echo when it queued
                             // the prompt. Show each submitted message once.
-                            if (ui.pi) {
-                                for (batch.messages) |text| try ui.tr.userText(text);
-                                ui.tr.scrollToBottom();
+                            {
+                                defer pending.mu.unlock(iog.get());
+                                defer pending.consume(alloc, batch);
+                                if (ui.pi) {
+                                    for (batch.messages) |text| try ui.tr.userText(text);
+                                    ui.tr.scrollToBottom();
+                                }
                             }
-                            pending.consume(alloc, batch);
                             try syncPending(&ui, input_mode, &pending);
                             retried_overflow = false;
                             ui.panels.run_state = .streaming;
@@ -11051,6 +11066,7 @@ fn runRpc(
     };
     var pending: PendingQueue = .{};
     defer pending.deinit(alloc);
+    pending.bind(alloc, &tctx, null);
     var turn = RpcTurn{ .input = &input, .tctx = &tctx };
     defer turn.deinit();
 
@@ -11065,6 +11081,10 @@ fn runRpc(
             if (turn.deferred.items.len == 0) {
                 if (run_cmd.profile != null and !input.hasLine()) {
                     if (pending.peekBatch(tctx.pi_queue_modes)) |batch| {
+                        // The new worker may reach its first tool boundary
+                        // before the owner has retired this starting batch.
+                        pending.mu.lockUncancelable(iog.get());
+                        defer pending.mu.unlock(iog.get());
                         try turn.start(.{
                             .sid = sid.*,
                             .prompt = batch.messages[0],
@@ -11236,9 +11256,9 @@ fn runRpc(
                     try turn.join();
                     try responder.ok(req.id, raw_cmd, .{});
                 } else {
-                    try responder.ok(req.id, raw_cmd, .{ .steering = pending.steering.items, .followUp = pending.follow_up.items });
-                    clearQueueSlice(alloc, &pending.steering);
-                    clearQueueSlice(alloc, &pending.follow_up);
+                    var withdrawn = try pending.detachWaiting(alloc);
+                    defer withdrawn.deinit(alloc);
+                    try responder.ok(req.id, raw_cmd, .{ .steering = withdrawn.steering.items, .followUp = withdrawn.follow_up.items });
                 }
             },
             .plan, .plan_status => {
@@ -14042,11 +14062,14 @@ test "PZZ live queue modes show project overrides and update watchdog delivery" 
     var ctx: TurnCtx = undefined;
     ctx.audit_hooks = .{ .watchdog_messages = &bridge };
     ctx.pi_queue_modes = .{ .follow_up = .all };
+    var queue = PendingQueue{};
+    ctx.pending = &queue;
     // An externally supplied bridge may have its own follow-up policy.
     bridge.setModes(.one_at_a_time, .one_at_a_time);
     try changePiSetting(a, &ui, &run, &ctx);
     try std.testing.expectEqualStrings("all", ui.ov.?.settingRow(0).?.value);
     try std.testing.expect(ctx.pi_queue_modes.steering == .all);
+    try std.testing.expect(queue.mode == .all);
     try std.testing.expect(ctx.pi_queue_modes.follow_up == .all);
     try std.testing.expect(bridge.steering_mode == .all and bridge.follow_up_mode == .one_at_a_time);
 }
@@ -14224,7 +14247,10 @@ fn changePiSetting(
 /// running. Display, compaction and HTTP idle changes apply to subsequent work.
 fn setPiQueueMode(tctx: *TurnCtx, steering: bool, mode: queue_modes.Mode) void {
     const modes = &tctx.pi_queue_modes;
-    if (steering) modes.steering = mode else modes.follow_up = mode;
+    if (steering) {
+        modes.steering = mode;
+        if (tctx.pending) |queue| queue.setMode(mode);
+    } else modes.follow_up = mode;
     if (tctx.audit_hooks.watchdog_messages) |bridge| {
         bridge.setModes(if (steering) mode else null, if (steering) null else mode);
     }
@@ -27371,9 +27397,172 @@ fn syncInputFooter(ui: *tui_harness.Ui, mode: tui_panels.InputMode, queued_len: 
 
 /// Footer counter plus Pi's pending-messages display ("Steering: ..." lines and
 /// the Alt+Up hint) above the editor.
-fn syncPending(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *const PendingQueue) !void {
-    try ui.setQueue(pending.steering.items, pending.follow_up.items);
-    syncInputFooter(ui, mode, pending.total());
+fn syncPending(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *PendingQueue) !void {
+    pending.mu.lockUncancelable(iog.get());
+    defer pending.mu.unlock(iog.get());
+    try ui.setQueue(pending.waiting(), pending.follow_up.items);
+    syncInputFooter(ui, mode, pending.waitingCount());
+}
+
+fn renderSteering(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *PendingQueue, text: []const u8) !void {
+    try ui.tr.userText(text);
+    ui.tr.scrollToBottom();
+    try syncPending(ui, mode, pending);
+}
+
+fn finishPending(ui: *tui_harness.Ui, mode: tui_panels.InputMode, pending: *PendingQueue, done: LiveTurn.Completion) !bool {
+    const refresh = pending.delivery_failed;
+    const held = pending.afterCompletion(done);
+    // A failed append makes its claim visible again. A failed render
+    // after a successful append can instead leave a stale queued row.
+    if (refresh) try syncPending(ui, mode, pending);
+    return held;
+}
+
+test "PZZ tool steering refreshes the queue and count after early and late delivery failures" {
+    const Probe = struct {
+        queue: *PendingQueue,
+        ui: *tui_harness.Ui,
+        saved: bool,
+        fn put(raw: *anyopaque, _: []const u8, receipt: *bool) anyerror!void {
+            const probe: *@This() = @ptrCast(@alignCast(raw));
+            if (!probe.saved) try syncPending(probe.ui, .steering, probe.queue);
+            receipt.* = probe.saved;
+            return error.InjectedFailure;
+        }
+    };
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |saved| {
+        var queue = PendingQueue{ .delivery = .{ .alloc = alloc, .live = null } };
+        defer queue.deinit(alloc);
+        var ui = try tui_harness.Ui.init(alloc, 88, 26, "m", "p");
+        defer ui.deinit();
+        var probe = Probe{ .ui = &ui, .queue = &queue, .saved = saved };
+        try queue.pushSteering(alloc, "recover");
+        try syncPending(&ui, .steering, &queue);
+        try std.testing.expectError(error.InjectedFailure, PendingQueue.drain(&queue, .{ .context = &probe, .put_fn = Probe.put }));
+        const held = try finishPending(&ui, .steering, &queue, .{ .err_name = "InjectedFailure" });
+        try std.testing.expect(held != saved);
+        try std.testing.expectEqual(@as(u32, @intFromBool(!saved)), ui.panels.queued_msgs);
+        try std.testing.expect((std.mem.indexOf(u8, ui.queue_text, "recover") == null) == saved);
+    }
+}
+
+test "PZZ tool steering releases each saved prompt once and keeps follow-ups separate" {
+    const alloc = std.testing.allocator;
+    const Probe = struct {
+        seen: usize = 0,
+
+        fn put(raw: *anyopaque, text: []const u8, receipt: *bool) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            const expected = [_][]const u8{ "alpha", "beta", "gamma" };
+            try std.testing.expectEqualStrings(expected[self.seen], text);
+            self.seen += 1;
+            receipt.* = true;
+        }
+    };
+    var live = try LiveTurn.init(alloc);
+    defer live.deinit();
+    var queue = PendingQueue{ .delivery = .{ .alloc = alloc, .live = &live } };
+    defer queue.deinit(alloc);
+    var probe = Probe{};
+    const consumer = core.loop.SteeringConsumer{ .context = &probe, .put_fn = Probe.put };
+    try queue.pushSteering(alloc, "alpha");
+    try queue.pushSteering(alloc, "beta");
+    try queue.pushFollowUp(alloc, "later");
+    try PendingQueue.drain(&queue, consumer);
+    try std.testing.expectEqual(@as(usize, 1), probe.seen);
+    try std.testing.expectEqual(@as(usize, 2), queue.total());
+    queue.setMode(.all);
+    try queue.pushSteering(alloc, "gamma");
+    try PendingQueue.drain(&queue, consumer);
+    try std.testing.expectEqual(@as(usize, 3), probe.seen);
+    try std.testing.expectEqual(@as(usize, 1), queue.total());
+    try std.testing.expectEqualStrings("later", queue.peekBatch(.{}).?.messages[0]);
+    var ui = try tui_harness.Ui.init(alloc, 86, 24, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    for ([_][]const u8{ "alpha", "beta", "gamma" }) |expected| {
+        const item = live.popProvider() orelse return error.NoSteeringPrompt;
+        defer item.ev.deinit(alloc);
+        try std.testing.expectEqualStrings(expected, item.ev.steering);
+        try renderSteering(&ui, .steering, &queue, item.ev.steering);
+        try std.testing.expect(std.mem.indexOf(u8, ui.tr.blocks.items[ui.tr.blocks.items.len - 1].text(), expected) != null);
+    }
+    try std.testing.expect(std.mem.startsWith(u8, ui.queue_text, "Follow-up: later"));
+    try std.testing.expectEqual(@as(u32, 1), ui.panels.queued_msgs);
+    try std.testing.expect(live.popProvider() == null);
+}
+
+test "PZZ tool steering clear or restore excludes a claimed head and cuts off new arrivals" {
+    const alloc = std.testing.allocator;
+    const Probe = struct {
+        queue: *PendingQueue,
+        ui: ?*tui_harness.Ui,
+
+        fn put(raw: *anyopaque, text: []const u8, receipt: *bool) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            const a = std.testing.allocator;
+            try std.testing.expectEqual(@as(usize, 2), self.queue.total());
+            if (self.ui) |ui| {
+                try std.testing.expectEqual(@as(usize, 2), try self.queue.restoreToEditor(a, ui));
+                try std.testing.expectEqualStrings("waiting\n\nlater", ui.editorText());
+            } else {
+                var detached = try self.queue.detachWaiting(a);
+                defer detached.deinit(a);
+                try std.testing.expectEqualStrings("waiting", detached.steering.items[0]);
+                try std.testing.expectEqualStrings("later", detached.follow_up.items[0]);
+            }
+            try self.queue.pushSteering(a, "arrived later");
+            try std.testing.expectEqualStrings("claimed", text);
+            receipt.* = true;
+        }
+    };
+    for ([_]bool{ false, true }) |edit| {
+        var queue = PendingQueue{ .delivery = .{ .alloc = alloc, .live = null }, .mode = .all };
+        defer queue.deinit(alloc);
+        var ui = try tui_harness.Ui.init(alloc, 96, 30, "m", "p");
+        defer ui.deinit();
+        var probe = Probe{ .queue = &queue, .ui = if (edit) &ui else null };
+        try queue.pushSteering(alloc, "claimed");
+        try queue.pushSteering(alloc, "waiting");
+        try queue.pushFollowUp(alloc, "later");
+        try PendingQueue.drain(&queue, .{ .context = &probe, .put_fn = Probe.put });
+        try std.testing.expectEqual(@as(usize, 1), queue.total());
+        try std.testing.expectEqualStrings("arrived later", queue.peekBatch(.{}).?.messages[0]);
+    }
+}
+
+test "PZZ tool steering aborts and failed deliveries cannot resend committed text" {
+    const alloc = std.testing.allocator;
+    const Probe = struct {
+        saved: bool,
+
+        fn put(raw: *anyopaque, _: []const u8, receipt: *bool) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            receipt.* = self.saved;
+            return error.DeliveryFailed;
+        }
+    };
+    for ([_]bool{ false, true }) |saved| {
+        var queue = PendingQueue{ .delivery = .{ .alloc = alloc, .live = null }, .mode = .all };
+        defer queue.deinit(alloc);
+        var probe = Probe{ .saved = saved };
+        var stop: TurnCancelFlag = .{};
+        stop.request();
+        try queue.pushSteering(alloc, "claimed");
+        try queue.pushSteering(alloc, "waiting");
+        try PendingQueue.drain(&queue, .{ .context = &probe, .cancel = &stop.cancel_src, .put_fn = Probe.put });
+        try std.testing.expectEqual(@as(usize, 2), queue.total());
+        try std.testing.expectError(error.DeliveryFailed, PendingQueue.drain(&queue, .{ .context = &probe, .put_fn = Probe.put }));
+        try std.testing.expect(queue.afterCompletion(.{ .err_name = "DeliveryFailed" }));
+        try std.testing.expect(queue.peekBatch(.{}) == null);
+        try PendingQueue.drain(&queue, .{ .context = &probe, .put_fn = Probe.put });
+        var ui = try tui_harness.Ui.init(alloc, 96, 30, "m", "p");
+        defer ui.deinit();
+        _ = try queue.restoreToEditor(alloc, &ui);
+        try std.testing.expectEqualStrings(if (saved) "waiting" else "claimed\n\nwaiting", ui.editorText());
+    }
 }
 
 test "PZZ live save alert crowded mock draws the restore hint and edits the hidden tail" {
@@ -27440,6 +27629,14 @@ const PendingBatch = struct {
 };
 
 const PendingQueue = struct {
+    // All edits and claims are short memory operations. Never hold mu
+    // while writing a session, publishing events or waiting for a tool.
+    mu: std.Io.Mutex = .init,
+    delivery: ?struct { alloc: std.mem.Allocator, live: ?*LiveTurn } = null,
+    mode: queue_modes.Mode = .one_at_a_time,
+    claimed: bool = false,
+    revision: u64 = 0,
+    delivery_failed: bool = false,
     held_for_restore: bool = false,
     steering: std.ArrayListUnmanaged([]u8) = .empty,
     follow_up: std.ArrayListUnmanaged([]u8) = .empty,
@@ -27451,22 +27648,118 @@ const PendingQueue = struct {
         self.follow_up.deinit(alloc);
     }
 
-    fn total(self: *const PendingQueue) usize {
-        return self.steering.items.len + self.follow_up.items.len;
+    fn bind(self: *PendingQueue, alloc: std.mem.Allocator, ctx: *TurnCtx, live: ?*LiveTurn) void {
+        if (!ctx.pi_turns) return;
+        self.mode = ctx.pi_queue_modes.steering;
+        self.delivery = .{ .alloc = alloc, .live = live };
+        ctx.pending = self;
+    }
+
+    fn setMode(self: *PendingQueue, mode: queue_modes.Mode) void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        self.mode = mode;
+    }
+
+    fn source(self: *PendingQueue) core.loop.SteeringSource {
+        return .{ .context = self, .drain_fn = drain };
+    }
+
+    fn waiting(self: *const PendingQueue) [][]u8 {
+        return self.steering.items[@intFromBool(self.claimed)..];
+    }
+
+    fn waitingCount(self: *const PendingQueue) usize {
+        return self.waiting().len + self.follow_up.items.len;
+    }
+
+    fn total(self: *PendingQueue) usize {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        return self.waitingCount();
+    }
+
+    fn detachWaiting(self: *PendingQueue, alloc: std.mem.Allocator) !PendingQueue {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        var out = PendingQueue{};
+        if (self.claimed) {
+            // Only the head belongs to the current request. The owner can
+            // withdraw everything else without touching borrowed text.
+            try out.steering.appendSlice(alloc, self.waiting());
+            self.steering.items.len = 1;
+        } else {
+            out.steering = self.steering;
+            self.steering = .empty;
+        }
+        out.follow_up = self.follow_up;
+        self.follow_up = .empty;
+        self.revision +%= 1;
+        self.held_for_restore = false;
+        return out;
+    }
+
+    fn drain(raw: *anyopaque, consumer: core.loop.SteeringConsumer) anyerror!void {
+        const self: *PendingQueue = @ptrCast(@alignCast(raw));
+        const delivery = self.delivery orelse return error.MissingSteeringOwner;
+        self.mu.lockUncancelable(iog.get());
+        const limit = if (self.mode == .all) self.steering.items.len else @min(self.steering.items.len, 1);
+        const revision = self.revision;
+        self.mu.unlock(iog.get());
+
+        for (0..limit) |_| {
+            if (consumer.cancel) |c| if (c.isCanceled()) return;
+            const text = blk: {
+                self.mu.lockUncancelable(iog.get());
+                defer self.mu.unlock(iog.get());
+                if (self.held_for_restore or self.revision != revision or self.steering.items.len == 0) return;
+                if (self.claimed) return error.MessageDrainAlreadyActive;
+                self.claimed = true;
+                break :blk self.steering.items[0];
+            };
+
+            var committed = false;
+            const result = consumer.put_fn(consumer.context, text, &committed);
+            self.mu.lockUncancelable(iog.get());
+            self.claimed = false;
+            if (committed) _ = self.steering.orderedRemove(0);
+            self.mu.unlock(iog.get());
+
+            // The queue still owns an uncommitted head. A post-commit
+            // display failure must not put a saved prompt back in it.
+            errdefer {
+                self.mu.lockUncancelable(iog.get());
+                self.delivery_failed = true;
+                self.mu.unlock(iog.get());
+            }
+            if (committed) {
+                defer delivery.alloc.free(text);
+                if (delivery.live) |live| try live.enqueueText(.steering, text);
+            }
+            try result;
+            if (!committed) return error.SteeringNotCommitted;
+        }
     }
 
     fn pushSteering(self: *PendingQueue, alloc: std.mem.Allocator, text: []const u8) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
         try queueMessage(alloc, &self.steering, text);
     }
 
     fn pushFollowUp(self: *PendingQueue, alloc: std.mem.Allocator, text: []const u8) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
         try queueMessage(alloc, &self.follow_up, text);
     }
 
     /// Borrow a single queue until start succeeds. A spawn or allocation
     /// failure leaves its messages available to restore in the editor.
     fn afterCompletion(self: *PendingQueue, done: LiveTurn.Completion) bool {
-        if (!done.keepDrafts() or self.total() == 0 or self.held_for_restore) return false;
+        // Called only after joining the worker.
+        const hold = self.delivery_failed or done.keepDrafts();
+        self.delivery_failed = false;
+        if (!hold or self.total() == 0 or self.held_for_restore) return false;
         self.held_for_restore = true;
         return true;
     }
@@ -27502,14 +27795,16 @@ const PendingQueue = struct {
     }
 
     fn restoreToEditor(self: *PendingQueue, alloc: std.mem.Allocator, ui: *tui_harness.Ui) !usize {
-        const queued_ct = self.total();
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        const queued_ct = self.waitingCount();
         if (queued_ct == 0 or ui.ed.loginDraft()) return 0;
 
         var out: std.ArrayListUnmanaged(u8) = .empty;
         defer out.deinit(alloc);
 
         var first = true;
-        for (self.steering.items) |msg| {
+        for (self.waiting()) |msg| {
             if (!first) try out.appendSlice(alloc, "\n\n");
             first = false;
             try out.appendSlice(alloc, msg);
@@ -27529,8 +27824,10 @@ const PendingQueue = struct {
 
         try ui.ed.setText(out.items);
         try ui.updatePreview();
-        clearQueueSlice(alloc, &self.steering);
+        for (self.waiting()) |msg| alloc.free(msg);
+        self.steering.items.len = @intFromBool(self.claimed);
         clearQueueSlice(alloc, &self.follow_up);
+        self.revision +%= 1;
         self.held_for_restore = false;
         return queued_ct;
     }
@@ -29693,6 +29990,7 @@ const TurnCtx = struct {
     /// Pi's agent-level auto-retry settings (`loop.Opts.pi_retry`).
     pi_retry: core.loop.PiRetry = .{},
     pi_queue_modes: queue_modes.Modes = .{},
+    pending: ?*PendingQueue = null,
     /// Pi's `settings.compaction`.
     pi_compaction: @import("../core/session/pi_compaction.zig").Settings = .{},
     /// Pi's `settings.images.autoResize` (`getImageAutoResize`, default true):
@@ -29920,6 +30218,7 @@ const TurnCtx = struct {
             .start_committed = committed,
             .hooks = memory_hooks.agentHooks(),
             .messages = if (self.audit_hooks.watchdog_messages) |bridge| bridge.source() else null,
+            .steering = if (self.pending) |queue| queue.source() else null,
             .tool_execution_sequential = self.audit_hooks.run_hooks.tool_execution_sequential,
             .pi_turns = self.pi_turns,
             .pi_block_images = block_images.source(),

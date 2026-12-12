@@ -61,6 +61,9 @@ pub const Event = struct {
     /// A Pi provider delta may report an error before EOF closes the response.
     /// Document metadata uses this only to keep that same assistant extensible.
     pi_response_pending: bool = false,
+    /// A live steering prompt belongs to an already active conversation.
+    /// Publish it before the next request. This hint stays off the wire.
+    steering_prompt: bool = false,
 
     const Public = struct {
         version: u16 = version_current,
@@ -246,6 +249,7 @@ pub const Event = struct {
             .pi_owner = owner,
             .pi_assistant = if (owner) |p| &p.value else null,
             .pi_response_pending = self.pi_response_pending,
+            .steering_prompt = self.steering_prompt,
         };
     }
 
@@ -719,6 +723,7 @@ test "session event json roundtrip" {
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\    null
         \\  .pi_response_pending: bool = false
+        \\  .steering_prompt: bool = false
     ).expectEqual(parsed.value);
 }
 
@@ -830,6 +835,7 @@ test "Event.dupe deep-copies tool_call strings" {
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\    null
         \\  .pi_response_pending: bool = false
+        \\  .steering_prompt: bool = false
     ).expectEqual(d);
 
     // Verify independent allocation (pointers differ)
@@ -884,6 +890,7 @@ test "Event.dupe deep-copies tool_result strings" {
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\    null
         \\  .pi_response_pending: bool = false
+        \\  .steering_prompt: bool = false
     ).expectEqual(d);
     const tr = d.data.tool_result;
     try std.testing.expect(tr.id.ptr != orig.data.tool_result.id.ptr);

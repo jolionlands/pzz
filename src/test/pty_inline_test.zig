@@ -842,6 +842,72 @@ test "PZZ live queue modes PTY resume cannot carry a queued draft to another ses
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "PickerTarget73") == null);
 }
 
+test "PZZ tool steering PTY inserts user input after the tool and holds follow-ups for the end" {
+    for ([_]bool{ false, true }) |all| try checkToolSteering(all);
+}
+
+fn checkToolSteering(all: bool) !void {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    if (all) try fx.settings("{\"steeringMode\":\"all\"}");
+    try fx.tmp.dir.writeFile(iog.get(), .{ .sub_path = "steering.txt", .data = "ResultMarker74" });
+    fx.stub.first_tool_event =
+        \\data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"read-one","type":"function","function":{"name":"read","arguments":"{\"path\":\"steering.txt\"}"}}]},"finish_reason":"tool_calls"}]}
+    ;
+    fx.stub.words = &.{ "AfterTool", "more", "words" };
+    fx.stub.serves = 2;
+    fx.stub.header_delay_ms = 700;
+    fx.stub.gap_ms = 300;
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 108;
+        harness.conpty.screen_rows = 32;
+    } else {
+        harness.tui.initial_cols = 108;
+        harness.tui.initial_rows = 32;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "begin" ++ enter ++ "Redirect57" ++ enter ++ "Redirect82" ++ enter ++ "LaterTask91\x11" },
+        .{ .wait_for = .{ .text = "Follow-up: LaterTask91", .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "AfterTool1", .timeout_ms = 10000 } },
+        .{ .snapshot = "during" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 350 },
+    };
+    var out = H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps) catch |err| {
+        fx.stub.pokeJoin(thread);
+        return err;
+    };
+    defer out.deinit(a);
+    fx.stub.pokeJoin(thread);
+    const request = fx.stub.second_request[0..fx.stub.second_len];
+    const body = (std.mem.indexOf(u8, request, "\r\n\r\n") orelse return error.NoRequest) + 4;
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, request[body..], .{});
+    defer parsed.deinit();
+    const messages = parsed.value.object.get("messages").?.array.items;
+    const expected = [_][]const u8{ "Redirect57", "Redirect82" };
+    const n: usize = if (all) 2 else 1;
+    try std.testing.expect(std.mem.indexOf(u8, request[body..], "ResultMarker74") != null);
+    try std.testing.expect(std.mem.indexOf(u8, request[body..], "LaterTask91") == null);
+    try std.testing.expect(messages.len > n);
+    try std.testing.expectEqualStrings("tool", messages[messages.len - n - 1].object.get("role").?.string);
+    for (messages[messages.len - n ..], expected[0..n]) |msg, text| {
+        try std.testing.expectEqualStrings("user", msg.object.get("role").?.string);
+        const content = msg.object.get("content").?;
+        try std.testing.expectEqualStrings(text, if (content == .string) content.string else content.array.items[0].object.get("text").?.string);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, request[body..], text));
+    }
+    const grid = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Redirect57") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Steering: Redirect57") == null);
+    try std.testing.expect((std.mem.indexOf(u8, grid, "Steering: Redirect82") == null) == all);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Follow-up: LaterTask91") != null);
+}
+
 test "PZZ live queue modes PTY steering all delivers two separate user messages in the next request" {
     const a = std.testing.allocator;
     var fx = try Fixture.init(a, &.{});

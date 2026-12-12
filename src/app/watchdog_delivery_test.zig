@@ -260,6 +260,62 @@ fn expectToolsBeforeCustom(f: *const Fixture) !void {
     }
 }
 
+test "PZZ tool steering polls after both tool results even with a watchdog and never again on retry" {
+    const Probe = struct {
+        fixture: *Fixture,
+        polls: usize = 0,
+
+        fn drain(ctx: *anyopaque, consumer: loop.SteeringConsumer) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.polls += 1;
+            var results: usize = 0;
+            for (self.fixture.events.items) |event| {
+                if (event.data == .tool_result) results += 1;
+            }
+            try std.testing.expectEqual(@as(usize, 2), results);
+            var committed = false;
+            try consumer.put_fn(consumer.context, "steer after tools", &committed);
+            try std.testing.expect(committed);
+        }
+    };
+    for ([_]bool{ true, false }) |pi| {
+        var bridge = Bridge.init(a);
+        defer bridge.deinit();
+        var f = Fixture{ .bridge = &bridge, .enqueue_on_stop = pi, .delivery = .{ .deliver_as = .steer } };
+        defer f.deinit();
+        var probe = Probe{ .fixture = &f };
+        f.scripts[0] = &tool_turn;
+        if (pi) f.scripts[1] = &.{ .{ .err = "503 Service Unavailable" }, .{ .stop = .{ .reason = .err } } };
+        var clock = loop.PollSleeper{};
+        _ = try loop.run(.{
+            .alloc = a,
+            .sid = "steering-test",
+            .prompt = "begin",
+            .model = "m",
+            .provider = &f.provider,
+            .store = &f.session_store,
+            .mode = &f.mode_sink,
+            .reg = tools.Registry.init(&.{}),
+            .pi_turns = pi,
+            .pi_retry = .{ .base_delay_ms = 0, .max_retries = 1 },
+            .sleeper = &clock.sleeper,
+            .messages = bridge.source(),
+            .steering = .{ .context = &probe, .drain_fn = Probe.drain },
+        });
+        try std.testing.expectEqual(@as(usize, @intFromBool(pi)), probe.polls);
+        if (!pi) {
+            for (f.texts[0..f.starts]) |text| try std.testing.expect(std.mem.indexOf(u8, text.?, "steer after tools") == null);
+            continue;
+        }
+        try std.testing.expectEqual(@as(usize, 3), f.starts);
+        for (f.texts[1..3]) |text| {
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text.?, "steer after tools"));
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text.?, warning));
+        }
+        try expectToolsBeforeCustom(&f);
+    }
+}
+
 test "P20-delivery-steering follows entire tool batch and followup waits for idle boundary" {
     var bridge = Bridge.init(a);
     defer bridge.deinit();

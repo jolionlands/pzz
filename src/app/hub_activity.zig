@@ -320,7 +320,7 @@ pub const Recorder = struct {
         switch (event.data) {
             .prompt => {
                 self.input();
-                self.beforeAgentStart();
+                if (!event.steering_prompt) self.beforeAgentStart();
                 self.turnStart();
             },
             .tool_call => |call| {
