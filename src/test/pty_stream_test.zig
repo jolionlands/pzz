@@ -48,6 +48,7 @@ fn teardownConpty() void {
 pub const SlowSse = struct {
     server: std.Io.net.Server,
     gap_ms: u64 = 500,
+    header_delay_ms: u64 = 0,
     words: []const []const u8,
     /// Pre-JSON-escaped content chunks sent verbatim (no trailing space),
     /// before `words`. Lets a test stream CRLF, code fences, unicode.
@@ -138,6 +139,7 @@ pub const SlowSse = struct {
             self.second_len = len;
             @memcpy(self.second_request[0..len], req[0..len]);
         }
+        if (self.header_delay_ms != 0) iog.sleepNs(self.header_delay_ms * std.time.ns_per_ms) catch return false;
         send(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n") catch return false;
         var buf: [256]u8 = undefined;
         for (self.thinking) |w| {

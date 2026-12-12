@@ -19,6 +19,10 @@ pub fn resolve(profile_retry: ?Value, global: ?Value, project: ?Value) (Error ||
     var out: loop.PiRetry = .{};
     const retries: prr.Layers = .{ profile_retry, prr.member(global, "retry"), prr.member(project, "retry") };
     if (!try prr.container(retries)) return out;
+    // Startup has its own compatibility rules for provider retry counts.
+    // Resolve just the transport deadline here.
+    const providers = prr.children(retries, "provider");
+    if (try prr.container(providers)) out.timeout_ms = try providerTimeout(providers);
     if (prr.effective(prr.children(retries, "enabled"))) |v| switch (v) {
         .null => {},
         .bool => |b| out.enabled = b,
@@ -67,10 +71,14 @@ pub fn resolveProviderRetry(profile_retry: ?Value, global: ?Value, project: ?Val
     if (prr.effective(prr.children(providers, "maxRetryDelayMs"))) |v| {
         if (v != .null) out.max_retry_delay_ms = try natural(v);
     }
-    if (prr.effective(prr.children(providers, "timeoutMs"))) |v| {
-        if (v != .null) out.timeout_ms = try naturalU64(v);
-    }
+    out.timeout_ms = try providerTimeout(providers);
     return out;
+}
+
+fn providerTimeout(providers: prr.Layers) Error!?u64 {
+    const value = prr.effective(prr.children(providers, "timeoutMs")) orelse return null;
+    if (value == .null) return null;
+    return try naturalU64(value);
 }
 
 test "PI140-P05-provider-settings" {

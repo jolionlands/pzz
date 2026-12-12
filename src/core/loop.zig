@@ -4,6 +4,9 @@ const hubnames = @import("names.zig");
 const iog = @import("iog");
 const policy = @import("policy.zig");
 const providers = @import("providers.zig");
+const Deadline = @import("providers/deadline.zig").Deadline;
+const deadline_message = "Request timed out. Retry or increase retry.provider.timeoutMs.";
+pub const RequestClock = @import("providers/deadline.zig").RequestClock;
 const prov_api = @import("providers/api.zig");
 const session = @import("session.zig");
 const tools = @import("tools.zig");
@@ -368,6 +371,8 @@ pub const PiCompaction = struct {
 /// (`settings-manager.js:694-701`): enabled, maxRetries, baseDelayMs, maxAgentDelayMs.
 /// The delay stays a binary64 like the JS number, so `retryDelayMs` is exact.
 pub const PiRetry = struct {
+    timeout_ms: ?u64 = null,
+    request_clock: ?*RequestClock = null,
     enabled: bool = true,
     max_retries: u32 = 3,
     base_delay_ms: f64 = 2000,
@@ -1675,6 +1680,7 @@ pub const LoopCtx = struct {
     tool_calls: u32,
     turn_arena: std.heap.ArenaAllocator,
     stream: ?*providers.Stream,
+    deadline: Deadline = .{},
     request_msgs: []providers.Msg = &.{},
     saw_tool_call: bool,
     pending_tc: ?providers.ToolCall,
@@ -1926,6 +1932,7 @@ pub const LoopCtx = struct {
     /// cleanup uses this too. Retire asynchronous abort access before freeing
     /// the transport; hooks and compaction may start another request.
     fn releaseStream(self: *LoopCtx) void {
+        self.deadline.end();
         if (self.opts.abort_slot) |slot| slot.set(null);
         if (self.stream) |stream| {
             self.stream = null;
@@ -2395,6 +2402,8 @@ pub const LoopCtx = struct {
                 const prepared = self.prepareRequest(req_msgs, turn_alloc) catch |hook_err| {
                     return failWithReport(self.opts, .hook, hook_err);
                 };
+                const retry = self.opts.pi_retry;
+                try self.deadline.begin(retry.timeout_ms, retry.request_clock, self.opts.abort_slot, self.opts.cancel);
                 self.stream = self.opts.provider.startInterruptibly(.{
                     .model = prepared.model,
                     .provider = self.opts.provider_label,
@@ -2405,7 +2414,10 @@ pub const LoopCtx = struct {
                     // A Pi profile run sends pi-ai's request shape: the Pi
                     // dialect writers read this off the request.
                     .pi_profile = self.opts.pi_turns,
-                }, .{ .slot = self.opts.abort_slot, .cancel = self.opts.cancel }) catch |start_err| {
+                }, .{ .slot = self.deadline.slot, .cancel = self.deadline.poll() }) catch |cause| {
+                    const timed_out = self.deadline.expired();
+                    const start_err = if (timed_out) error.Timeout else cause;
+                    self.deadline.end();
                     if (self.canceled()) {
                         _ = try self.finishTurn(.canceled);
                         emitCanceled(self.opts, &self.append_ct, &self.hist) catch |cancel_err| {
@@ -2416,14 +2428,14 @@ pub const LoopCtx = struct {
                     // Pi: a request that cannot be made is an assistant error message with the
                     // transport text, and the retry machine reads it like any other (lazy.js:36-45).
                     if (self.opts.pi_turns and !isCanceled(self.opts)) if (pi_http_error.transportText(start_err, .request)) |text| {
-                        const named = try namedTransportText(self.opts.provider, text, turn_alloc);
+                        const named = if (timed_out) deadline_message else try namedTransportText(self.opts.provider, text, turn_alloc);
                         if (try self.transportFailure(named) == .retry) continue :state .idle;
                         self.turns +|= 1;
                         continue :state .done;
                     };
                     return failWithReport(self.opts, .provider_start, start_err);
                 };
-                if (self.opts.abort_slot) |slot| slot.set(self.stream.?.aborter());
+                if (self.deadline.slot) |slot| slot.set(self.stream.?.aborter());
                 self.saw_tool_call = false;
                 self.assistant_text.clearRetainingCapacity();
                 self.assistant_persisted = true;
@@ -2447,7 +2459,19 @@ pub const LoopCtx = struct {
                     continue :state .done;
                 }
 
-                const ev = (self.stream.?.next() catch |next_err| {
+                // The start interrupt can retire just before the stream's
+                // aborter is registered. Do not block if expiry won that gap.
+                const read = if (self.deadline.expired()) error.Timeout else self.stream.?.next();
+                // A socket shutdown can look like EOF, cancellation or an I/O error.
+                // Classify it before accepting any late event or running held tools.
+                if (self.deadline.expired() and !self.canceled()) {
+                    self.deadline.end();
+                    if (try self.transportFailure(deadline_message) == .retry) continue :state .idle;
+                    self.turns +|= 1;
+                    continue :state .done;
+                }
+                const ev = (read catch |next_err| {
+                    self.deadline.end();
                     if (self.opts.pi_turns) {
                         // A connection that drops mid-stream ends the response as `terminated`.
                         if (!isCanceled(self.opts)) if (pi_http_error.transportText(next_err, .stream)) |text| {
@@ -2460,6 +2484,7 @@ pub const LoopCtx = struct {
                     }
                     return failWithReport(self.opts, .stream_next, next_err);
                 }) orelse {
+                    self.deadline.end();
                     // Stream exhausted — end of turn
                     if (self.opts.abort_slot) |slot| slot.set(null);
                     if (self.canceled()) {
@@ -2543,6 +2568,7 @@ pub const LoopCtx = struct {
                     continue :state .idle;
                 };
 
+                if (ev == .text or ev == .thinking) self.deadline.streaming();
                 if (self.opts.pi_turns and ev == .stop) {
                     self.resp_stop = providers.StopReason.merge(self.resp_stop, ev.stop.reason);
                     if (ev.stop.reason == .err or ev.stop.reason == .canceled or ev.stop.reason == .max_out) self.assistant_valid = false;

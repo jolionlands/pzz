@@ -8225,6 +8225,8 @@ fn runTui(
             .stdin_text = tctx.stdin_text,
             .notices = live_turn.notices(),
         };
+        live_tctx.pi_retry.request_clock = &ui.request_clock;
+        ui.provider_timeout_ms = live_tctx.pi_retry.timeout_ms;
         var reader = tui_input.Reader.initWithNotify2(stdin_fd, bg_mgr.wakeFd(), live_turn.wakeFd());
         defer reader.deinit();
         var live_ask_ctx = LiveAskCtx{
