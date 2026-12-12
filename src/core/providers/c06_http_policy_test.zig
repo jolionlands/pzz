@@ -191,3 +191,22 @@ test "PZZ retries respect the explicit Pi budget and server directions" {
     providers.start_interrupt.provider_retry.max_retries = 0;
     try exercise("429 Busy", 3, 1, &.{}, .none);
 }
+
+test "PZZ retries apply the server cap, priority and veto to HTTP dates" {
+    const previous = providers.start_interrupt;
+    defer providers.start_interrupt = previous;
+    providers.start_interrupt.provider_retry = .{ .max_retries = 1 };
+    const expired = "Retry-After: Sun, 06 Nov 1994 08:49:37 GMT";
+    const distant = "rEtRy-AfTeR: Fri, 31 Dec 9999 23:59:59 GMT";
+    try exerciseHeaders("429 Busy", 0, 2, &.{}, .none, &.{expired});
+    try exerciseHeaders("503 Busy", 0, 1, &.{}, .delay_exceeded, &.{distant});
+    try exerciseHeaders("503 Busy", 0, 1, &.{}, .delay_exceeded, &.{ "Retry-After-Ms: invalid", distant });
+    try exerciseHeaders("429 Busy", 0, 2, &.{17}, .none, &.{ "Retry-After-Ms: 17", distant });
+    try exerciseHeaders("503 Busy", 0, 1, &.{}, .none, &.{ distant, "X-Should-Retry: false" });
+    providers.start_interrupt.provider_retry.max_retries = 0;
+    try exerciseHeaders("429 Busy", 3, 1, &.{}, .none, &.{distant});
+
+    // Default native policy ignores server directions.
+    providers.start_interrupt.provider_retry.max_retries = null;
+    try exerciseHeaders("429 Busy", 1, 2, &.{2000}, .none, &.{distant});
+}
