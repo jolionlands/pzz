@@ -351,7 +351,8 @@ pub const Ui = struct {
             .tool_call, .usage, .stop, .tool_result, .err => {},
         }
         if (ev == .usage) self.panels.noteTurnUsage(ev.usage);
-        if (ev == .err and std.mem.startsWith(u8, ev.err, "Request timed out.")) self.peer_timeout = true;
+        if (ev == .err and (std.mem.startsWith(u8, ev.err, "Request timed out.") or
+            std.mem.startsWith(u8, ev.err, "HTTP idle timeout."))) self.peer_timeout = true;
         if (ev == .stop and ev.stop.reason == .canceled) self.peer_aborted = true;
         if (ev == .stop or ev == .err) self.panels.endTurnProgress();
         try self.tr.append(ev);
@@ -1250,10 +1251,17 @@ pub const Ui = struct {
         const since = if (tool) self.tool_since_ms else @as(i64, @intCast(@abs(stamp)));
         const elapsed: u64 = @intCast(@max(0, now - since));
         var buf: [48]u8 = undefined;
-        const left: []const u8 = if (!tool and self.provider_timeout_ms != null) blk: {
-            const ms = self.provider_timeout_ms.? -| elapsed;
-            break :blk std.fmt.bufPrint(&buf, " | {d}s left", .{ms / 1000 + @as(u64, @intFromBool(ms % 1000 != 0))}) catch unreachable;
-        } else "";
+        const separator = " | ";
+        const left: []const u8 = if (tool) "" else blk: {
+            const until = self.request_clock.idle_until.load(.acquire);
+            const idle: u64 = @intCast(@max(0, until - now));
+            const total = if (self.provider_timeout_ms) |ms| ms -| elapsed else std.math.maxInt(u64);
+            const show_idle = until != 0 and idle < total;
+            if (!show_idle and self.provider_timeout_ms == null) break :blk "";
+            const ms = if (show_idle) idle else total;
+            const seconds = ms / 1000 + @as(u64, @intFromBool(ms % 1000 != 0));
+            break :blk std.fmt.bufPrint(&buf, separator ++ "{s}{d}s left", .{ if (show_idle) "idle " else "", seconds }) catch unreachable;
+        };
         const key = self.tr.retry_stop_key;
         const seconds = elapsed / 1000;
         if (key.len != 0) {
@@ -1262,6 +1270,14 @@ pub const Ui = struct {
         }
         const short = std.fmt.bufPrint(&self.wait_buf, "{s} {d}s{s}", .{ label, seconds, left }) catch unreachable;
         if (short.len + 7 <= self.frm.w) return short;
+        if (left.len != 0) {
+            // Preserve the actionable countdown before dropping the phase.
+            const countdown = left[separator.len..];
+            if (label.len + 1 + countdown.len + 7 <= self.frm.w)
+                return std.fmt.bufPrint(&self.wait_buf, "{s} {s}", .{ label, countdown }) catch unreachable;
+            if (countdown.len + 7 <= self.frm.w)
+                return std.fmt.bufPrint(&self.wait_buf, "{s}", .{countdown}) catch unreachable;
+        }
         return std.fmt.bufPrint(&self.wait_buf, "{s} {d}s", .{ label, seconds }) catch unreachable;
     }
 
@@ -4706,6 +4722,25 @@ test "regular command center keeps streaming out of the dashboard and preserves 
     try std.testing.expect(std.mem.indexOf(u8, doc, "Agent command center") == null);
 }
 
+test "PZZ HTTP idle deadline keeps a countdown on narrow screens" {
+    var ui = try Ui.init(std.testing.allocator, 32, 12, "m", "p");
+    defer ui.deinit();
+    ui.request_clock.idle_until.store(303000, .release);
+    try std.testing.expectEqualStrings("Streaming idle 300s left", ui.requestStatus(-3000, 3000));
+}
+
+test "PZZ HTTP idle timeout reports the same peer outcome as total expiry" {
+    var ui = try Ui.init(std.testing.allocator, 80, 12, "m", "p");
+    defer ui.deinit();
+    try ui.onProvider(.{ .err = "unrelated error" });
+    try std.testing.expect(!ui.peer_timeout);
+    try ui.onProvider(.{ .err = "HTTP idle timeout. Retry or increase httpIdleTimeoutMs." });
+    try std.testing.expect(ui.peer_timeout);
+    ui.peer_timeout = false;
+    try ui.onProvider(.{ .err = "Request timed out. Retry or increase retry.provider.timeoutMs." });
+    try std.testing.expect(ui.peer_timeout);
+}
+
 test "PZZ deadline frames distinguish wait, stream, tool and retry on narrow terminals" {
     var ui = try Ui.init(std.testing.allocator, 32, 12, "m", "p");
     defer ui.deinit();
@@ -4714,6 +4749,11 @@ test "PZZ deadline frames distinguish wait, stream, tool and retry on narrow ter
     ui.provider_timeout_ms = 7000;
     try std.testing.expectEqualStrings("Waiting 2s | 5s left", ui.requestStatus(1000, 3000));
     try std.testing.expectEqualStrings("Streaming 0s | 7s left", ui.requestStatus(-3000, 3000));
+    ui.request_clock.idle_until.store(3001, .release);
+    try std.testing.expectEqualStrings("Waiting 2s | idle 1s left", ui.requestStatus(1000, 3000));
+    ui.request_clock.idle_until.store(9500, .release);
+    try std.testing.expectEqualStrings("Waiting 2s | 5s left", ui.requestStatus(1000, 3000));
+    ui.request_clock.idle_until.store(0, .release);
     ui.request_clock.stamp.store(core.loop.RequestClock.now(), .release);
     var raw: [16384]u8 = undefined;
     var out = TestBuf.init(raw[0..]);

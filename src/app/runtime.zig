@@ -5617,6 +5617,10 @@ fn execWithIoTuiHooksOwned(
     )) else null;
     defer if (pi_tools_sel) |*selected| selected.deinit();
     var plugin_client: plugin_http.Client = .{ .ca_file = run_cmd.cfg.ca_file };
+    if (run_cmd.profile != null) {
+        plugin_client.idle_ms.store(run_cmd.pi_retry.http_idle_timeout_ms, .release);
+        run_cmd.pi_retry.live_idle_ms = &plugin_client.idle_ms;
+    }
     // P20: the `pi-subagents` package's child agents. One registry per run, so
     // a background job lives from the tool call that started it to the
     // `bg_wait` that collects it, and every child dies with the run.
@@ -6521,6 +6525,7 @@ fn runPrint(
         .alloc = alloc,
         .base = audit_hooks.run_hooks.agent,
         .active = run_cmd.profile != null and blackhole_cmd.enabled(),
+        .http_idle_timeout_ms = run_cmd.pi_retry.httpIdleMs(),
         .store = store,
         .session_dir = if (audit_hooks.blackhole_settings_source) |source| source.dir_path else if (tools_rt.pi) |pi| pi.session_dir orelse "" else "",
         .sid = sid,
@@ -13491,7 +13496,7 @@ const PiRunSettings = struct {
 /// A PZ project or global configuration takes precedence over the Pi profile.
 /// The picker writes the profile, so display an overriding value as read-only.
 fn displaySettingsOverride(run_cmd: *const cli.Run, key: []const u8) ?std.json.Value {
-    const display_keys = [_][]const u8{ "showHardwareCursor", "outputPad", "fullscreenScrollbar", "fullscreenWheelScrollLines" };
+    const display_keys = [_][]const u8{ "showHardwareCursor", "outputPad", "fullscreenScrollbar", "fullscreenWheelScrollLines", "httpIdleTimeoutMs" };
     for (display_keys) |display_key| {
         if (!std.mem.eql(u8, key, display_key)) continue;
         for ([_]?std.json.Parsed(std.json.Value){ run_cmd.cfg.project_settings, run_cmd.cfg.global_settings }) |layer| {
@@ -13502,6 +13507,47 @@ fn displaySettingsOverride(run_cmd: *const cli.Run, key: []const u8) ?std.json.V
         break;
     }
     return null;
+}
+
+test "PZZ HTTP idle timeout changes the next request and respects project overrides" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "settings.json", .data = "{\"httpIdleTimeoutMs\":120000}" });
+    const path = try iog.realpathAlloc(alloc, tmp.dir, "settings.json");
+    defer alloc.free(path);
+    var run: cli.Run = undefined;
+    var profile: pi_profile.Profile = undefined;
+    profile.settings_path = path;
+    run.profile = profile;
+    run.cfg.global_settings = null;
+    run.cfg.project_settings = null;
+    run.show_hardware_cursor = false;
+    var ui = try tui_harness.Ui.init(alloc, 80, 24, "test", "test");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    ui.ov = try buildSettingsOverlay(alloc, &ui, &run, false, "http");
+    var ctx: TurnCtx = undefined;
+    var client: plugin_http.Client = .{ .idle_ms = .init(120_000) };
+    ctx.pi_retry = .{ .live_idle_ms = &client.idle_ms };
+    const reader = ctx.pi_retry;
+    try std.testing.expectEqualStrings("2 min", ui.ov.?.settingRow(0).?.value);
+    try changePiSetting(alloc, &ui, &run, &ctx);
+    try std.testing.expectEqual(@as(u64, 300_000), reader.httpIdleMs());
+    try changePiSetting(alloc, &ui, &run, &ctx);
+    try std.testing.expectEqual(@as(u64, 0), reader.httpIdleMs());
+    try std.testing.expectEqualStrings("disabled", ui.ov.?.settingRow(0).?.value);
+
+    var project = try std.json.parseFromSlice(std.json.Value, alloc, "{\"httpIdleTimeoutMs\":60000}", .{});
+    defer project.deinit();
+    run.cfg.project_settings = project;
+    ui.ov.?.deinit(alloc);
+    ui.ov = null;
+    ui.ov = try buildSettingsOverlay(alloc, &ui, &run, false, "http");
+    try std.testing.expectEqualStrings("1 min", ui.ov.?.settingRow(0).?.value);
+    try std.testing.expectEqual(@as(usize, 0), ui.ov.?.settingRow(0).?.values.len);
+    try changePiSetting(alloc, &ui, &run, &ctx);
+    try std.testing.expectEqual(@as(u64, 0), reader.httpIdleMs());
 }
 
 test "display preferences apply to the current UI and preserve the picker value when saving fails" {
@@ -13633,8 +13679,13 @@ fn changePiSetting(
 /// The effect a setting has on the running session.
 ///
 /// The settings pz reads at startup have no effect on the session that is
-/// running; the theme and the auto-compaction have.
+/// running. Display, compaction and HTTP idle changes apply to subsequent work.
 fn applyPiSetting(ui: *tui_harness.Ui, row: pi_settings.Row, value: []const u8, live_tctx: *TurnCtx) !void {
+    if (std.mem.eql(u8, row.id, "http-idle-timeout")) {
+        if (live_tctx.pi_retry.live_idle_ms) |cell|
+            cell.store(@intCast(pi_settings.idleTimeoutMs(value)), .release);
+        return;
+    }
     if (std.mem.eql(u8, row.id, "show-hardware-cursor")) {
         if (ui.main) |*m| m.show_hw_cursor = std.mem.eql(u8, value, "true");
         return;
@@ -29057,6 +29108,7 @@ const TurnCtx = struct {
             .notices = self.notices,
             .base = self.audit_hooks.run_hooks.agent,
             .active = self.pi_turns and blackhole_cmd.enabled(),
+            .http_idle_timeout_ms = self.pi_retry.httpIdleMs(),
             .store = self.store,
             .session_dir = if (self.audit_hooks.blackhole_settings_source) |source| source.dir_path else if (self.tools_rt.pi) |pi| pi.session_dir orelse "" else "",
             .sid = opts.sid,

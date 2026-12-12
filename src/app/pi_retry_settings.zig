@@ -13,7 +13,30 @@ const prr = @import("pi_provider_retry.zig");
 const pc = @import("../core/session/pi_compaction.zig");
 const Value = std.json.Value;
 
-pub const Error = error{InvalidPiRetrySettings, InvalidPiCompactionSettings};
+pub const Error = error{ InvalidPiRetrySettings, InvalidPiCompactionSettings, InvalidPiHttpIdleTimeout };
+
+/// Pi's http-dispatcher.js accepts a number, numeric string or "disabled".
+/// Higher-priority layers replace the scalar, including an explicit zero.
+pub fn resolveIdle(profile: ?Value, global: ?Value, project: ?Value) Error!u64 {
+    const key = "httpIdleTimeoutMs";
+    return idleMs(prr.member(project, key) orelse prr.member(global, key) orelse profile orelse return @import("../core/providers/deadline.zig").default_idle_ms);
+}
+
+pub fn idleMs(value: Value) Error!u64 {
+    const n: f64 = switch (value) {
+        .integer => |ms| return std.math.cast(u64, ms) orelse error.InvalidPiHttpIdleTimeout,
+        .float => |ms| ms,
+        .number_string, .string => |s| blk: {
+            const text = std.mem.trim(u8, s, " \t\n\r\x0b\x0c");
+            if (std.ascii.eqlIgnoreCase(text, "disabled")) return 0;
+            if (text.len == 0 or std.mem.indexOfScalar(u8, text, '_') != null) return error.InvalidPiHttpIdleTimeout;
+            break :blk std.fmt.parseFloat(f64, text) catch return error.InvalidPiHttpIdleTimeout;
+        },
+        else => return error.InvalidPiHttpIdleTimeout,
+    };
+    if (!std.math.isFinite(n) or n < 0 or n >= 0x1p64) return error.InvalidPiHttpIdleTimeout;
+    return @intFromFloat(n);
+}
 
 pub fn resolve(profile_retry: ?Value, global: ?Value, project: ?Value) (Error || prr.Error)!loop.PiRetry {
     var out: loop.PiRetry = .{};

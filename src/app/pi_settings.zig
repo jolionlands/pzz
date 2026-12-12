@@ -508,6 +508,14 @@ pub fn readJson(settings: ?std.json.Value, key_path: []const u8) ?std.json.Value
 pub fn valueText(alloc: std.mem.Allocator, settings: ?std.json.Value, row: Row) ![]const u8 {
     const key = row.key orelse return alloc.dupe(u8, row.fallback);
     const value = lookup(settings, key) orelse return alloc.dupe(u8, row.fallback);
+    if (row.json == .milliseconds) {
+        // The file can change after startup. Leave a bad value editable.
+        const ms = @import("pi_retry_settings.zig").idleMs(value) catch return alloc.dupe(u8, "invalid");
+        for (row.values) |label| {
+            if (idleTimeoutMs(label) == ms) return alloc.dupe(u8, label);
+        }
+        return std.fmt.allocPrint(alloc, "{d} ms", .{ms});
+    }
     switch (row.read) {
         .plain => switch (value) {
             .bool => |b| return alloc.dupe(u8, if (b) "true" else "false"),
@@ -580,7 +588,7 @@ pub fn jsonValue(row: Row, text: []const u8) std.json.Value {
 }
 
 /// The number of milliseconds of pi's idle timeout label ("5 min").
-fn idleTimeoutMs(label: []const u8) i64 {
+pub fn idleTimeoutMs(label: []const u8) i64 {
     const table = [_]struct { label: []const u8, ms: i64 }{
         .{ .label = "30 sec", .ms = 30_000 },
         .{ .label = "1 min", .ms = 60_000 },
@@ -767,7 +775,7 @@ test "UX11: the settings pz acts on are the keys of pz's own list" {
     try std.testing.expectEqualStrings(
         "Auto-compact, Auto-resize images, Block images, Skill commands, Show hardware cursor, " ++
             "Editor padding, Output padding, Autocomplete max items, Clear on shrink, " ++
-            "Terminal progress, Session share destination, Quiet startup, TUI mode, " ++
+            "Terminal progress, Session share destination, HTTP idle timeout, Quiet startup, TUI mode, " ++
             "Fullscreen scrollbar, Fullscreen wheel scrolling, Theme",
         summary,
     );
@@ -813,6 +821,12 @@ test "UX11: the value of a row is written the way pi writes it" {
     const shown = try valueText(a, parsed.value, idle);
     defer a.free(shown);
     try std.testing.expectEqualStrings("2 min", shown);
+    for ([_][]const u8{ "0", "200", "60000", "300000" }, [_][]const u8{ "disabled", "200 ms", "1 min", "5 min" }) |raw, want| {
+        parsed.value.object.getPtr("httpIdleTimeoutMs").?.* = .{ .string = raw };
+        const label = try valueText(a, parsed.value, idle);
+        defer a.free(label);
+        try std.testing.expectEqualStrings(want, label);
+    }
     try std.testing.expectEqual(@as(i64, 300_000), jsonValue(idle, "5 min").integer);
     try std.testing.expectEqualStrings("disabled", jsonValue(idle, "disabled").string);
 }

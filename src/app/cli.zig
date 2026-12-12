@@ -922,7 +922,13 @@ pub fn parseForProject(
         defer alloc.free(model_key);
         break :compaction_settings try pi_retry_settings.resolveCompactionFor(p.compaction_settings, if (cfg.global_settings) |s| s.value else null, if (cfg.project_settings) |s| s.value else null, model_key);
     } else .{};
-    const pi_retry: core.loop.PiRetry = if (profile) |*p| try pi_retry_settings.resolve(p.retry_settings, if (cfg.global_settings) |s| s.value else null, if (cfg.project_settings) |s| s.value else null) else .{};
+    const pi_retry: core.loop.PiRetry = if (profile) |*p| retry: {
+        const global = if (cfg.global_settings) |s| s.value else null;
+        const project = if (cfg.project_settings) |s| s.value else null;
+        var policy = try pi_retry_settings.resolve(p.retry_settings, global, project);
+        policy.http_idle_timeout_ms = try pi_retry_settings.resolveIdle(p.http_idle_timeout, global, project);
+        break :retry policy;
+    } else .{};
     // `settings.images.autoResize` (`getImageAutoResize`, default true): the
     // resize of a prompt picture. The layers are pi's - global, then project -
     // and pz reads them the way it reads `retry` and `compaction`.

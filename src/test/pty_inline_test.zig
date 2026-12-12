@@ -680,6 +680,46 @@ test "PZZ HTTP idle timeout stops waiting and streaming with one distinct outcom
     try requestStall(true, false, true);
 }
 
+test "PZZ HTTP idle timeout can be changed from the keyboard before sending" {
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, &.{"IDLE_SAVED"});
+    defer fx.deinit();
+    try fx.settings("{\"httpIdleTimeoutMs\":350,\"retry\":{\"enabled\":false}}");
+    fx.stub.header_delay_ms = 900;
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 90;
+        harness.conpty.screen_rows = 26;
+    } else {
+        harness.tui.initial_cols = 90;
+        harness.tui.initial_rows = 26;
+    }
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&fx.stub});
+    defer fx.stub.pokeJoin(thread);
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "/settings http" ++ enter },
+        .{ .wait_for = .{ .text = "350 ms", .timeout_ms = 8000 } },
+        .{ .inject = enter },
+        .{ .wait_for = .{ .text = "30 sec", .timeout_ms = 8000 } },
+        .{ .snapshot = "saved" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 300 },
+        .{ .inject = "go" ++ enter },
+        .{ .wait_for = .{ .text = "IDLE_SAVED", .timeout_ms = 8000 } },
+        .{ .snapshot = "reply" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "HTTP idle timeout") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "IDLE_SAVED") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "HTTP idle timeout") == null);
+}
+
 test "PZZ HTTP idle timeout yields to Escape during a paused stream" {
     try requestStall(true, true, true);
 }

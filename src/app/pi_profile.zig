@@ -82,6 +82,8 @@ pub const Profile = struct {
     default_thinking: ?[]const u8 = null,
     /// Owned raw subtree; absence differs from an explicit null during merging.
     retry_settings: ?Value = null,
+    /// Keep the raw value until higher-priority settings have been applied.
+    http_idle_timeout: ?Value = null,
     /// Owned raw `compaction` subtree, merged like `retry_settings`.
     compaction_settings: ?Value = null,
     enable_skill_commands: ?bool = null,
@@ -279,6 +281,7 @@ const Builder = struct {
     fn settings(self: *Builder, value: Value) Error!void {
         if (value != .object) return error.WrongType;
         if (value.object.get("retry")) |retry| self.profile.retry_settings = try retainValue(self.a, self.scratch, retry);
+        if (value.object.get("httpIdleTimeoutMs")) |ms| self.profile.http_idle_timeout = try retainValue(self.a, self.scratch, ms);
         if (value.object.get("compaction")) |compaction| self.profile.compaction_settings = try retainValue(self.a, self.scratch, compaction);
         // Pi resolves packages before local resources regardless of settings key order.
         // Its later resource-precedence sort belongs to the skill consumer, not this pass.

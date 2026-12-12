@@ -16,6 +16,10 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
         .summary = "retry.provider.maxRetries must be an integral number or null in Pi mode; retry and provider must be objects or null",
         .next = "set retry.provider.maxRetries to 0 or remove it",
     } },
+    .{ "InvalidPiHttpIdleTimeout", Rule{
+        .summary = "httpIdleTimeoutMs must be a non-negative number of milliseconds or \"disabled\" in Pi mode",
+        .next = "set httpIdleTimeoutMs to 300000 or remove it",
+    } },
     .{ "InvalidPiRetrySettings", Rule{
         .summary = "retry.enabled must be a boolean and retry.maxRetries and retry.baseDelayMs non-negative integral numbers in Pi mode",
         .next = "fix the retry settings or remove them",

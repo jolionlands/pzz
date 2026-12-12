@@ -10,8 +10,8 @@
 //! the time bounds interrupt it while it blocks in connect, the header wait or
 //! a body read. The bounds are Pi's: undici's 10 s connect timeout, then
 //! `headersTimeout` and `bodyTimeout` of `httpIdleTimeoutMs` (default 300 s;
-//! the body bound restarts on every network read). pz does not read the
-//! `httpIdleTimeoutMs` setting (config.zig keeps it out of scope). Redirects
+//! the body bound restarts on every network read). A request uses the idle
+//! limit in effect when it started, including across redirects. Redirects
 //! are dispatched one hop at a time so policy and phase timers apply before
 //! each connection. Final response headers are copied into bounded owned
 //! metadata before reading the body. Explicit header budgets remain per request.
@@ -28,10 +28,10 @@ const Allocator = std.mem.Allocator;
 const Reply = plugin.Http.Reply;
 
 /// Pi's default `httpIdleTimeoutMs`.
-pub const idle_timeout_ms: u64 = 300_000;
+pub const idle_timeout_ms = @import("../core/providers/deadline.zig").default_idle_ms;
 /// undici's default connect timeout (DNS, TCP and TLS).
 pub const connect_timeout_ms: u64 = 10_000;
-/// How often the watcher looks at the cancel source and the deadline.
+/// Only callers with a cancellation hook need periodic checks.
 const poll_ns: i64 = 10 * std.time.ns_per_ms;
 
 const aborted_msg = "This operation was aborted";
@@ -42,14 +42,14 @@ pub const Client = struct {
     http: plugin.Http = .{ .vt = &plugin.Http.Bind(@This(), fetch).vt },
     ca_file: ?[]const u8 = null,
     /// The header and body idle bound; 0 turns both off, as in Pi.
-    idle_ms: u64 = idle_timeout_ms,
+    idle_ms: std.atomic.Value(u64) = .init(idle_timeout_ms),
     connect_ms: u64 = connect_timeout_ms,
 
     fn fetch(self: *Client, alloc: Allocator, req: plugin.Http.Request, cancel: ?*tools.CancelSrc) error{OutOfMemory}!Reply {
         if (isCanceled(cancel)) return failure(alloc, .fetch, aborted_msg, .aborted);
         const io = iog.get();
         var job: Job = .{ .client = self, .alloc = alloc, .req = req, .total_deadline = deadlineNs(io, req.timeout_ms), .cancel = cancel };
-        job.arm(io, req.connect_timeout_ms orelse self.connect_ms);
+        job.arm(io, req.connect_timeout_ms orelse self.connect_ms) catch return failure(alloc, .fetch, failed_msg, .timeout);
         // The slot owns a finished reply until it is handed out; a reply that
         // lost the race to the watcher is freed here, after the join below.
         var slot: ?Job.Result = null;
@@ -79,12 +79,14 @@ pub const Client = struct {
         return outcome catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.Canceled => failure(alloc, job.phase(), aborted_msg, .aborted),
+            error.Timeout => failure(alloc, job.phase(), if (job.phase() == .body) terminated_msg else failed_msg, .timeout),
             error.BodyFailed => failure(alloc, .body, terminated_msg, .network),
             else => failure(alloc, job.phase(), failed_msg, .network),
         };
     }
 
     fn fetchInner(self: *Client, job: *Job) !Reply {
+        const idle_ms = self.idle_ms.load(.acquire);
         const alloc = job.alloc;
         const req = job.req;
         const io = iog.get();
@@ -107,7 +109,7 @@ pub const Client = struct {
         var redirects: usize = 0;
         while (true) {
             job.body.store(false, .release);
-            job.arm(io, req.connect_timeout_ms orelse self.connect_ms);
+            try job.arm(io, req.connect_timeout_ms orelse self.connect_ms);
             const href = try hrefAlloc(ar, current);
             const uri = try std.Uri.parse(href);
             const host = http_policy.hostname(current.hostname());
@@ -134,7 +136,7 @@ pub const Client = struct {
                 .extra_headers = extra.items,
             });
             defer request.deinit();
-            job.arm(io, self.idle_ms);
+            try job.arm(io, idle_ms);
             if (body_bytes) |bytes| {
                 request.transfer_encoding = .{ .content_length = bytes.len };
                 var send_buf: [8192]u8 = undefined;
@@ -192,8 +194,8 @@ pub const Client = struct {
                 .body = try alloc.alloc(u8, 0),
             } };
 
+            try job.arm(io, idle_ms);
             job.body.store(true, .release);
-            job.arm(io, self.idle_ms);
             var transfer_buf: [16384]u8 = undefined;
             var decompress: std.http.Decompress = undefined;
             var decompress_buf: [std.compress.flate.max_window_len]u8 = undefined;
@@ -219,7 +221,7 @@ pub const Client = struct {
                     },
                     error.ReadFailed => return error.BodyFailed,
                 };
-                job.arm(io, self.idle_ms);
+                try job.arm(io, idle_ms);
                 // Probe one byte beyond the cap so exact-cap EOF stays complete.
                 if (body.items.len == body_limit) {
                     body_state = .truncated;
@@ -467,16 +469,24 @@ const Job = struct {
     cancel: ?*tools.CancelSrc = null,
     /// Awake-clock nanoseconds after which the watcher gives up.
     total_deadline: i64,
-    deadline: std.atomic.Value(i64) = .init(std.math.maxInt(i64)),
+    deadline: i64 = std.math.maxInt(i64),
+    timer_mu: std.Io.Mutex = .init,
+    changed: std.Io.Condition = .init,
     /// The head has arrived: failures now belong to the body.
     body: std.atomic.Value(bool) = .init(false),
 
-    fn arm(job: *Job, io: std.Io, ms: u64) void {
+    fn arm(job: *Job, io: std.Io, ms: u64) error{Timeout}!void {
+        job.timer_mu.lockUncancelable(io);
+        defer job.timer_mu.unlock(io);
+        const now = nowNs(io);
+        if (now >= job.deadline or now >= job.total_deadline) return error.Timeout;
         const until: i64 = if (ms == 0) std.math.maxInt(i64) else until: {
             const span = std.math.mul(i64, std.math.cast(i64, ms) orelse std.math.maxInt(i64), std.time.ns_per_ms) catch std.math.maxInt(i64);
-            break :until nowNs(io) +| span;
+            break :until now +| span;
         };
-        job.deadline.store(@min(job.total_deadline, until), .release);
+        const next = @min(job.total_deadline, until);
+        if (next < job.deadline) job.changed.signal(io);
+        job.deadline = next;
     }
 
     fn phase(job: *Job) plugin.Http.Phase {
@@ -484,16 +494,38 @@ const Job = struct {
     }
 
     fn run(job: *Job, slot: *?Result) void {
-        slot.* = job.client.fetchInner(job);
+        // A complete response or EOF can win the scheduler race against
+        // the watcher. Check the clock at publication too. Only this task
+        // writes the deadline once the fetch starts.
+        const result = job.client.fetchInner(job);
+        if (nowNs(iog.get()) >= job.deadline) {
+            if (result) |reply| reply.deinit(job.alloc) else |err| {
+                if (err == error.OutOfMemory) {
+                    slot.* = err;
+                    return;
+                }
+            }
+            slot.* = error.Timeout;
+            return;
+        }
+        slot.* = result;
     }
 
     fn watch(job: *Job, io: std.Io, cancel: ?*tools.CancelSrc) Why {
+        job.timer_mu.lockUncancelable(io);
+        defer job.timer_mu.unlock(io);
+        const interval: i64 = if (cancel == null) std.time.ns_per_day else poll_ns;
         while (true) {
             if (isCanceled(cancel)) return .aborted;
-            const left = job.deadline.load(.acquire) -| nowNs(io);
+            const left = job.deadline -| nowNs(io);
             if (left <= 0) return .timeout;
-            // Canceled only when the request won; the value is discarded then.
-            std.Io.sleep(io, .fromNanoseconds(@min(left, poll_ns)), .awake) catch return .aborted;
+            job.changed.waitTimeout(io, &job.timer_mu, .{ .duration = .{
+                .raw = .fromNanoseconds(@min(left, interval)),
+                .clock = .awake,
+            } }) catch |err| switch (err) {
+                error.Timeout => continue,
+                error.Canceled => return .aborted,
+            };
         }
     }
 };
@@ -801,6 +833,22 @@ const Stall = struct {
     }
 };
 
+test "PZZ HTTP idle plugin progress cannot renew an expired phase" {
+    const io = iog.get();
+    var client: Client = .{};
+    var job: Job = .{
+        .client = &client,
+        .alloc = std.testing.allocator,
+        .req = testRequest("http://127.0.0.1/", 100),
+        .total_deadline = std.math.maxInt(i64),
+    };
+    const expired = nowNs(io) - 1;
+    job.deadline = expired;
+    try std.testing.expectError(error.Timeout, job.arm(io, 5000));
+    try std.testing.expectError(error.Timeout, job.arm(io, 0));
+    try std.testing.expectEqual(expired, job.deadline);
+}
+
 fn elapsedMs(start: i64) i64 {
     return @divTrunc(nowNs(iog.get()) - start, std.time.ns_per_ms);
 }
@@ -812,7 +860,7 @@ test "P16 transport gives up on a silent server after the header bound with Node
     defer stall.finish(thread);
     const url = try stall.url(alloc);
     defer alloc.free(url);
-    var client: Client = .{ .idle_ms = 150 };
+    var client: Client = .{ .idle_ms = .init(150) };
     const start = nowNs(iog.get());
     const reply = try client.http.fetch(alloc, testRequest(url, 100), null);
     defer reply.deinit(alloc);
@@ -831,7 +879,7 @@ test "P16 transport ends a body that stops arriving as terminated" {
     defer stall.finish(thread);
     const url = try stall.url(alloc);
     defer alloc.free(url);
-    var client: Client = .{ .idle_ms = 150 };
+    var client: Client = .{ .idle_ms = .init(150) };
     const reply = try client.http.fetch(alloc, testRequest(url, 1000), null);
     defer reply.deinit(alloc);
     try std.testing.expectEqual(plugin.Http.Phase.body, reply.failed.phase);
@@ -855,7 +903,7 @@ test "P16 cancellation interrupts a request blocked in the header wait" {
     const start = nowNs(iog.get());
     var later: Later = .{ .at = start + 100 * std.time.ns_per_ms };
     // The bounds are far away: only the cancellation can end this call.
-    var client: Client = .{ .idle_ms = 60_000 };
+    var client: Client = .{ .idle_ms = .init(60_000) };
     const reply = try client.http.fetch(alloc, testRequest(url, 100), &later.cancel_src);
     defer reply.deinit(alloc);
     try std.testing.expectEqual(plugin.Http.Phase.fetch, reply.failed.phase);
@@ -946,7 +994,7 @@ test "P23-IO HTTP header policy skips disabled or oversized bodies before a read
         defer stall.finish(thread);
         const url = try stall.url(a);
         defer a.free(url);
-        var client: Client = .{ .idle_ms = 150 };
+        var client: Client = .{ .idle_ms = .init(150) };
         var policy: Policy = .{ .disabled = disabled };
         var req = testRequest(url, 1000);
         req.head_policy = .{ .context = &policy, .check = Policy.check };
@@ -966,7 +1014,7 @@ test "P23-IO HTTP per request deadline bounds a silent header wait" {
     defer stall.finish(thread);
     const url = try stall.url(a);
     defer a.free(url);
-    var client: Client = .{ .idle_ms = 400 };
+    var client: Client = .{ .idle_ms = .init(400) };
     var req = testRequest(url, 100);
     req.timeout_ms = 50;
     const start = nowNs(iog.get());
