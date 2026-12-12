@@ -147,6 +147,39 @@ test "B6-F4 filesystem replay work belongs to the reader outside the run arena" 
     }
 }
 
+test "B6-F4 display avoids rewrite snapshots for uncut entries and cannot publish excerpts" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try toolResult(alloc, 256 * 1024);
+    defer alloc.free(text);
+    for ([_]bool{ false, true }) |tool| {
+        const raw = try std.mem.concat(alloc, u8, &.{
+            "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\n" ++
+                "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"message\":{\"role\":",
+            if (tool) "\"toolResult\",\"toolCallId\":\"t\"" else "\"user\"",
+            ",\"content\":[{\"type\":\"text\",\"text\":\"",
+            text,
+            "\"}]}}\n",
+        });
+        defer alloc.free(raw);
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = raw });
+        const space = try alloc.alloc(u8, 3 * raw.len);
+        defer alloc.free(space);
+        var fixed = std.heap.FixedBufferAllocator.init(space);
+        var stats: session.display.Stats = .{};
+        var shown = try session.display.load(fixed.allocator(), tmp.dir, "s", .{}, &stats);
+        defer shown.deinit();
+        const body = shown.findEntry("a").?.messageContent().?.items[0].object.get("text").?.string;
+        if (tool) {
+            try std.testing.expectEqual(@as(usize, 1), stats.elided);
+            try std.testing.expect(body.len < 9 * 1024);
+            try std.testing.expect(std.mem.startsWith(u8, body, text[0..8192]));
+        } else try std.testing.expectEqualStrings(text, body);
+        try std.testing.expectError(error.ReadOnlySession, session.pi_format.writeSessionAlloc(fixed.allocator(), &shown));
+    }
+}
+
 test "B6-F4 revision check catches same-length edits beyond the first buffer with bounded scratch" {
     const document = @import("document.zig");
     const alloc = std.testing.allocator;
