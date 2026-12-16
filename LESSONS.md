@@ -1867,3 +1867,10 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 
 - The std HTTP client reports a failed socket as a bare `ReadFailed` or `WriteFailed` and keeps the cause on the connection (`connection.stream_reader.err`, `stream_writer.err`; `std/http/Client.zig` `receiveHead` says so). `http_client.retryLoopWithPolicy` passed the bare name on, and `pi_http_error.transportText` keeps a bare request `ReadFailed` fatal on purpose (decoders and TLS records raise it too). So a reset while the head was awaited (the owner switching to a VPN mid-turn) ended the run as `runtime:provider_start:ReadFailed` with no retry. Take the cause off the connection where the std call fails (`readCause`/`writeCause`); keep the bare name only when no socket error is behind it.
 - A FIN and a RST are different tests. A peer that closes cleanly gives `HttpConnectionClosing`; only an abortive close (`SO_LINGER` 0, or the AFD abortive disconnect on Windows) reaches the socket-error path.
+
+## Local dates in Blackhole (2026-12-16)
+
+- Validate the calendar fields before converting them to unsigned integers for a fixed-width display. Zig 0.17 prints a sign on positive signed values.
+- Check the digits in a known date. Length and punctuation alone also match the unknown date marker.
+- Record the event time in milliseconds on a new Pi message. Keep the first timestamp across later chunks. Blackhole reads this field independently of the entry date.
+- Exercise time readers on a saved document. Its parser preserves JSON number text, which an in-memory integer fixture misses.

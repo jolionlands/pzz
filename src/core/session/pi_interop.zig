@@ -1023,20 +1023,21 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                 var message: std.json.ObjectMap = try pi.newObjectMap(arena);
                 try message.put(arena, "role", .{ .string = "user" });
                 try message.put(arena, "content", try promptContent(arena, text));
+                try putMessageTime(arena, &message, ev.at_ms);
                 try pi.appendEntry(&session, try pi.newMessage(arena, id, parent, try timestampOf(arena, ev, options), message));
                 parent = id;
             },
             .text => |text| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 try addBlock(arena, pending.?.message, "text", "text", text.text);
             },
             .thinking => |text| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 try addBlock(arena, pending.?.message, "thinking", "thinking", text.text);
             },
             .tool_call => |call| {
                 try tool_names.put(arena, call.id, call.name);
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 var block: std.json.ObjectMap = try pi.newObjectMap(arena);
                 try block.put(arena, "type", .{ .string = "toolCall" });
                 try block.put(arena, "id", .{ .string = try arena.dupe(u8, call.id) });
@@ -1067,6 +1068,7 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                     try message.put(arena, "toolName", .{ .string = try arena.dupe(u8, tool_names.get(result.id) orelse "") });
                     try message.put(arena, "content", try promptContent(arena, .{ .text = result.output, .images = result.images }));
                     try message.put(arena, "isError", .{ .bool = result.is_err });
+                    try putMessageTime(arena, &message, ev.at_ms);
                     if (result.details_json) |json| {
                         const value = try codec.parseLeaky(arena, json, json_depth.piLimits(json.len, 2));
                         try message.put(arena, "details", value);
@@ -1076,7 +1078,7 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                 parent = id;
             },
             .usage => |usage| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 var obj: std.json.ObjectMap = try pi.newObjectMap(arena);
                 try obj.put(arena, "input", try usageNumber(arena, usage.in_tok));
                 try obj.put(arena, "output", try usageNumber(arena, usage.out_tok));
@@ -1127,11 +1129,11 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                 parent = id;
             },
             .stop => |stop| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 try pending.?.message.put(arena, "stopReason", .{ .string = stopReasonToPi(stop.reason) });
             },
             .err => |text| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 try pending.?.message.put(arena, "stopReason", .{ .string = "error" });
                 try pending.?.message.put(arena, "errorMessage", .{ .string = try arena.dupe(u8, text.text) });
             },
@@ -1153,7 +1155,7 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
             },
         }
         if (ev.pi_assistant) |assistant| {
-            try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+            try ensureAssistant(arena, &pending, ev, options);
             pending.?.message.* = try assistantMessage(arena, assistant.*);
         }
     }
@@ -1190,6 +1192,12 @@ pub fn importFile(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) !
 // helpers
 // ---------------------------------------------------------------------------
 
+/// Pi stores milliseconds on the message itself. An undated event has no
+/// message time, even when its enclosing entry uses the session creation date.
+fn putMessageTime(arena: std.mem.Allocator, message: *std.json.ObjectMap, at_ms: i64) !void {
+    if (at_ms != 0) try message.put(arena, "timestamp", .{ .integer = at_ms });
+}
+
 /// The assistant message being built, and the time it happened.
 ///
 /// The message is held by pointer: the map grows as the turn does, and a
@@ -1197,9 +1205,10 @@ pub fn importFile(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) !
 const Pending = struct {
     message: *std.json.ObjectMap,
     timestamp: []const u8,
+    at_ms: i64,
 };
 
-fn ensureAssistant(arena: std.mem.Allocator, pending: *?Pending, timestamp: []const u8, options: ExportOptions) !void {
+fn ensureAssistant(arena: std.mem.Allocator, pending: *?Pending, ev: schema.Event, options: ExportOptions) !void {
     if (pending.* != null) return;
     const holder = try arena.create(std.json.ObjectMap);
     holder.* = try pi.newObjectMap(arena);
@@ -1208,7 +1217,7 @@ fn ensureAssistant(arena: std.mem.Allocator, pending: *?Pending, timestamp: []co
     try holder.put(arena, "provider", .{ .string = try arena.dupe(u8, options.provider) });
     try holder.put(arena, "model", .{ .string = try arena.dupe(u8, options.model) });
     try holder.put(arena, "content", .{ .array = .init(arena) });
-    pending.* = .{ .message = holder, .timestamp = timestamp };
+    pending.* = .{ .message = holder, .timestamp = try timestampOf(arena, ev, options), .at_ms = ev.at_ms };
 }
 
 fn addBlock(arena: std.mem.Allocator, message: *std.json.ObjectMap, kind: []const u8, field: []const u8, text: []const u8) !void {
@@ -1237,6 +1246,8 @@ fn flushAssistant(
     const arena = session.allocator();
     const id = try pi.entryIdAlloc(arena, counter.*);
     counter.* += 1;
+    // A complete provider response can replace the accumulated message map.
+    try putMessageTime(arena, held.message, held.at_ms);
     try pi.appendEntry(session, try pi.newMessage(arena, id, parent.*, held.timestamp, held.message.*));
     parent.* = id;
 }

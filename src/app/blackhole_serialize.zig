@@ -30,7 +30,15 @@ const SysTime = extern struct { year: u16, month: u16, wday: u16, day: u16, hour
 
 fn calendar(buf: *[16]u8, year: i64, month: i64, day: i64, hour: i64, minute: i64) []const u8 {
     if (year < 0 or year > 9999 or month < 1 or month > 12 or day < 1 or day > 31 or hour < 0 or hour > 23 or minute < 0 or minute > 59) return unknown;
-    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ year, month, day, hour, minute }) catch unknown;
+    // Zig 0.17 includes a sign for positive signed values. The local date
+    // needs all 16 bytes for digits and separators.
+    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{
+        @as(u16, @intCast(year)),
+        @as(u8, @intCast(month)),
+        @as(u8, @intCast(day)),
+        @as(u8, @intCast(hour)),
+        @as(u8, @intCast(minute)),
+    }) catch unknown;
 }
 
 fn winLocal(buf: *[16]u8, secs: i64) []const u8 {
@@ -203,11 +211,15 @@ fn make(id: []const u8, kind: loop.Kind, toks: u64, text: []const u8, t: []const
 
 fn timestampMs(value: ?Value) ?i64 {
     const v = value orelse return null;
-    return switch (v) {
-        .integer => v.integer,
-        .float => |f| if (std.math.isFinite(f) and f >= -8_640_000_000_000_000 and f <= 8_640_000_000_000_000) @intFromFloat(f) else null,
-        else => null,
+    const ms: f64 = switch (v) {
+        .integer => return v.integer,
+        .float => v.float,
+        // The session reader preserves numeric spelling, including exponents.
+        .number_string => |raw| std.fmt.parseFloat(f64, raw) catch return null,
+        else => return null,
     };
+    if (!std.math.isFinite(ms) or @abs(ms) > 8_640_000_000_000_000) return null;
+    return @intFromFloat(ms);
 }
 
 fn messageEntry(a: Allocator, e: *const pi.Entry, id: []const u8) !?loop.Entry {
