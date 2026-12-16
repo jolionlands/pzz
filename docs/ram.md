@@ -148,3 +148,26 @@ turns two through five changed from 3.75 to 3.35 ms. These small timing
 differences do not establish a speedup on a shared machine. The tall
 reply still cost about the same amount with either allocator. In one
 longer run with the C allocator the 100th saved turn held 73.23 MiB.
+
+## Sending another request after a large tool result
+
+The command allocator now uses the thread-safe C allocator below 128 KiB
+and direct pages at or above that size. A resize across the boundary
+requires a copy so the length always identifies the allocator that owns
+the buffer. Startup and child mode keep their own lifetimes. This change
+sets no global allocator options.
+
+A Linux diagnostic used 300 synthetic session messages, including 50
+large tool results. The file contained 4,597,555 bytes. Compaction was
+off. Each of ten requests included the end marker of every result. The
+last request was 4,499,337 bytes. With the C allocator alone a ReleaseSafe
+build held 43.10 MiB of process-tree PSS at the last reply. Setting the
+C library's mapping threshold to 128 KiB in a separate test process brought
+that to 19.85 MiB. This motivated testing the size boundary in code.
+
+In a separate comparison of three Linux **debug** builds, PSS after turn
+ten was 67.82 MiB for the C allocator, 48.93 MiB for the Zig SMP allocator
+and 44.97 MiB with the split above. Each figure is one diagnostic run.
+These numbers include debug code and cannot predict the release footprint
+or Windows private commit. The boundary tests cover both directions of
+resize, alignment, contents and release on another thread.

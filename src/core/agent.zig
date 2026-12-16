@@ -1723,7 +1723,9 @@ pub const ChildProc = struct {
 
             scanned = self.rpc_pending.items.len;
             if (scanned > max_frame_len) return error.FrameTooLarge;
-            if (!try self.waitRpcMs(@intCast(@min(remain, std.math.maxInt(i32))))) return error.Timeout;
+            // A bridge wake can arrive after its data was drained. An empty
+            // wait is not a timeout. Recheck the same absolute deadline above.
+            if (!try self.waitRpcMs(@intCast(@min(remain, std.math.maxInt(i32))))) continue;
 
             // The bridge reads the POSIX pipe directly. On Windows it drains
             // the queue filled by the event loop's reader thread.
@@ -1758,9 +1760,8 @@ pub const ChildProc = struct {
             if (ev.fd == self.rpc_file.handle and ev.readable) return true;
         }
 
-        // The wait ended without the RPC pipe readable: there is nothing to
-        // read yet. The pipe itself is blocking, so the caller must not read
-        // from it.
+        // An internal wake has no readable descriptor. Never read a
+        // blocking pipe until another wait confirms that it is ready.
         return false;
     }
 };
@@ -4396,6 +4397,25 @@ const FleetRpcPipe = struct {
         child.stdin_file.close(iog.get());
     }
 };
+
+test "PZZ fleet RPC an internal wake cannot expire the read deadline" {
+    var child: ChildProc = undefined;
+    try FleetRpcPipe.init(&child);
+    defer FleetRpcPipe.deinit(&child);
+
+    // An internal wake can follow data already consumed from the bridge.
+    // The wake has no RPC bytes and the peer is still connected.
+    const deadline = iog.unixMilli() + 80;
+    child.el.wake();
+    try testing.expectError(error.Timeout, child.recvDeadline(deadline));
+    try testing.expect(iog.unixMilli() >= deadline);
+
+    const raw = try encodeLineAlloc(testing.allocator, Frame.init(2, .{ .done = .{ .id = "awake" } }));
+    defer testing.allocator.free(raw);
+    try child.stdin_file.writeStreamingAll(iog.get(), raw);
+    const frame = try child.recvDeadline(iog.unixMilli() + 1_000);
+    try testing.expectEqualStrings("awake", frame.msg.done.id);
+}
 
 test "PZZ fleet RPC retains a partial frame across a control poll" {
     var child: ChildProc = undefined;

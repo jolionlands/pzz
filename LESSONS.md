@@ -1,5 +1,23 @@
 # Lessons Learned
 
+## Keep the read deadline through an internal wake
+
+A bridge thread can signal after the receiver drains its bytes. An
+internal wake can then produce no readable descriptor while a response
+is still pending. Retry against the original absolute deadline. Resetting
+the timeout on every wake can wait forever. Treating the first empty
+wait as expiry can discard a valid steer response or a large answer.
+The forced-wake check failed on both Linux trees before this change.
+It now waits for the deadline and reads the next complete frame.
+
+## Measure the first prompts after opening a large session
+
+A short saved chat missed heap retention after several multi-megabyte
+requests. Keep the same tool results in every request and verify their
+end markers. The command allocator releases large buffers as pages.
+Exercise grow, shrink and free across threads. Do not tune the user's
+process environment to make a benchmark pass.
+
 ## Keep benchmark setup out of the sample
 
 Check what a new profile starts in the background. An empty Codex profile

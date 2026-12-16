@@ -527,4 +527,5 @@ comptime {
     _ = @import("app/activity_startup.zig");
     // Only `main.zig` imports it, and the test binary built from `main.zig` runs no test.
     _ = @import("app.zig");
+    _ = @import("app/command_alloc.zig");
 }
