@@ -630,7 +630,9 @@ fn importMessage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.E
         return;
     }
     if (std.mem.eql(u8, role, "assistant")) {
+        const start = out.items.len;
         try importAssistant(alloc, out, message, carriers);
+        if (out.items.len > start) out.items[out.items.len - 1].pi_assistant_end = true;
         return;
     }
     if (std.mem.eql(u8, role, "toolResult")) {
@@ -1159,6 +1161,7 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
             try ensureAssistant(arena, &pending, ev, options);
             pending.?.message.* = try assistantMessage(arena, assistant.*);
         }
+        if (ev.pi_assistant_end) try flushAssistant(&session, &pending, &parent, &counter);
     }
     try flushAssistant(&session, &pending, &parent, &counter);
     return session;
@@ -2286,9 +2289,11 @@ test "P17 Pi import preserves absent and explicit message times independently of
     const raw =
         \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/work"}
         \\{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hello","timestamp":1}}
-        \\{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{}}],"stopReason":"toolUse","timestamp":0}}
+        \\{"type":"message","id":"a1","parentId":"a","timestamp":"2026-01-01T00:00:01.500Z","message":{"role":"assistant","content":[{"type":"text","text":"first"}],"timestamp":2}}
+        \\{"type":"message","id":"b","parentId":"a1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{}}],"stopReason":"toolUse","timestamp":0}}
         \\{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"toolResult","toolName":"read","toolCallId":"call","content":[{"type":"text","text":"done"}],"timestamp":-1}}
-        \\{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-01T00:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}
+        \\{"type":"message","id":"c1","parentId":"c","timestamp":"2026-01-01T00:00:03.500Z","message":{"role":"assistant","content":[{"type":"text","text":"interrupted"}],"stopReason":"aborted","timestamp":3}}
+        \\{"type":"message","id":"d","parentId":"c1","timestamp":"2026-01-01T00:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}
         \\{"type":"message","id":"e","parentId":"d","timestamp":"2026-01-01T00:00:05.000Z","message":{"role":"user","content":"thanks"}}
         \\{"type":"message","id":"f","parentId":"e","timestamp":"2026-01-01T00:00:06.000Z","message":{"role":"bashExecution","command":"echo ok","output":"ok","exitCode":0}}
         \\
@@ -2304,14 +2309,24 @@ test "P17 Pi import preserves absent and explicit message times independently of
             .timestamp = source.header.timestamp,
         });
         defer saved.deinit();
-        const times = [_]?i64{ 1, 0, -1, null, null, null };
-        try std.testing.expectEqual(times.len, saved.entries.items.len);
-        for (saved.entries.items, source.entries.items, times) |out, original, expected| {
-            try std.testing.expectEqualStrings(original.timestamp().?, out.timestamp().?);
-            try std.testing.expectEqualStrings(original.messageRole().?, out.messageRole().?);
-            const message = out.messageObject().?;
-            try std.testing.expectEqual(expected != null, message.contains("timestamp"));
-            try std.testing.expectEqual(expected, getInt(message, "timestamp"));
+        const times = [_]?i64{ 1, 2, 0, -1, 3, null, null, null };
+        const document = @import("document.zig");
+        var appended = try document.init(alloc, "appended");
+        defer appended.deinit();
+        try document.appendEvents(&appended, events);
+        for ([_]*const pi.Session{ &saved, &appended }) |output| {
+            var i: usize = 0;
+            for (output.entries.items) |out| {
+                const message = out.messageObject() orelse continue;
+                try std.testing.expect(i < times.len);
+                const original = source.entries.items[i];
+                try std.testing.expectEqualStrings(original.timestamp().?, out.timestamp().?);
+                try std.testing.expectEqualStrings(original.messageRole().?, out.messageRole().?);
+                try std.testing.expectEqual(times[i] != null, message.contains("timestamp"));
+                try std.testing.expectEqual(times[i], getInt(message, "timestamp"));
+                i += 1;
+            }
+            try std.testing.expectEqual(times.len, i);
         }
     }
 }

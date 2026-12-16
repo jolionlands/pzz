@@ -192,7 +192,7 @@ pub fn appendEvents(session: *pi.Session, events: []const schema.Event) !void {
             try appendBatch(session, events[start..i]);
             start = i;
         }
-        if (event.pi_assistant != null) {
+        if (event.pi_assistant != null or event.pi_assistant_end) {
             try appendBatch(session, events[start .. i + 1]);
             start = i + 1;
         }
@@ -212,6 +212,7 @@ fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
         normalized.pi_assistant = event.pi_assistant;
         normalized.pi_response_pending = event.pi_response_pending;
         normalized.pi_message_time = event.pi_message_time;
+        normalized.pi_assistant_end = event.pi_assistant_end;
     }
     const arena = session.allocator();
     var current_state = stateAtLeaf(session);
@@ -288,6 +289,7 @@ fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
         defer session.owner.free(raw);
         try values.append(try std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{ .parse_numbers = false }));
     }
+    if (events[events.len - 1].pi_assistant_end) open_assistant = null;
     var payload = try pi.newObjectMap(arena);
     try payload.put(arena, "version", .{ .integer = 1 });
     try payload.put(arena, "entryIds", .{ .array = ids });

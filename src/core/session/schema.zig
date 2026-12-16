@@ -65,6 +65,9 @@ pub const Event = struct {
     /// or none. Its enclosing entry still determines replay order and at_ms.
     /// Kept in memory only, like the complete provider response above.
     pi_message_time: MessageTime = .native,
+    /// Last projected event of one Pi assistant entry. Native stream stops
+    /// can precede usage and do not mark an imported message boundary.
+    pi_assistant_end: bool = false,
     /// A live steering prompt belongs to an already active conversation.
     /// Publish it before the next request. This hint stays off the wire.
     steering_prompt: bool = false,
@@ -295,6 +298,7 @@ pub const Event = struct {
             .pi_assistant = if (owner) |p| &p.value else null,
             .pi_response_pending = self.pi_response_pending,
             .pi_message_time = self.pi_message_time,
+            .pi_assistant_end = self.pi_assistant_end,
             .steering_prompt = self.steering_prompt,
             .publish_existing = self.publish_existing,
         };
@@ -786,6 +790,7 @@ test "session event json roundtrip" {
         \\  .pi_response_pending: bool = false
         \\  .pi_message_time: core.session.schema.Event.MessageTime
         \\    .native: void = void
+        \\  .pi_assistant_end: bool = false
         \\  .steering_prompt: bool = false
         \\  .publish_existing: bool = false
     ).expectEqual(parsed.value);
@@ -901,6 +906,7 @@ test "Event.dupe deep-copies tool_call strings" {
         \\  .pi_response_pending: bool = false
         \\  .pi_message_time: core.session.schema.Event.MessageTime
         \\    .native: void = void
+        \\  .pi_assistant_end: bool = false
         \\  .steering_prompt: bool = false
         \\  .publish_existing: bool = false
     ).expectEqual(d);
@@ -961,6 +967,7 @@ test "Event.dupe deep-copies tool_result strings" {
         \\  .pi_response_pending: bool = false
         \\  .pi_message_time: core.session.schema.Event.MessageTime
         \\    .native: void = void
+        \\  .pi_assistant_end: bool = false
         \\  .steering_prompt: bool = false
         \\  .publish_existing: bool = false
     ).expectEqual(d);
