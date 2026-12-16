@@ -1,5 +1,46 @@
 # Lessons Learned
 
+## Watch the worker that owns the request
+
+Updating the parent stub alone leaves the child idle. Send the
+request before trying to cancel it. Ignore an unknown or stale ID. Keep
+a queued cancellation in order, and close the steering window before
+publishing a terminal state. Read and write against the same run deadline,
+including the handshake and partial frames.
+
+Check descriptors before child cleanup on the first spawn as well as during
+parallel spawns. Zig 0.17 opens the cached null device lazily for ignored
+streams. Open it with close-on-exec before spawning and duplicate it onto
+standard error. A process-wide sweep before the lazy open misses that file.
+
+A streamed answer can be visible before a turn has finished. Only show
+answer deltas in the worker preview. Keep reasoning and tool arguments
+out of it. Check the inspector in a real terminal with a draft, a worker
+about to time out and another still running. At 28 columns even the stop
+key can push the timeout count off screen. Reserve space for whole counts.
+Wait for the visible state after Escape before typing into the editor.
+
+Measure a chat that actually saves the last reply. An unsaved chat misses
+replay costs. Free per-turn data, scope the scratch space for each RPC
+frame and reuse one scratch row when encoding a large reply. An append-only
+terminal capture can itself stall a test if every read searches every old
+frame. Search the new bytes plus the overlap needed for a split match.
+See [the workload and measurements](docs/ram.md).
+
+Give the model's replay events their own arena at a stable address. The
+file buffer can go away before projection, the decoded document before
+the first read, and the event pages when the reader closes. Avoid passing
+the display loader an arena that retains the large values it trims.
+
+On Windows, run a real child. The parent pipe that Zig opens for writes
+cannot reliably answer a quota query. Select nonblocking byte-stream mode
+and test a full pipe with an unread hello as well as a long echo. A chat
+memory check needs the child process handle, never the shell's counters.
+
+Wait for the final row a test will inspect. A single terminal repaint may
+span several reads. In a multi-request SSE fixture, serve the next request
+after the complete response even if the previous client is slow to close.
+
 ## Keep the selected provider and the request destination together
 
 A reload can change the order of equal model IDs. Enter accepts the

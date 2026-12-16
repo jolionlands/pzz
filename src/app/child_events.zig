@@ -59,39 +59,71 @@ fn addPi(u: *agent.Usage, o: std.json.Value) void {
 
 pub const ParseError = std.mem.Allocator.Error || error{ MalformedRecord, UnknownSchema };
 
-/// Parses every record line of `bytes`. Lines that do not start with `{` are
-/// banner text and are ignored; a line that does start with `{` must be JSON
-/// (`error.MalformedRecord`) and name a string `type` (`error.UnknownSchema`).
-/// Record types this reader does not use are skipped on purpose: Pi prints
-/// many. The caller owns the result.
-pub fn parse(alloc: std.mem.Allocator, bytes: []const u8) ParseError!Parsed {
-    var text: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer text.deinit(alloc);
-    var pi_text: ?[]u8 = null;
-    defer if (pi_text) |t| alloc.free(t);
-    var calls: std.ArrayListUnmanaged(Call) = .empty;
-    errdefer {
-        for (calls.items) |c| alloc.free(c.name);
-        calls.deinit(alloc);
+/// Shared parser for a complete fixture and the running child's record stream.
+/// The caller owns each returned document only until it finishes inspecting it.
+pub const Collector = struct {
+    alloc: std.mem.Allocator,
+    text: std.ArrayListUnmanaged(u8) = .empty,
+    pi_text: ?[]u8 = null,
+    calls: std.ArrayListUnmanaged(Call) = .empty,
+    usage: agent.Usage = .{},
+    pending: agent.Usage = .{},
+    track_calls: bool = true,
+
+    pub fn deinit(self: *Collector) void {
+        self.text.deinit(self.alloc);
+        if (self.pi_text) |t| self.alloc.free(t);
+        for (self.calls.items) |call| self.alloc.free(call.name);
+        self.calls.deinit(self.alloc);
     }
-    var usage: agent.Usage = .{};
-    var pending: agent.Usage = .{};
-    var lines = std.mem.splitScalar(u8, bytes, '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0 or line[0] != '{') continue;
-        // A line that opens a record and is not JSON is a corrupt record: it
-        // may have carried usage, so it fails the parse instead of vanishing.
-        var doc = std.json.parseFromSlice(std.json.Value, alloc, line, .{}) catch |err| switch (err) {
+
+    pub fn record(self: *Collector, line: []const u8) ParseError!?std.json.Parsed(std.json.Value) {
+        if (line.len == 0 or line[0] != '{') return null;
+        var doc = std.json.parseFromSlice(std.json.Value, self.alloc, line, .{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.MalformedRecord,
         };
-        defer doc.deinit();
-        try one(alloc, doc.value, &text, &pi_text, &calls, &usage, &pending);
+        errdefer doc.deinit();
+        try one(self.alloc, doc.value, &self.text, &self.pi_text, if (self.track_calls) &self.calls else null, &self.usage, &self.pending);
+        return doc;
     }
-    flushPending(&usage, &pending);
-    const final = if (pi_text) |t| try alloc.dupe(u8, t) else try text.toOwnedSlice(alloc);
-    text.deinit(alloc);
-    return .{ .text = final, .usage = usage, .calls = try calls.toOwnedSlice(alloc) };
+
+    pub fn finish(self: *Collector) ParseError!Parsed {
+        flushPending(&self.usage, &self.pending);
+        const final = if (self.pi_text) |text| blk: {
+            self.pi_text = null;
+            break :blk text;
+        } else try self.text.toOwnedSlice(self.alloc);
+        errdefer self.alloc.free(final);
+        return .{ .text = final, .usage = self.usage, .calls = try self.calls.toOwnedSlice(self.alloc) };
+    }
+};
+
+fn string(v: std.json.Value, key: []const u8) ?[]const u8 {
+    const item = field(v, key) orelse return null;
+    return if (item == .string) item.string else null;
+}
+
+/// Only visible assistant text is eligible for a preview. Tool arguments,
+/// thinking, user messages, usage and message_end are never forwarded.
+pub fn delta(v: std.json.Value) ?[]const u8 {
+    const typ = string(v, "type") orelse return null;
+    if (std.mem.eql(u8, typ, "provider")) return string(field(v, "event") orelse return null, "text");
+    if (!std.mem.eql(u8, typ, "message_update")) return null;
+    const ev = field(v, "assistantMessageEvent") orelse return null;
+    const kind = string(ev, "type") orelse return null;
+    if (!std.mem.eql(u8, kind, "text_delta")) return null;
+    return string(ev, "delta");
+}
+
+pub fn parse(alloc: std.mem.Allocator, bytes: []const u8) ParseError!Parsed {
+    var collector = Collector{ .alloc = alloc };
+    defer collector.deinit();
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |line| {
+        if (try collector.record(line)) |doc| doc.deinit();
+    }
+    return collector.finish();
 }
 
 fn mergeMax(into: *agent.Usage, f: agent.Usage) void {
@@ -107,7 +139,7 @@ fn flushPending(total: *agent.Usage, pending: *agent.Usage) void {
     pending.* = .{};
 }
 
-fn one(alloc: std.mem.Allocator, v: std.json.Value, text: *std.ArrayListUnmanaged(u8), pi_text: *?[]u8, calls: *std.ArrayListUnmanaged(Call), usage: *agent.Usage, pending: *agent.Usage) !void {
+fn one(alloc: std.mem.Allocator, v: std.json.Value, text: *std.ArrayListUnmanaged(u8), pi_text: *?[]u8, calls: ?*std.ArrayListUnmanaged(Call), usage: *agent.Usage, pending: *agent.Usage) !void {
     // Valid JSON of a record always names its type; a record that does not is
     // an unknown schema, not something to skip.
     const typ = switch (field(v, "type") orelse return error.UnknownSchema) {
@@ -126,7 +158,7 @@ fn one(alloc: std.mem.Allocator, v: std.json.Value, text: *std.ArrayListUnmanage
             mergeMax(&pending.*, frame);
         }
         if (field(ev, "stop") != null) flushPending(usage, pending);
-        if (field(ev, "tool_call")) |tc| try addCall(alloc, calls, field(tc, "name"));
+        if (field(ev, "tool_call")) |tc| if (calls) |list| try addCall(alloc, list, field(tc, "name"));
     } else if (std.mem.eql(u8, typ, "message_end")) {
         const msg = field(v, "message") orelse return;
         const role = field(msg, "role") orelse return;
@@ -141,10 +173,11 @@ fn one(alloc: std.mem.Allocator, v: std.json.Value, text: *std.ArrayListUnmanage
             if (kind != .string or !std.mem.eql(u8, kind.string, "text")) continue;
             if (field(blk, "text")) |t| if (t == .string) try buf.appendSlice(alloc, t.string);
         }
+        const next = try buf.toOwnedSlice(alloc);
         if (pi_text.*) |old| alloc.free(old);
-        pi_text.* = try buf.toOwnedSlice(alloc);
+        pi_text.* = next;
     } else if (std.mem.eql(u8, typ, "tool_execution_start")) {
-        try addCall(alloc, calls, field(v, "toolName"));
+        if (calls) |list| try addCall(alloc, list, field(v, "toolName"));
     }
 }
 

@@ -131,20 +131,39 @@ test "B6-F4 filesystem replay work belongs to the reader outside the run arena" 
     try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = raw });
     var storage: [8192]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    var documents = std.testing.FailingAllocator.init(alloc, .{});
+    {
+        var model = try session.ReplayReader.initForStore(alloc, documents.allocator(), tmp.dir, "s", .{});
+        defer model.deinit();
+        // The document is gone before any borrowed event is consumed.
+        try std.testing.expect(documents.allocated_bytes >= raw.len);
+        try std.testing.expectEqual(documents.allocated_bytes, documents.freed_bytes);
+        try std.testing.expectEqualStrings(text, (try model.next()).?.data.prompt.text);
+    }
     var store = try fs_store.Store.init(.{
         .alloc = fixed.allocator(),
         .work = alloc,
+        .document_work = documents.allocator(),
         .dir = try tmp.dir.openDir(iog.get(), ".", .{}),
     });
     defer store.deinit();
     for ([_]bool{ false, true, false }) |view| {
         const ss = store.sessionStore();
+        const before = documents.allocated_bytes;
         const rdr = if (view) try ss.replayView("s") else try ss.replay("s");
         defer rdr.deinit();
+        if (view) {
+            try std.testing.expectEqual(before, documents.allocated_bytes);
+        } else {
+            try std.testing.expect(documents.allocated_bytes - before >= raw.len);
+            // The store keeps a separate arena alive for the model events.
+            try std.testing.expect(documents.allocated_bytes > documents.freed_bytes);
+        }
         const prompt = (try rdr.next()).?.data.prompt.text;
         try std.testing.expect((try rdr.next()) == null);
         try std.testing.expectEqualStrings(text, prompt);
     }
+    try std.testing.expectEqual(documents.allocated_bytes, documents.freed_bytes);
 }
 
 test "B6-F4 display avoids rewrite snapshots for uncut entries and cannot publish excerpts" {

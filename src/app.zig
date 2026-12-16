@@ -34,14 +34,11 @@ pub fn run(init: std.process.Init) !void {
     defer if (active) |target| target.deinit(project_switch.alloc);
     while (true) {
         if (active) |target| try std.process.setCurrentDir(iog.get(), target.dir);
-        // The run allocator gives memory back. It used to be an arena over the page allocator, whose
-        // `free` is a no-op, so everything a turn allocated and freed (the replay of the whole session
-        // at the turn's start, the parse of the file for the compaction check, every redraw's scratch)
-        // stayed resident until the process ended: about 2 GB after 40 turns of a small chat. Work with
-        // a clear end that wants a bulk release takes its own scoped arena (the Writer's flush, the
-        // /resume load); nothing here may rely on `free` doing nothing. The allocator is thread-safe:
-        // the agent runs on its own thread.
-        try runCommand(std.heap.smp_allocator, argv[1..], env, &project_switch, if (active) |target| target.session else null);
+        // Turns run on successive threads. A session arena keeps every
+        // replay and redraw alive, and per-thread free lists retain slabs
+        // across worker changes. Use the linked, thread-safe C allocator
+        // for the run. Short-lived operations can still use scoped arenas.
+        try runCommand(std.heap.c_allocator, argv[1..], env, &project_switch, if (active) |target| target.session else null);
         const next = project_switch.take() orelse break;
         // The watchdog cache is keyed by profile and can outlive the session.
         // Its working directory and the two UI histories belong to the old project.

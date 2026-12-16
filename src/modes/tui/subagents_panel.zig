@@ -645,6 +645,24 @@ pub const Panel = struct {
         return self.finished;
     }
 
+    /// A paste belongs to the focused input. It never submits or confirms an action.
+    pub fn paste(self: *Panel, text: []const u8) Allocator.Error!void {
+        if (text.len == 0 or !std.unicode.utf8ValidateSlice(text)) return;
+        const a = self.arena.allocator();
+        switch (self.mode) {
+            .edit => |*edit| try edit.insert(a, text),
+            .pick => |*pick| {
+                try pick.query.appendSlice(a, text);
+                try pick.applyFilter(a);
+            },
+            .fleet => |*fleet| if (fleet.steer_draft) |*draft| {
+                if (fleet.too_small) return;
+                try draft.appendSlice(fleet.alloc, text);
+            },
+            .menu, .none => {},
+        }
+    }
+
     /// The fleet refreshes on its own clock. True when it needs a redraw.
     pub fn tick(self: *Panel, now_ms: i64) Allocator.Error!bool {
         return switch (self.mode) {
