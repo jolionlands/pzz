@@ -149,7 +149,7 @@ pub fn description(kind: Command) []const u8 {
         // slash-commands.js:593
         .subagents => "Administer subagents: inspect metadata and update models, thinking, or prompts",
         // slash-commands.js:599
-        .run => "Run one subagent through workflowScript: /run agent[output=file] [task] [--bg] [--fork]",
+        .run => "Run one subagent. Set a deadline with /run agent[timeoutMs=60000] task",
         // slash-commands.js:646
         .subagent_cost => "Show parent and subagent child usage cost for this session",
         // slash-commands.js:652
@@ -192,7 +192,7 @@ pub fn description(kind: Command) []const u8 {
 pub fn argumentHint(kind: Command) []const u8 {
     return switch (kind) {
         // slash-commands.js:605
-        .run => "<agent> [task] [--bg] [--fork]",
+        .run => "<agent>[timeoutMs=ms] [task] [--bg] [--fork]",
         // subagents-admin.js:383-419 (a name, then one of the panel's actions)
         .subagents => "[agent] [model|thinking|prompt|details]",
         // slash-commands.js:682
@@ -527,6 +527,11 @@ pub const Error = Allocator.Error;
 pub const ExecError = Error || error{LockFailed};
 
 /// What a command needs from the run.
+pub const FleetControls = struct {
+    steer: bool = true,
+    stop: bool = true,
+};
+
 pub const Ctx = struct {
     alloc: Allocator,
     /// The working directory of the run.
@@ -536,6 +541,8 @@ pub const Ctx = struct {
     agent_dir: ?[]const u8 = null,
     /// The run's child agents; null when the run has no `subagent` tool.
     run: ?*subagents.Run = null,
+    foreground: ?*Foreground = null,
+    fleet_controls: FleetControls = .{},
     /// True when a TUI is attached, which decides the branches the package
     /// answers with a picker.
     has_ui: bool = false,
@@ -647,6 +654,9 @@ fn text(a: Allocator, value: []const u8, is_error: bool) Error!Reply {
 /// `/subagents-stop`'s usage line (`slash-commands.js:743`).
 const stop_usage = "Usage: /subagents-stop [run-id] [child-id]";
 /// `/subagents-steer`'s usage line (`slash-commands.js:781`).
+pub const steer_too_large = "Message too large for the 1 MiB channel. Shorten it and try again.";
+pub const steer_finishing = "This worker is finishing and can no longer accept messages.";
+pub const steer_queue_full = "Steer queue full. Wait for the worker to read earlier messages.";
 const steer_usage = "Usage: /subagents-steer <run-id> [--child <child-id>] <message>";
 /// `/subagents-guide`'s usage line (`slash-commands.js:682`).
 const guide_usage = "Usage: /subagents-guide [topic]";
@@ -655,7 +665,7 @@ const refine_usage = "Usage: /subagents-refine <agent>";
 /// `/subagents-models`'s usage line (`slash-commands.js:860`).
 const models_usage = "Usage: /subagents-models [agent-name]";
 /// `/run`'s usage line (`slash-commands.js:605`).
-const run_usage = "Usage: /run <agent> [task] [--bg] [--fork]";
+const run_usage = "Usage: /run <agent>[timeoutMs=ms] [task] [--bg] [--fork]";
 /// The tool text pz answers an unsupported management action with
 /// (`core/subagents.zig`, `executeSubagent`).
 const no_action_text = "subagent: `action` is not supported by pz's native subagent tool, which runs one child agent with no workflow, mission or management action.";
@@ -832,6 +842,7 @@ const InlineOutput = union(enum) { off, path: []const u8 };
 const SkillChoice = union(enum) { disabled, names: []const []const u8 };
 
 const InlineConfig = struct {
+    timeout_ms: ?[]const u8 = null,
     model: ?[]const u8 = null,
     reads: ?[]const u8 = null,
     output: ?InlineOutput = null,
@@ -857,11 +868,16 @@ fn parseInlineConfig(a: Allocator, inner: []const u8) Error!InlineConfig {
     while (it.next()) |part| {
         const item = trimmed(part);
         if (item.len == 0) continue;
-        const eq = std.mem.indexOfScalar(u8, item, '=') orelse continue;
+        const eq = std.mem.indexOfScalar(u8, item, '=') orelse {
+            if (std.mem.eql(u8, item, "timeoutMs")) config.timeout_ms = "";
+            continue;
+        };
         const key = trimmed(item[0..eq]);
         const value = trimmed(item[eq + 1 ..]);
         if (std.mem.eql(u8, key, "model")) {
             config.model = if (value.len != 0) value else null;
+        } else if (std.mem.eql(u8, key, "timeoutMs")) {
+            config.timeout_ms = if (config.timeout_ms == null) value else "";
         } else if (std.mem.eql(u8, key, "reads")) {
             config.reads = if (std.mem.eql(u8, value, "false")) null else value;
         } else if (std.mem.eql(u8, key, "output")) {
@@ -1256,6 +1272,11 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     const token = if (space) |i| input[0..i] else input;
     const task = if (space) |i| trimmed(input[i + 1 ..]) else "";
     const parsed = try parseAgentToken(a, token);
+    const timeout = if (parsed.config.timeout_ms) |ms| std.fmt.parseInt(i64, ms, 10) catch 0 else subagents.default_run_timeout_ms;
+    if (timeout < 1 or timeout > subagents.max_run_timeout_ms) return .{
+        .text = try std.fmt.allocPrint(a, "Use timeoutMs between 1 and {d} milliseconds.", .{subagents.max_run_timeout_ms}),
+        .is_error = true,
+    };
     const found = try discover(ctx);
     const matches = try matchingAgents(a, found.agents, parsed.name);
     if (matches.len == 0) return .{ .text = try unknownAgentText(a, ctx, parsed.name, found), .is_error = true };
@@ -1310,6 +1331,7 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
         .agent = matches[0].name,
         .task = child_task,
         .model = parsed.config.model,
+        .timeout_ms = timeout,
         .background = flags.bg,
         .output_path = output_path,
         .output_mode = mode,
@@ -1501,10 +1523,64 @@ pub fn setChildWatchdogHooks(hooks: ?wd.Hooks) ?wd.Hooks {
     return previous;
 }
 
+const review_api = @import("../core/providers/api.zig");
+
+/// Only an opted-in review with actual changes needs a timer. The job and
+/// abort slot both outlive the monitor. The caller joins it before returning.
+const ChildReview = struct {
+    job: *subagents.Job,
+    deadline: i64,
+    cancel_src: review_api.CancelSrc = .{ .vt = &review_api.CancelSrc.Bind(@This(), canceled).vt },
+    abort_slot: review_api.AbortSlot = .{},
+    finished: std.atomic.Value(bool) = .init(false),
+    wait_failed: std.atomic.Value(bool) = .init(false),
+
+    fn init(job: *subagents.Job, timeout_ms: u64) ChildReview {
+        const review_ms: i64 = @intCast(@min(timeout_ms, std.math.maxInt(i32)));
+        return .{ .job = job, .deadline = @min(job.started_ms +| job.timeout_ms, iog.unixMilli() +| review_ms) };
+    }
+
+    fn canceled(self: *ChildReview) bool {
+        return self.wait_failed.load(.acquire) or iog.unixMilli() >= self.deadline or self.job.cancellationRequested();
+    }
+
+    fn monitor(self: *ChildReview) void {
+        while (!self.finished.load(.acquire)) {
+            if (self.canceled()) {
+                self.abort_slot.abort();
+                return;
+            }
+            const left: u64 = @intCast(@max(1, self.deadline -| iog.unixMilli()));
+            iog.sleepNs(@as(u64, @min(25, left)) * std.time.ns_per_ms) catch {
+                self.wait_failed.store(true, .release);
+                self.abort_slot.abort();
+                return;
+            };
+        }
+    }
+
+    fn check(self: *ChildReview, env: wd.ReviewEnv, rt: *wd.Runtime, req: wd.ReviewRequest) wd.ReviewResult {
+        if (self.job.cancellationRequested()) return .{ .done = .{ .stop_reason = "aborted" } };
+        if (iog.unixMilli() >= self.deadline) return .timeout;
+        var scoped = env;
+        scoped.cancel = &self.cancel_src;
+        scoped.abort_slot = &self.abort_slot;
+        const timer = std.Thread.spawn(.{}, monitor, .{self}) catch return .{ .failed = "The child review timer could not start." };
+        const result = wd.childReview(scoped, rt, req);
+        self.finished.store(true, .release);
+        timer.join();
+        if (self.wait_failed.load(.acquire)) return .{ .failed = "The child review timer failed." };
+        if (self.job.cancellationRequested()) return .{ .done = .{ .stop_reason = "aborted" } };
+        if (iog.unixMilli() >= self.deadline) return .timeout;
+        return result;
+    }
+};
+
 /// One launched child's watchdog as `src/app` owns it: the per-child runtime
 /// (`ChildRuntime`, `child-status.js`) and the runtime that reviews the child's
 /// boundary (`registerChildWatchdog`, `register-child.js:41-123`).
 const ChildSeam = struct {
+    job: *subagents.Job,
     gpa: Allocator,
     cwd: []const u8,
     agent_dir: []const u8,
@@ -1512,18 +1588,31 @@ const ChildSeam = struct {
     /// child's runtime. Null is the run's own.
     override: ?wd.Hooks = null,
     child: ?*wd.ChildWatchdog = null,
+    review_env: wd.ReviewEnv,
     /// The child's clarification reached the parent once
     /// (`register-child.js:104-114`).
     clarified: bool = false,
 
-    fn create(gpa: Allocator, cwd: []const u8, agent_dir: []const u8, override: ?wd.Hooks) Error!*ChildSeam {
+    fn create(gpa: Allocator, cwd: []const u8, agent_dir: []const u8, override: ?wd.Hooks, job: *subagents.Job) Error!*ChildSeam {
         const self = try gpa.create(ChildSeam);
         errdefer gpa.destroy(self);
+        const owned_cwd = try gpa.dupe(u8, cwd);
+        errdefer gpa.free(owned_cwd);
         self.* = .{
             .gpa = gpa,
-            .cwd = try gpa.dupe(u8, cwd),
+            .job = job,
+            .cwd = owned_cwd,
             .agent_dir = try gpa.dupe(u8, agent_dir),
             .override = override,
+            // A child may outlive the turn which created it. Borrow only
+            // run-lifetime metadata, never a turn's cancel or abort slot.
+            .review_env = reviewEnvFor(.{
+                .alloc = gpa,
+                .cwd = owned_cwd,
+                .registry = g_registry,
+                .current_model = g_current_model,
+                .thinking_level = g_thinking,
+            }),
         };
         return self;
     }
@@ -1553,7 +1642,8 @@ const ChildSeam = struct {
     fn review(context: ?*anyopaque, rt: *wd.Runtime, req: wd.ReviewRequest) wd.ReviewResult {
         const self: *ChildSeam = @ptrCast(@alignCast(context.?));
         if (self.override) |o| return o.review(o.context, rt, req);
-        return watchdogReview(null, rt, req);
+        var guard = ChildReview.init(self.job, req.timeout_ms);
+        return guard.check(self.review_env, rt, req);
     }
 
     /// `displayWarning` (`register-child.js:59-70`): the child's finding joins
@@ -1652,7 +1742,7 @@ const ChildSeam = struct {
 const ChildSeamBinding = struct {
     fn start(context: ?*anyopaque, alloc: Allocator, job: *subagents.Job) anyerror!?*anyopaque {
         const factory: *ChildWatchdogFactory = @ptrCast(@alignCast(context.?));
-        const seam = try ChildSeam.create(alloc, factory.cwd, factory.agent_dir, factory.override);
+        const seam = try ChildSeam.create(alloc, factory.cwd, factory.agent_dir, factory.override, job);
         errdefer seam.destroy();
         const hooks = seam.hooks();
         const child = try wd.ChildWatchdog.init(alloc, factory.agent_dir, factory.cwd, .{ .run_id = job.id, .agent = job.agent_id }, hooks);
@@ -1737,6 +1827,8 @@ pub fn installChildWatchdog(gpa: Allocator, cwd: []const u8, agent_dir: []const 
 /// The child watchdog of one job, for the status report and the tests. Null for
 /// a job the settings left unwatched.
 pub fn childWatchdogOf(job: *subagents.Job) ?*wd.ChildWatchdog {
+    job.fg_mu.lockUncancelable(iog.get());
+    defer job.fg_mu.unlock(iog.get());
     const raw = job.child_watchdog orelse return null;
     const seam: *ChildSeam = @ptrCast(@alignCast(raw));
     return seam.child;
@@ -1761,17 +1853,54 @@ fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) E
                 .text = try a.dupe(u8, verdict.text),
                 .is_error = true,
             } };
-            var inner = try launchRun(a, run, candidate);
+            var inner = try launchRun(ctx, run, candidate);
             const warning = try std.fmt.allocPrint(a, "{s}\n{s}", .{ verdict.text, inner.reply.text });
             a.free(inner.reply.text);
             inner.reply.text = warning;
             return inner;
         }
     }
-    return launchRun(a, run, candidate);
+    return launchRun(ctx, run, candidate);
 }
 
-fn launchRun(a: Allocator, run: *subagents.Run, args: subagents.SubagentArgs) Error!Launch {
+/// Only a direct interactive /run installs this slot. Workflows and the
+/// tool API still return their result to their caller synchronously.
+pub const Foreground = struct {
+    job: ?*subagents.Job = null,
+
+    pub fn poll(self: *Foreground, a: Allocator) Error!?Reply {
+        const job = self.job orelse return null;
+        const state = job.getState();
+        if (job.isBackground()) {
+            self.job = null;
+            return null;
+        }
+        if (!state.terminal()) return null;
+        job.joinForeground();
+        self.job = null;
+        // Terminal fields are immutable and belong to the run. Render the
+        // answer directly without copying all of the child's output twice.
+        return try foregroundReply(a, job.output_path, .{
+            .text = job.result orelse "",
+            .output = job.output.items,
+            .state = state,
+            .err_msg = job.err_msg,
+            .saved_output_path = job.saved_output_path,
+            .output_reference = job.output_reference,
+            .output_error = job.output_error,
+            .output_mode = job.output_mode,
+        });
+    }
+
+    pub fn stop(self: *Foreground) void {
+        if (self.job) |job| {
+            if (job.isLiveForeground()) job.stop_requested.store(true, .release);
+        }
+    }
+};
+
+fn launchRun(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!Launch {
+    const a = ctx.alloc;
     // The run's own rules already answered on this path: `launchDetached` built
     // the reply from the same violation, so a verdict the launch left behind is
     // dropped rather than reported twice.
@@ -1781,7 +1910,19 @@ fn launchRun(a: Allocator, run: *subagents.Run, args: subagents.SubagentArgs) Er
             .text = try std.fmt.allocPrint(a, "subagent: the child agent did not start ({s}).", .{@errorName(err)}),
             .is_error = true,
         } };
-        return .{ .reply = .{ .text = try subagents.asyncStartedText(a, args.agent, job_id) } };
+        const notice = if (ctx.foreground != null)
+            try std.fmt.allocPrint(a, "Async: {s} [{s}]\nRunning in the background.", .{ args.agent, job_id })
+        else
+            try subagents.asyncStartedText(a, args.agent, job_id);
+        return .{ .reply = .{ .text = notice } };
+    }
+    if (ctx.foreground) |slot| {
+        if (slot.job != null) return .{ .reply = try text(a, "A foreground child is already running.", true) };
+        slot.job = run.startForeground(args, null) catch |err| return .{ .reply = .{
+            .text = try std.fmt.allocPrint(a, "Subagent did not start ({s}).", .{@errorName(err)}),
+            .is_error = true,
+        } };
+        return .{ .reply = try text(a, "", false) };
     }
     const outcome = run.runForeground(args, null) catch |err| return .{ .reply = .{
         .text = try std.fmt.allocPrint(a, "subagent: the child agent did not run ({s}).", .{@errorName(err)}),
@@ -1793,6 +1934,12 @@ fn launchRun(a: Allocator, run: *subagents.Run, args: subagents.SubagentArgs) Er
     defer if (outcome.saved_output_path) |path| run.alloc.free(path);
     defer if (outcome.output_reference) |message| run.alloc.free(message);
     defer if (outcome.output_error) |message| run.alloc.free(message);
+    const reply = try foregroundReply(a, args.output_path, outcome);
+    errdefer a.free(reply.text);
+    return .{ .reply = reply, .output = if (outcome.state == .done) try a.dupe(u8, outcome.text) else null };
+}
+
+fn foregroundReply(a: Allocator, output_path: ?[]const u8, outcome: subagents.ForegroundResult) Error!Reply {
     return switch (outcome.state) {
         .done => blk: {
             const answer = try subagents.answerText(a, outcome.text);
@@ -1803,19 +1950,19 @@ fn launchRun(a: Allocator, run: *subagents.Run, args: subagents.SubagentArgs) Er
             const shown = try subagents.finalizeOutput(
                 a,
                 answer,
-                args.output_path,
+                output_path,
                 outcome.output_mode,
                 outcome.saved_output_path,
                 outcome.output_reference,
                 outcome.output_error,
             );
-            break :blk .{ .reply = .{ .text = shown }, .output = try a.dupe(u8, outcome.text) };
+            break :blk .{ .text = shown };
         },
-        .canceled => .{ .reply = try text(a, "subagent: the child agent was stopped before it answered.", true) },
-        else => .{ .reply = .{
+        .canceled => try text(a, "subagent: the child agent was stopped before it answered.", true),
+        else => .{
             .text = try subagents.failedRunText(a, outcome.err_msg orelse "the child agent failed", outcome.output),
             .is_error = true,
-        } },
+        },
     };
 }
 
@@ -1846,14 +1993,18 @@ fn costReport(ctx: Ctx) Error!Reply {
 /// that ended in the same millisecond keep their launch order.
 fn runChildren(a: Allocator, run: *subagents.Run) Error![]const cost.RunChild {
     const jobs = try run.snapshotJobs(a);
+    defer a.free(jobs);
     const Order = struct {
         index: usize,
         /// `ended_ms`, or the largest value for a job still running.
         ended: i64,
     };
     const order = try a.alloc(Order, jobs.len);
+    defer a.free(order);
     for (order, 0..) |*slot, index| {
-        slot.* = .{ .index = index, .ended = jobs[index].ended_ms orelse std.math.maxInt(i64) };
+        const job = jobs[index];
+        const ended = if (job.getState().terminal()) job.ended_ms else null;
+        slot.* = .{ .index = index, .ended = ended orelse std.math.maxInt(i64) };
     }
     std.mem.sort(Order, order, {}, struct {
         fn lessThan(_: void, left: Order, right: Order) bool {
@@ -1985,7 +2136,7 @@ fn countSource(agents: []const Agent, source: Source) usize {
 fn inspectRpc(ctx: Ctx) Error!Reply {
     // The package's message for a TUI surface (`slash-commands.js:660-663`): an
     // inspection reply exists only on an RPC host.
-    if (ctx.has_ui) return text(ctx.alloc, "Inspection replies are emitted only on RPC surfaces. Use /subagents or subagent({ action: \"status\", view: \"transcript\" }) interactively.", false);
+    if (ctx.has_ui) return text(ctx.alloc, "Inspection replies are available over RPC. Use /subagents-fleet to see the current session.", false);
     // Without a UI the package answers nothing at all (`slash-commands.js:665`).
     return text(ctx.alloc, "", false);
 }
@@ -2177,20 +2328,31 @@ fn refineCommand(ctx: Ctx, arg: []const u8) ExecError!Reply {
 // `/subagents-fleet` (`slash-commands.js:700-703`, `:575-591`)
 // ---------------------------------------------------------------------------
 
+pub fn fleetState(job: *const subagents.Job, state: subagents.JobState) []const u8 {
+    return switch (state) {
+        .running => if (job.stop_requested.load(.acquire)) "stopping" else if (job.steer_closed.load(.acquire)) "finishing" else if (job.replying.load(.acquire)) "replying" else "running",
+        .done => "complete",
+        .err => if (job.timed_out) "timed out" else "failed",
+        .canceled => "stopped",
+    };
+}
+
 fn fleetReport(ctx: Ctx) Error!Reply {
     const a = ctx.alloc;
     const run = ctx.run orelse return text(a, no_action_text, true);
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(a);
     try out.appendSlice(a, "Subagent fleet");
-    const jobs = run.jobList();
+    const jobs = try run.snapshotJobs(a);
+    defer a.free(jobs);
     if (jobs.len == 0) {
         try out.appendSlice(a, "\n\nNo subagent runs in this session.");
         return .{ .text = try out.toOwnedSlice(a) };
     }
     for (jobs) |job| {
-        try out.print(a, "\n\n{s} · {s} · running", .{ job.id, job.agent_id });
-        if (job.getState().terminal()) {
+        const state = job.getState();
+        try out.print(a, "\n\n{s} · {s} · {s}", .{ job.id, job.agent_id, fleetState(job, state) });
+        if (state.terminal()) {
             if (job.ended_ms) |ended| {
                 if (job.started_ms != 0) try out.print(a, " · {d}ms", .{ended - job.started_ms});
             }
@@ -2261,7 +2423,7 @@ fn detachCommand(ctx: Ctx, arg: []const u8) ExecError!Reply {
             if (!run.detach(job.id)) return .{ .text = try std.fmt.allocPrint(a, "Foreground run {s} is not currently detachable.", .{job.id}) };
             // `slash-commands.js:732`: the package names `status` and
             // `bg_wait` for the way back.
-            return .{ .text = try std.fmt.allocPrint(a, "Detached foreground run {s} without terminating its child. Use subagent({{ action: \"status\", id: \"{s}\" }}) or bg_wait({{ id: \"{s}\" }}) to recover the eventual result. This does not daemonize the process or guarantee survival across Pi reload/restart.", .{ job.id, job.id, job.id }) };
+            return .{ .text = try std.fmt.allocPrint(a, "Detached foreground run {s} without terminating its child. Use /subagents-fleet to inspect it or /subagents-stop {s} to stop it. It runs until this session closes.", .{ job.id, job.id }) };
         },
     }
 }
@@ -2295,13 +2457,14 @@ fn stopCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     errdefer out.deinit(a);
     var targets: usize = 0;
     if (ctx.run) |run| {
-        for (run.jobList()) |job| {
+        const jobs = try run.snapshotJobs(a);
+        defer a.free(jobs);
+        for (jobs) |job| {
             if (job.getState().terminal()) continue;
             if (targets == 0) try out.appendSlice(a, "Subagent stop targets:\n");
             targets += 1;
             try out.print(a, "\n- {s} · {s} · running", .{ job.id, job.agent_id });
             try out.print(a, "\n  running · {s}", .{ctx.cwd});
-            try out.print(a, "\n  stop async run: subagent({{ action: \"stop\", id: \"{s}\" }})", .{job.id});
             try out.print(a, "\n  slash: /subagents-stop {s}", .{job.id});
         }
     }
@@ -2334,9 +2497,14 @@ fn steerCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     const run = ctx.run orelse return text(a, no_action_text, true);
     const job = run.findJob(id) orelse return .{ .text = try std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{id}) };
     if (job.getState() != .running) return .{ .text = try std.fmt.allocPrint(a, "Subagent run '{s}' is not running.", .{id}) };
-    run.steer(id, message.items) catch |err| return .{
-        .text = try std.fmt.allocPrint(a, "Subagent run '{s}' could not be steered ({s}).", .{ id, @errorName(err) }),
-        .is_error = true,
+    run.steer(id, message.items) catch |err| {
+        if (err == error.FrameTooLarge) return text(a, steer_too_large, true);
+        if (err == error.SteerQueueFull) return text(a, steer_queue_full, true);
+        if (err == error.Finishing) return text(a, steer_finishing, true);
+        return .{
+            .text = try std.fmt.allocPrint(a, "Subagent run '{s}' could not be steered ({s}).", .{ id, @errorName(err) }),
+            .is_error = true,
+        };
     };
     return .{ .text = try std.fmt.allocPrint(a, "Steered subagent run '{s}'.", .{id}) };
 }
@@ -3165,7 +3333,7 @@ fn childWatchdogReport(a: Allocator, run: ?*subagents.Run) Error![]const u8 {
     var rows: std.ArrayListUnmanaged([]const u8) = .empty;
     var children: usize = 0;
     var total: usize = 0;
-    for (registry.jobList()) |job| {
+    for (try registry.snapshotJobs(scratch)) |job| {
         const child = childWatchdogOf(job) orelse continue;
         const status = child.child.status() catch continue;
         const snap = child.child.snapshot(scratch) catch continue;
@@ -3502,7 +3670,7 @@ test "P20B /run refuses an unknown agent with the package's discovery evidence" 
     try std.testing.expect(std.mem.indexOf(u8, reply.text, "\nDiscovered agents:\n- worker (user)") != null);
     // An empty line is the package's own usage error (`slash-commands.js:605`).
     const usage = try execute(fixture.ctx(), .run, "   ");
-    try expectReply(usage, "Usage: /run <agent> [task] [--bg] [--fork]");
+    try expectReply(usage, "Usage: /run <agent>[timeoutMs=ms] [task] [--bg] [--fork]");
     try std.testing.expect(usage.is_error);
 }
 
@@ -3547,7 +3715,9 @@ test "P20B /run --bg answers with the package's async-started text" {
     defer run.deinit();
     var ctx = fixture.ctx();
     ctx.run = &run;
+    ctx.has_ui = true; // This alone does not select interactive slash execution.
     const reply = try execute(ctx, .run, "worker write the file --bg");
+    try std.testing.expect(std.mem.indexOf(u8, reply.text, "The async run is detached.") != null);
     // `asyncStartedText` (part A) is the package's `formatAsyncStartedMessage`.
     try std.testing.expect(std.mem.startsWith(u8, reply.text, "Async: worker [subagent-1]\n"));
     const waited = try run.wait("subagent-1", 20_000);
@@ -3570,6 +3740,7 @@ test "P20B /subagents-stop stops a running job and answers its own targets when 
     const fallback = try execute(ctx, .subagents_stop, "");
     try std.testing.expect(std.mem.startsWith(u8, fallback.text, "Subagent stop targets:\n\n- subagent-1 · worker · running"));
     try std.testing.expect(std.mem.indexOf(u8, fallback.text, "\n  slash: /subagents-stop subagent-1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fallback.text, "action:") == null);
     // Too many arguments is the package's usage line (`slash-commands.js:743`).
     const usage = try execute(ctx, .subagents_stop, "a b c");
     try expectReply(usage, "Usage: /subagents-stop [run-id] [child-id]");
@@ -3805,7 +3976,7 @@ test "P20B /subagents-detach and /subagents-inspect-rpc answer the package's tex
     ctx.has_ui = true;
     const rpc_reply = try execute(ctx, .subagents_inspect_rpc, "");
     // `slash-commands.js:660-663`
-    try expectReply(rpc_reply, "Inspection replies are emitted only on RPC surfaces. Use /subagents or subagent({ action: \"status\", view: \"transcript\" }) interactively.");
+    try expectReply(rpc_reply, "Inspection replies are available over RPC. Use /subagents-fleet to see the current session.");
     ctx.has_ui = false;
     const headless = try execute(ctx, .subagents_inspect_rpc, "");
     try expectReply(headless, "");
@@ -3849,8 +4020,9 @@ test "P20B /subagents-fleet lists the run's jobs and its idle text" {
     const idle = try execute(ctx, .subagents_fleet, "");
     try expectReply(idle, "Subagent fleet\n\nNo subagent runs in this session.");
     _ = try execute(ctx, .run, "worker look");
-    const busy = try execute(ctx, .subagents_fleet, "");
-    try std.testing.expect(std.mem.startsWith(u8, busy.text, "Subagent fleet\n\nsubagent-1 · worker · running"));
+    const done = try execute(ctx, .subagents_fleet, "");
+    try std.testing.expect(std.mem.startsWith(u8, done.text, "Subagent fleet\n\nsubagent-1 · worker · complete"));
+    try std.testing.expect(std.mem.indexOf(u8, done.text, "stop:") == null);
 }
 
 test "P20B /prompt-workflow lists the prompt workflows and refuses an unknown name" {
@@ -4205,7 +4377,7 @@ test "P20-A /subagents-detach detaches the newest foreground run and its child k
     defer call.release();
     try waitForJobs(&run, 2);
     const reply = try execute(ctx, .subagents_detach, "");
-    try expectReply(reply, "Detached foreground run subagent-2 without terminating its child. Use subagent({ action: \"status\", id: \"subagent-2\" }) or bg_wait({ id: \"subagent-2\" }) to recover the eventual result. This does not daemonize the process or guarantee survival across Pi reload/restart.");
+    try expectReply(reply, "Detached foreground run subagent-2 without terminating its child. Use /subagents-fleet to inspect it or /subagents-stop subagent-2 to stop it. It runs until this session closes.");
     try std.testing.expect(!reply.is_error);
     call.join();
     const outcome = call.result orelse return error.TestUnexpectedResult;
@@ -4468,4 +4640,112 @@ test "P20-A the refinement overlay is appended to the agent's child prompt, and 
     // Another agent has none, and a name that cannot be a file name has none.
     try std.testing.expect((try refine_mod.overlayText(a, fixture.cwd, "scout")) == null);
     try std.testing.expect((try refine_mod.overlayText(a, fixture.cwd, "../escape")) == null);
+}
+
+test "PZZ fleet foreground slash work yields to the UI, publishes once and remains stoppable" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workerAgent();
+    var harness = Harness{ .mode = .echo };
+    var run = subagents.Run.init(std.testing.allocator, harness.spawner(), test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    var fg = Foreground{};
+    ctx.foreground = &fg;
+    const bare = try execute(ctx, .run, "worker[timeoutMs] write the file");
+    try std.testing.expect(bare.is_error);
+    for ([_][]const u8{ "0", "-1", "1800001", "bad", "", "1,timeoutMs=2000" }) |ms| {
+        const input = try std.fmt.allocPrint(ctx.alloc, "worker[timeoutMs={s}] write the file", .{ms});
+        const invalid = try execute(ctx, .run, input);
+        try std.testing.expect(invalid.is_error);
+        try std.testing.expect(fg.job == null);
+    }
+    try std.testing.expectEqual(@as(u64, 0), run.spawnCount());
+    for ([_]bool{ false, true }) |stop| {
+        if (stop) harness.mode = .silent;
+        const started = try execute(ctx, .run, "worker write the file");
+        try std.testing.expect(!started.is_error);
+        try std.testing.expectEqual(@as(usize, 0), started.text.len);
+        const job = fg.job orelse return error.MissingJob;
+        try std.testing.expect(!job.isBackground());
+        if (stop) {
+            try std.testing.expect(try fg.poll(ctx.alloc) == null);
+            fg.stop();
+        }
+        const deadline = iog.unixMilli() + 20_000;
+        while (!job.getState().terminal() and iog.unixMilli() < deadline) try iog.sleepNs(10 * std.time.ns_per_ms);
+        const reply = (try fg.poll(ctx.alloc)) orelse return error.MissingReply;
+        if (stop) {
+            try std.testing.expect(reply.is_error);
+            try std.testing.expect(std.mem.indexOf(u8, reply.text, "stopped") != null);
+        } else {
+            try expectReply(reply, "echo:write the file");
+        }
+        try std.testing.expect(job.thread == null);
+        try std.testing.expect(fg.job == null);
+        try std.testing.expect(try fg.poll(ctx.alloc) == null);
+    }
+}
+
+test "PZZ fleet foreground slot hands a detached worker to the run without consuming its result" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workerAgent();
+    var harness = Harness{ .mode = .silent };
+    var run = subagents.Run.init(std.testing.allocator, harness.spawner(), test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    var fg = Foreground{};
+    ctx.foreground = &fg;
+    _ = try execute(ctx, .run, "worker wait");
+    const job = fg.job orelse return error.MissingJob;
+    run.max_active_async = 0;
+    try std.testing.expect(!run.detach(job.id));
+    run.max_active_async = 1;
+    try std.testing.expect(run.detach(job.id));
+    try std.testing.expectEqual(@as(u64, 1), run.activeAsync());
+    try std.testing.expectError(error.AsyncCapacity, run.spawnBackground(.{ .agent = "worker", .task = "second" }));
+    try std.testing.expect(try fg.poll(ctx.alloc) == null);
+    try std.testing.expect(fg.job == null);
+    try std.testing.expect(job.thread != null);
+    try run.stop(job.id);
+    try std.testing.expectEqual(subagents.JobState.canceled, (try run.wait(job.id, 20000)).state);
+}
+
+test "PZZ fleet child watchdog interrupts an in-flight review on stop and job deadline" {
+    const Probe = struct {
+        aborter: review_api.Aborter = .{ .vt = &review_api.Aborter.Bind(@This(), abort).vt },
+        fired: std.atomic.Value(bool) = .init(false),
+
+        fn abort(self: *@This()) void {
+            self.fired.store(true, .release);
+        }
+    };
+    for ([_]bool{ true, false }) |stop| {
+        var job = subagents.Job{
+            .id = @constCast("subagent-1"),
+            .agent_id = @constCast("worker"),
+            .prompt = "",
+            .request_id = "",
+            .started_ms = iog.unixMilli(),
+            .timeout_ms = if (stop) 30_000 else 80,
+        };
+        var state = ChildReview.init(&job, 60_000);
+        var probe: Probe = .{};
+        state.abort_slot.set(&probe.aborter);
+        const thread = try std.Thread.spawn(.{}, ChildReview.monitor, .{&state});
+        defer {
+            state.finished.store(true, .release);
+            thread.join();
+            state.abort_slot.set(null);
+        }
+        if (stop) job.stop_requested.store(true, .release);
+        const until = iog.unixMilli() + 5000;
+        while (!probe.fired.load(.acquire) and iog.unixMilli() < until) try iog.sleepNs(2 * std.time.ns_per_ms);
+        try std.testing.expect(probe.fired.load(.acquire));
+        try std.testing.expect(state.cancel_src.isCanceled());
+        try std.testing.expect(!state.wait_failed.load(.acquire));
+    }
 }

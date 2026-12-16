@@ -33,7 +33,11 @@ const package_bg_wait_fields = [_][]const u8{ "id", "all", "timeoutMs" };
 const Harness = struct {
     mode: rpc.ChildMode = .echo,
     /// The pid of the last child, so a test can prove it is dead.
-    pid: ?i64 = null,
+    pid: std.atomic.Value(i64) = .init(0),
+
+    fn spawned(self: *const Harness) bool {
+        return self.pid.load(.acquire) != 0;
+    }
 
     fn spawn(context: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8) !rpc.ChildProc {
         const raw: *const anyopaque = context.?;
@@ -43,9 +47,9 @@ const Harness = struct {
         if (builtin.os.tag == .windows) {
             // The child tree is owned by a job object there; the run's own
             // cleanup is what the test checks.
-            self.pid = null;
+            self.pid.store(-1, .release);
         } else {
-            self.pid = if (child.proc.id) |id| @intCast(id) else null;
+            self.pid.store(if (child.proc.id) |id| @intCast(id) else 0, .release);
         }
         return child;
     }
@@ -57,13 +61,15 @@ const Harness = struct {
 
 /// A cancel source the test can trip.
 const CancelFlag = struct {
-    canceled: bool = false,
+    canceled: std.atomic.Value(bool) = .init(false),
+    after_spawn: ?*const Harness = null,
     cancel_src: tools.CancelSrc = .{ .vt = &Bind.vt },
 
     const Bind = tools.CancelSrc.Bind(CancelFlag, isCanceled);
 
     fn isCanceled(self: *CancelFlag) bool {
-        return self.canceled;
+        if (self.after_spawn) |harness| return harness.spawned();
+        return self.canceled.load(.acquire);
     }
 };
 
@@ -74,7 +80,7 @@ fn processAlive(pid: i64) bool {
         return false;
     } else {
         const p: std.posix.pid_t = @intCast(pid);
-        std.posix.kill(p, std.posix.SIG.KILL) catch |err| switch (err) {
+        std.posix.kill(p, @fromBackingInt(@intCast(0))) catch |err| switch (err) {
             error.ProcessNotFound => return false,
             else => return true,
         };
@@ -100,7 +106,8 @@ fn waitForOutput(job: *subagents.Job, alloc: std.mem.Allocator, needle: []const 
 fn waitForPid(harness: *Harness, timeout_ms: i64) ?i64 {
     const deadline = iog.unixMilli() + timeout_ms;
     while (true) {
-        if (harness.pid) |pid| return pid;
+        const pid = harness.pid.load(.acquire);
+        if (pid != 0) return pid;
         if (iog.unixMilli() >= deadline) return null;
         iog.sleepNs(5 * std.time.ns_per_ms) catch {};
     }
@@ -190,6 +197,9 @@ test "P20 the arguments of the two tools are the package's fields" {
     const bad_wait = try std.json.parseFromSlice(std.json.Value, alloc, "{\"timeoutMs\":0}", .{});
     defer bad_wait.deinit();
     try std.testing.expectError(error.InvalidArgs, subagents.parseBgWaitArgs(bad_wait.value));
+    const conflict = try std.json.parseFromSlice(std.json.Value, alloc, "{\"id\":\"subagent-1\",\"all\":true}", .{});
+    defer conflict.deinit();
+    try std.testing.expectError(error.InvalidArgs, subagents.parseBgWaitArgs(conflict.value));
 
     // The fields pz does not act on are named in the error the tool answers
     // with.
@@ -272,6 +282,9 @@ test "P20 a background subagent run and bg_wait collect the answer" {
     // The package's own text of a run that started in the background.
     try std.testing.expect(std.mem.indexOf(u8, started.text, "Async: scout [subagent-1]") != null);
     try std.testing.expect(std.mem.indexOf(u8, started.text, "The async run is detached.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, started.text, "bg_wait({ id: \"subagent-1\" })") != null);
+    try std.testing.expect(std.mem.indexOf(u8, started.text, "action: \"status\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, started.text, "auto-drains") == null);
 
     // `bg_wait` collects the answer of the job.
     var wait_args = try std.json.parseFromSlice(std.json.Value, alloc, "{\"id\":\"subagent-1\",\"timeoutMs\":5000}", .{});
@@ -283,6 +296,7 @@ test "P20 a background subagent run and bg_wait collect the answer" {
     try std.testing.expect(std.mem.indexOf(u8, waited.text, "Waited ") != null);
     try std.testing.expect(std.mem.indexOf(u8, waited.text, "for run \"subagent-1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, waited.text, "Outcome: 1 complete.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, waited.text, "echo:do it") != null);
 
     // A job id this run does not know is an error, not an empty answer.
     var unknown = try std.json.parseFromSlice(std.json.Value, alloc, "{\"id\":\"subagent-99\"}", .{});
@@ -292,13 +306,26 @@ test "P20 a background subagent run and bg_wait collect the answer" {
     try std.testing.expect(missing.is_err);
 }
 
+test "PZZ fleet pre-canceled foreground jobs never spawn a child" {
+    const alloc = std.testing.allocator;
+    var harness: Harness = .{};
+    var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
+    defer run.deinit();
+    var flag: CancelFlag = .{ .canceled = .init(true) };
+    const outcome = try run.runForeground(.{ .agent = "scout", .task = "skip" }, &flag.cancel_src);
+    defer alloc.free(outcome.text);
+    defer alloc.free(outcome.output);
+    try std.testing.expectEqual(subagents.JobState.canceled, outcome.state);
+    try std.testing.expect(!harness.spawned());
+}
+
 test "P20 a cancelled subagent run stops the child and kills it" {
     const alloc = std.testing.allocator;
     var harness: Harness = .{ .mode = .silent };
     var run = subagents.Run.init(alloc, harness.spawner(), policy_hash);
     defer run.deinit();
 
-    var flag: CancelFlag = .{ .canceled = true };
+    var flag: CancelFlag = .{ .after_spawn = &harness };
     const outcome = try run.runForeground(.{ .agent = "scout", .task = "a long task" }, &flag.cancel_src);
     defer alloc.free(outcome.text);
     defer alloc.free(outcome.output);
@@ -307,7 +334,8 @@ test "P20 a cancelled subagent run stops the child and kills it" {
     // The child is dead: the run killed it before it returned. On Windows the
     // job object that owns the child tree is closed with the child.
     if (builtin.os.tag != .windows) {
-        const pid = harness.pid orelse return error.TestUnexpectedResult;
+        const pid = harness.pid.load(.acquire);
+        try std.testing.expect(pid > 0);
         try std.testing.expect(!processAlive(pid));
     }
 }
@@ -323,6 +351,7 @@ test "P20 bg_wait reports a running job and a stop ends it" {
 
     // The child answers nothing, so the job is still running when the wait is
     // over.
+    const pid = waitForPid(&harness, 5000) orelse return error.TestUnexpectedResult;
     const waited = try run.wait(job_id, 100);
     try std.testing.expect(waited.timed_out);
     try std.testing.expectEqual(subagents.JobState.running, waited.state);
@@ -333,7 +362,6 @@ test "P20 bg_wait reports a running job and a stop ends it" {
     try std.testing.expect(!stopped.timed_out);
     try std.testing.expectEqual(subagents.JobState.canceled, stopped.state);
     if (builtin.os.tag != .windows) {
-        const pid = waitForPid(&harness, 5000) orelse return error.TestUnexpectedResult;
         try std.testing.expect(!processAlive(pid));
     }
 }
@@ -407,7 +435,7 @@ fn waitForJob(run: *subagents.Run, harness: *Harness, id: []const u8, timeout_ms
     const deadline = iog.unixMilli() + timeout_ms;
     while (true) {
         if (run.findJob(id)) |job| {
-            if (harness.pid != null or builtin.os.tag == .windows) return job;
+            if (harness.spawned()) return job;
         }
         if (iog.unixMilli() >= deadline) return error.TestUnexpectedResult;
         iog.sleepNs(5 * std.time.ns_per_ms) catch {};
@@ -481,7 +509,7 @@ test "P20-A a run that cannot be detached says so" {
     try call.start();
     defer call.join();
     _ = try waitForJob(&cancelled_run, &silent, "subagent-1", 10_000);
-    flag.canceled = true;
+    flag.canceled.store(true, .release);
     try std.testing.expect(!cancelled_run.detach("subagent-1"));
     call.join();
     const outcome = call.result orelse return error.TestUnexpectedResult;
@@ -699,7 +727,7 @@ test "P20 an unknown agent is refused with the names that exist, and nothing sta
     // No job, no spawn count, no child.
     try std.testing.expectEqual(@as(usize, 0), run.jobList().len);
     try std.testing.expectEqual(@as(u64, 0), run.spawnCount());
-    try std.testing.expectEqual(@as(?i64, null), harness.pid);
+    try std.testing.expect(!harness.spawned());
 
     // A run with no directories refuses every name in words.
     var bare = subagents.Run.init(alloc, harness.spawner(), policy_hash);
@@ -784,4 +812,121 @@ test "P20 a child's request names the parent's pi profile, or that the parent is
     const plain = subagents.requestFor(.default, &job);
     try std.testing.expect(plain.pi_profile == null);
     try std.testing.expect(!plain.native);
+}
+
+test "PZZ fleet interrupting either bg_wait releases the snapshot and leaves the worker running" {
+    const a = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(a, harness.spawner(), policy_hash);
+    defer run.deinit();
+    const id = try run.spawnBackground(.{ .agent = "scout", .task = "long" });
+    var flag = CancelFlag{ .canceled = .init(true) };
+    var ctx = plugin.Ctx{ .alloc = a, .subagents = &run, .cancel = &flag.cancel_src };
+    for ([_][]const u8{ "{\"id\":\"subagent-1\",\"timeoutMs\":100}", "{\"all\":true,\"timeoutMs\":100}" }) |json| {
+        const args = try std.json.parseFromSlice(std.json.Value, a, json, .{});
+        defer args.deinit();
+        try std.testing.expectError(error.Canceled, subagents.executeBgWait(&ctx, args.value));
+    }
+    try std.testing.expectEqual(@as(u64, 1), run.activeAsync());
+    const slice = try run.waitAll(1);
+    defer a.free(slice.jobs);
+    try std.testing.expect(slice.timed_out);
+    try std.testing.expectEqual(@as(usize, 1), slice.jobs.len);
+    try std.testing.expectEqualStrings(id, slice.jobs[0].id);
+    try run.stop(id);
+    flag.canceled.store(false, .release);
+    const args = try std.json.parseFromSlice(std.json.Value, a, "{\"all\":true,\"timeoutMs\":5000}", .{});
+    defer args.deinit();
+    var result = try subagents.executeBgWait(&ctx, args.value);
+    defer result.deinit(a);
+    try std.testing.expectEqual(@as(u64, 0), run.activeAsync());
+    run.stopAndJoin();
+    try std.testing.expect(slice.jobs[0].thread == null);
+}
+
+test "PZZ fleet a steer that cannot fit on the wire leaves the worker running" {
+    const a = std.testing.allocator;
+    var harness: Harness = .{ .mode = .silent };
+    var run = subagents.Run.init(a, harness.spawner(), policy_hash);
+    defer run.deinit();
+    const id = try run.spawnBackground(.{ .agent = "scout", .task = "keep listening" });
+    const job = run.findJob(id) orelse return error.TestUnexpectedResult;
+    const text = try a.alloc(u8, 600 * 1024);
+    defer a.free(text);
+    @memset(text, '"');
+    try std.testing.expectError(error.FrameTooLarge, run.steer(id, text));
+    try run.steer(id, "short");
+    try std.testing.expect(try waitForOutput(job, a, "steer:short", 5000));
+    try run.stop(id);
+    try std.testing.expectEqual(subagents.JobState.canceled, (try run.wait(id, 5000)).state);
+}
+
+test "PZZ fleet waiting for all returns finished answers while other workers continue" {
+    const a = std.testing.allocator;
+    var harness = Harness{ .mode = .echo };
+    var run = subagents.Run.init(a, harness.spawner(), policy_hash);
+    defer run.deinit();
+    var ctx = plugin.Ctx{ .alloc = a, .subagents = &run };
+    const first = try run.spawnBackground(.{ .agent = "scout", .task = "first result" });
+    try std.testing.expectEqual(subagents.JobState.done, (try run.wait(first, 5_000)).state);
+    harness.mode = .mismatch;
+    const second = try run.spawnBackground(.{ .agent = "worker", .task = "fails" });
+    const failed = try run.wait(second, 5_000);
+    try std.testing.expectEqual(subagents.JobState.err, failed.state);
+    const reason = failed.job.err_msg orelse return error.MissingFailure;
+    try std.testing.expect(reason.len > 0);
+    harness.mode = .silent;
+    const last = try run.spawnBackground(.{ .agent = "reviewer", .task = "running" });
+    const partial = try std.json.parseFromSlice(std.json.Value, a, "{\"all\":true,\"timeoutMs\":20}", .{});
+    defer partial.deinit();
+    var view = try subagents.executeBgWait(&ctx, partial.value);
+    defer view.deinit(a);
+    try std.testing.expect(!view.is_err);
+    try std.testing.expect(std.mem.indexOf(u8, view.text, last) != null);
+    try std.testing.expect(std.mem.indexOf(u8, view.text, "echo:first result") != null);
+    try std.testing.expect(std.mem.indexOf(u8, view.text, reason) != null);
+    try std.testing.expectEqual(@as(u64, 1), run.activeAsync());
+    try run.stop(last);
+    try std.testing.expectEqual(subagents.JobState.canceled, (try run.wait(last, 5_000)).state);
+    var all = try subagents.executeBgWait(&ctx, partial.value);
+    defer all.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, all.text, "1 complete, 1 failed, 1 canceled") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all.text, "echo:first result") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all.text, reason) != null);
+    for ([_][]const u8{ first, second, last }) |id| try std.testing.expect(std.mem.indexOf(u8, all.text, id) != null);
+
+    const by_id = try std.json.parseFromSlice(std.json.Value, a, "{\"id\":\"subagent-2\"}", .{});
+    defer by_id.deinit();
+    var failure = try subagents.executeBgWait(&ctx, by_id.value);
+    defer failure.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, failure.text, reason) != null);
+    try std.testing.expect(std.mem.indexOf(u8, failure.text, "echo:first result") == null);
+}
+
+test "PZZ fleet native worker schema declares the actual background default and controls" {
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, subagents.subagent_schema_json, .{});
+    defer parsed.deinit();
+    const fields = parsed.value.object.get("properties").?.object;
+    for (subagents.supported_subagent_fields) |field| try std.testing.expect(fields.contains(field));
+    try std.testing.expect(!fields.contains("workflowScript"));
+    try std.testing.expect(std.mem.indexOf(u8, fields.get("async").?.object.get("description").?.string, "default false") != null);
+    const waiter = try std.json.parseFromSlice(std.json.Value, a, subagents.bg_wait_schema_json, .{});
+    defer waiter.deinit();
+    const controls = waiter.value.object.get("properties").?.object;
+    try std.testing.expectEqual(subagents.supported_bg_wait_fields.len, controls.count());
+    for (subagents.supported_bg_wait_fields) |field| try std.testing.expect(controls.contains(field));
+    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "nonBlocking") == null);
+}
+
+test "PZZ fleet timeout arguments reject fractional and out of range numbers before conversion" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "1.9", "1800001", "1e90" }) |number| {
+        const args = try std.fmt.allocPrint(a, "{{\"agent\":\"scout\",\"task\":\"read\",\"timeoutMs\":{s}}}", .{number});
+        defer a.free(args);
+        const obj = try std.json.parseFromSlice(std.json.Value, a, args, .{});
+        defer obj.deinit();
+        try std.testing.expectError(error.InvalidArgs, subagents.parseSubagentArgs(obj.value));
+        try std.testing.expectError(error.InvalidArgs, subagents.parseBgWaitArgs(obj.value));
+    }
 }

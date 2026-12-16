@@ -150,6 +150,7 @@ comptime {
     // CLI-12: Pi 1.4.0's rpc `{"type":"response",…}` records.
     _ = @import("modes/rpc_record.zig");
     _ = @import("modes/tui/harness.zig");
+    _ = @import("modes/tui/transcript.zig");
     _ = @import("modes/tui/cmdpicker.zig");
     _ = @import("modes/tui/input.zig");
     _ = @import("modes/tui/image.zig");
@@ -526,4 +527,5 @@ comptime {
     _ = @import("app/activity_startup.zig");
     // Only `main.zig` imports it, and the test binary built from `main.zig` runs no test.
     _ = @import("app.zig");
+    _ = @import("app/command_alloc.zig");
 }

@@ -170,7 +170,8 @@ pub const Writer = struct {
     }
 
     fn publish(self: *Writer, sid: []const u8, item: *Pending, work: std.mem.Allocator) !void {
-        var session = document.load(work, self.dir, sid) catch |err| switch (err) {
+        // Keep the raw input out of the arena that survives through save.
+        var session = document.loadWithInput(work, self.work, self.dir, sid) catch |err| switch (err) {
             error.FileNotFound => blk: {
                 // Renames and steering require a previously published session.
                 // Do not replace a missing file with only the new entry.
@@ -297,6 +298,49 @@ test "PZZ tool steering publishes before requesting the next response and rolls 
         prompts += 1;
     };
     try std.testing.expectEqual(@as(usize, 1), prompts);
+}
+
+test "B6-F4 publish releases the input file outside the document arena and retries a failed read" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var wr = try Writer.init(alloc, tmp.dir, .{});
+    defer wr.deinit();
+    const text = try alloc.alloc(u8, 64 * 1024);
+    defer alloc.free(text);
+    @memset(text, 'x');
+    try wr.appendBuffered("s", .{ .at_ms = 1, .data = .{ .prompt = .{ .text = text } } });
+    try wr.appendBuffered("s", .{ .at_ms = 2, .data = .{ .text = .{ .text = "answer" } } });
+    try wr.appendBuffered("s", .{ .at_ms = 3, .data = .{ .stop = .{ .reason = .done } } });
+
+    try wr.queue("s", schema.renameEvent("renamed", 4));
+    const item = wr.sessions.getPtr("s").?;
+    var document_arena = std.heap.ArenaAllocator.init(alloc);
+    defer document_arena.deinit();
+    const arena = document_arena.allocator();
+    var input = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
+    wr.work = input.allocator();
+    try std.testing.expectError(error.OutOfMemory, wr.publish("s", item, arena));
+    try std.testing.expectEqual(@as(usize, 1), item.events.items.len);
+
+    input = std.testing.FailingAllocator.init(alloc, .{});
+    try wr.publish("s", item, arena);
+    try std.testing.expect(input.allocated_bytes >= text.len);
+    try std.testing.expectEqual(input.allocated_bytes, input.freed_bytes);
+    try std.testing.expectEqual(@as(usize, 0), item.events.items.len);
+    var session = try document.load(alloc, tmp.dir, "s");
+    defer session.deinit();
+    var names: usize = 0;
+    for (session.entries.items) |*entry| if (entry.kind == .session_info) {
+        const name = entry.sessionName() orelse return error.MissingSessionName;
+        try std.testing.expectEqualStrings("renamed", name);
+        names += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), names);
+    var replay = try @import("reader.zig").ReplayReader.init(alloc, tmp.dir, "s", .{});
+    defer replay.deinit();
+    try std.testing.expectEqualStrings(text, (try replay.next()).?.data.prompt.text);
+    try std.testing.expectEqualStrings("answer", (try replay.next()).?.data.text.text);
 }
 
 test "canonical writer withholds unanswered prompts and batches streamed deltas" {

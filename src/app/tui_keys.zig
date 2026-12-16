@@ -77,6 +77,22 @@ pub const Bindings = struct {
         };
     }
 
+    // Honor user overrides for the two configurable commands.
+    fn fleet(self: Bindings) Shortcut {
+        for ([_]Shortcut{ .f6, .f7 }) |candidate| {
+            if (self.command_center != candidate and self.stop_turn != candidate) return candidate;
+        }
+        return .f8;
+    }
+
+    pub fn fleetLabel(self: Bindings) []const u8 {
+        return self.fleet().label();
+    }
+
+    pub fn opensFleet(self: Bindings, key: tui.editor.Key) bool {
+        return self.fleet() == (Shortcut.fromKey(key) orelse return false);
+    }
+
     pub fn retryStopKey(self: Bindings) []const u8 {
         return if (self.stop_turn == .escape) "escape" else self.label(.stop_turn);
     }
@@ -286,4 +302,16 @@ test "shortcut editor keyboard capture rejects occupied keys and resets the sele
     try std.testing.expect(bindings.matches(.command_center, .f5));
     try panel.key(&ui, .esc);
     try std.testing.expect(ui.ov == null);
+}
+
+test "PZZ fleet reserves a free key without changing stop or command center" {
+    var bindings = Bindings{};
+    try std.testing.expect(bindings.opensFleet(.f6));
+    bindings.stop_turn = .f6;
+    try std.testing.expect(!bindings.opensFleet(.f6));
+    try std.testing.expectEqualStrings("F7", bindings.fleetLabel());
+    bindings.command_center = .f7;
+    try std.testing.expect(bindings.opensFleet(.f8));
+    try std.testing.expect(bindings.matches(.command_center, .f7));
+    try std.testing.expect(bindings.matches(.stop_turn, .f6));
 }

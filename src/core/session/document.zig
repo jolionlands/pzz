@@ -10,12 +10,18 @@ const codec = @import("pi_json.zig");
 const depth = @import("json_depth.zig");
 
 pub fn load(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !pi.Session {
+    return loadWithInput(alloc, alloc, dir, sid);
+}
+
+/// Parsing owns the entries and original lines. Release the source bytes
+/// before the writer allocates a second complete file for publication.
+pub fn loadWithInput(alloc: std.mem.Allocator, input: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !pi.Session {
     // A session's key is the name of its file, so `--pi-profile`'s
     // `<timestamp>_<id>.jsonl` and pz's `<id>.jsonl` are opened the same way.
     const name = try path.sidJsonlAlloc(alloc, sid);
     defer alloc.free(name);
-    const bytes = try read(alloc, dir, name);
-    defer alloc.free(bytes);
+    const bytes = try read(input, dir, name);
+    defer input.free(bytes);
     var session = try pi.parseSession(alloc, bytes);
     session.revision.hash = digest(bytes);
     return session;
