@@ -427,37 +427,81 @@ fn waitMs(timeout_ms: u64) i32 {
 
 /// A test body that runs on its own thread, so a connect that regressed into
 /// the kernel's SYN-retry wait fails the suite in `limit_ms` instead of hanging
-/// it. `Ctx` supplies `done` and `run`; `run` stores whatever the test asserts.
-/// The thread is abandoned when the limit is missed — that is exactly the state
-/// the test exists to catch.
+/// it. Probes must own their inputs by value. Only a joined probe copies results
+/// to the caller. A late worker may outlive the caller and the test allocator.
 pub fn Bounded(comptime Ctx: type) type {
     return struct {
-        ctx: *Ctx,
+        const Shared = struct {
+            probe: Ctx,
+            left: std.atomic.Value(bool) = .init(false),
+
+            // Exactly two owners. The second to leave frees the probe, even
+            // when the worker finishes just as the waiter times out.
+            fn release(self: *Shared) void {
+                if (self.left.swap(true, .acq_rel)) std.heap.page_allocator.destroy(self);
+            }
+        };
+
+        result: *Ctx,
+        shared: *Shared,
         thread: std.Thread,
 
         pub fn start(ctx: *Ctx) !@This() {
-            return .{ .ctx = ctx, .thread = try std.Thread.spawn(.{}, call, .{ctx}) };
+            const shared = try std.heap.page_allocator.create(Shared);
+            errdefer std.heap.page_allocator.destroy(shared);
+            shared.* = .{ .probe = ctx.* };
+            return .{ .result = ctx, .shared = shared, .thread = try std.Thread.spawn(.{}, call, .{shared}) };
         }
 
-        /// `limit_ms` is only a backstop; a working deadline returns far sooner.
+        /// `limit_ms` is only a backstop. A working deadline returns far sooner.
         pub fn wait(self: *@This(), limit_ms: u64) !void {
+            defer self.shared.release();
+            errdefer self.thread.detach();
             const io = iog.get();
             const until = std.Io.Clock.now(.awake, io).nanoseconds +| @as(i96, limit_ms) * std.time.ns_per_ms;
-            while (!self.ctx.done.load(.acquire)) {
+            while (!self.shared.left.load(.acquire)) {
                 if (std.Io.Clock.now(.awake, io).nanoseconds >= until) return error.TestConnectHung;
-                std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+                try std.Io.sleep(io, .fromMilliseconds(10), .awake);
             }
             self.thread.join();
+            self.result.* = self.shared.probe;
         }
 
-        fn call(ctx: *Ctx) void {
-            ctx.run();
-            ctx.done.store(true, .release);
+        fn call(shared: *Shared) void {
+            defer shared.release();
+            shared.probe.run();
         }
     };
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
+
+test "NET-2 a late connect cannot write into the caller after the backstop" {
+    const Probe = struct {
+        changed: bool = false,
+        var proceed: std.atomic.Value(bool) = .init(false);
+        var wrote: std.atomic.Value(bool) = .init(false);
+
+        fn run(self: *@This()) void {
+            while (!proceed.load(.acquire)) std.atomic.spinLoopHint();
+            self.changed = true;
+            wrote.store(true, .release);
+        }
+    };
+
+    // Hold the worker behind the deadline. Even a late write must be private.
+    var caller: Probe = .{};
+    var bounded = try Bounded(Probe).start(&caller);
+    const result = bounded.wait(0);
+    Probe.proceed.store(true, .release);
+    try std.testing.expectError(error.TestConnectHung, result);
+    for (0..300) |_| {
+        if (Probe.wrote.load(.acquire)) break;
+        try std.Io.sleep(iog.get(), .fromMilliseconds(10), .awake);
+    }
+    try std.testing.expect(Probe.wrote.load(.acquire));
+    try std.testing.expect(!caller.changed);
+}
 
 /// A listener whose accept queue is full and that never accepts: Linux drops
 /// the SYN of the next connect (its `tcp_abort_on_overflow` is 0 on the CI
@@ -538,7 +582,6 @@ test "NET-1 a provider connect that is never answered ends at the deadline" {
     defer setTimeout(default_connect_timeout_ms);
 
     const Probe = struct {
-        done: std.atomic.Value(bool) = .init(false),
         port: u16,
         outcome: anyerror!void = error.Unexpected,
         elapsed_ns: i96 = 0,

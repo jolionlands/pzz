@@ -84,12 +84,49 @@ test "P17 serialize keeps full source text beyond the record limit" {
     try std.testing.expect(std.mem.endsWith(u8, e.content, big));
 }
 
-test "P17 serialize formats ISO timestamps as local shape" {
+test "P17 serialize formats ISO timestamps as local digits" {
+    const builtin = @import("builtin");
     var buf: [16]u8 = undefined;
     const s = ser.fmtLocalIso(&buf, "2026-01-02T03:04:05.000Z");
+    if (comptime builtin.os.tag != .windows and !builtin.link_libc) {
+        try std.testing.expectEqualStrings(ser.unknown, s);
+        return;
+    }
+    // Both the formatter and the unknown marker have the same separators.
+    // This instant is in January 2026 in every local time zone.
     try std.testing.expectEqual(@as(usize, 16), s.len);
-    try std.testing.expectEqual(@as(u8, '-'), s[4]);
-    try std.testing.expectEqual(@as(u8, ':'), s[13]);
+    try std.testing.expectEqualStrings("2026-01-", s[0..8]);
+    for (s, "0000-00-00 00:00") |actual, field| {
+        if (field == '0') {
+            try std.testing.expect(std.ascii.isDigit(actual));
+        } else {
+            try std.testing.expectEqual(field, actual);
+        }
+    }
+}
+
+test "P17 serialize reads numeric message times from a saved Pi session" {
+    const alloc = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"s","timestamp":"2025-06-02T00:00:00.000Z","cwd":"/work"}
+        \\{"type":"message","id":"a","parentId":null,"timestamp":"2025-06-02T00:00:00.000Z","message":{"role":"user","content":"hello","timestamp":1767323045123}}
+        \\{"type":"message","id":"b","parentId":"a","timestamp":"2025-06-02T00:00:01.000Z","message":{"role":"assistant","content":[{"type":"text","text":"hi"}],"timestamp":1.767323045123e12}}
+        \\{"type":"message","id":"c","parentId":"b","timestamp":"2025-06-02T00:00:02.000Z","message":{"role":"user","content":"later","timestamp":1e300}}
+        \\
+    ;
+    var session = try pi.parseSession(alloc, raw);
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const entries = try ser.render(arena.allocator(), session.entries.items);
+    try std.testing.expectEqual(@as(usize, 3), entries.len);
+    var buf: [16]u8 = undefined;
+    const expected = ser.fmtLocalMs(&buf, 1767323045123);
+    for (entries[0..2]) |e| {
+        try std.testing.expectEqualStrings(expected, e.timestamp);
+        try std.testing.expect(std.mem.indexOf(u8, e.content, expected) != null);
+    }
+    try std.testing.expectEqualStrings(ser.unknown, entries[2].timestamp);
 }
 
 test "P17 serialize keeps blank source messages and marks observations" {
@@ -137,10 +174,13 @@ test "P17 serialize message timestamp never falls back to entry metadata" {
 
 test "P17 serialize ISO offsets fractions and invalid timestamps" {
     try std.testing.expectEqual(@as(?i64, 1767323045123), ser.isoMs("2026-01-02T03:04:05.123Z"));
+    try std.testing.expectEqual(@as(?i64, 0), ser.isoMs("1969-12-31T19:00:00-0500"));
+    try std.testing.expectEqual(@as(?i64, 951782400000), ser.isoMs("2000-02-29T00:00:00Z"));
     try std.testing.expectEqual(ser.isoMs("2026-01-02T03:04:05Z"), ser.isoMs("2026-01-02T05:34:05+02:30"));
     for ([_][]const u8{
         "2026-01-02_03:04:05Z", "2026-01-02T03:04_05Z", "2026-01-02T25:04:05Z",
         "2026-01-02T03:60:05Z", "2026-01-02T03:04:60Z", "2026-01-02T03:04:05junk",
+        "1900-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "1970-01-01T00:00:00.Z",
         "2026-13-02T03:04:05Z", "2026-01-00T03:04:05Z", "2026-01-02T03:04:05+25:00",
     }) |raw| {
         try std.testing.expectEqual(@as(?i64, null), ser.isoMs(raw));

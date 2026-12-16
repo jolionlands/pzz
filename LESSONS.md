@@ -1867,3 +1867,17 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 
 - The std HTTP client reports a failed socket as a bare `ReadFailed` or `WriteFailed` and keeps the cause on the connection (`connection.stream_reader.err`, `stream_writer.err`; `std/http/Client.zig` `receiveHead` says so). `http_client.retryLoopWithPolicy` passed the bare name on, and `pi_http_error.transportText` keeps a bare request `ReadFailed` fatal on purpose (decoders and TLS records raise it too). So a reset while the head was awaited (the owner switching to a VPN mid-turn) ended the run as `runtime:provider_start:ReadFailed` with no retry. Take the cause off the connection where the std call fails (`readCause`/`writeCause`); keep the bare name only when no socket error is behind it.
 - A FIN and a RST are different tests. A peer that closes cleanly gives `HttpConnectionClosing`; only an abortive close (`SO_LINGER` 0, or the AFD abortive disconnect on Windows) reaches the socket-error path.
+
+## Local dates in Blackhole (2026-12-16)
+
+- Validate the calendar fields before converting them to unsigned integers for a fixed-width display. Zig 0.17 prints a sign on positive signed values.
+- Check the digits in a known date. Length and punctuation alone also match the unknown date marker.
+- Record the event time in milliseconds on a new Pi message. Keep the first timestamp across later chunks. Blackhole reads this field independently of the entry date.
+- Exercise time readers on a saved document. Its parser preserves JSON number text, which an in-memory integer fixture misses.
+- Keep an imported message timestamp separate from the entry date. Check missing, zero and nonzero values through an import and export.
+- Test adjacent assistant entries, including interrupted replies. A native stream stop can precede usage, so only an imported entry boundary should close the projected message.
+- Record whether a real entry date parsed to zero. Missing and malformed dates use the session date even when the message has its own timestamp.
+- Synchronize keyboard tests on a joined turn or the current setting row. A streamed prefix and a fixed delay can both arrive before the action is available.
+- Reject invalid fields and empty fractions before calculating a timestamp. Share calendar checks across saved entries, observer dates and HTTP retry dates.
+- A deadline can win before the client connects. Wake the test listener before joining it, and exercise shutdown with no client and a bounded wait.
+- Keep probe data alive until both the worker and its waiter have finished. A test timeout can return while the worker is still writing its result.

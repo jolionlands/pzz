@@ -35,7 +35,6 @@ test "NET-1 the provider request path gives up on a connect at the deadline" {
     defer net_connect.setTimeout(net_connect.default_connect_timeout_ms);
 
     const Probe = struct {
-        done: std.atomic.Value(bool) = .init(false),
         port: u16,
         outcome: anyerror!void = error.Unexpected,
         elapsed_ns: i96 = 0,
@@ -141,7 +140,6 @@ test "NET-2 a connection reset while the head is awaited is a retryable connecti
     defer if (!joined) server.cancel(io) catch {};
 
     const Probe = struct {
-        done: std.atomic.Value(bool) = .init(false),
         port: u16,
         outcome: anyerror!void = error.Unexpected,
 

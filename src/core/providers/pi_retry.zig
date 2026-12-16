@@ -93,30 +93,15 @@ fn dateMs(day: []const u8, month: []const u8, year: []const u8, time: []const u8
     if (iso[8] == ' ') iso[8] = '0';
     @memcpy(iso[11..19], time);
 
-    // isoToUnixMs converts UTC timestamps but would normalize impossible dates.
-    const y = digits(iso[0..4]) orelse return null;
-    const d = digits(iso[8..10]) orelse return null;
     const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
     for (months, 1..) |name, n| {
         if (!std.ascii.eqlIgnoreCase(name, month)) continue;
-        if (d == 0 or d > std.time.epoch.getDaysInMonth(y, @enumFromInt(n))) return null;
         iso[5] = '0' + @as(u8, @intCast(n / 10));
         iso[6] = '0' + @as(u8, @intCast(n % 10));
         break;
     } else return null;
-    if ((digits(time[0..2]) orelse return null) > 23 or
-        (digits(time[3..5]) orelse return null) > 59 or
-        (digits(time[6..8]) orelse return null) > 59) return null;
+    // Validate the calendar and clock fields in the shared UTC parser.
     return pi_format.isoToUnixMs(&iso);
-}
-
-fn digits(raw: []const u8) ?u16 {
-    var value: u16 = 0;
-    for (raw) |c| {
-        if (!std.ascii.isDigit(c)) return null;
-        value = value * 10 + (c - '0');
-    }
-    return value;
 }
 
 /// One failed provider attempt as `retryProviderRequest` sees it.
