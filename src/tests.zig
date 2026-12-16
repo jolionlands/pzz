@@ -25,6 +25,8 @@ comptime {
     _ = @import("app/tls.zig");
     _ = @import("app/version.zig");
     _ = @import("app/runtime.zig");
+    _ = @import("app/tui_voice.zig");
+    _ = @import("app/voice_pipe.zig");
     // Imported here by name, not only through the files that use them: a filtered run
     // (`-Dtest-filter`) analyses little besides the tests it selects, and it finds the tests of
     // a file only when something it analyses names the file. This block is always analysed.

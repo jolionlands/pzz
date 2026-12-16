@@ -66,6 +66,8 @@ pub const Reader = struct {
     /// Optional shorter poll interval (e.g. 33 ms during the ~850 ms startup
     /// animation) that reverts to `default_wait_ms` when null.
     wait_override_ms: ?u32 = null,
+    /// A Pi-profile TUI may be drawing on stderr while stdout is a pipe.
+    draw_fd: ?std.posix.fd_t = null,
     viewport: ?term.Size = null,
     last_size_check_ms: ?u64 = null,
     resize_pending: bool = false,
@@ -275,6 +277,16 @@ pub const Reader = struct {
         return false;
     }
 
+    /// Includes an undecided Escape, a split CSI sequence and the tail
+    /// of a console input batch. Deliver these to the current keyboard owner.
+    pub fn hasBufferedInput(self: *const Reader) bool {
+        if (self.pos < self.len or self.in_paste or self.discard_csi) return true;
+        if (builtin.os.tag == .windows) {
+            return self.console_text.pos < self.console_text.len or self.console_text.high != null;
+        }
+        return false;
+    }
+
     /// Read next input event. May block up to VTIME (100ms).
     pub fn next(self: *Reader) Event {
         return self.nextWithRead(readReady);
@@ -300,7 +312,7 @@ pub const Reader = struct {
             self.last_size_check_ms = now;
             self.resize_pending = false;
         } else if (!term.pollResize()) return null;
-        const actual = term.size(std.Io.File.stdout().handle) orelse return null;
+        const actual = term.size(self.draw_fd orelse std.Io.File.stdout().handle) orelse return null;
         return if (actual.w != frame.w or actual.h != frame.h) actual else null;
     }
 
@@ -2478,6 +2490,7 @@ fn mapCsiParam(seq: []const u8) Event {
     // Model cycling first: "16;5u"/"16;6u" would otherwise fall through to the
     // kitty branch below, which only knows letter codepoints and would drop them.
     if (mapModelCycleSeq(seq)) |ev| return ev;
+    if (std.mem.eql(u8, seq, "20~")) return .{ .key = .f9 };
     if (seq.len == 3 and seq[0] == '1' and seq[2] == '~') {
         return switch (seq[1]) {
             '5' => .{ .key = .f5 },
@@ -4067,7 +4080,7 @@ test "the kitty flags report is swallowed and notes the protocol" {
 }
 
 test "shortcut editor reads unmodified function keys from VT and Windows function key records" {
-    inline for (.{ "15~", "17~", "18~", "19~" }, .{ .f5, .f6, .f7, .f8 }, 0..) |seq, key, i| {
+    inline for (.{ "15~", "17~", "18~", "19~", "20~" }, .{ .f5, .f6, .f7, .f8, .f9 }, 0..) |seq, key, i| {
         try expectKey(mapCsiParam(seq), key);
         if (builtin.os.tag == .windows) {
             const record = Reader.ConsoleInputRecord{ .event_type = 1, .event = .{ .key = .{ .key_down = 1, .repeat_count = 1, .virtual_key_code = 0x74 + i } } };

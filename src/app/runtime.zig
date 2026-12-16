@@ -86,6 +86,7 @@ const center_presence = @import("center_presence.zig");
 const center_sessions = @import("center_sessions.zig");
 const tui_mcp = @import("tui_mcp.zig");
 const tui_keys = @import("tui_keys.zig");
+const tui_voice = @import("tui_voice.zig");
 const StartupVcs = @import("startup_vcs.zig").Candidates;
 const blackhole_overlay = @import("../modes/tui/blackhole_overlay.zig");
 /// Row P21: the owner's `pi-advisor-flow` 0.8.3 package, native.
@@ -4660,6 +4661,7 @@ fn stdoutFd() std.posix.fd_t {
 const TuiHooks = struct {
     memory: ?*core.session.MemoryStore = null,
     stdin_fd: std.posix.fd_t = default_stdin_fd,
+    draw_fd: ?std.posix.fd_t = null,
     live: ?bool = null,
     raw_mode: bool = true,
     exit_on_idle: bool = false,
@@ -6705,6 +6707,10 @@ fn execWithIoTuiHooksOwned(
         defer alloc.free(startup_warnings);
         var tui_launch = tui_hooks;
         tui_launch.startup_warnings = startup_warnings;
+        // Only a real output terminal can show microphone state privately.
+        // A Pi profile can route the TUI to stderr when stdout is a pipe.
+        if (out == null and run_cmd.mode == .tui)
+            tui_launch.draw_fd = if (tui_writer == &stderr_bw.interface) iog.stderr().handle else stdoutFd();
         if (in_memory) tui_launch.memory = &memory_store;
 
         if (run_cmd.profile != null and tools_rt.pi != null) {
@@ -7942,7 +7948,7 @@ fn runTui(
     const safe_branch = try ensureUtf8OrSanitize(alloc, branch);
     defer if (safe_branch.owned) |o| alloc.free(o);
 
-    const tsz = tui_term.size(stdoutFd()) orelse tui_term.Size{ .w = 80, .h = 24 };
+    const tsz = tui_term.size(tui_hooks.draw_fd orelse stdoutFd()) orelse tui_term.Size{ .w = 80, .h = 24 };
     // A Pi-profile run that named no theme draws in pi's own palette (UX-37):
     // pi's default `system` theme is generated from the terminal, so pz uses
     // its indexed tier instead of a fixed rgb palette. The choice is made
@@ -8201,6 +8207,7 @@ fn runTui(
     // Keep input read ahead during a startup prompt for the live editor.
     var reader = tui_input.Reader.init(stdin_fd);
     defer reader.deinit();
+    reader.draw_fd = tui_hooks.draw_fd;
     var prompt_ask_ctx = PromptAskCtx{
         .ask_ui = &ask_ui_ctx,
         .reader = &reader,
@@ -8751,6 +8758,9 @@ fn runTui(
             .show_url = @import("mcp_cmd.zig").openInBrowser,
         } };
         defer mcp_panel.login.deinit();
+        var dictation: tui_voice.Session = .{};
+        defer dictation.close(&ui);
+        var drain_voice_keys = false;
         var center_cache: center_index.Cache = .{};
         defer center_cache.deinit();
         var center_job: ?*center_index.Job = null;
@@ -8872,7 +8882,7 @@ fn runTui(
                     try ui.draw(out);
                 }
             }
-            if (foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
+            if (!dictation.active() and foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
                 .sid = sid.*,
                 .model = model,
                 .provider_label = provider_label,
@@ -8901,7 +8911,7 @@ fn runTui(
             // P23-C: `pi-web-access` re-reads the new session's retained results on
             // `session_start` (`/resume`, `/fork`, `/new`; `index.ts:1813`).
             try web_access_cmds.syncSession(sid.*, iog.unixMilli());
-            if (foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
+            if (!dictation.active() and foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
 
             // pi's `/resume` selector reads its rows in slices: one per pass,
             // and no wait for a key while files are left.
@@ -8909,7 +8919,7 @@ fn runTui(
                 _ = try reportLoadFailures(alloc, &ui);
                 try ui.draw(out);
             };
-            reader.wait_override_ms = loopWaitMs(startup_anim.active, &ui);
+            reader.wait_override_ms = if (dictation.active()) 50 else loopWaitMs(startup_anim.active, &ui);
             const ev = if (builtin.is_test and tui_hooks.test_hooks != null and tui_hooks.test_hooks.?.next_event != null)
                 tui_hooks.test_hooks.?.next_event.?(tui_hooks.test_hooks.?.context, &test_view)
             else
@@ -8918,6 +8928,40 @@ fn runTui(
             // EOF can finish a partial paste. Do not redraw or submit it.
             // Leave through the normal cancel and join defers.
             if (reader.input_closed) return;
+            if (drain_voice_keys) {
+                drain_voice_keys = reader.hasBufferedInput();
+                switch (ev) {
+                    .err, .notify, .resize, .none => {},
+                    else => continue,
+                }
+            }
+            const voice_busy = live_turn.isBusy() or settings_turn.current != null or foreground.job != null or pending.total() != 0;
+            // While the microphone owns the keyboard, a finish keystroke
+            // must not also send, queue, clear or execute the resulting draft.
+            if (dictation.active()) {
+                if (voice_busy or ui.ov != null) {
+                    dictation.close(&ui);
+                    try ui.tr.infoText("Voice cancelled because the active task changed.");
+                } else switch (ev) {
+                    .key => |k| try dictation.key(&ui, k, core.loop.RequestClock.now()),
+                    .resize => |s| if (s.w < 18 or s.h < 2) {
+                        dictation.close(&ui);
+                        try ui.tr.infoText("Voice cancelled. Widen the terminal to show recording controls.");
+                    },
+                    else => {},
+                }
+                const changed = try dictation.tickInput(&ui, core.loop.RequestClock.now(), &reader);
+                if (!dictation.active()) {
+                    drain_voice_keys = reader.hasBufferedInput();
+                    ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
+                    try ui.updatePreview();
+                }
+                if (changed or !dictation.active() or ev == .key) try ui.draw(out);
+                switch (ev) {
+                    .err, .resize, .notify => {},
+                    else => continue,
+                }
+            }
             switch (ev) {
                 .key => |key| {
                     // Any key snaps the crest's intro to its settled frame;
@@ -8930,6 +8974,23 @@ fn runTui(
                         if (!ui.ed.searchingHistory() and foreground.job == null) {
                             ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                             try ui.updatePreview();
+                        }
+                        try ui.draw(out);
+                        continue;
+                    }
+                    // Only the direct key or a literal local command can
+                    // open a microphone. Prompts, RPC and startup cannot.
+                    if (ui.ov == null and (key == .f9 or
+                        (key == .enter and std.mem.eql(u8, localDraftCommand(ui.editorText()) orelse "", "voice"))))
+                    {
+                        last_cancel_ms = 0;
+                        const display = if (tui_hooks.draw_fd) |fd| (if (isTtyFd(fd)) tui_term.size(fd) else null) else null;
+                        if (display == null) {
+                            try ui.tr.infoText("Voice needs a visible terminal. Run pz without redirecting the display.");
+                        } else if (display.?.w < 18 or display.?.h < 2) {
+                            try ui.tr.infoText("Voice: widen the terminal to show recording controls.");
+                        } else {
+                            try dictation.start(alloc, &ui, if (key == .f9) .shortcut else .command, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now());
                         }
                         try ui.draw(out);
                         continue;
@@ -13854,6 +13915,7 @@ fn handleSlashCommandWithStore(
             const rows: usize = if (resume_view) |view| view.ui.transcriptHeight() else 0;
             try writeSlashHelp(out, width, rows);
         },
+        .voice => try out.writeAll("Use F9 or /voice in the interactive composer to dictate a draft.\n"),
         .quit, .exit => return .quit,
         .session => {
             const context_only = std.mem.eql(u8, cmd, "context");
@@ -16564,6 +16626,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "hotkeys", .desc = "Keyboard shortcuts" },
     // B5: both pickers offer these two; the list names them too.
     .{ .name = "keys", .desc = "Edit keyboard shortcuts" },
+    .{ .name = "voice", .desc = "Dictate a draft offline (F9)" },
     .{ .name = "image", .usage = "<path>", .desc = "Preview a local image" },
     // `/exit` is `/quit` under its other name, and the list spells both.
     .{ .name = "quit", .alias = "exit", .desc = "Exit" },
@@ -19152,7 +19215,7 @@ fn reservedLocalAction(text: []const u8) bool {
     const name = localDraftCommand(text) orelse return false;
     const cmd = resources.slash_cmd_map.get(name) orelse return false;
     return switch (cmd) {
-        .clone, .import, .trust, .llama => true,
+        .clone, .import, .trust, .llama, .voice => true,
         else => false,
     };
 }
@@ -33235,6 +33298,18 @@ test "MW03C LiveTurn retains owned context through actual thread completion and 
 fn commandPickerSubmits(text: []const u8, selected: []const u8) bool {
     return std.mem.indexOfScalar(u8, text, ' ') != null or
         (std.mem.startsWith(u8, text, "/") and std.mem.eql(u8, text[1..], selected));
+}
+
+test "VOICE-FLOW local only, reserved ahead of templates and never queued" {
+    try std.testing.expect(resources.templateReserved("voice"));
+    try std.testing.expect(reservedLocalAction("/voice"));
+    try std.testing.expect(reservedLocalAction("  /voice some words"));
+    try std.testing.expect(!reservedLocalAction("review /voice"));
+    try std.testing.expect(!reservedLocalAction("/voiceover"));
+    const picker = tui_cmdpicker.Picker.update("voice") orelse return error.TestUnexpectedResult;
+    const pi = tui_cmdpicker.Picker.updatePi("voice") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("voice", picker.selected().name);
+    try std.testing.expectEqualStrings("voice", pi.selected().name);
 }
 
 test "/model typed in full is the picker's selection and Enter submits it" {

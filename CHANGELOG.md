@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Offline voice drafts
+
+- Press F9 or enter `/voice` in the interactive composer to dictate in English with the optional offline voice pack. The microphone meter shows input, time left and how to cancel. F9 or Enter finishes the recording and leaves the words in your draft for review.
+- Build the pack alongside the application with `zig build voice`. The standard build keeps working without audio dependencies.
+
 ### P20 part C: the rest of the `pi-subagents` commands
 
 - `/subagent-cost` collects from the session branch, the tool-result details, the workflow

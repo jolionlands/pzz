@@ -25,6 +25,7 @@ const path_complete_mod = @import("path_complete.zig");
 const image_mod = @import("image.zig");
 const spinner = @import("spinner.zig");
 pub const AgentActivity = @import("agent_activity.zig").Activity;
+const Voice = @import("voice.zig").Meter;
 
 pub const Ui = struct {
     alloc: std.mem.Allocator,
@@ -74,6 +75,7 @@ pub const Ui = struct {
     /// dequeue hint, newline separated. Empty when nothing is queued.
     queue_text: []u8 = &.{},
     agents: AgentActivity = .{},
+    voice: ?Voice = null,
     /// Pi-profile mode: the TUI renders what Pi 1.4.0 renders where the two
     /// differ (status line, tool blocks, no scrollbar). Native pz keeps its own.
     pi: bool = false,
@@ -532,10 +534,11 @@ pub const Ui = struct {
     /// numbers, so a scroll to a prompt lands where the render expects it.
     pub fn transcriptHeight(self: *const Ui) usize {
         const room = self.chatRoom();
-        return room - self.agentHeight(room);
+        return room - self.stripHeight(room);
     }
 
-    fn agentHeight(self: *const Ui, room: usize) usize {
+    fn stripHeight(self: *const Ui, room: usize) usize {
+        if (self.voice != null) return @min(room, 2);
         return if (self.ov == null) self.agents.height(self.frm.w, room) else 0;
     }
 
@@ -713,8 +716,14 @@ pub const Ui = struct {
         const avail_ed = if (h > footer_h + border_h + plan_h + 1) h - footer_h - border_h - plan_h - 1 else 1;
         const editor_h: usize = @min(@min(want_ed, max_ed), avail_ed);
         const room = self.chatRoom();
-        const agent_h = self.agentHeight(room);
-        const tx_h = room - agent_h;
+        // A short terminal or a multiline draft can leave no chat rows.
+        // Recording must still have a visible stop/cancel affordance.
+        if (self.voice) |mic| if (room < 2) {
+            try mic.draw(&self.frm, 0);
+            return .{ .tx_rows = 0, .cursor = null, .selector_panel = true };
+        };
+        const strip_h = self.stripHeight(room);
+        const tx_h = room - strip_h;
         const editor_top = room + plan_h;
 
         if (!skip_transcript and tx_h > 0 and w > 0) {
@@ -732,7 +741,9 @@ pub const Ui = struct {
         if (border_h >= 1 and editor_h > 0) {
             try self.drawBorderWithStatus(editor_top);
         }
-        try self.agents.draw(&self.frm, tx_h, agent_h);
+        if (self.voice) |mic| {
+            try mic.draw(&self.frm, tx_h);
+        } else try self.agents.draw(&self.frm, tx_h, strip_h);
 
         if (q_h > 0 and w > 0) {
             var lines = std.mem.splitScalar(u8, self.queue_text, '\n');
@@ -760,7 +771,7 @@ pub const Ui = struct {
             // (`resolveFakeCursors`, `tui:1087-1094`). Only the regular-mode
             // renderer has a fake cursor: native pz and fullscreen keep their
             // visible hardware cursor, byte for byte.
-            const fake_cursor: ?EditorCursorCell = if (self.main != null and self.ov == null and
+            const fake_cursor: ?EditorCursorCell = if (self.main != null and self.ov == null and self.voice == null and
                 w > 1 and !self.main.?.show_hw_cursor)
                 .{
                     .row = editor_top + @min(border_h, 1) + (wi.cur_row - ed_scroll),
@@ -813,7 +824,7 @@ pub const Ui = struct {
 
         // The hardware cursor goes on the editor's cursor cell unless a
         // selector owns the editor slot.
-        const cursor: ?main_screen.Cursor = if (editor_h > 0 and self.ov == null and w > 1) blk: {
+        const cursor: ?main_screen.Cursor = if (editor_h > 0 and self.ov == null and self.voice == null and w > 1) blk: {
             const pad: usize = 1;
             const ed_y_base = editor_top + @min(border_h, 1);
             const ed_scroll = if (wi.cur_row >= editor_h) wi.cur_row - editor_h + 1 else 0;
@@ -5430,6 +5441,87 @@ test "PZZ fleet narrow activity keeps urgency, timeout and remainder intact" {
         _ = try uxj11Find(vs, a, "F6 Esc stop 1 timed out +2");
         _ = try uxj11Find(vs, a, "draft");
     }
+}
+
+test "VOICE-UI status, deadline and controls stay visible beside the unsent draft" {
+    const a = std.testing.allocator;
+    for ([_]usize{ 28, 34, 64, 110 }) |w| for ([_]bool{ false, true }) |regular| {
+        var ui = try Ui.init(a, w, 18, "m", "p");
+        defer ui.deinit();
+        ui.setPiMode(regular);
+        if (regular) ui.enableMainScreen();
+        var vs = try vscreen_mod.VScreen.init(a, w, 18);
+        defer vs.deinit();
+        try ui.ed.insertSlice("draft intact");
+        const room = ui.transcriptHeight();
+        ui.voice = .{ .phase = .listening, .seconds_left = 4 };
+        ui.voice.?.push(95);
+        try std.testing.expectEqual(room - 2, ui.transcriptHeight());
+        var raw: [32768]u8 = undefined;
+        var out = TestBuf.init(&raw);
+        try ui.draw(&out);
+        vs.feed(out.view());
+        for ([_][]const u8{ "Listening", "4s left", "F9", "Finish", "Esc", "Cancel", "draft intact" }) |s| {
+            _ = try uxj11Find(vs, a, s);
+        }
+        ui.voice = .{ .phase = .decoding, .seconds_left = 17 };
+        out = TestBuf.init(&raw);
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "Transcribing");
+        _ = try uxj11Find(vs, a, "17s max");
+        ui.voice = null;
+        try std.testing.expectEqual(room, ui.transcriptHeight());
+    };
+}
+
+test "VOICE-UI compact countdown, silent input and stopped mic have distinct cues" {
+    const a = std.testing.allocator;
+    for ([_]usize{ 18, 22, 24, 64 }) |w| {
+        var ui = try Ui.init(a, w, 14, "m", "p");
+        defer ui.deinit();
+        var vs = try vscreen_mod.VScreen.init(a, w, 14);
+        defer vs.deinit();
+        var raw: [32768]u8 = undefined;
+        ui.voice = .{ .phase = .listening, .seconds_left = 28 };
+        var out = TestBuf.init(&raw);
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "Listening");
+        _ = try uxj11Find(vs, a, "28s");
+        _ = try uxj11Find(vs, a, "Esc");
+        if (w >= 64) {
+            _ = try uxj11Find(vs, a, "No signal");
+            ui.voice.?.push(100);
+            out = TestBuf.init(&raw);
+            try ui.draw(&out);
+            vs.feed(out.view());
+            try std.testing.expectError(error.TestUnexpectedResult, uxj11Find(vs, a, "No signal"));
+            _ = try uxj11Find(vs, a, "█");
+        }
+        ui.voice = .{ .phase = .slow, .seconds_left = 240 };
+        out = TestBuf.init(&raw);
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "Transcribing");
+        _ = try uxj11Find(vs, a, "240s");
+        if (w >= 64) _ = try uxj11Find(vs, a, "Slower CPU · Mic off");
+    }
+}
+
+test "VOICE-UI small resizes keep the mic state, not an obscured editor" {
+    const a = std.testing.allocator;
+    var ui = try Ui.init(a, 28, 10, "m", "p");
+    defer ui.deinit();
+    try ui.ed.insertSlice("draft intact");
+    ui.voice = .{ .phase = .listening, .seconds_left = 11 };
+    for ([_]usize{ 28, 16, 3, 1, 90 }) |w| {
+        try ui.resize(w, 2);
+        const info = try ui.paint(false);
+        try std.testing.expect(info.cursor == null);
+        try std.testing.expectEqual(@as(usize, 0), info.tx_rows);
+    }
+    try std.testing.expectEqualStrings("draft intact", ui.editorText());
 }
 
 test "PZZ fleet live activity respects editor and queue in both layouts and expires" {

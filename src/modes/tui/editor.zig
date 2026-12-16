@@ -81,6 +81,7 @@ pub const Key = union(enum) {
     f6: void,
     f7: void,
     f8: void,
+    f9: void,
     page_up: void,
     page_down: void,
     ctrl_home: void,
@@ -455,6 +456,59 @@ pub const Editor = struct {
         self.cur += s.len;
     }
 
+    /// Word motion can leave a cursor inside the text of a Pi paste.
+    /// Inserting there would make the original payload disappear on submit.
+    pub fn insidePasteMarker(self: *const Editor) bool {
+        if (!self.hasPastes()) return false;
+        const start = std.mem.lastIndexOfScalar(u8, self.text()[0..self.cur], '[') orelse return false;
+        const marker = self.markerAt(start) orelse return false;
+        return self.cur < start + marker.len;
+    }
+
+    fn checkDictationMarkers(self: *const Editor, words: []const u8, before: bool, after: bool) !void {
+        if (self.insidePasteMarker()) return error.VoicePasteMarker;
+        // Check both seams too. For example, dictating "paste #1" between
+        // brackets must never introduce a reference to a hidden payload.
+        const left = self.text()[0..self.cur];
+        const start = std.mem.lastIndexOfScalar(u8, left, '[') orelse left.len;
+        if (start == left.len and std.mem.indexOfScalar(u8, words, '[') == null) return;
+        const preview = try std.mem.concat(self.alloc, u8, &.{
+            left[start..],          if (before) " " else "", words,
+            if (after) " " else "", self.text()[self.cur..],
+        });
+        defer self.alloc.free(preview);
+        const gap = left.len - start;
+        const end = gap + @as(usize, @intFromBool(before)) + words.len + @as(usize, @intFromBool(after));
+        for (preview[0..end], 0..) |c, i| {
+            if (c != '[') continue;
+            const m = parseMarkerAt(preview, i) orelse continue;
+            if (i + m.len > gap) return error.VoicePasteMarker;
+        }
+    }
+
+    /// Dictation is one undoable insertion. Keep the words visible even in a
+    /// Pi profile where a long bracketed paste would become a hidden marker.
+    pub fn dictate(self: *Editor, words: []const u8) !void {
+        if (words.len == 0 or !std.unicode.utf8ValidateSlice(words)) return error.InvalidTranscript;
+        const left = self.text()[0..self.cur];
+        const right = self.text()[self.cur..];
+        const before = left.len != 0 and std.mem.indexOfScalar(u8, " \t\r\n([{", left[left.len - 1]) == null and std.mem.indexOfScalar(u8, ",.!?:;)]}", words[0]) == null;
+        const after = right.len != 0 and std.mem.indexOfScalar(u8, " \t\r\n,.!?:;)]}", right[0]) == null;
+        if (self.pi_markers) try self.checkDictationMarkers(words, before, after);
+        const gap: usize = @intFromBool(before);
+        const len = gap + words.len + @as(usize, @intFromBool(after));
+        // Nothing can fail after taking the undo snapshot.
+        try self.buf.ensureUnusedCapacity(self.alloc, len);
+        try self.snapshot(.other);
+        const dest = self.buf.addManyAtAssumeCapacity(self.cur, len);
+        if (before) dest[0] = ' ';
+        @memcpy(dest[gap..][0..words.len], words);
+        if (after) dest[len - 1] = ' ';
+        self.cur += len;
+        self.yank_mark = null;
+        self.last_was_kill = false;
+    }
+
     /// Insert a bracketed paste (UX-08). A Pi-profile editor goes through pi's
     /// own handlePaste rule; native pz types the text in place.
     pub fn paste(self: *Editor, raw: []const u8) !void {
@@ -786,7 +840,7 @@ pub const Editor = struct {
                 // messages in front of it when it aborts a running turn.
                 break :blk .interrupt;
             },
-            .f5, .f6, .f7, .f8 => .none,
+            .f5, .f6, .f7, .f8, .f9 => .none,
             .tab => .tab_complete,
             .page_up => .scroll_up,
             .page_down => .scroll_down,
@@ -1690,6 +1744,58 @@ test "ctrl-] cancel with non-char key" {
         \\[]u8
         \\  "text=hello|cur=0|hist_len=0|hist_idx=null|kr_len=0|jump=false"
     ).expectEqual(snap);
+}
+
+test "VOICE-EDIT cannot split, repeat or assemble a stored paste marker" {
+    const a = std.testing.allocator;
+    var ed = Editor.init(a);
+    defer ed.deinit();
+    ed.pi_markers = true;
+    const payload: [1001]u8 = @splat('x');
+    try ed.handlePaste(&payload);
+    const marker = "[paste #1 1001 chars]";
+    try std.testing.expectEqualStrings(marker, ed.text());
+    ed.cur = "[paste #1 1001 ".len;
+    try std.testing.expectError(error.VoicePasteMarker, ed.dictate("hello"));
+    try std.testing.expectEqualStrings(marker, ed.text());
+    ed.cur = ed.text().len;
+    try std.testing.expectError(error.VoicePasteMarker, ed.dictate("read [paste #1]"));
+    try ed.dictate("again");
+    const expanded = try ed.expandPastes(a, ed.text());
+    defer a.free(expanded);
+    try std.testing.expectEqualStrings(&payload ++ " again", expanded);
+    try ed.insertSlice(" []");
+    ed.cur -= 1;
+    try std.testing.expectError(error.VoicePasteMarker, ed.dictate("paste #1"));
+    try std.testing.expectEqualStrings(marker ++ " again []", ed.text());
+}
+
+test "VOICE-EDIT inserts at UTF-8 cursor with one undo, no hidden paste or lost suffix" {
+    for ([_]bool{ true, false }) |pi| {
+        var ed = Editor.init(std.testing.allocator);
+        defer ed.deinit();
+        ed.pi_markers = pi;
+        try ed.setText("Check π!");
+        _ = try ed.apply(.left);
+        try ed.dictate("again");
+        try std.testing.expectEqualStrings("Check π again!", ed.text());
+        _ = try ed.apply(.ctrl_z);
+        try std.testing.expectEqualStrings("Check π!", ed.text());
+        try std.testing.expectEqual("Check π".len, ed.cursor());
+        try ed.setText("tail");
+        _ = try ed.apply(.home);
+        try ed.dictate("start");
+        try std.testing.expectEqualStrings("start tail", ed.text());
+        try ed.setText("(");
+        try ed.dictate("voice");
+        try std.testing.expectEqualStrings("(voice", ed.text());
+        const chunk: [1024]u8 = @splat('x');
+        try ed.dictate(&chunk);
+        try std.testing.expectEqual("(voice ".len + 1024, ed.text().len);
+        try std.testing.expect(!ed.hasPastes());
+        _ = try ed.apply(.ctrl_z);
+        try std.testing.expectEqualStrings("(voice", ed.text());
+    }
 }
 
 test "undo restores previous state" {

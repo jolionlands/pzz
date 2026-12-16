@@ -88,6 +88,7 @@ pub const entries = [_]Entry{
     .{ .keys = "ESC", .action = "Clear input / Cancel", .bytes = "\x1b", .expect = .lone_esc },
     .{ .keys = "Ctrl+C", .action = "Clear input / Quit", .bytes = "\x03", .expect = .{ .key = .ctrl_c } },
     .{ .keys = "Ctrl+D", .action = "Quit (when input empty)", .bytes = "\x04", .expect = .{ .key = .ctrl_d } },
+    .{ .keys = "F9", .action = "Start or finish local dictation", .bytes = "\x1b[20~", .expect = .{ .key = .f9 } },
     .{
         .id = .editor_undo,
         .chord = keybindings.Chord{ .ctrl = true, .base = .{ .char = 'z' } },
@@ -993,7 +994,7 @@ const pi_edit_rows = [_][2][]const u8{
 /// pi's Other table (`interactive-mode.js:5734-5763`). The rows pi rebinds on
 /// Windows use the Windows chords there (`core/keybindings.js:13-65`:
 /// `ctrl+q`, `alt+q`, `alt+v`, `alt+p`, no `ctrl+z` for suspend).
-fn piOtherRows(win: bool) [19][2][]const u8 {
+fn piOtherRows(win: bool) [20][2][]const u8 {
     return .{
         .{ "Tab", "Path completion / accept autocomplete" },
         .{ "Escape", "Cancel autocomplete / abort streaming" },
@@ -1007,6 +1008,7 @@ fn piOtherRows(win: bool) [19][2][]const u8 {
         .{ "Ctrl+O", "Toggle tool output expansion" },
         .{ "Ctrl+T", "Toggle thinking block visibility" },
         .{ "Ctrl+G", "Edit message in external editor" },
+        .{ "F9", "Start or finish local dictation" },
         .{ "Ctrl+X", "Copy selection or last assistant message" },
         .{ if (win) "Ctrl+Q" else "Alt+Enter", "Queue follow-up message" },
         .{ if (win) "Alt+Q" else "Alt+Up", "Restore queued messages" },

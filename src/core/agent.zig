@@ -1903,7 +1903,8 @@ test "Linux close range syscall errors propagate in a libc build" {
     try testing.expectError(error.InvalidCloseRange, linuxFdRange(4, 3, .{ .UNSHARE = false, .CLOEXEC = false }));
 }
 
-fn markOpenFdsCloexec() !void {
+/// Keep open non-stdio descriptors out of bundled helpers on POSIX.
+pub fn markOpenFdsCloexec() !void {
     if (@import("builtin").os.tag == .linux) {
         try linuxFdRange(3, std.math.maxInt(std.posix.fd_t), .{ .UNSHARE = false, .CLOEXEC = true });
         return;
