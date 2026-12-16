@@ -4,9 +4,11 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 import pack
+import runtime_pack
 
 
 class Packaging(unittest.TestCase):
@@ -131,6 +133,57 @@ class Packaging(unittest.TestCase):
         for os_name, arch in [("linux", "x86"), ("wasi", "wasm32"), ("linux", "arm")]:
             with self.assertRaises(ValueError):
                 pack.target(os_name, arch)
+
+
+class RuntimePackaging(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / "voice-runtime"
+        self.source = self.root / "tiny.zip"
+        self.target = ("windows", "aarch64")
+        self.files = ["LICENSE", "Privacy.md", "ThirdPartyNotices.txt",
+                      "lib/onnxruntime.dll", "lib/onnxruntime_providers_shared.dll"]
+        with zipfile.ZipFile(self.source, "w") as z:
+            for name in self.files + ["../unlisted.dll", "bin/unrelated.exe"]:
+                z.writestr("test/" + name, b"pinned content")
+        self.good = self.source.read_bytes()
+        pin = ("test.zip", len(self.good), hashlib.sha256(self.good).hexdigest())
+        patch = mock.patch.dict(runtime_pack.ARCHIVES, {self.target: pin})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_uses_only_known_files_in_a_verified_archive(self):
+        runtime_pack.install(self.out, self.target, self.source)
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {Path(name).name for name in self.files} | {"SHA256SUMS"})
+        self.assertEqual({self.out, self.source}, set(self.root.iterdir()))
+        self.assertIn("onnxruntime.dll", (self.out / "SHA256SUMS").read_text())
+        runtime_pack.install(self.out, self.target, self.source)
+
+    def test_rejects_tampering_before_archive_access(self):
+        for damaged in [self.good + b"1", self.good[:-1], self.good[:-1] + b"x"]:
+            self.source.write_bytes(damaged)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                runtime_pack.install(self.out, self.target, self.source)
+            self.assertFalse(self.out.exists())
+
+    def test_refuses_unknown_platform_or_downgrade(self):
+        with self.assertRaises(ValueError):
+            runtime_pack.acquire(("linux", "mips"))
+        with self.assertRaises(ValueError):
+            runtime_pack.SecureRedirect().redirect_request(
+                None, None, 302, "Found", {}, "http://example.org/runtime.zip")
+
+    def test_keeps_existing_directory_intact(self):
+        self.out.mkdir()
+        extra = self.out / "other"
+        extra.write_bytes(b"user data")
+        with self.assertRaises(ValueError):
+            runtime_pack.install(self.out, self.target, self.source)
+        self.assertEqual(extra.read_bytes(), b"user data")
+        self.assertEqual([extra], list(self.out.iterdir()))
 
 
 if __name__ == "__main__":

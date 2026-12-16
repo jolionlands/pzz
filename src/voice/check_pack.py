@@ -51,6 +51,7 @@ def check(directory, sample):
 
         def decode():
             return subprocess.run([kit / binary, "--wav", sample], cwd=tmp,
+                                  env=dict(os.environ, PZ_VOICE_DIR=str(Path(tmp) / "settings")),
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
 
         timings = []

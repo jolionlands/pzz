@@ -287,6 +287,20 @@ pub const Reader = struct {
         return false;
     }
 
+    /// An Enter just beyond a full input window is still typeahead. Preserve
+    /// it for the current keyboard owner before presenting a confirmation.
+    pub fn voiceTypeahead(self: *Reader) !bool {
+        if (self.hasBufferedInput() or self.input_closed) return true;
+        self.compact();
+        const count = try self.readCancelReady(0, self.buf.len);
+        if (count == read_eof) {
+            self.input_closed = true;
+            return true;
+        }
+        self.len += count;
+        return self.hasBufferedInput();
+    }
+
     /// Read next input event. May block up to VTIME (100ms).
     pub fn next(self: *Reader) Event {
         return self.nextWithRead(readReady);

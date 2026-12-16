@@ -236,6 +236,17 @@ jobs:
         run: python src/voice/pack.py --os ${{ matrix.os }} --arch ${{ matrix.arch }} --out kit/voice
       - name: transcribe the speech fixture and reject a damaged model
         run: python src/voice/check_pack.py kit/voice example.wav
+      - name: stage the pinned CPU speech runtime
+        run: python src/voice/runtime_pack.py --os ${{ matrix.os }} --arch ${{ matrix.arch }} --out kit/voice-runtime
+      - name: check model installation, offline selection and silent speech rendering
+        run: python src/voice/check_models.py kit/voice example.wav
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: voice-runtime-${{ matrix.arch }}-windows
+          path: kit/voice-runtime/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
@@ -270,6 +281,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pz-aarch64-windows-voice
+          path: kit/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/download-artifact@v4
+        with:
+          name: voice-runtime-aarch64-windows
+          path: kit/voice-runtime/
+      - name: verify the optional speech runtime
+        run: |
+          test -s kit/voice-runtime/onnxruntime.dll
+          (cd kit/voice-runtime && sha256sum -c SHA256SUMS)
+          cp src/voice/REGISTRY.md kit/REGISTRY.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pz-aarch64-windows-voice-full
           path: kit/
           if-no-files-found: error
           retention-days: 7

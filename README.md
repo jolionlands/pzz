@@ -214,11 +214,13 @@ See [docs/hub.md](docs/hub.md).
 - The interactive run frees its allocator after every turn, so a long chat no longer grows memory with the number of turns. A PTY test ([src/test/pty_memory_test.zig](src/test/pty_memory_test.zig)) checks this.
 - New commands include `/undo`, `/worktree` (with `-create`, `-list` and `-destroy`), `/startup`, `/import` and `/clone`.
 
-## Offline English dictation
+## Voice controls
 
-With the [optional voice pack](docs/voice.md), press **F9** or enter `/voice` in the interactive composer. Speak after **Listening** appears. **F9** or **Enter** finishes, **Esc** cancels. Review the draft before sending. Audio stays on the device.
+Open [`/voice`](docs/voice.md) to choose and save speech recognition and playback models, install a voice or add a trusted HTTPS or local JSON registry. Select **Try selected voice** for a sample. Use `/voice speak` to read the last reply.
 
-Build with `zig build voice -Doptimize=ReleaseSafe -Dgit-hash="$(git rev-parse --short=12 HEAD)"`. The default build remains a standalone executable.
+Press **F9** or enter `/voice record` to dictate a draft. Start speaking at **Listening**. **F9** or **Enter** finishes and **Esc** cancels. Review the draft before sending. Audio stays on the device.
+
+Build with `zig build voice -Doptimize=ReleaseSafe -Dgit-hash="$(git rev-parse --short=12 HEAD)"` for offline English dictation and system speech. Use `voice-full` for the optional Chotu speech runtime. The default build remains a standalone executable.
 
 ## Build
 

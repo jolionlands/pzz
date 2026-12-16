@@ -2,9 +2,13 @@
 
 mod audio;
 mod capture;
+mod chotu;
 mod decode;
+mod manage;
+mod output;
 #[cfg(windows)]
 mod pipes;
+mod registry;
 
 use std::env;
 use std::ffi::OsString;
@@ -125,6 +129,9 @@ fn finish(result: Result<String>) -> ! {
 }
 
 fn main() {
+    if manage::dispatch() {
+        return;
+    }
     std::panic::set_hook(Box::new(|_| finish(Err(Error::Decode))));
     finish(run());
 }

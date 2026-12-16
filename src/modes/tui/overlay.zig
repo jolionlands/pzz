@@ -20,7 +20,7 @@ const subagents_panel = @import("subagents_panel.zig");
 /// The rows of pi's `/resume` picker, read in slices of the UI loop.
 pub const session_load = @import("session_load.zig");
 
-pub const Kind = enum { model, session, branch, settings, fork, login, logout, queue, plan, files, preset, subagents, blackhole, mcp, keys, image };
+pub const Kind = enum { model, session, branch, settings, fork, login, logout, queue, plan, files, preset, subagents, blackhole, mcp, keys, image, voice };
 
 /// pi's `/resume` scope, toggled with Tab (`session-selector.js`
 /// `toggleScope`: `this.scope === "current" ? "all" : "current"`): the
@@ -798,6 +798,13 @@ pub const Overlay = struct {
         return self.items.len;
     }
 
+    fn visibleStart(self: *const Overlay, rows: usize, visible: usize) usize {
+        // A resize can leave fewer rows than the normal scroll window.
+        if (self.kind != .voice or visible == 0) return self.scroll;
+        const first = self.sel + 1 -| visible;
+        return @min(@max(first, self.scroll), self.sel, rows -| visible);
+    }
+
     pub fn up(self: *Overlay) void {
         if (self.pi) |list| {
             list.up();
@@ -1377,7 +1384,7 @@ pub const Overlay = struct {
             row += 1; // the blank line under the search
         }
         // The list's window: pi centres the settings selection.
-        var window_start: usize = self.scroll;
+        var window_start = self.visibleStart(row_count, plan.vis_n);
         if (is_settings) {
             const half = settings_max_vis / 2;
             window_start = if (self.sel > half) self.sel - half else 0;
@@ -1865,7 +1872,7 @@ pub const Overlay = struct {
         const row_count = self.itemCount();
         // The settings list centres its rows on the selection, the way pi's
         // list does.
-        var window_start: usize = self.scroll;
+        var window_start = self.visibleStart(row_count, plan.vis_n);
         if (is_settings) {
             const half = settings_max_vis / 2;
             window_start = if (self.sel > half) self.sel - half else 0;

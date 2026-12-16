@@ -268,6 +268,154 @@ fn voiceScreen(text: []const u8, visible: bool) InteractiveStep {
     return .{ .wait_for = .{ .text = text, .visible = visible, .timeout_ms = 20000 } };
 }
 
+test "VOICE-MODELS offline refuses remote registries and downloads but allows local playback" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "models kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "models kit/pz.exe" else "models kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "models kit/voice/pz-voice.exe" else "models kit/voice/pz-voice");
+    defer a.free(stub);
+    const args = fx.argv();
+    fx.args[args.len - 1] = "--offline";
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "/voice registry https://example.org/catalog.json" ++ enter },
+        voiceScreen("offline: voice", true),
+        .{ .inject = "/voice" ++ enter },
+        voiceScreen("Sample lips", true),
+        .{ .inject = "\x1b[B\x1b[B\x1b[B" ++ enter },
+        voiceScreen("downloads are off", true),
+        .{ .inject = "/voice say local text 87" ++ enter },
+        voiceScreen("Local playback finished", true),
+        .{ .snapshot = "offline" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, args, &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(1, out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.raw, "Registry saved locally") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.raw, "Saved beta for playback") == null);
+}
+
+test "VOICE-MODELS second Enter across reader window cannot confirm a registry" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "models kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "models kit/pz.exe" else "models kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "models kit/voice/pz-voice.exe" else "models kit/voice/pz-voice");
+    defer a.free(stub);
+    const head = "/voice registry https://example.org/";
+    const tail: [255 - head.len]u8 = @splat('a');
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = head ++ tail ++ enter ++ enter },
+        voiceScreen("Trust this registry", true),
+        .{ .sleep = 650 },
+        .{ .snapshot = "still waiting" },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 240 },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(1, out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Trust this registry") != null);
+}
+
+test "VOICE-MODELS picker passes an immediate cancel key through to dictation" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "models kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "models kit/pz.exe" else "models kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "models kit/voice/pz-voice.exe" else "models kit/voice/pz-voice");
+    defer a.free(stub);
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "/voice" ++ enter },
+        voiceScreen("Sample ears", true),
+        .{ .inject = enter ++ "\x1b" },
+        .{ .sleep = 500 },
+        .{ .inject = "kept-after-escape" },
+        voiceScreen("kept-after-escape", true),
+        .{ .snapshot = "editable" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(1, out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Listening") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "kept-after-escape") != null);
+}
+
+test "VOICE-MODELS PTY lists both directions, confirms downloads, cancels refresh and reads private text" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "models kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "models kit/pz.exe" else "models kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "models kit/voice/pz-voice.exe" else "models kit/voice/pz-voice");
+    defer a.free(stub);
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "/voice" ++ enter },
+        voiceScreen("Sample ears", true),
+        voiceScreen("Sample lips", true),
+        .{ .snapshot = "picker" },
+        .{ .inject = "\x1b[B\x1b[B\x1b[B" ++ enter },
+        voiceScreen("Download beta", true),
+        .{ .inject = enter },
+        voiceScreen("Saved beta for playback", true),
+        .{ .inject = "/voice registry https://example.org/catalog.json" ++ enter },
+        voiceScreen("Trust this registry", true),
+        .{ .inject = enter },
+        voiceScreen("Registry saved locally", true),
+        .{ .inject = "/voice refresh" ++ enter },
+        voiceScreen("Refreshing", true),
+        .{ .inject = "\x1b" },
+        voiceScreen("Voice cancelled", true),
+        .{ .inject = "/voice say local text 87" ++ enter },
+        voiceScreen("Local playback finished", true),
+        .{ .inject = "/voice use missing" ++ enter },
+        voiceScreen("Unknown voice model", true),
+        .{ .inject = "unsent99" },
+        voiceScreen("unsent99", true),
+        .{ .snapshot = "done" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(2, out.snapshots.len);
+    for ([_][]const u8{ "STT", "TTS", "Sample ears", "Sample lips", "Speak last reply" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
+    for (out.snapshots) |snap| {
+        for ([_][]const u8{ "Listening", "local text 87", "spoken draft" }) |needle|
+            try std.testing.expect(std.mem.indexOf(u8, snap.grid, needle) == null);
+    }
+}
+
 test "VOICE-PTY real keyboard starts, cancels, finishes and edits a private draft without submitting" {
     const a = std.testing.allocator;
     const opt = @import("build_options");
@@ -307,7 +455,7 @@ test "VOICE-PTY real keyboard starts, cancels, finishes and edits a private draf
         .{ .inject = " edited" },
         voiceScreen("spoken draft edited", true),
         .{ .snapshot = "edited" },
-        .{ .inject = "\x15/voice" ++ enter },
+        .{ .inject = "\x15/voice record" ++ enter },
         voiceScreen("Listening", true),
         voiceScreen("Finish", true),
         .{ .inject = enter },
@@ -385,7 +533,7 @@ test "VOICE-PTY terminal input with piped output cannot start a hidden microphon
         "-c",      "\"$0\" \"$@\" | cat", binary,           "--no-config",    "--no-session",
         "--model", "m",                   "--provider-cmd", "cat >/dev/null",
     };
-    for ([_][]const u8{ voice_key, "/voice" ++ enter }) |trigger| {
+    for ([_][]const u8{ voice_key, "/voice" ++ enter, "/voice record" ++ enter, "/voice speak" ++ enter }) |trigger| {
         const steps = [_]InteractiveStep{
             .{ .sleep = 1100 },
             .{ .inject = "pipe87" },
@@ -456,7 +604,7 @@ test "VOICE-PTY signed policy blocks both F9 and /voice before a helper lookup" 
     try iog.makePath(fx.tmp.dir, "locked");
     const binary = try voiceCopy(a, fx.cwd, @import("build_options").pz_bin_path, if (is_win) "locked/pz.exe" else "locked/pz");
     defer a.free(binary);
-    for ([_][]const u8{ voice_key, "/voice" ++ enter }) |trigger| {
+    for ([_][]const u8{ voice_key, "/voice" ++ enter, "/voice record" ++ enter, "/voice speak" ++ enter }) |trigger| {
         const steps = [_]InteractiveStep{
             voiceScreen(ready, true),
             .{ .inject = trigger },
