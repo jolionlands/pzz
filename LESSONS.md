@@ -1,5 +1,24 @@
 # Lessons Learned
 
+## Use the configured server in both tool admission paths
+
+Build the policy path from the effective server and remote tool name in
+both the registry and direct hub admission. A literal default server can
+reject the configured allow rule or miss a narrow deny ahead of a broad
+allow. Exercise both directions and keep the delegation limit in place.
+
+## Check the same build inputs on every host
+
+A checkout can have the expected Git object IDs and still give Zig a
+different fixture on Windows. Pin shared text to LF and keep byte-pinned
+fixtures outside text conversion. Preserve executable modes on scripts
+that other launchers invoke directly.
+
+Use the caller's PATH, ZIG and PI_BIN for the UX tools. Resolve programs
+independently of the isolated profile HOME. Keep the selected Zig cache.
+Exercise both paths with spaces and close both command output streams
+after draining them.
+
 ## Release the session input before writing its replacement
 
 A flush can own its document in an arena without keeping the entire raw

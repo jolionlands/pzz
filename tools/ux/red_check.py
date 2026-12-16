@@ -120,17 +120,9 @@ fn missingFileArg(alloc: std.mem.Allocator, dir: std.Io.Dir, files: []const []co
 
 
 def run_tests(filter_text):
-    # The build runs itself: the helper script is not part of the repository.
-    env = dict(os.environ)
-    env["PATH"] = "/home/user/tools/zig-x86_64-linux-0.17.0:" + env.get("PATH", "")
-    env["ZIG_GLOBAL_CACHE_DIR"] = "/home/user/zig-gcache"
     result = subprocess.run(
-        [
-            "flock", "/tmp/pz-lock2", "nice", "-n", "10", "timeout", "1800",
-            "zig", "build", "test", "-Dgit-hash=dev", "-Dtest-filter=" + filter_text,
-            "-j4", "--summary", "all",
-        ],
-        cwd=ROOT, capture_output=True, text=True, timeout=1800, env=env,
+        [os.path.join(ROOT, "tools", "ux", "build.sh"), "test", "-Dtest-filter=" + filter_text, "--summary", "all"],
+        cwd=ROOT, capture_output=True, text=True, timeout=1800,
     )
     return result.returncode, result.stdout + result.stderr
 

@@ -1503,6 +1503,10 @@ const RuntimePolicy = struct {
     }
 };
 
+fn mcpPolicyPath(buf: *[256]u8, server: []const u8, tool: []const u8) ![]const u8 {
+    return std.fmt.bufPrint(buf, "runtime/mcp/{s}/{s}", .{ server, tool });
+}
+
 fn toolPolicyPath(alloc: std.mem.Allocator, buf: *[256]u8, name: []const u8, call: core.tools.Call) ![]const u8 {
     return switch (call.authorityArgs()) {
         .read => |args| args.path,
@@ -1517,7 +1521,7 @@ fn toolPolicyPath(alloc: std.mem.Allocator, buf: *[256]u8, name: []const u8, cal
         .ask => try std.fmt.bufPrint(buf, "runtime/tool/{s}", .{name}),
         .skill => |args| try std.fmt.bufPrint(buf, "runtime/skill/{s}", .{args.name}),
         .todo_read, .todo_write, .apply_patch => try std.fmt.bufPrint(buf, "runtime/tool/{s}", .{name}),
-        .mcp => |args| try std.fmt.bufPrint(buf, "runtime/mcp/{s}/{s}", .{ args.server, args.tool }),
+        .mcp => |args| try mcpPolicyPath(buf, args.server, args.tool),
         // A plugin tool that runs a program on another host shows the remote
         // effect, the way a bash call shows its command: P14's `ssh_run` is
         // `ssh <host> `<command>``, an extension that opens a URL keeps its name.
@@ -31861,17 +31865,18 @@ const HubTurn = struct {
         // workflow set is the only name test. Plan and policy below are the pz-side checks.
         const known = wf.fromRemote(remote) orelse return error.HubUnsupportedAuthority;
         var public_buf: [64]u8 = undefined;
-        const public_name = std.fmt.bufPrint(&public_buf, "{s}{s}", .{ hubnames.real("hub_"), wf.remoteName(known) }) catch return error.HubUnsupportedAuthority;
+        const server = hubnames.current().hub;
+        const public_name = std.fmt.bufPrint(&public_buf, "{s}_{s}", .{ server, wf.remoteName(known) }) catch return error.HubUnsupportedAuthority;
         const runtime = self.runtime orelse return error.HubAdmissionRequired;
         const pol = self.pol orelse return error.HubAdmissionRequired;
         try @import("../core/plan_guard.zig").check(runtime.plan.mode(), .{
-            .mcp = .{ .server = hubnames.real("hub"), .tool = remote, .args_json = "" },
+            .mcp = .{ .server = server, .tool = remote, .args_json = "" },
         });
         if (pol.enforced()) {
             // This exact MCP namespace is the same path used by the app wrapper.
             // No file samples, model fields, headers or remote principal are grants.
             var buf: [256]u8 = undefined;
-            const path = try std.fmt.bufPrint(&buf, "runtime/mcp/hub/{s}", .{remote});
+            const path = try mcpPolicyPath(&buf, server, remote);
             if (core.policy.evaluateKind(pol.resolved.doc.rules, path, public_name, "mcp") != .allow)
                 return error.PolicyDenied;
             // A pz policy bounds this session's own tools. A daemon worker runs its own tools,
@@ -32955,6 +32960,41 @@ test "P09 Pi pre-check and validation failures return the exact text with zero w
         try std.testing.expectEqual(@as(usize, 0), outcome.gates);
         try std.testing.expectEqualStrings("", outcome.wire_name);
     }
+}
+
+test "HUBNAMES admission uses the configured server for allow and deny rules" {
+    try hubnames.configure(.{ .hub = "portal" });
+    defer {
+        hubnames.reset();
+        config.applyHubNames();
+    }
+    config.applyHubNames();
+    const alloc = std.testing.allocator;
+    var rt = core.tools.builtin.Runtime.init(.{ .alloc = alloc });
+    defer rt.deinit();
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    var owner = try HubTurn.capture(alloc, "named-policy");
+    defer owner.deinit();
+    try owner.install(&rt, &pol);
+    const native = rt.hub_admission.?;
+    const empty: std.json.Value = .{ .object = .empty };
+
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/mcp/portal/subagent_status", .tool = "portal_subagent_status", .kind = "mcp", .effect = .allow },
+    };
+    _ = try native.admit(native.context, alloc, "subagent_status", empty);
+    try std.testing.expectError(error.PolicyDenied, native.admit(native.context, alloc, "subagent_results", empty));
+
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/mcp/portal/subagent_status", .effect = .deny },
+        .{ .pattern = "**", .effect = .allow },
+    };
+    try std.testing.expectError(error.PolicyDenied, native.admit(native.context, alloc, "subagent_status", empty));
+    try std.testing.expectError(error.HubUnrepresentableDelegation, native.admit(native.context, alloc, "subagent_spawn", empty));
+
+    pol.resolved.doc.rules = &.{.{ .pattern = "runtime/mcp/hub/*", .effect = .allow }};
+    try std.testing.expectError(error.PolicyDenied, native.admit(native.context, alloc, "subagent_status", empty));
 }
 
 test "P09 Plan and policy denial cover all twenty names before any daemon work" {
