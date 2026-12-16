@@ -241,6 +241,265 @@ const Fixture = struct {
     }
 };
 
+// The voice helper is always a sibling of the installed program. Use copies
+// so a test cannot start a real mic or modify a build cache shared with a user.
+fn voiceCopy(a: std.mem.Allocator, root: []const u8, from: []const u8, name: []const u8) ![]u8 {
+    const absolute = try iog.realpathAlloc(a, iog.cwd(), from);
+    defer a.free(absolute);
+    const dest = try std.fs.path.join(a, &.{ root, name });
+    errdefer a.free(dest);
+    try std.Io.Dir.copyFileAbsolute(absolute, dest, iog.get(), .{});
+    if (!is_win) {
+        var file = try iog.openFileAbsolute(dest, .{ .mode = .read_write });
+        defer file.close(iog.get());
+        try file.setPermissions(iog.get(), @fromBackingInt(0o755));
+    }
+    return dest;
+}
+
+const voice_key = "\x1b[20~";
+
+// A stale frame containing the same status must not release the next step.
+fn voiceScreen(text: []const u8, visible: bool) InteractiveStep {
+    if (is_win) return if (visible)
+        .{ .wait_for = .{ .text = text, .timeout_ms = 20000 } }
+    else
+        .{ .wait_gone = .{ .text = text, .timeout_ms = 8000 } };
+    return .{ .wait_for = .{ .text = text, .visible = visible, .timeout_ms = 20000 } };
+}
+
+test "VOICE-PTY real keyboard starts, cancels, finishes and edits a private draft without submitting" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "voice kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "voice kit/pz.exe" else "voice kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "voice kit/voice/pz-voice.exe" else "voice kit/voice/pz-voice");
+    defer a.free(stub);
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "Prefix83" ++ voice_key },
+        voiceScreen("Listening", true),
+        voiceScreen("Cancel", true),
+        .{ .snapshot = "live" },
+        .{ .inject = "\x1b" },
+        voiceScreen("Listening", false),
+        .{ .inject = " kept" },
+        voiceScreen("Prefix83 kept", true),
+        .{ .snapshot = "cancelled" },
+        .{ .inject = voice_key },
+        voiceScreen("Finish", true),
+        .{ .inject = enter },
+        voiceScreen("Transcribing", true),
+        .{ .inject = "\x1b" },
+        voiceScreen("Transcribing", false),
+        .{ .sleep = 850 },
+        .{ .snapshot = "discarded" },
+        .{ .inject = voice_key },
+        voiceScreen("Finish", true),
+        .{ .inject = voice_key },
+        voiceScreen("Transcribing", true),
+        voiceScreen("Prefix83 kept spoken draft", true),
+        .{ .inject = " edited" },
+        voiceScreen("spoken draft edited", true),
+        .{ .snapshot = "edited" },
+        .{ .inject = "\x15/voice" ++ enter },
+        voiceScreen("Listening", true),
+        voiceScreen("Finish", true),
+        .{ .inject = enter },
+        voiceScreen("spoken draft", true),
+        .{ .inject = " unsent" },
+        voiceScreen("spoken draft unsent", true),
+        .{ .snapshot = "slash" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(5, out.snapshots.len);
+    const live = out.snapshots[0].grid;
+    for ([_][]const u8{ "Listening", "Finish", "Esc", "Prefix83" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, live, needle) != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "spoken draft") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[2].grid, "spoken draft") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[3].grid, "Prefix83 kept spoken draft edited") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[4].grid, "spoken draft unsent") != null);
+}
+
+test "VOICE-PTY word motion into a long paste blocks F9 until the cursor leaves it" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "kit/pz.exe" else "kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "kit/voice/pz-voice.exe" else "kit/voice/pz-voice");
+    defer a.free(stub);
+    const marker = "[paste #1 1001 chars]";
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "\x1b[200~" ++ @as([1001]u8, @splat('x')) ++ "\x1b[201~" },
+        voiceScreen(marker, true),
+        .{ .inject = "\x1b[1;5D" ++ voice_key },
+        voiceScreen("outside the paste marker", true),
+        .{ .snapshot = "inside" },
+        .{ .inject = "\x05" ++ voice_key },
+        voiceScreen("Finish", true),
+        .{ .inject = enter },
+        voiceScreen("Transcribing", true),
+        .{ .inject = "a" ++ enter },
+        voiceScreen(marker ++ " spoken draft", true),
+        .{ .snapshot = "appended" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(2, out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Listening") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, marker ++ " spoken draft") != null);
+}
+
+test "VOICE-PTY terminal input with piped output cannot start a hidden microphone" {
+    if (is_win) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "pipe kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, @import("build_options").pz_bin_path, "pipe kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, @import("build_options").stub_cli_path, "pipe kit/voice/pz-voice");
+    defer a.free(stub);
+    // The process reads a tty and writes a pipe. Relay that pipe to the
+    // harness so the test can observe the block without capturing any speech.
+    const args = [_][]const u8{
+        "-c",      "\"$0\" \"$@\" | cat", binary,           "--no-config",    "--no-session",
+        "--model", "m",                   "--provider-cmd", "cat >/dev/null",
+    };
+    for ([_][]const u8{ voice_key, "/voice" ++ enter }) |trigger| {
+        const steps = [_]InteractiveStep{
+            .{ .sleep = 1100 },
+            .{ .inject = "pipe87" },
+            voiceScreen("pipe87", true),
+            .{ .inject = "\x15" },
+            .{ .inject = trigger },
+            .{ .wait_for = .{ .text = "Voice needs a visible terminal", .timeout_ms = 4000 } },
+            .{ .snapshot = "blocked" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 500 },
+        };
+        var out = try H.runBinaryInteractive(a, fx.cwd, &env, "/bin/sh", &args, &steps);
+        defer out.deinit(a);
+        try std.testing.expect(std.mem.indexOf(u8, out.raw, "Listening") == null);
+    }
+}
+
+test "VOICE-PTY Pi TUI uses its visible stderr for microphone geometry when stdout is piped" {
+    if (is_win) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "stderr kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, "stderr kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, "stderr kit/voice/pz-voice");
+    defer a.free(stub);
+    const args = [_][]const u8{
+        "-c",
+        "exec \"$0\" --tui \"$@\" > output",
+        binary,
+    } ++ fx.argv()[0..9].*;
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "Draft95" ++ voice_key },
+        voiceScreen("Listening", true),
+        .{ .resize = .{ .cols = 16, .rows = 6 } },
+        .{ .sleep = 450 },
+        .{ .resize = .{ .cols = 112, .rows = 36 } },
+        .{ .wait_for = .{ .text = "Voice cancelled", .timeout_ms = 6000 } },
+        .{ .inject = " intact" },
+        voiceScreen("Draft95 intact", true),
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, "/bin/sh", &args, &steps);
+    defer out.deinit(a);
+    const captured = try fx.tmp.dir.readFileAlloc(iog.get(), "output", a, .limited(64 * 1024));
+    defer a.free(captured);
+    try std.testing.expect(std.mem.indexOf(u8, captured, "Listening") == null);
+    try std.testing.expect(std.mem.indexOf(u8, captured, "Draft95") == null);
+}
+
+test "VOICE-PTY signed policy blocks both F9 and /voice before a helper lookup" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    try harness.writePolicy(fx.tmp.dir, .{ .rules = &.{
+        .{ .pattern = "runtime/cmd/voice", .effect = .deny },
+        .{ .pattern = "runtime/cmd/*", .effect = .allow },
+        .{ .pattern = "runtime/*/*", .effect = .allow },
+    } });
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "locked");
+    const binary = try voiceCopy(a, fx.cwd, @import("build_options").pz_bin_path, if (is_win) "locked/pz.exe" else "locked/pz");
+    defer a.free(binary);
+    for ([_][]const u8{ voice_key, "/voice" ++ enter }) |trigger| {
+        const steps = [_]InteractiveStep{
+            voiceScreen(ready, true),
+            .{ .inject = trigger },
+            voiceScreen("blocked by policy: /voice", true),
+            .{ .snapshot = "blocked" },
+            .{ .inject = "\x03\x03" },
+            .{ .sleep = 500 },
+        };
+        var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+        defer out.deinit(a);
+        try std.testing.expectEqual(1, out.snapshots.len);
+        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Voice pack missing") == null);
+    }
+}
+
+test "VOICE-PTY missing pack is visible and ignores an executable in the current directory" {
+    const a = std.testing.allocator;
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "empty kit");
+    const binary = try voiceCopy(a, fx.cwd, @import("build_options").pz_bin_path, if (is_win) "empty kit/pz.exe" else "empty kit/pz");
+    defer a.free(binary);
+    try iog.makePath(fx.tmp.dir, "voice");
+    const stub = try voiceCopy(a, fx.cwd, @import("build_options").stub_cli_path, if (is_win) "voice/pz-voice.exe" else "voice/pz-voice");
+    defer a.free(stub);
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "my words" ++ voice_key },
+        voiceScreen("Voice pack missing", true),
+        .{ .inject = " survive" },
+        voiceScreen("my words survive", true),
+        .{ .snapshot = "unavailable" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+    defer out.deinit(a);
+    try std.testing.expectEqual(1, out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Listening") == null);
+}
+
 /// `n` one-line paragraphs, one SSE delta each.
 fn paragraphChunks(bufs: [][24]u8, chunks: [][]const u8, prefix: []const u8, n: usize) void {
     for (0..n) |i| chunks[i] = std.fmt.bufPrint(&bufs[i], "{s} {d}\\n\\n", .{ prefix, i }) catch unreachable;

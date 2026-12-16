@@ -46,10 +46,10 @@ This repository is called `pzz`. The program it builds is still called `pz`. pzz
 
 | | |
 |---|---|
-| **Language** | Zig 0.17.0. One binary, no runtime to install. |
+| **Language** | Zig 0.17.0. The optional offline voice pack adds a native Rust helper. |
 | **Platforms** | Linux, macOS, Windows x64 and Windows ARM64. |
 | **CI** | The full suite on Linux, Windows x64 and Windows ARM64 for every push to `trunk` and every pull request, plus an ARM64 Windows release build. |
-| **Tests** | 11,767 in the Linux suite and 7,414 on Windows x64, including PTY tests that drive the real binary from the keyboard. |
+| **Tests** | PTY tests drive the real binary from the keyboard. Native voice tests decode synthetic speech on all three CI platforms. |
 | **Front ends** | Interactive TUI (regular and full-screen), `--print`, `--json` and RPC. |
 | **Providers** | `anthropic`, `openai` and `google` built in; any other API through `models.json`; a model hub. |
 | **Tools** | `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `apply_patch`, `ask`, `web`, todos, skills, PowerShell, code mode, subagents and MCP. |
@@ -214,6 +214,12 @@ See [docs/hub.md](docs/hub.md).
 - The interactive run frees its allocator after every turn, so a long chat no longer grows memory with the number of turns. A PTY test ([src/test/pty_memory_test.zig](src/test/pty_memory_test.zig)) checks this.
 - New commands include `/undo`, `/worktree` (with `-create`, `-list` and `-destroy`), `/startup`, `/import` and `/clone`.
 
+## Offline English dictation
+
+With the [optional voice pack](docs/voice.md), press **F9** or enter `/voice` in the interactive composer. Speak after **Listening** appears. **F9** or **Enter** finishes, **Esc** cancels. Review the draft before sending. Audio stays on the device.
+
+Build with `zig build voice -Doptimize=ReleaseSafe -Dgit-hash="$(git rev-parse --short=12 HEAD)"`. The default build remains a standalone executable.
+
 ## Build
 
 Requires [Zig](https://ziglang.org/download/) **0.17.0** (`minimum_zig_version` in `build.zig.zon`).
@@ -298,6 +304,7 @@ pzz is not affiliated with either project. Please report problems with pzz here,
 
 | Directory | Project | License |
 |---|---|---|
+| `src/voice/vendor/miskal` | Miskal (optional speech engine) | Apache-2.0 |
 | `vendor/quickjs-ng` | QuickJS-ng | MIT |
 | `vendor/libwebp` | libwebp (Google) | BSD-3-Clause |
 | `vendor/stb` | stb (Sean Barrett) | MIT or public domain |

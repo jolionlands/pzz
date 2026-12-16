@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## Keep a voice shortcut local and cancellable
+
+Start capture only from an explicit foreground action. Check the same policy for F9 and the literal slash command. Show microphone state and a deadline even in a small terminal. Consume the finish key and leave the transcript as one editable insertion.
+
+Exercise the real keyboard with a synthetic helper in an isolated install tree. Never probe an installed microphone from a test. Drain a queued result when a stop races with helper exit, and decode the exact model bytes whose digest passed. Reopening a checked path can select different bytes.
+
 ## Use the configured server in both tool admission paths
 
 Build the policy path from the effective server and remote tool name in

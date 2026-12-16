@@ -2,7 +2,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
-const app_config = @import("../app/config.zig");
+const writePolicy = @import("pty_harness.zig").writePolicy;
 const core = @import("../core.zig");
 const vscreen = @import("../modes/tui/vscreen.zig");
 const ansi_ast = @import("ansi_ast.zig");
@@ -29,19 +29,6 @@ const RunOut = struct {
 
 fn pzBinAlloc(alloc: std.mem.Allocator) ![]u8 {
     return try iog.realpathAlloc(alloc, iog.cwd(), build_options.pz_bin_path);
-}
-
-fn testPolicyKeyPair() !core.signing.KeyPair {
-    const seed = try core.signing.Seed.parseHex("8052030376d47112be7f73ed7a019293dd12ad910b654455798b4667d73de166");
-    return core.signing.KeyPair.fromSeed(seed);
-}
-
-fn writePolicy(dir: std.Io.Dir, doc: core.policy.Doc) !void {
-    try dir.createDirPath(iog.get(), ".pz");
-    const kp = try testPolicyKeyPair();
-    const raw = try core.policy.encodeSignedDoc(std.testing.allocator, doc, kp);
-    defer std.testing.allocator.free(raw);
-    try dir.writeFile(iog.get(), .{ .sub_path = app_config.policy_rel_path, .data = raw });
 }
 
 /// 0.17: posix.read removed; libc read returns isize, errno on -1.
@@ -2502,17 +2489,43 @@ pub fn runDetachedHangup(
     return runPty(alloc, cwd, env, pz_args, steps, .hangup);
 }
 
+const Mode = enum { interactive, hangup, real_env };
+
 fn runPty(
     alloc: std.mem.Allocator,
     cwd: []const u8,
     env: *const std.process.Environ.Map,
     pz_args: []const []const u8,
     steps: []const InteractiveStep,
-    mode: enum { interactive, hangup, real_env },
+    mode: Mode,
 ) !InteractiveOut {
-    const hangup = mode == .hangup;
     const pz_bin = try pzBinAlloc(alloc);
     defer alloc.free(pz_bin);
+    return runExecutable(alloc, cwd, env, pz_bin, pz_args, steps, mode);
+}
+
+/// Same contract as the ConPTY harness for an isolated installation.
+pub fn runBinaryInteractive(
+    alloc: std.mem.Allocator,
+    cwd: []const u8,
+    env: *const std.process.Environ.Map,
+    binary: []const u8,
+    argv: []const []const u8,
+    steps: []const InteractiveStep,
+) !InteractiveOut {
+    return runExecutable(alloc, cwd, env, binary, argv, steps, .interactive);
+}
+
+fn runExecutable(
+    alloc: std.mem.Allocator,
+    cwd: []const u8,
+    env: *const std.process.Environ.Map,
+    pz_bin: []const u8,
+    pz_args: []const []const u8,
+    steps: []const InteractiveStep,
+    mode: Mode,
+) !InteractiveOut {
+    const hangup = mode == .hangup;
 
     // Build argv as null-terminated C strings.
     var cargv = CStringList.init(alloc);

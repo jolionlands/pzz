@@ -171,3 +171,105 @@ jobs:
           name: pz-aarch64-windows-releasesafe
           path: zig-out/bin/pz.exe
           if-no-files-found: error
+
+  # Use one synthetic clip on every architecture. No microphone or personal recording.
+  voice-sample:
+    name: generate speech fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: synthesize a command
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y espeak-ng
+          espeak-ng -v en-us -s 155 -w example.wav 'Please open the file and run the tests.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-speech
+          path: example.wav
+          if-no-files-found: error
+          retention-days: 1
+
+  voice:
+    name: voice (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    needs: voice-sample
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            os: linux
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+          - runner: windows-latest
+            os: windows
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            os: windows
+            arch: aarch64
+            target: aarch64-pc-windows-msvc
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-speech
+      - name: install Linux audio headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y libasound2-dev
+      - name: install Rust
+        run: rustup toolchain install 1.100.1 --profile minimal --target ${{ matrix.target }}
+      - name: test audio capture and decoding
+        run: cargo test --release --locked --manifest-path src/voice/Cargo.toml -p pz-voice -p lct-engine --target ${{ matrix.target }}
+      - name: test pack integrity and replacement
+        run: python src/voice/test_pack.py
+      - name: bundle the pinned offline model
+        run: python src/voice/pack.py --os ${{ matrix.os }} --arch ${{ matrix.arch }} --out kit/voice
+      - name: transcribe the speech fixture and reject a damaged model
+        run: python src/voice/check_pack.py kit/voice example.wav
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: voice-${{ matrix.arch }}-windows
+          path: kit/voice/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-voice:
+    name: bundle offline voice (Windows ARM64)
+    needs: [build-aarch64-windows, voice]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pz-aarch64-windows-releasesafe
+          path: kit/
+      - uses: actions/download-artifact@v4
+        with:
+          name: voice-aarch64-windows
+          path: kit/voice/
+      - name: verify the assembled files
+        run: |
+          test -s kit/pz.exe && test -s kit/voice/pz-voice.exe
+          cp LICENSE kit/
+          cp docs/voice.md kit/VOICE.md
+          (cd kit/voice && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pz-aarch64-windows-voice
+          path: kit/
+          if-no-files-found: error
+          retention-days: 7

@@ -5,6 +5,7 @@ build.zig text eol=lf
 build.zig.zon text eol=lf
 CHANGELOG.md text eol=lf
 docs/session-format.md text eol=lf
+docs/voice.md text eol=lf
 src/** text=auto eol=lf
 lean/** text=auto eol=lf
 vendor/** text=auto eol=lf

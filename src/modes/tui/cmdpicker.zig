@@ -163,6 +163,7 @@ pub const cmds = [_]Cmd{
     .{ .name = "tree", .desc = "Session tree" },
     .{ .name = "undo", .desc = "Undo the last user turn (usage: /undo [n])" },
     .{ .name = "upgrade", .desc = "Self-update" },
+    .{ .name = "voice", .desc = "Dictate a draft offline (F9)" },
     // P27: the four commands of the owner's `pi-worktree` 1.3.3 package. A
     // native run always has them (a Pi-profile run has them only when its
     // profile installs the package, see `pi_cmds`).
@@ -228,6 +229,7 @@ pub const pi_cmds = [_]Cmd{
     // pz's own: the full startup help and loaded resources the summary
     // startup condenses into a few lines.
     .{ .name = "startup", .desc = startup_desc },
+    .{ .name = "voice", .desc = "Dictate a draft offline (F9)" },
     // P19: the one command of the owner's `pi-files-widget-overlay` 0.6.2
     // package. Like the other extension rows it comes after pi's own and only
     // while the profile loads the package. It sits before the worktree rows so
@@ -1273,7 +1275,7 @@ test "update empty prefix returns all" {
     };
     try oh.snap(@src(),
         \\modes.tui.cmdpicker.test.update empty prefix returns all.Snap
-        \\  .n: u8 = 39
+        \\  .n: u8 = 40
         \\  .sel: u8 = 0
     ).expectEqual(Snap{
         .n = cp.n,
@@ -1350,8 +1352,8 @@ test "up wraps to bottom" {
     };
     try oh.snap(@src(),
         \\modes.tui.cmdpicker.test.up wraps to bottom.Snap
-        \\  .sel: usize = 38
-        \\  .scroll: u8 = 34
+        \\  .sel: usize = 39
+        \\  .scroll: u8 = 35
     ).expectEqual(Snap{
         .sel = cp.sel,
         .scroll = cp.scroll,
@@ -1990,15 +1992,15 @@ test "updateModels oversized label still matches by prefix but not fuzzy" {
 
 test "UX09 pi-profile slash picker includes PZ keyboard settings after the Pi commands" {
     const cp = Picker.updatePi("") orelse return error.TestUnexpectedResult;
-    // Batch 4: pz's `/startup` follows `/image`.
-    try std.testing.expectEqual(@as(u8, 29), cp.n);
-    // pi 1.4.0's BUILTIN_SLASH_COMMANDS order, then the two extension commands.
+    // Voice follows the existing PZ commands.
+    try std.testing.expectEqual(@as(u8, 30), cp.n);
+    // Keep the order of Pi and all existing PZ commands stable.
     const want = [_][]const u8{
         "settings", "model",     "tree",    "thinking", "scoped-models", "export",
         "import",   "share",     "bug",     "copy",     "name",          "session",
         "changelog", "hotkeys",  "fork",    "clone",    "trust",         "login",
         "logout",   "new",       "compact", "resume",   "reload",        "quit",
-        "llama",    "mcp",      "keys",      "image",       "startup",
+        "llama",    "mcp",      "keys",      "image",       "startup", "voice",
     };
     for (want, 0..) |name, i| {
         try std.testing.expectEqualStrings(name, pi_cmds[cp.matches[i]].name);
@@ -2037,7 +2039,7 @@ test "P27 the Pi picker lists the pi-worktree commands only when the profile has
     try std.testing.expectEqualSlices(bool, &.{ true, true, true, true }, &found);
     // An empty query lists pi's whole table including the extension's rows.
     const all = Picker.updatePiWith("", .{ .worktree = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 33), all.n);
+    try std.testing.expectEqual(@as(u8, 34), all.n);
     try std.testing.expectEqualStrings("worktree-list", pi_cmds[all.matches[all.n - 1]].name);
 
     // A native pz run has the four commands in its own picker.
@@ -2060,7 +2062,7 @@ test "CMDPICKER P20B the pi picker lists the nineteen subagents commands only wi
     try std.testing.expectEqualStrings("Show subagent diagnostics", pi_cmds[row.matches[0]].desc);
     // Nineteen rows sit after pi's own and the worktree rows.
     const all = Picker.updatePiWith("", .{ .subagents = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 48), all.n);
+    try std.testing.expectEqual(@as(u8, 49), all.n);
     try std.testing.expectEqualStrings("subagents-watchdog", pi_cmds[all.matches[all.n - 1]].name);
     // The picker's rows are exactly the module's nineteen names.
     var seen: usize = 0;
@@ -2083,7 +2085,7 @@ test "CMDPICKER P20B the pi picker lists the nineteen subagents commands only wi
     );
     // Both packages loaded: the whole table fits the picker.
     const both = Picker.updatePiWith("", .{ .subagents = true, .worktree = true, .plan = true, .undo = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 55), both.n);
+    try std.testing.expectEqual(@as(u8, 56), both.n);
 }
 
 test "UX09 pi-profile slash picker shows pi's descriptions and argument hints" {    const model = Picker.updatePi("model") orelse return error.TestUnexpectedResult;
@@ -2139,9 +2141,9 @@ test "UX09 pi-profile slash picker renders pi's columns and counter" {
     // Five rows, then pi's counter at col 2.
     try std.testing.expectEqual(@as(u21, '('), (try frm.cell(2, 8)).cp);
     try std.testing.expectEqual(@as(u21, '1'), (try frm.cell(3, 8)).cp);
-    try std.testing.expectEqual(@as(u21, '2'), (try frm.cell(5, 8)).cp);
-    // 29 rows: pi's, then pz's `mcp`, `keys`, `image` and `startup`.
-    try std.testing.expectEqual(@as(u21, '9'), (try frm.cell(6, 8)).cp);
+    try std.testing.expectEqual(@as(u21, '3'), (try frm.cell(5, 8)).cp);
+    // 30 rows including the local dictation command.
+    try std.testing.expectEqual(@as(u21, '0'), (try frm.cell(6, 8)).cp);
     // The selected row is pi's accent; the description is muted.
     try std.testing.expect(std.meta.eql(t.accent, (try frm.cell(2, 3)).style.fg));
     try std.testing.expect(std.meta.eql(t.accent, (try frm.cell(17, 3)).style.fg));
@@ -2229,7 +2231,7 @@ test "UX10 pi-profile slash menu shows pi's empty line when nothing matches" {
 test "CMDPICK the Pi picker lists plan, plan:status and undo only while their plugin is active" {
     // Pi's own list: no plugin is active, so no plugin command is offered.
     const none = Picker.updatePi("") orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 29), none.n);
+    try std.testing.expectEqual(@as(u8, 30), none.n);
     for (0..none.n) |i| {
         const name = pi_all_cmds[none.matches[i]].name;
         try std.testing.expect(!std.mem.eql(u8, name, "plan"));
@@ -2247,20 +2249,20 @@ test "CMDPICK the Pi picker lists plan, plan:status and undo only while their pl
 
 test "CMDPICK both plugins append pi's plugin commands to pi's own list" {
     const both = Picker.updatePiWith("", .{ .plan = true, .undo = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 32), both.n);
+    try std.testing.expectEqual(@as(u8, 33), both.n);
     const want = [_][]const u8{
         "settings", "model",     "tree",    "thinking", "scoped-models", "export",
         "import",   "share",     "bug",     "copy",     "name",          "session",
         "changelog", "hotkeys",  "fork",    "clone",    "trust",         "login",
         "logout",   "new",       "compact", "resume",   "reload",        "quit",
-        "llama",    "mcp",      "keys",      "image",       "startup", "plan",    "plan:status", "undo",
+        "llama",    "mcp",      "keys",      "image",       "startup", "voice", "plan",    "plan:status", "undo",
     };
     for (want, 0..) |name, i| try std.testing.expectEqualStrings(name, pi_all_cmds[both.matches[i]].name);
     // Only the loaded plugin's commands appear.
     const plan_only = Picker.updatePiWith("", .{ .plan = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 31), plan_only.n);
-    try std.testing.expectEqualStrings("plan", pi_all_cmds[plan_only.matches[29]].name);
-    try std.testing.expectEqualStrings("plan:status", pi_all_cmds[plan_only.matches[30]].name);
+    try std.testing.expectEqual(@as(u8, 32), plan_only.n);
+    try std.testing.expectEqualStrings("plan", pi_all_cmds[plan_only.matches[30]].name);
+    try std.testing.expectEqualStrings("plan:status", pi_all_cmds[plan_only.matches[31]].name);
     const no_undo = Picker.updatePiWith("undo", .{ .plan = true }) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u8, 0), no_undo.n);
     const undo_only = Picker.updatePiWith("undo", .{ .undo = true }) orelse return error.TestUnexpectedResult;
@@ -2374,7 +2376,7 @@ test "P25 the Pi picker lists /simplify only when the profile has the package" {
     );
     // An empty query lists pi's whole table including the extension's row.
     const all = Picker.updatePiWith("", .{ .simplify = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 30), all.n);
+    try std.testing.expectEqual(@as(u8, 31), all.n);
     try std.testing.expectEqualStrings("simplify", pi_cmds[all.matches[all.n - 1]].name);
 
     // A native pz run has no `/simplify`.
@@ -2426,7 +2428,7 @@ test "P18 CMDPICK the Pi picker lists the preset command only when the profile h
 
     // An empty query lists pi's whole table including the package's row.
     const all = Picker.updatePiWith("", .{ .spark = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 30), all.n);
+    try std.testing.expectEqual(@as(u8, 31), all.n);
     try std.testing.expectEqualStrings("preset", pi_cmds[all.matches[all.n - 1]].name);
 
     // A native pz run has no such command.
