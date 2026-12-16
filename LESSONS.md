@@ -1,5 +1,14 @@
 # Lessons Learned
 
+## Release the session input before writing its replacement
+
+A flush can own its document in an arena without keeping the entire raw
+file there. Allocate the input from the writer's backing allocator so
+it is free when parsing and hashing finish. Keep the same revision check,
+lock and atomic replace. Exercise a failed read and a successful retry
+with the document arena still alive. Check the renamed session by entry
+type because session metadata need not be the final log record.
+
 ## Keep the read deadline through an internal wake
 
 A bridge thread can signal after the receiver drains its bytes. An

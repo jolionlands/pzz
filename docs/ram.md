@@ -171,3 +171,18 @@ and 44.97 MiB with the split above. Each figure is one diagnostic run.
 These numbers include debug code and cannot predict the release footprint
 or Windows private commit. The boundary tests cover both directions of
 resize, alignment, contents and release on another thread.
+
+## Session save peak
+
+A separate input buffer lets the writer release the original file before
+serializing its replacement. The B6-F4 publication test fails the first
+input allocation, verifies that the queued change survives and retries.
+It checks the retained 64 KiB prompt, answer and session name.
+
+In a Linux x86-64 debug check, 48 large user messages plus a retained prompt
+and a sibling made a 12,593,196-byte file. The request used 12,586,230
+bytes in both builds and excluded the sibling. A local provider held the
+request for 550 ms and then returned a short final answer. The highest
+resident size sampled after the reply fell from 173.75 to 161.51 MiB.
+This was one run per version. Saving still parses and serializes a whole
+document and the peak can be much larger than the final live chat.
