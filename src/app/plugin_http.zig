@@ -796,6 +796,7 @@ const Stall = struct {
     server: std.Io.net.Server,
     head: []const u8,
     release: std.atomic.Value(bool) = .init(false),
+    accepted: std.atomic.Value(bool) = .init(false),
     close_after_head: bool = false,
 
     fn init(head: []const u8) !Stall {
@@ -806,6 +807,8 @@ const Stall = struct {
     fn run(self: *Stall) void {
         var conn = self.server.accept(iog.get()) catch return;
         defer conn.close(iog.get());
+        self.accepted.store(true, .release);
+        if (self.release.load(.acquire)) return;
         var rbuf: [4096]u8 = undefined;
         var r = conn.reader(iog.get(), &rbuf);
         while (true) {
@@ -822,8 +825,22 @@ const Stall = struct {
         while (!self.release.load(.acquire)) iog.sleepNs(5 * std.time.ns_per_ms) catch return;
     }
 
-    fn finish(self: *Stall, thread: std.Thread) void {
+    fn wake(self: *Stall) void {
+        var address = self.server.socket.address;
+        const poke = address.connect(iog.get(), .{ .mode = .stream }) catch |err|
+            std.debug.panic("could not wake HTTP test listener: {s}", .{@errorName(err)});
+        poke.close(iog.get());
+    }
+
+    fn stop(self: *Stall) void {
         self.release.store(true, .release);
+        // A deadline can expire before the client connects. Wake accept
+        // before joining, keeping the listener alive on Windows as well.
+        if (!self.accepted.load(.acquire)) self.wake();
+    }
+
+    fn finish(self: *Stall, thread: std.Thread) void {
+        self.stop();
         thread.join();
         self.server.deinit(iog.get());
     }
@@ -1005,6 +1022,24 @@ test "P23-IO HTTP header policy skips disabled or oversized bodies before a read
         try std.testing.expectEqual(plugin.Http.BodyState.skipped, reply.response.body_state);
         try std.testing.expectEqual(@as(usize, 0), reply.response.body.len);
     }
+}
+
+test "P23-IO HTTP releases the listener if the deadline wins before connect" {
+    const Probe = struct {
+        fn run(stall: *Stall, done: *std.Io.Event) void {
+            defer done.set(iog.get());
+            stall.run();
+        }
+    };
+    var stall = try Stall.init("");
+    defer stall.server.deinit(iog.get());
+    var done: std.Io.Event = .unset;
+    const thread = try std.Thread.spawn(.{}, Probe.run, .{ &stall, &done });
+    defer thread.join();
+    // A regression must report Timeout instead of hanging the whole suite.
+    errdefer stall.wake();
+    stall.stop();
+    try done.waitTimeout(iog.get(), .{ .duration = .{ .raw = .fromMilliseconds(2000), .clock = .awake } });
 }
 
 test "P23-IO HTTP per request deadline bounds a silent header wait" {
