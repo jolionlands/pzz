@@ -4,6 +4,7 @@
 //! `http_client.retryLoopWithPolicy`, and the failure has to come out as the
 //! connection error PROV-6 prints, not as pi's request timeout.
 const std = @import("std");
+const builtin = @import("builtin");
 const iog = @import("iog");
 const hc = @import("http_client.zig");
 const net_connect = @import("net_connect.zig");
@@ -85,6 +86,118 @@ test "NET-1 the provider request path gives up on a connect at the deadline" {
     // No request is live after the failure: client.deinit() above asserts that.
     try testing.expectEqualStrings("Connection error.", pi_http_error.transportText(error.ConnectTimedOut, .request) orelse return error.TestUnexpectedResult);
     try testing.expectEqualStrings("terminated", pi_http_error.transportText(error.ConnectTimedOut, .stream) orelse return error.TestUnexpectedResult);
+}
+
+/// Reads one whole request, then resets the connection instead of answering:
+/// what the client sees when the path to the hub drops while it waits for the
+/// response head (a VPN switch, a Wi-Fi handover).
+const ResetAfterRequest = struct {
+    server: std.Io.net.Server,
+    port: u16,
+
+    fn init(io: std.Io) !ResetAfterRequest {
+        const address = try std.Io.net.Ip4Address.parse("127.0.0.1", 0);
+        const server = try (std.Io.net.IpAddress{ .ip4 = address }).listen(io, .{ .reuse_address = true });
+        return .{ .server = server, .port = server.socket.address.ip4.port };
+    }
+
+    fn deinit(self: *ResetAfterRequest, io: std.Io) void {
+        self.server.deinit(io);
+    }
+
+    fn serve(self: *ResetAfterRequest) anyerror!void {
+        const io = iog.get();
+        const conn = try self.server.accept(io);
+        var rb: [4096]u8 = undefined;
+        var reader = conn.reader(io, &rb);
+        var len: usize = 0;
+        while (true) {
+            const line = try reader.interface.takeDelimiterInclusive('\n');
+            if (std.ascii.startsWithIgnoreCase(line, "Content-Length:"))
+                len = try std.fmt.parseInt(usize, std.mem.trim(u8, line[15..], " \r\n"), 10);
+            if (std.mem.eql(u8, line, "\r\n")) break;
+        }
+        try reader.interface.discardAll(len);
+        // An abortive close sends RST, not FIN: a FIN is `HttpConnectionClosing`,
+        // which never reached the bare `ReadFailed` this test is about.
+        if (builtin.os.tag == .windows) {
+            net_connect.interruptSocket(conn.socket.handle);
+        } else {
+            const off: std.posix.linger = .{ .onoff = 1, .linger = 0 };
+            try std.posix.setsockopt(conn.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&off));
+        }
+        conn.close(io);
+    }
+};
+
+test "NET-2 a connection reset while the head is awaited is a retryable connection error" {
+    const io = iog.get();
+    var peer = try ResetAfterRequest.init(io);
+    defer peer.deinit(io);
+    // A future, not a thread: cancelling it unblocks an `accept` that never
+    // returns when the client fails before it connects.
+    var server = try std.Io.concurrent(io, ResetAfterRequest.serve, .{&peer});
+    var joined = false;
+    defer if (!joined) server.cancel(io) catch {};
+
+    const Probe = struct {
+        done: std.atomic.Value(bool) = .init(false),
+        port: u16,
+        outcome: anyerror!void = error.Unexpected,
+
+        pub fn run(self: *@This()) void {
+            const inner = iog.get();
+            var http: std.http.Client = .{ .allocator = std.heap.page_allocator, .io = inner };
+            defer http.deinit();
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            const ar = arena.allocator();
+            var auth: auth_mod.Result = .{
+                .arena = std.heap.ArenaAllocator.init(std.heap.page_allocator),
+                .auth = .{ .api_key = "loopback-only-key" },
+            };
+            defer auth.deinit();
+            var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
+            var sleeper: hc.RealSleeper = .{};
+            var stream: Stream = .{};
+            const url = std.fmt.allocPrint(ar, "http://127.0.0.1:{d}/v1/chat/completions", .{self.port}) catch {
+                self.outcome = error.OutOfMemory;
+                return;
+            };
+            const uri = std.Uri.parse(url) catch {
+                self.outcome = error.InvalidUri;
+                return;
+            };
+            const result = hc.retryLoopWithPolicy(
+                &stream, &http, uri, "{\"model\":\"m\"}", &headers, &auth,
+                std.heap.page_allocator, .anthropic, null, true, ar, &sleeper,
+                rebuildUnsupported, null, .{},
+            );
+            self.outcome = if (result) |_| {} else |err| err;
+        }
+    };
+    var probe: Probe = .{ .port = peer.port };
+    var bounded = try net_connect.Bounded(Probe).start(&probe);
+    try bounded.wait(10_000);
+    joined = true;
+    // The peer finished its request and its reset; any failure of its own is
+    // the test's failure, not the client's.
+    try server.cancel(io);
+
+    // The socket's own error, not the std client's bare `ReadFailed`: a bare
+    // `ReadFailed` here was fatal (`runtime:provider_start:ReadFailed`) and the
+    // agent stopped instead of retrying.
+    try testing.expectError(error.ConnectionResetByPeer, probe.outcome);
+    const err = if (probe.outcome) |_| unreachable else |e| e;
+    try testing.expectEqualStrings("Connection error.", pi_http_error.transportText(err, .request) orelse return error.TestUnexpectedResult);
+}
+
+test "NET-2 a request failure with no socket cause keeps its bare name" {
+    // TLS records and decoders fail with `ReadFailed` and no socket error; that
+    // stays fatal (`pi_http_error.transportText` returns null for it).
+    try testing.expectError(error.ReadFailed, @as(hc.SocketCause!void, hc.readCause(null)));
+    try testing.expectError(error.WriteFailed, @as(hc.SocketCause!void, hc.writeCause(null)));
+    try testing.expect(pi_http_error.transportText(error.ReadFailed, .request) == null);
 }
 
 test "NET-1 a provider endpoint that answers is untouched by the deadline" {
