@@ -569,6 +569,8 @@ test "jsonl append preserves event order" {
         \\    .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\      null
         \\    .pi_response_pending: bool = false
+        \\    .pi_message_time: core.session.schema.Event.MessageTime
+        \\      .native: void = void
         \\    .steering_prompt: bool = false
         \\    .publish_existing: bool = false
         \\  [1]: core.session.schema.Event
@@ -593,6 +595,8 @@ test "jsonl append preserves event order" {
         \\    .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\      null
         \\    .pi_response_pending: bool = false
+        \\    .pi_message_time: core.session.schema.Event.MessageTime
+        \\      .native: void = void
         \\    .steering_prompt: bool = false
         \\    .publish_existing: bool = false
         \\  [2]: core.session.schema.Event
@@ -617,6 +621,8 @@ test "jsonl append preserves event order" {
         \\    .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\      null
         \\    .pi_response_pending: bool = false
+        \\    .pi_message_time: core.session.schema.Event.MessageTime
+        \\      .native: void = void
         \\    .steering_prompt: bool = false
         \\    .publish_existing: bool = false
     ).expectEqual(rows.items);

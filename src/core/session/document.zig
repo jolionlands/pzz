@@ -211,6 +211,7 @@ fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
         normalized.* = try std.json.parseFromSliceLeaky(schema.Event, clean.allocator(), raw, .{ .allocate = .alloc_always });
         normalized.pi_assistant = event.pi_assistant;
         normalized.pi_response_pending = event.pi_response_pending;
+        normalized.pi_message_time = event.pi_message_time;
     }
     const arena = session.allocator();
     var current_state = stateAtLeaf(session);

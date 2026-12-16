@@ -1874,3 +1874,4 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 - Check the digits in a known date. Length and punctuation alone also match the unknown date marker.
 - Record the event time in milliseconds on a new Pi message. Keep the first timestamp across later chunks. Blackhole reads this field independently of the entry date.
 - Exercise time readers on a saved document. Its parser preserves JSON number text, which an in-memory integer fixture misses.
+- Keep an imported message timestamp separate from the entry date. Check missing, zero and nonzero values through an import and export.

@@ -99,6 +99,8 @@ test "session persistence regression covers compacted replay and retry restore" 
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\    null
         \\  .pi_response_pending: bool = false
+        \\  .pi_message_time: core.session.schema.Event.MessageTime
+        \\    .native: void = void
         \\  .steering_prompt: bool = false
         \\  .publish_existing: bool = false
     ).expectEqual(ev1);
