@@ -16,6 +16,7 @@ const Mode = enum {
     stdout_noise,
     usage,
     oversize,
+    ignore_input,
     silent,
     refine,
     echo_def,
@@ -61,11 +62,17 @@ pub fn main(init: std.process.Init) !void {
         else => pol_hash,
     });
     if (mode == .hello or mode == .mismatch or mode == .empty_hash or mode == .invalid_hash) return;
+    if (mode == .ignore_input) {
+        // Give even a broken blocking sender a bounded escape path.
+        try iog.sleepNs(5 * std.time.ns_per_s);
+        return;
+    }
 
     var seq: u32 = 2;
     const stdin_file = std.Io.File.stdin();
-    var stdin_buf: [4096]u8 = undefined;
-    var stdin = stdin_file.readerStreaming(iog.get(), &stdin_buf);
+    // Match the RPC frame limit, including room for the newline delimiter.
+    const stdin_buf = try alloc.alloc(u8, agent.max_frame_len + 1);
+    var stdin = stdin_file.readerStreaming(iog.get(), stdin_buf);
     while (try readFrameAlloc(alloc, &stdin.interface)) |frame| {
         switch (frame.msg) {
             .hello => {},

@@ -1,17 +1,6 @@
-//! Row P20, part A (`P20-A`): the fleet inspector of the owner's
-//! `pi-subagents` 0.73.1 package (`/subagents-fleet`), native.
-//!
-//! The package opens `SubagentFleetComponent` (`src/tui/fleet.js`) as an
-//! overlay: a rounded box 95% as wide as the terminal (60 columns at least),
-//! with a roster on the left and the selected child's detail on the right, a
-//! title row and a row of key hints. This file is that component: the same
-//! box, rows, glyphs, texts and keys (`DEFAULT_FLEET_KEYBINDINGS`,
-//! `fleet.js:30-45`), over the children pz's run holds.
-//!
-//! What the children are is the caller's (`Hooks.snapshot`): pz's jobs map to
-//! the package's rows (`collectFleetSnapshot`, `fleet.js:137-269`), and the
-//! caller turns each into the detail lines `detailLines` writes. The actions
-//! (steer, stop, inspect) are the caller's too.
+//! Native fleet inspector for pi-subagents. Each row follows one run as
+//! it detaches or finishes. The roster stores metadata and the inspector
+//! asks for the selected task or output only when drawing detail.
 const std = @import("std");
 const wc = @import("wcwidth.zig");
 const editor = @import("editor.zig");
@@ -30,17 +19,16 @@ pub const refresh_ms: i64 = 750;
 pub const Kind = enum { background, foreground_active, foreground_recent };
 
 pub const Item = struct {
-    /// `async:<run>:<index>`, `foreground-active:…`, `foreground-recent:…`: the
-    /// selection follows the key across refreshes.
-    key: []const u8,
     kind: Kind,
     run_id: []const u8,
     agent: []const u8,
     /// `running`, `queued`, `pending`, `complete`, `failed`, `stopped`, ….
     state: []const u8,
-    /// The lines `asyncDetail`, `foregroundActiveDetail` or
-    /// `foregroundRecentDetail` write.
-    detail: []const []const u8,
+
+    fn shortId(self: Item) []const u8 {
+        const prefix = "subagent-";
+        return if (std.mem.startsWith(u8, self.run_id, prefix)) self.run_id[prefix.len..] else self.run_id;
+    }
 };
 
 /// What an action answers (`{ text, isError }`, `fleet.js:261-266`).
@@ -76,10 +64,13 @@ pub const Hooks = struct {
     context: *anyopaque,
     /// The fleet's rows, allocated from `a` (the fleet frees them at the next
     /// refresh).
-    snapshot: *const fn (context: *anyopaque, a: Allocator) anyerror![]const Item,
+    snapshot: *const fn (context: *anyopaque, a: Allocator) Allocator.Error![]const Item,
+    detail: *const fn (context: *anyopaque, a: Allocator, item: Item, task: bool) Allocator.Error![]const []const u8,
+    can_change_mode: bool = true,
+    allow_stop: bool = true,
+    allow_steer: bool = true,
     steer: *const fn (context: *anyopaque, a: Allocator, run_id: []const u8, message: []const u8, mode: SteerMode) Notice,
     stop: *const fn (context: *anyopaque, a: Allocator, run_id: []const u8) Notice,
-    inspect: *const fn (context: *anyopaque, a: Allocator, run_id: []const u8) Notice,
     destroy: ?*const fn (context: *anyopaque) void = null,
 };
 
@@ -87,15 +78,15 @@ pub const Close = enum { keep, close };
 
 /// `isActionableAsyncState` (`fleet.js:258-260`).
 fn actionable(state: []const u8) bool {
-    return std.mem.eql(u8, state, "running") or std.mem.eql(u8, state, "queued") or std.mem.eql(u8, state, "pending");
+    return std.mem.eql(u8, state, "running") or std.mem.eql(u8, state, "replying") or std.mem.eql(u8, state, "finishing") or std.mem.eql(u8, state, "queued") or std.mem.eql(u8, state, "pending");
 }
 
 /// `statusGlyph` (`fleet.js:302-312`).
 pub fn glyph(state: []const u8) Span {
-    if (std.mem.eql(u8, state, "running")) return .{ .text = "\u{25CF}", .style = ui.style(.accent) };
+    if (std.mem.eql(u8, state, "running") or std.mem.eql(u8, state, "replying") or std.mem.eql(u8, state, "finishing")) return .{ .text = "\u{25CF}", .style = ui.style(.accent) };
     if (std.mem.eql(u8, state, "queued") or std.mem.eql(u8, state, "pending")) return .{ .text = "\u{25E6}", .style = ui.style(.muted) };
     if (std.mem.eql(u8, state, "complete") or std.mem.eql(u8, state, "completed")) return .{ .text = "\u{2713}", .style = ui.style(.success) };
-    if (std.mem.eql(u8, state, "paused") or std.mem.eql(u8, state, "stopped") or std.mem.eql(u8, state, "detached")) return .{ .text = "\u{25A0}", .style = ui.style(.warning) };
+    if (std.mem.eql(u8, state, "stopping") or std.mem.eql(u8, state, "paused") or std.mem.eql(u8, state, "stopped") or std.mem.eql(u8, state, "detached")) return .{ .text = "\u{25A0}", .style = ui.style(.warning) };
     return .{ .text = "\u{2717}", .style = ui.style(.err) };
 }
 
@@ -105,13 +96,13 @@ pub const Fleet = struct {
     snap_arena: std.heap.ArenaAllocator,
     items: []const Item = &.{},
     selected: usize = 0,
-    selected_key: ?[]u8 = null,
     detail_scroll: usize = 0,
     detail_follow: bool = true,
     detail_line_count: usize = 0,
     detail_viewport: usize = 8,
     body_h: usize = 8,
-    expanded_tools: bool = false,
+    too_small: bool = false,
+    view: enum { split, detail, task } = .split,
     notice_arena: std.heap.ArenaAllocator,
     notice: ?Notice = null,
     /// `steerDraft`: non-null while the fleet takes a steer message.
@@ -135,35 +126,41 @@ pub const Fleet = struct {
 
     pub fn deinit(self: *Fleet) void {
         if (self.hooks.destroy) |destroy| destroy(self.hooks.context);
-        if (self.selected_key) |key| self.alloc.free(key);
         if (self.steer_draft) |*draft| draft.deinit(self.alloc);
         self.snap_arena.deinit();
         self.notice_arena.deinit();
         self.scratch.deinit();
     }
 
-    /// `refresh` (`fleet.js:808-819`): the selection follows its key.
+    /// Compare IDs while both arenas are alive. If the new snapshot fails,
+    /// the old selection and any pending action still belong together.
     pub fn refresh(self: *Fleet) Allocator.Error!void {
-        const previous: ?[]u8 = blk: {
-            if (self.selected < self.items.len) break :blk try self.alloc.dupe(u8, self.items[self.selected].key);
-            break :blk if (self.selected_key) |key| try self.alloc.dupe(u8, key) else null;
-        };
-        defer if (previous) |key| self.alloc.free(key);
         var next = std.heap.ArenaAllocator.init(self.alloc);
         errdefer next.deinit();
-        const items = self.hooks.snapshot(self.hooks.context, next.allocator()) catch &.{};
+        const items = try self.hooks.snapshot(self.hooks.context, next.allocator());
+        const previous = if (self.selected < self.items.len) self.items[self.selected].run_id else null;
+        var found: ?usize = null;
+        if (previous) |id| {
+            for (items, 0..) |item, index| {
+                if (std.mem.eql(u8, item.run_id, id)) {
+                    found = index;
+                    break;
+                }
+            }
+        }
         self.snap_arena.deinit();
         self.snap_arena = next;
         self.items = items;
-        var found: ?usize = null;
-        if (previous) |key| {
-            for (self.items, 0..) |item, index| {
-                if (std.mem.eql(u8, item.key, key)) found = index;
-            }
+        self.selected = found orelse @min(self.selected, items.len -| 1);
+        if (found == null and previous != null) {
+            self.resetSelection();
+            self.view = .split;
+        } else if (self.steer_draft != null and self.selectedAsyncAction() == .item and self.selectedSteer() == .reason) {
+            self.notice = .{ .text = "Worker finishing. Esc cancels the unsent draft.", .is_error = true };
+        } else if (self.selectedAsyncAction() == .reason and (self.steer_draft != null or self.stop_confirming)) {
+            self.resetActionInput();
+            self.notice = .{ .text = "Run ended. Pending action canceled.", .is_error = true };
         }
-        self.selected = found orelse @min(self.selected, if (self.items.len == 0) 0 else self.items.len - 1);
-        if (self.selected_key) |old| self.alloc.free(old);
-        self.selected_key = if (self.selected < self.items.len) try self.alloc.dupe(u8, self.items[self.selected].key) else null;
         self.last_refresh_ms = @import("iog").unixMilli();
     }
 
@@ -179,9 +176,10 @@ pub const Fleet = struct {
         // The notice may point into the arena it replaces (an action's text).
         const text = try self.alloc.dupe(u8, notice.text);
         defer self.alloc.free(text);
+        self.notice = null;
         _ = self.notice_arena.reset(.retain_capacity);
         self.notice = .{ .text = try self.notice_arena.allocator().dupe(u8, text), .is_error = notice.is_error };
-        self.resetActionInput();
+        if (!notice.is_error or self.steer_draft == null) self.resetActionInput();
         self.detail_follow = false;
         self.detail_scroll = 0;
         try self.refresh();
@@ -198,10 +196,15 @@ pub const Fleet = struct {
         if (self.items.len == 0) return;
         const last: isize = @intCast(self.items.len - 1);
         const to = std.math.clamp(@as(isize, @intCast(self.selected)) + delta, 0, last);
+        if (self.selected == to) return;
         self.selected = @intCast(to);
-        if (self.selected_key) |old| self.alloc.free(old);
-        self.selected_key = self.alloc.dupe(u8, self.items[self.selected].key) catch null;
-        self.detail_follow = true;
+        self.resetSelection();
+    }
+
+    fn resetSelection(self: *Fleet) void {
+        self.detail_follow = self.view != .task;
+        self.detail_scroll = 0;
+        self.notice = null;
         self.resetActionInput();
     }
 
@@ -223,6 +226,14 @@ pub const Fleet = struct {
         return .{ .item = item };
     }
 
+    fn selectedSteer(self: *const Fleet) Refusal {
+        const target = self.selectedAsyncAction();
+        if (target == .item and std.mem.eql(u8, target.item.state, "finishing")) {
+            return .{ .reason = "This worker is finishing and can no longer accept messages." };
+        }
+        return target;
+    }
+
     fn notActionable(self: *Fleet, a: Allocator) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(a, "Selected child is {s}; controls require a running or queued async child.", .{self.items[self.selected].state});
     }
@@ -240,34 +251,46 @@ pub const Fleet = struct {
 
     /// `handleInput` (`fleet.js:978-1196`).
     pub fn handleKey(self: *Fleet, k: Key) Allocator.Error!Close {
+        if (self.too_small) switch (k) {
+            // A hidden draft still owns focus. Only cancellation may reach it.
+            .esc, .ctrl_c => if (self.steer_draft == null) return .close,
+            .char => |cp| return if (cp == 'q' and self.steer_draft == null) .close else .keep,
+            else => return .keep,
+        };
         _ = self.scratch.reset(.retain_capacity);
         const a = self.scratch.allocator();
 
         if (self.steer_draft != null) {
             switch (k) {
-                .esc, .ctrl_c => self.resetActionInput(),
+                .esc, .ctrl_c => {
+                    self.notice = null;
+                    self.resetActionInput();
+                },
                 .enter, .ctrl_j => {
                     const draft = std.mem.trim(u8, self.steer_draft.?.items, " \t\r\n");
                     if (draft.len == 0) {
                         try self.fail("Steer message cannot be empty.");
                         return .keep;
                     }
-                    switch (self.selectedAsyncAction()) {
+                    switch (self.selectedSteer()) {
                         .reason => |reason| try self.fail(try self.refusalText(a, .{ .reason = reason })),
                         .item => |item| {
-                            const message = try a.dupe(u8, draft);
-                            const run_id = try a.dupe(u8, item.run_id);
-                            const mode = self.steer_mode;
-                            try self.setNotice(self.hooks.steer(self.hooks.context, a, run_id, message, mode));
+                            // The synchronous hook borrows the message. Keep the only
+                            // draft until it accepts the steer or the user cancels.
+                            const result = self.hooks.steer(self.hooks.context, a, item.run_id, draft, self.steer_mode);
+                            try self.setNotice(result);
                         },
                     }
                 },
-                .tab => self.steer_mode = self.steer_mode.next(),
+                .tab => {
+                    if (self.hooks.can_change_mode) self.steer_mode = self.steer_mode.next();
+                },
                 .backspace => {
                     var draft = &self.steer_draft.?;
                     if (draft.items.len > 0) {
                         var len = draft.items.len - 1;
                         while (len > 0 and (draft.items[len] & 0xC0) == 0x80) len -= 1;
+                        self.notice = null;
                         draft.shrinkRetainingCapacity(len);
                     }
                 },
@@ -276,6 +299,7 @@ pub const Fleet = struct {
                         var buf: [4]u8 = undefined;
                         const n = std.unicode.utf8Encode(cp, &buf) catch return .keep;
                         try self.steer_draft.?.appendSlice(self.alloc, buf[0..n]);
+                        self.notice = null;
                     }
                 },
                 else => {},
@@ -308,8 +332,7 @@ pub const Fleet = struct {
             .end => self.moveSelection(@intCast(self.items.len)),
             .page_up => self.scrollDetail(-@as(isize, @intCast(self.detail_viewport))),
             .page_down => self.scrollDetail(@intCast(self.detail_viewport)),
-            .ctrl_o => self.expanded_tools = !self.expanded_tools,
-            .enter => try self.inspect(a),
+            .enter, .ctrl_o => self.toggleDetail(),
             .char => |cp| switch (cp) {
                 'q' => return .close,
                 'K' => self.scrollDetail(-1),
@@ -317,10 +340,12 @@ pub const Fleet = struct {
                 'k' => self.moveSelection(-1),
                 'j' => self.moveSelection(1),
                 'r', 'R' => try self.refresh(),
-                'x', 'X' => self.expanded_tools = !self.expanded_tools,
-                'H' => try self.inspect(a),
-                'p' => try self.fail("Prompt Audit is available only for a live child owned by this session."),
-                's' => switch (self.selectedAsyncAction()) {
+                'x', 'X', 'H' => self.toggleDetail(),
+                'p' => if (self.selected < self.items.len) {
+                    self.view = if (self.view == .task) .split else .task;
+                    self.resetSelection();
+                },
+                's' => if (!self.hooks.allow_steer) try self.fail("Steering is blocked by policy.") else switch (self.selectedSteer()) {
                     .reason => |reason| try self.fail(try self.refusalText(a, .{ .reason = reason })),
                     .item => {
                         self.notice = null;
@@ -329,7 +354,7 @@ pub const Fleet = struct {
                         self.detail_scroll = 0;
                     },
                 },
-                'D' => switch (self.selectedAsyncAction()) {
+                'D' => if (!self.hooks.allow_stop) try self.fail("Stopping is blocked by policy.") else switch (self.selectedAsyncAction()) {
                     .reason => |reason| try self.fail(try self.refusalText(a, .{ .reason = reason })),
                     .item => {
                         self.notice = null;
@@ -345,15 +370,10 @@ pub const Fleet = struct {
         return .keep;
     }
 
-    /// `inspectSelected` (`fleet.js:916-922`).
-    fn inspect(self: *Fleet, a: Allocator) Allocator.Error!void {
-        switch (self.selectedAsyncAction()) {
-            .reason => |reason| try self.fail(try self.refusalText(a, .{ .reason = reason })),
-            .item => |item| {
-                const run_id = try a.dupe(u8, item.run_id);
-                try self.setNotice(self.hooks.inspect(self.hooks.context, a, run_id));
-            },
-        }
+    fn toggleDetail(self: *Fleet) void {
+        if (self.selected >= self.items.len) return;
+        self.view = if (self.view == .detail) .split else .detail;
+        self.resetSelection();
     }
 
     // -----------------------------------------------------------------------
@@ -376,7 +396,7 @@ pub const Fleet = struct {
     }
 
     /// `rosterLines` (`fleet.js:1197-1210`).
-    fn rosterLine(self: *const Fleet, a: Allocator, index: usize) Allocator.Error![2]Line {
+    fn rosterLine(self: *const Fleet, a: Allocator, index: usize, width: usize) Allocator.Error![2]Line {
         const item = self.items[index];
         const sel = index == self.selected;
         var left: std.ArrayListUnmanaged(Span) = .empty;
@@ -384,9 +404,15 @@ pub const Fleet = struct {
         try left.append(a, .{ .text = " " });
         try left.append(a, glyph(item.state));
         try left.append(a, .{ .text = " " });
-        try left.append(a, .{ .text = item.agent, .style = if (sel) ui.style(.bold) else .{} });
-        try left.append(a, .{ .text = " " });
-        try left.append(a, .{ .text = try std.fmt.allocPrint(a, "\u{00B7} {s}", .{item.run_id}), .style = ui.style(.dim) });
+        const room = width -| (5 + wc.strwidth(item.state));
+        const full = width >= 34 and wc.strwidth(item.agent) + 3 + wc.strwidth(item.run_id) <= room;
+        const suffix = if (full)
+            try std.fmt.allocPrint(a, " \u{00B7} {s}", .{item.run_id})
+        else
+            try std.fmt.allocPrint(a, " #{s}", .{item.shortId()});
+        const name = item.agent[0..ui.prefixFitting(item.agent, room -| wc.strwidth(suffix))];
+        try left.append(a, .{ .text = name, .style = if (sel) ui.style(.bold) else .{} });
+        try left.append(a, .{ .text = suffix, .style = ui.style(.dim) });
         const right = try a.dupe(Span, &.{.{ .text = item.state, .style = ui.style(.dim) }});
         return .{ try left.toOwnedSlice(a), right };
     }
@@ -396,7 +422,7 @@ pub const Fleet = struct {
         for (bold_prefixes) |prefix| {
             if (std.mem.startsWith(u8, line, prefix)) return ui.style(.bold);
         }
-        if (std.mem.startsWith(u8, line, "Transcript") or std.mem.startsWith(u8, line, "Result transcript tail")) return ui.style(.accent);
+        if (std.mem.startsWith(u8, line, "Transcript") or std.mem.startsWith(u8, line, "Live answer") or std.mem.startsWith(u8, line, "Result transcript tail")) return ui.style(.accent);
         const muted_prefixes = [_][]const u8{ "Output:", "Session:", "Transcript file:", "Artifacts:" };
         for (muted_prefixes) |prefix| {
             if (std.mem.startsWith(u8, line, prefix)) return ui.style(.muted);
@@ -406,24 +432,72 @@ pub const Fleet = struct {
     }
 
     /// `actionLines` (`fleet.js:923-944`).
+    /// Keep the caret visible and the redraw proportional to the viewport,
+    /// even after a large multiline paste. Only the preview is shortened.
+    fn steerLine(a: Allocator, width: usize, mode: SteerMode, draft: []const u8) Allocator.Error![]const u8 {
+        const label = try std.fmt.allocPrint(a, "Steer message ({s}): ", .{mode.label()});
+        const room = width -| 1;
+        if (draft.len <= 4 * room and label.len + wc.strwidth(draft) <= room and
+            std.mem.indexOfAny(u8, draft, "\r\n\t") == null)
+        {
+            return std.mem.concat(a, u8, &.{ label, draft });
+        }
+        const prefix = if (room >= 16) "Steer: " else "";
+        const clip = draft.len > 4 * room;
+        var start = draft.len -| 4 * room;
+        while (start < draft.len and draft[start] & 0xC0 == 0x80) start += 1;
+        const text = try a.dupe(u8, draft[start..]);
+        for (text) |*c| {
+            if (c.* < ' ') c.* = ' ';
+        }
+        if (!clip and prefix.len + wc.strwidth(text) <= room) return std.mem.concat(a, u8, &.{ prefix, text });
+        const limit = room -| prefix.len -| 1;
+        var n: usize = 0;
+        var pos = text.len;
+        while (pos > 0) {
+            var prev = pos - 1;
+            while (prev > 0 and text[prev] & 0xC0 == 0x80) prev -= 1;
+            const cp = std.unicode.utf8Decode(text[prev..pos]) catch 0xFFFD;
+            n += wc.wcwidth(cp);
+            if (n > limit) break;
+            pos = prev;
+        }
+        return std.mem.concat(a, u8, &.{ prefix, "\u{2026}", text[pos..] });
+    }
+
+    const stop_prefix = "Confirm stop for async run ";
+    const short_stop_prefix = "Stop #";
+
     fn actionLines(self: *const Fleet, a: Allocator, out: *std.ArrayListUnmanaged(Line), width: usize) Allocator.Error!void {
         if (self.steer_draft) |draft| {
-            const head = try std.fmt.allocPrint(a, "Steer message ({s}): {s}", .{ self.steer_mode.label(), draft.items });
+            const head = try steerLine(a, width, self.steer_mode, draft.items);
             for (try ui.wrap(a, head, width)) |piece| try out.append(a, try a.dupe(Span, &.{.{ .text = piece, .style = ui.style(.accent) }}));
             if (out.items.len > 0) {
                 // The caret is the last glyph of the last line of the draft.
                 const last = out.items.len - 1;
                 out.items[last] = try a.dupe(Span, &.{ out.items[last][0], .{ .text = "\u{258C}", .style = ui.style(.dim) } });
             }
-            for (try ui.wrap(a, "Enter sends \u{00B7} Tab changes mode \u{00B7} Esc cancels \u{00B7} Backspace edits", width)) |piece| {
+            if (self.notice) |notice| {
+                for (try ui.wrap(a, notice.text, width)) |piece| {
+                    try out.append(a, try a.dupe(Span, &.{.{ .text = piece, .style = ui.style(.err) }}));
+                }
+                return;
+            }
+            const hint = if (self.hooks.can_change_mode)
+                "Enter sends \u{00B7} Tab changes mode \u{00B7} Esc cancels \u{00B7} Backspace edits"
+            else
+                "Enter sends \u{00B7} Esc cancels \u{00B7} Backspace edits";
+            for (try ui.wrap(a, hint, width)) |piece| {
                 try out.append(a, try a.dupe(Span, &.{.{ .text = piece, .style = ui.style(.dim) }}));
             }
         } else if (self.stop_confirming) {
-            const run = if (self.selected < self.items.len) self.items[self.selected].run_id else "selected run";
-            for (try ui.wrap(a, try std.fmt.allocPrint(a, "Confirm stop for async run {s}?", .{run}), width)) |piece| {
-                try out.append(a, try a.dupe(Span, &.{.{ .text = piece, .style = ui.style(.warning) }}));
-            }
-            for (try ui.wrap(a, "Stop ends the run; use interrupt for a resumable pause. Enter/Y confirms \u{00B7} N returns \u{00B7} Esc cancels", width)) |piece| {
+            const item = self.items[self.selected];
+            const prompt = if (stop_prefix.len + wc.strwidth(item.run_id) + 1 <= width)
+                try std.fmt.allocPrint(a, stop_prefix ++ "{s}?", .{item.run_id})
+            else
+                try std.fmt.allocPrint(a, short_stop_prefix ++ "{s}?", .{item.shortId()});
+            try out.append(a, try a.dupe(Span, &.{.{ .text = prompt, .style = ui.style(.warning) }}));
+            for (try ui.wrap(a, "Stop ends this run. Enter/Y confirms \u{00B7} N returns \u{00B7} Esc cancels", width)) |piece| {
                 try out.append(a, try a.dupe(Span, &.{.{ .text = piece, .style = ui.style(.dim) }}));
             }
         } else if (self.notice) |notice| {
@@ -449,7 +523,8 @@ pub const Fleet = struct {
             }
             return try body.toOwnedSlice(a);
         }
-        for (self.items[self.selected].detail) |line| {
+        const lines = try self.hooks.detail(self.hooks.context, a, self.items[self.selected], self.view == .task);
+        for (lines) |line| {
             const st = detailStyle(line);
             const pieces = try ui.wrap(a, line, width);
             if (pieces.len == 0) try body.append(a, &.{});
@@ -474,17 +549,28 @@ pub const Fleet = struct {
         _ = self.scratch.reset(.retain_capacity);
         const a = self.scratch.allocator();
         const width = @min(boxWidth(aw), aw);
-        if (width < 36) {
-            _ = try ui.put(frm, ax, ay, ax + aw, "Subagent fleet needs at least 36 columns. Esc closes.", .{});
+        self.too_small = width < 20 or ah < 10;
+        if (self.too_small) {
+            // A confirmation that disappeared on resize must be requested anew.
+            self.stop_confirming = false;
+            const hint = if (self.steer_draft != null) "Esc cancels draft" else "Esc closes fleet";
+            if (ah != 0) _ = try ui.put(frm, ax, ay, ax + aw, hint, .{});
             return;
         }
         const inner = width - 2;
-        self.body_h = @min(bodyHeight(ah), ah -| 6);
-        self.body_h = @max(1, self.body_h);
-        const roster_w = @max(22, @min(46, (inner - 1) * 38 / 100));
-        const detail_w = @max(1, inner -| roster_w -| 1);
+        self.body_h = @min(bodyHeight(ah), ah - 6);
+        const narrow = width < 62;
+        const roster_only = narrow and self.view == .split and self.items.len != 0 and self.steer_draft == null and !self.stop_confirming and self.notice == null;
+        const split = !narrow and self.view == .split;
+        const roster_w = if (split) @max(22, @min(46, (inner - 1) * 38 / 100)) else if (roster_only) inner else 0;
+        const detail_w = inner - roster_w - @as(usize, @intFromBool(split));
 
-        const body = try self.detailBody(a, detail_w);
+        // A stop target must fit in full on the first visible detail row.
+        if (self.stop_confirming and short_stop_prefix.len + wc.strwidth(self.items[self.selected].shortId()) + 1 > detail_w) {
+            self.stop_confirming = false;
+            self.notice = .{ .text = "Widen to stop.", .is_error = true };
+        }
+        const body: []const Line = if (roster_only) &.{} else try self.detailBody(a, detail_w);
         self.detail_viewport = @max(1, self.body_h);
         self.detail_line_count = body.len;
         const max_scroll = body.len -| self.detail_viewport;
@@ -512,9 +598,12 @@ pub const Fleet = struct {
         const selected: ?Item = if (self.selected < self.items.len) self.items[self.selected] else null;
         const title: Line = &.{
             .{ .text = " " },
-            .{ .text = "Subagent fleet inspector", .style = ui.style(.bold) },
-            .{ .text = " " },
-            .{ .text = "\u{00B7} live controls", .style = ui.style(.dim) },
+            .{ .text = if (narrow) "Fleet" else "Subagent fleet inspector", .style = ui.style(.bold) },
+            .{ .text = switch (self.view) {
+                .task => " \u{00B7} Task",
+                .detail => " \u{00B7} Detail",
+                .split => if (narrow) "" else " \u{00B7} live controls",
+            }, .style = ui.style(.dim) },
         };
         var status: std.ArrayListUnmanaged(Span) = .empty;
         if (selected) |item| {
@@ -524,7 +613,16 @@ pub const Fleet = struct {
             try status.append(a, .{ .text = "no children ", .style = ui.style(.dim) });
         }
         _ = try ui.put(frm, x0, y, x0 + width, "\u{2502}", border);
-        try rightAligned(frm, x0 + 1, y, inner, title, status.items);
+        if (ui.lineWidth(title) + ui.lineWidth(status.items) + 1 > inner) {
+            status.clearRetainingCapacity();
+            if (selected) |item| {
+                try status.append(a, glyph(item.state));
+                try status.append(a, .{ .text = try std.fmt.allocPrint(a, " {s} ", .{item.state}) });
+            }
+        }
+        if (ui.lineWidth(title) + ui.lineWidth(status.items) + 1 <= inner) {
+            try rightAligned(frm, x0 + 1, y, inner, title, status.items);
+        } else try fitted(frm, x0 + 1, y, inner, title);
         _ = try ui.put(frm, x0 + width - 1, y, x0 + width, "\u{2502}", border);
         y += 1;
 
@@ -536,17 +634,22 @@ pub const Fleet = struct {
         const start = if (self.items.len > self.body_h) @min(self.selected -| (self.body_h - 1), self.items.len - self.body_h) else 0;
         for (0..self.body_h) |row| {
             _ = try ui.put(frm, x0, y, x0 + width, "\u{2502}", border);
-            if (self.items.len == 0) {
-                if (row == 0) try fitted(frm, x0 + 1, y, roster_w, &.{.{ .text = "No tracked children", .style = ui.style(.dim) }}) else try ui.clearRow(frm, x0 + 1, y, roster_w);
-            } else if (start + row < self.items.len) {
-                const parts = try self.rosterLine(a, start + row);
-                try rightAligned(frm, x0 + 1, y, roster_w, parts[0], parts[1]);
-            } else {
-                try ui.clearRow(frm, x0 + 1, y, roster_w);
+            if (roster_w != 0) {
+                if (self.items.len == 0) {
+                    if (row == 0) try fitted(frm, x0 + 1, y, roster_w, &.{.{ .text = "No tracked children", .style = ui.style(.dim) }}) else try ui.clearRow(frm, x0 + 1, y, roster_w);
+                } else if (start + row < self.items.len) {
+                    const parts = try self.rosterLine(a, start + row, roster_w);
+                    try rightAligned(frm, x0 + 1, y, roster_w, parts[0], parts[1]);
+                } else {
+                    try ui.clearRow(frm, x0 + 1, y, roster_w);
+                }
             }
-            _ = try ui.put(frm, x0 + 1 + roster_w, y, x0 + width, "\u{2502}", border);
-            const at = self.detail_scroll + row;
-            if (at < body.len) try fitted(frm, x0 + 2 + roster_w, y, detail_w, body[at]) else try ui.clearRow(frm, x0 + 2 + roster_w, y, detail_w);
+            if (split) _ = try ui.put(frm, x0 + 1 + roster_w, y, x0 + width, "\u{2502}", border);
+            if (detail_w != 0) {
+                const at = self.detail_scroll + row;
+                const dx = x0 + width - detail_w - 1;
+                if (at < body.len) try fitted(frm, dx, y, detail_w, body[at]) else try ui.clearRow(frm, dx, y, detail_w);
+            }
             _ = try ui.put(frm, x0 + width - 1, y, x0 + width, "\u{2502}", border);
             y += 1;
         }
@@ -557,9 +660,37 @@ pub const Fleet = struct {
 
         // │ footer │
         const position = if (self.items.len > 0) try std.fmt.allocPrint(a, "{d}/{d}", .{ self.selected + 1, self.items.len }) else "0/0";
-        const footer = try std.fmt.allocPrint(a, " {s} \u{00B7} p Prompt Audit \u{00B7} {s} Inspect \u{00B7} {s} steer \u{00B7} {s} stop \u{00B7} {s} tools \u{00B7} {s} refresh \u{00B7} {s} close \u{00B7} {s}", .{
-            footer_move, footer_inspect, footer_steer, footer_stop, footer_tools, footer_refresh, footer_close, position,
-        });
+        const can_act = self.selectedAsyncAction() == .item;
+        const can_steer = self.selectedSteer() == .item and self.hooks.allow_steer;
+        const controls = if (can_steer and self.hooks.allow_stop)
+            "  s steer  D stop"
+        else if (can_act and self.hooks.allow_stop)
+            "  D stop"
+        else if (can_steer)
+            "  s steer"
+        else
+            "";
+        const verb = if (self.view == .detail) "back" else if (narrow and self.view == .split) "open" else "detail";
+        const task = if (self.view == .task) "p back" else "p task";
+        const footer = if (self.stop_confirming)
+            " Esc cancel  Y stop"
+        else if (self.steer_draft != null)
+            if (inner >= 39) " Esc cancel  Enter send  Backspace edit" else " Esc   Enter send"
+        else if (selected == null)
+            if (inner >= 22) " Esc close   r refresh" else " Esc   r refresh"
+        else blk: {
+            const choices = [_][]const u8{
+                try std.fmt.allocPrint(a, " {s}  Esc close  Enter {s}  {s}{s}  j/k agent  J/K scroll  r refresh", .{ position, verb, task, controls }),
+                try std.fmt.allocPrint(a, " {s}  Esc close  Enter {s}  {s}{s}  j/k agent  J/K scroll", .{ position, verb, task, controls }),
+                try std.fmt.allocPrint(a, " Esc  Enter {s}  {s}  j/k  {s}{s}", .{ verb, position, task, controls }),
+                try std.fmt.allocPrint(a, " Esc  Enter {s}  {s}  j/k  {s}", .{ verb, position, task }),
+                try std.fmt.allocPrint(a, " Esc  Enter {s}  {s}  j/k", .{ verb, position }),
+                try std.fmt.allocPrint(a, " Esc  Enter {s}  {s}", .{ verb, position }),
+                " Esc  Enter  j/k",
+            };
+            for (choices) |choice| if (choice.len <= inner) break :blk choice;
+            break :blk " Esc";
+        };
         _ = try ui.put(frm, x0, y, x0 + width, "\u{2502}", border);
         try fitted(frm, x0 + 1, y, inner, &.{.{ .text = footer, .style = ui.style(.dim) }});
         _ = try ui.put(frm, x0 + width - 1, y, x0 + width, "\u{2502}", border);
@@ -575,26 +706,16 @@ pub const Fleet = struct {
     fn divider(self: *const Fleet, frm: *Frame, x0: usize, y: usize, roster_w: usize, detail_w: usize, joint: []const u8) !void {
         _ = self;
         const border = ui.style(.border);
-        const width = roster_w + detail_w + 3;
+        const split = roster_w > 0 and detail_w > 0;
+        const width = roster_w + detail_w + 2 + @as(usize, @intFromBool(split));
         try ui.clearRow(frm, x0, y, width);
         _ = try ui.put(frm, x0, y, x0 + width, "\u{251C}", border);
-        for (0..roster_w) |i| _ = try ui.put(frm, x0 + 1 + i, y, x0 + width, "\u{2500}", border);
-        _ = try ui.put(frm, x0 + 1 + roster_w, y, x0 + width, joint, border);
-        for (0..detail_w) |i| _ = try ui.put(frm, x0 + 2 + roster_w + i, y, x0 + width, "\u{2500}", border);
+        for (0..width - 2) |i| {
+            _ = try ui.put(frm, x0 + 1 + i, y, x0 + width, if (split and i == roster_w) joint else "\u{2500}", border);
+        }
         _ = try ui.put(frm, x0 + width - 1, y, x0 + width, "\u{2524}", border);
     }
 };
-
-/// The labels of the key hints (`bindingLabel`, `fleet.js:56-60`) over
-/// `DEFAULT_FLEET_KEYBINDINGS`: `up`/`down` print as arrows, `escape` as
-/// `Esc` and `return` as `Enter`.
-const footer_move = "\u{2191}/k/\u{2193}/j agent";
-const footer_inspect = "Enter/H";
-const footer_steer = "s";
-const footer_stop = "D";
-const footer_tools = "x/X/ctrl+o";
-const footer_refresh = "r/R";
-const footer_close = "Esc/ctrl+c/q";
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -621,11 +742,11 @@ const Probe = struct {
     snapshots: usize = 0,
     steered: [64]u8 = undefined,
     steered_len: usize = 0,
+    reject_steer: bool = false,
     steered_mode: SteerMode = .steer,
     stopped: bool = false,
-    inspected: bool = false,
 
-    fn snapshot(context: *anyopaque, a: Allocator) anyerror![]const Item {
+    fn snapshot(context: *anyopaque, a: Allocator) Allocator.Error![]const Item {
         _ = a;
         const self: *Probe = @ptrCast(@alignCast(context));
         self.snapshots += 1;
@@ -636,6 +757,7 @@ const Probe = struct {
         _ = a;
         const self: *Probe = @ptrCast(@alignCast(context));
         _ = run_id;
+        if (self.reject_steer) return .{ .text = "Queue full", .is_error = true };
         @memcpy(self.steered[0..message.len], message);
         self.steered_len = message.len;
         self.steered_mode = mode;
@@ -650,23 +772,22 @@ const Probe = struct {
         return .{ .text = "Stopped subagent run 'subagent-2'." };
     }
 
-    fn inspect(context: *anyopaque, a: Allocator, run_id: []const u8) Notice {
-        _ = a;
-        _ = run_id;
-        const self: *Probe = @ptrCast(@alignCast(context));
-        self.inspected = true;
-        return .{ .text = "No inspector plugin is available.", .is_error = true };
+    fn detail(_: *anyopaque, _: Allocator, item: Item, task: bool) Allocator.Error![]const []const u8 {
+        if (task) return &.{"Task: inspect the source"};
+        if (std.mem.eql(u8, item.run_id, "subagent-1")) return &.{ "Run: subagent-1", "Source: foreground", "State: running", "", "Transcript" };
+        if (std.mem.eql(u8, item.run_id, "subagent-2")) return &.{ "Run: subagent-2", "State: running", "Mode: single", "Transcript tail:", "  working on it" };
+        return &.{ "Run: subagent-3", "State: complete" };
     }
 
     fn hooks(self: *Probe) Hooks {
-        return .{ .context = self, .snapshot = snapshot, .steer = steer, .stop = stop, .inspect = inspect };
+        return .{ .context = self, .snapshot = snapshot, .steer = steer, .stop = stop, .detail = detail };
     }
 };
 
 const three_items = [_]Item{
-    .{ .key = "foreground-active:subagent-1:0", .kind = .foreground_active, .run_id = "subagent-1", .agent = "scout", .state = "running", .detail = &.{ "Run: subagent-1", "Source: foreground", "State: running", "", "Transcript", "Live foreground output remains in the expanded subagent tool result." } },
-    .{ .key = "async:subagent-2:0", .kind = .background, .run_id = "subagent-2", .agent = "worker", .state = "running", .detail = &.{ "Run: subagent-2", "State: running", "Mode: single", "Transcript tail:", "  working on it" } },
-    .{ .key = "async:subagent-3:0", .kind = .background, .run_id = "subagent-3", .agent = "reviewer", .state = "complete", .detail = &.{ "Run: subagent-3", "State: complete" } },
+    .{ .kind = .foreground_active, .run_id = "subagent-1", .agent = "scout", .state = "running" },
+    .{ .kind = .background, .run_id = "subagent-2", .agent = "worker", .state = "running" },
+    .{ .kind = .background, .run_id = "subagent-3", .agent = "reviewer", .state = "complete" },
 };
 
 test "P20-A the fleet draws the package's box, roster, detail and key hints" {
@@ -685,7 +806,8 @@ test "P20-A the fleet draws the package's box, roster, detail and key hints" {
     defer wide.deinit(testing.allocator);
     try fleet.render(&wide, 0, 0, 160, 30);
     const wide_footer = try frameRow(a, &wide, 25);
-    try testing.expect(std.mem.indexOf(u8, wide_footer, "\u{2502} \u{2191}/k/\u{2193}/j agent \u{00B7} p Prompt Audit \u{00B7} Enter/H Inspect \u{00B7} s steer \u{00B7} D stop \u{00B7} x/X/ctrl+o tools \u{00B7} r/R refresh \u{00B7} Esc/ctrl+c/q close \u{00B7} 1/3") != null);
+    try testing.expect(std.mem.indexOf(u8, wide_footer, "1/3  Esc close  Enter detail  p task  j/k agent  J/K scroll  r refresh") != null);
+    try testing.expect(std.mem.indexOf(u8, wide_footer, "D stop") == null);
 
     // 95% of 100 columns; the body is 85% of the rows less six; the box sits
     // in the middle.
@@ -713,7 +835,7 @@ test "P20-A the fleet draws the package's box, roster, detail and key hints" {
     try testing.expect(std.mem.indexOf(u8, detail_first, "\u{2502}Run: subagent-1") != null);
     // The footer is cut at the box, as the package cuts it.
     const footer = try frameRow(a, &frm, y0 + 23);
-    try testing.expect(std.mem.indexOf(u8, footer, "\u{2502} \u{2191}/k/\u{2193}/j agent \u{00B7} p Prompt Audit \u{00B7} Enter/H Inspect \u{00B7} s steer \u{00B7} D stop") != null);
+    try testing.expect(std.mem.indexOf(u8, footer, "Esc close  Enter detail  p task") != null);
 }
 
 test "P20-A the fleet moves its selection, scrolls and closes with the package's keys" {
@@ -747,7 +869,48 @@ test "P20-A the fleet moves its selection, scrolls and closes with the package's
     // `p` has no prompt audit to open.
     _ = try fleet.handleKey(.{ .char = 'p' });
     try fleet.render(&frm, 0, 0, 100, 30);
-    try testing.expect(std.mem.indexOf(u8, try frameRow(a, &frm, 5), "Prompt Audit is available only for a live child") != null);
+    try testing.expect(std.mem.indexOf(u8, try frameRow(a, &frm, 5), "Task: inspect the source") != null);
+}
+
+test "PZZ fleet scrolls detail with J K and page keys independently of j k selection" {
+    var probe = Probe{ .items = three_items[1..] };
+    var hooks = probe.hooks();
+    hooks.detail = struct {
+        fn detail(_: *anyopaque, a: Allocator, item: Item, _: bool) Allocator.Error![]const []const u8 {
+            if (std.mem.eql(u8, item.run_id, "subagent-3")) return &.{"other job"};
+            const lines = try a.alloc([]const u8, 22);
+            @memset(lines, "working through the list");
+            lines[0] = "first line";
+            lines[1] = "second line";
+            lines[20] = "penultimate line";
+            lines[21] = "last line";
+            return lines;
+        }
+    }.detail;
+    var fleet = try Fleet.init(testing.allocator, hooks);
+    defer fleet.deinit();
+    var frm = try Frame.init(testing.allocator, 100, 24);
+    defer frm.deinit(testing.allocator);
+    // Fourteen detail rows fit. Selection follows the tail until a scroll
+    // key moves up, and resumes following on a return to the bottom.
+    const Step = struct { key: ?Key, job: usize, row: usize, text: []const u8 };
+    const steps = [_]Step{
+        .{ .key = null, .job = 0, .row = 18, .text = "last line" },
+        .{ .key = .{ .char = 'K' }, .job = 0, .row = 18, .text = "penultimate line" },
+        .{ .key = .page_up, .job = 0, .row = 5, .text = "first line" },
+        .{ .key = .{ .char = 'J' }, .job = 0, .row = 5, .text = "second line" },
+        .{ .key = .page_down, .job = 0, .row = 18, .text = "last line" },
+        .{ .key = .{ .char = 'j' }, .job = 1, .row = 5, .text = "other job" },
+        .{ .key = .{ .char = 'k' }, .job = 0, .row = 18, .text = "last line" },
+    };
+    for (steps) |step| {
+        if (step.key) |key| _ = try fleet.handleKey(key);
+        try fleet.render(&frm, 0, 0, 100, 24);
+        try testing.expectEqual(step.job, fleet.selected);
+        const row = try frameRow(testing.allocator, &frm, step.row);
+        defer testing.allocator.free(row);
+        try testing.expect(std.mem.indexOf(u8, row, step.text) != null);
+    }
 }
 
 test "P20-A the fleet stops a background run only after the package's confirmation" {
@@ -774,7 +937,7 @@ test "P20-A the fleet stops a background run only after the package's confirmati
     var all: std.ArrayListUnmanaged(u8) = .empty;
     for (0..30) |row| try all.appendSlice(a, try frameRow(a, &frm, row));
     try testing.expect(std.mem.indexOf(u8, all.items, "Confirm stop for async run subagent-2?") != null);
-    try testing.expect(std.mem.indexOf(u8, all.items, "Stop ends the run; use interrupt for a resumable pause. Enter/Y") != null);
+    try testing.expect(std.mem.indexOf(u8, all.items, "Stop ends this run. Enter/Y") != null);
     // N returns without stopping.
     _ = try fleet.handleKey(.{ .char = 'n' });
     try testing.expect(!fleet.stop_confirming);
@@ -831,8 +994,8 @@ test "P20-A the fleet takes a steer message, changes its mode with tab and sends
     try testing.expect(fleet.steer_draft == null);
     // Enter on a running background run asks the inspector, which pz lacks.
     _ = try fleet.handleKey(.enter);
-    try testing.expect(probe.inspected);
-    try testing.expectEqualStrings("No inspector plugin is available.", fleet.notice.?.text);
+    try testing.expect(fleet.view == .detail);
+    try testing.expect(fleet.notice == null);
 }
 
 test "P20-A the fleet refreshes on the package's clock and says so when it holds nothing" {
@@ -858,10 +1021,245 @@ test "P20-A the fleet refreshes on the package's clock and says so when it holds
     var wide = try Frame.init(testing.allocator, 160, 30);
     defer wide.deinit(testing.allocator);
     try fleet.render(&wide, 0, 0, 160, 30);
-    try testing.expect(std.mem.indexOf(u8, try frameRow(a, &wide, 25), "Esc/ctrl+c/q close \u{00B7} 0/0") != null);
+    try testing.expect(std.mem.indexOf(u8, try frameRow(a, &wide, 25), "Esc close   r refresh") != null);
     // Too narrow for the box: the package's one line.
     var narrow = try Frame.init(testing.allocator, 34, 10);
     defer narrow.deinit(testing.allocator);
     try fleet.render(&narrow, 0, 0, 34, 10);
-    try testing.expectEqualStrings("Subagent fleet needs at least 36", (try frameRow(a, &narrow, 0))[0..32]);
+    try testing.expect(std.mem.indexOf(u8, try frameRow(a, &narrow, 2), "Fleet") != null);
+}
+
+test "PZZ fleet keeps the same run after detach or settlement and never redirects a stop" {
+    var probe = Probe{ .items = &three_items };
+    var fleet = try Fleet.init(testing.allocator, probe.hooks());
+    defer fleet.deinit();
+    var moved = [_]Item{ three_items[1], three_items[0] };
+    moved[1].kind = .foreground_recent;
+    moved[1].state = "complete";
+    probe.items = &moved;
+    try fleet.refresh();
+    try testing.expectEqualStrings("subagent-1", fleet.items[fleet.selected].run_id);
+    _ = try fleet.handleKey(.home);
+    _ = try fleet.handleKey(.{ .char = 'D' });
+    try testing.expect(fleet.stop_confirming);
+    moved[1] = three_items[1];
+    moved[1].run_id = "subagent-9";
+    probe.items = moved[1..];
+    try fleet.refresh();
+    try testing.expect(!fleet.stop_confirming);
+    _ = try fleet.handleKey(.enter);
+    try testing.expect(!probe.stopped);
+}
+
+test "PZZ fleet drops a stale steer draft when the worker disappears" {
+    var probe = Probe{ .items = three_items[1..] };
+    var fleet = try Fleet.init(testing.allocator, probe.hooks());
+    defer fleet.deinit();
+    _ = try fleet.handleKey(.{ .char = 's' });
+    _ = try fleet.handleKey(.{ .char = 'A' });
+    probe.items = &.{};
+    try fleet.refresh();
+    try testing.expect(fleet.steer_draft == null);
+    probe.items = &three_items;
+    try fleet.refresh();
+    _ = try fleet.handleKey(.enter);
+    try testing.expectEqual(@as(usize, 0), probe.steered_len);
+}
+
+test "PZZ fleet expands selected detail and keeps it legible at 32 columns" {
+    var probe = Probe{ .items = three_items[1..] };
+    var fleet = try Fleet.init(testing.allocator, probe.hooks());
+    defer fleet.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try fleet.handleKey(.{ .char = 'x' });
+    for ([_]usize{ 100, 32 }) |cols| {
+        var frm = try Frame.init(testing.allocator, cols, 24);
+        defer frm.deinit(testing.allocator);
+        try fleet.render(&frm, 0, 0, cols, 24);
+        var rows: std.ArrayListUnmanaged(u8) = .empty;
+        for (0..24) |row| try rows.appendSlice(a, try frameRow(a, &frm, row));
+        try testing.expect(std.mem.indexOf(u8, rows.items, "working on it") != null);
+        try testing.expect(std.mem.indexOf(u8, rows.items, "reviewer") == null);
+        try testing.expect(std.mem.indexOf(u8, rows.items, "Esc") != null);
+    }
+}
+
+test "PZZ fleet compact roster keeps IDs, controls and title recognizable after resize" {
+    var probe = Probe{ .items = three_items[1..] };
+    var fleet = try Fleet.init(testing.allocator, probe.hooks());
+    defer fleet.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]usize{ 28, 34, 60, 92, 160 }) |cols| {
+        var frm = try Frame.init(testing.allocator, cols, 24);
+        defer frm.deinit(testing.allocator);
+        try fleet.render(&frm, 0, 0, cols, 24);
+        var rows: std.ArrayListUnmanaged(u8) = .empty;
+        for (0..24) |row| try rows.appendSlice(a, try frameRow(a, &frm, row));
+        try testing.expect(std.mem.indexOf(u8, rows.items, if (cols < 62) "Fleet" else "Subagent fleet inspector") != null);
+        try testing.expect(std.mem.indexOf(u8, rows.items, "worker #2") != null or std.mem.indexOf(u8, rows.items, "worker \u{00B7} subagent-2") != null);
+        try testing.expect(std.mem.indexOf(u8, rows.items, "subagent- running") == null);
+        try testing.expect(std.mem.indexOf(u8, rows.items, "Esc") != null);
+        try testing.expect(std.mem.indexOf(u8, rows.items, "refr\u{2502}") == null);
+    }
+    _ = try fleet.handleKey(.{ .char = 'D' });
+    try testing.expect(fleet.stop_confirming);
+    var tiny = try Frame.init(testing.allocator, 16, 8);
+    defer tiny.deinit(testing.allocator);
+    try fleet.render(&tiny, 0, 0, 16, 8);
+    _ = try fleet.handleKey(.enter);
+    _ = try fleet.handleKey(.{ .char = 'D' });
+    _ = try fleet.handleKey(.{ .char = 'y' });
+    try testing.expect(!probe.stopped);
+    try testing.expectEqual(Close.close, try fleet.handleKey(.esc));
+}
+
+test "PZZ fleet resize protects a hidden steer draft from typing and paste" {
+    var probe = Probe{ .items = three_items[1..] };
+    const panel = try @import("subagents_panel.zig").Panel.create(testing.allocator, null);
+    defer panel.deinit();
+    try panel.openFleet(probe.hooks());
+    var frm = try Frame.init(testing.allocator, 80, 24);
+    defer frm.deinit(testing.allocator);
+    try panel.renderBox(&frm, 0, 0, 80, 24);
+    _ = try panel.handleKey(.{ .char = 's' });
+    try panel.paste("keep me");
+    for ([_][2]usize{ .{ 21, 24 }, .{ 80, 9 } }) |size| {
+        try panel.renderBox(&frm, 0, 0, size[0], size[1]);
+        try panel.paste("hidden");
+        try testing.expectEqualStrings("keep me", panel.mode.fleet.steer_draft.?.items);
+        for ([_]Key{ .{ .char = 'q' }, .{ .char = 'x' }, .backspace, .enter }) |key| {
+            try testing.expect(!try panel.handleKey(key));
+        }
+        try testing.expectEqual(@as(usize, 0), probe.steered_len);
+    }
+    try panel.renderBox(&frm, 0, 0, 80, 24);
+    try testing.expectEqualStrings("keep me", panel.mode.fleet.steer_draft.?.items);
+    try panel.renderBox(&frm, 0, 0, 21, 9);
+    try testing.expect(!try panel.handleKey(.esc));
+    try testing.expect(panel.mode.fleet.steer_draft == null);
+    try testing.expect(try panel.handleKey(.esc));
+}
+
+test "PZZ fleet resize shows the stop target on the first row at 22x10" {
+    var probe = Probe{ .items = three_items[1..] };
+    var fleet = try Fleet.init(testing.allocator, probe.hooks());
+    defer fleet.deinit();
+    var frm = try Frame.init(testing.allocator, 22, 10);
+    defer frm.deinit(testing.allocator);
+    _ = try fleet.handleKey(.{ .char = 'D' });
+    try fleet.render(&frm, 0, 0, 22, 10);
+    const row = try frameRow(testing.allocator, &frm, 4);
+    defer testing.allocator.free(row);
+    try testing.expect(std.mem.indexOf(u8, row, "Stop #2?") != null);
+    try testing.expect(!probe.stopped);
+    _ = try fleet.handleKey(.{ .char = 'Y' });
+    try testing.expect(probe.stopped);
+}
+
+test "PZZ fleet resize cancels a stop if even the short ID no longer fits" {
+    var items = [_]Item{three_items[1]};
+    items[0].run_id = "subagent-18446744073709551615";
+    var probe = Probe{ .items = &items };
+    var fleet = try Fleet.init(testing.allocator, probe.hooks());
+    defer fleet.deinit();
+    var frm = try Frame.init(testing.allocator, 120, 24);
+    defer frm.deinit(testing.allocator);
+    _ = try fleet.handleKey(.{ .char = 'D' });
+    try fleet.render(&frm, 0, 0, 120, 24);
+    try testing.expect(fleet.stop_confirming);
+    try fleet.render(&frm, 0, 0, 22, 10);
+    _ = try fleet.handleKey(.{ .char = 'Y' });
+    try testing.expect(!probe.stopped);
+    try testing.expect(!fleet.stop_confirming);
+}
+
+test "PZZ fleet a finishing worker allows stop and refuses new input" {
+    const a = testing.allocator;
+    var items = [_]Item{three_items[1]};
+    var probe = Probe{ .items = &items };
+    var fleet = try Fleet.init(a, probe.hooks());
+    defer fleet.deinit();
+    _ = try fleet.handleKey(.{ .char = 's' });
+    _ = try fleet.handleKey(.{ .char = 'x' });
+    items[0].state = "finishing";
+    try fleet.refresh();
+    _ = try fleet.handleKey(.enter);
+    try testing.expect(fleet.steer_draft != null);
+    try testing.expect(std.mem.indexOf(u8, fleet.notice.?.text, "finishing") != null);
+    try testing.expectEqual(@as(usize, 0), probe.steered_len);
+    _ = try fleet.handleKey(.esc);
+    _ = try fleet.handleKey(.{ .char = 's' });
+    try testing.expect(fleet.steer_draft == null);
+    _ = try fleet.handleKey(.{ .char = 'D' });
+    _ = try fleet.handleKey(.enter);
+    try testing.expect(probe.stopped);
+}
+
+test "PZZ fleet rejected steering keeps an editable draft and retries once" {
+    const a = testing.allocator;
+    var probe = Probe{ .items = three_items[1..], .reject_steer = true };
+    var fleet = try Fleet.init(a, probe.hooks());
+    defer fleet.deinit();
+    _ = try fleet.handleKey(.{ .char = 's' });
+    for ("try!") |c| _ = try fleet.handleKey(.{ .char = c });
+    _ = try fleet.handleKey(.enter);
+    try testing.expect(fleet.steer_draft != null);
+    try testing.expectEqualStrings("try!", fleet.steer_draft.?.items);
+    var frm = try Frame.init(a, 34, 24);
+    defer frm.deinit(a);
+    try fleet.render(&frm, 0, 0, 34, 24);
+    var seen = false;
+    for (0..24) |row| {
+        const s = try frameRow(a, &frm, row);
+        defer a.free(s);
+        if (std.mem.indexOf(u8, s, "Queue full") != null) seen = true;
+    }
+    try testing.expect(seen);
+    try testing.expectEqual(@as(usize, 0), probe.steered_len);
+    probe.reject_steer = false;
+    _ = try fleet.handleKey(.backspace);
+    _ = try fleet.handleKey(.enter);
+    try testing.expectEqualStrings("try", probe.steered[0..probe.steered_len]);
+    try testing.expect(fleet.steer_draft == null);
+}
+
+test "PZZ fleet shows the caret and UTF-8 tail of a large steer without wrapping the entire paste" {
+    const a = testing.allocator;
+    var probe = Probe{ .items = three_items[1..] };
+    var fleet = try Fleet.init(a, probe.hooks());
+    defer fleet.deinit();
+    _ = try fleet.handleKey(.{ .char = 's' });
+    const draft = &fleet.steer_draft.?;
+    try draft.appendSlice(a, "original\n");
+    for (0..20_000) |_| try draft.appendSlice(a, "\u{65e5}\n");
+    try draft.appendSlice(a, "last \u{65e5}");
+    var frm = try Frame.init(a, 34, 24);
+    defer frm.deinit(a);
+    try fleet.render(&frm, 0, 0, 34, 24);
+    try testing.expect(std.mem.startsWith(u8, draft.items, "original\n"));
+    try testing.expect(draft.items.len > 80_000);
+    try testing.expect(fleet.detail_line_count < 30);
+    var seen = false;
+    for (0..24) |row| {
+        const text = try frameRow(a, &frm, row);
+        defer a.free(text);
+        if (std.mem.indexOf(u8, text, "last \u{65e5}\u{258C}") != null) seen = true;
+    }
+    try testing.expect(seen);
+}
+
+test "PZZ fleet combining marks stay with the preceding visible cell" {
+    const a = std.testing.allocator;
+    var fr = try Frame.init(a, 8, 1);
+    defer fr.deinit(a);
+    _ = try ui.put(&fr, 1, 0, 5, "\u{301}e\u{301}\u{6d77}\u{301}\x1b", .{});
+    try testing.expectEqual(@as(usize, 0), fr.cells[0].n_marks);
+    try testing.expectEqual(@as(usize, 1), fr.cells[1].n_marks);
+    try testing.expectEqual(@as(u21, 0x301), fr.cells[1].marks[0]);
+    try testing.expectEqual(@as(usize, 1), fr.cells[2].n_marks);
+    try testing.expectEqual(@as(usize, 0), fr.cells[3].n_marks);
 }

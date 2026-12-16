@@ -1924,6 +1924,13 @@ fn toolAuditInfo(alloc: std.mem.Allocator, kind: core.tools.Kind, parsed_args: c
     };
 }
 
+fn fleetControls(pol: *const RuntimePolicy) subagents_cmds.FleetControls {
+    return .{
+        .stop = pol.allowsCmd("subagents-stop"),
+        .steer = pol.allowsCmd("subagents-steer"),
+    };
+}
+
 fn initSubagentStub(pol: *const RuntimePolicy, agent_id: []const u8) !core.agent.Stub {
     if (!pol.allowsSubagent(agent_id)) return error.PolicyDenied;
     return try core.agent.Stub.init(agent_id, pol.hash());
@@ -2502,10 +2509,7 @@ const TuiSink = struct {
                     .err => .err,
                     .canceled => .canceled,
                 };
-                self.ui.tr.updateAgent(as.agent_id, phase) catch {
-                    // Agent block not yet created — create it.
-                    try self.ui.tr.agentBlock(as.agent_id, phase);
-                };
+                try self.ui.tr.noteAgent(as.run_id, as.agent_id, phase);
             },
             .retry => |r| switch (r) {
                 .start => |st| try self.ui.startRetry(iog.unixMilli(), st.attempt, st.max_attempts, st.delay_ms),
@@ -3000,8 +3004,6 @@ const LiveTurn = struct {
     memory_busy: std.atomic.Value(bool) = .init(false),
     abort_slot: core.providers.AbortSlot = .{},
     last_req: ?Req = null,
-    agent_statuses: std.ArrayListUnmanaged(AgentStatusEntry) = .empty,
-    agent_head: usize = 0,
     /// Retry notices from the loop thread, owned text lines drained by the UI thread.
     retry_notes: std.ArrayListUnmanaged(UiNote) = .empty,
     retry_head: usize = 0,
@@ -3070,6 +3072,7 @@ const LiveTurn = struct {
         custom: []u8,
         steering: []u8,
         details: Details,
+        agent_status: AgentStatusEntry,
 
         const Details = struct {
             call_id: []u8,
@@ -3080,6 +3083,7 @@ const LiveTurn = struct {
             switch (self) {
                 .provider => |ev| freeProviderEv(alloc, ev),
                 .custom, .steering => |text| alloc.free(text),
+                .agent_status => |status| alloc.free(status.agent_id),
                 .details => |d| {
                     alloc.free(d.call_id);
                     alloc.free(d.details_json);
@@ -3089,6 +3093,7 @@ const LiveTurn = struct {
     };
 
     const AgentStatusEntry = struct {
+        run_id: u64,
         agent_id: []u8,
         phase: core.loop.AgentPhase,
     };
@@ -3116,8 +3121,6 @@ const LiveTurn = struct {
         self.mu.lockUncancelable(iog.get());
         for (self.evs.items[self.ev_head..]) |sev| sev.ev.deinit(self.alloc);
         self.evs.deinit(self.alloc);
-        for (self.agent_statuses.items[self.agent_head..]) |as| self.alloc.free(as.agent_id);
-        self.agent_statuses.deinit(self.alloc);
         for (self.retry_notes.items[self.retry_head..]) |note| note.free(self.alloc);
         self.retry_notes.deinit(self.alloc);
         if (self.last_err) |e| self.alloc.free(e);
@@ -3338,14 +3341,16 @@ const LiveTurn = struct {
         return ev;
     }
 
-    fn enqueueAgent(self: *LiveTurn, agent_id: []const u8, phase: core.loop.AgentPhase) !void {
+    fn enqueueAgent(self: *LiveTurn, run_id: u64, agent_id: []const u8, phase: core.loop.AgentPhase) !void {
         const id_dup = try self.alloc.dupe(u8, agent_id);
         errdefer self.alloc.free(id_dup);
 
         self.mu.lockUncancelable(iog.get());
-        self.agent_statuses.append(self.alloc, .{
-            .agent_id = id_dup,
-            .phase = phase,
+        const seq = self.next_seq;
+        self.next_seq += 1;
+        self.evs.append(self.alloc, .{
+            .seq = seq,
+            .ev = .{ .agent_status = .{ .run_id = run_id, .agent_id = id_dup, .phase = phase } },
         }) catch |err| {
             self.mu.unlock(iog.get());
             return err;
@@ -3471,20 +3476,6 @@ const LiveTurn = struct {
         return note;
     }
 
-    fn popAgent(self: *LiveTurn) ?AgentStatusEntry {
-        self.mu.lockUncancelable(iog.get());
-        defer self.mu.unlock(iog.get());
-
-        if (self.agent_head >= self.agent_statuses.items.len) return null;
-        const entry = self.agent_statuses.items[self.agent_head];
-        self.agent_head += 1;
-        if (self.agent_head == self.agent_statuses.items.len) {
-            self.agent_statuses.items.len = 0;
-            self.agent_head = 0;
-        }
-        return entry;
-    }
-
     const Completion = struct {
         err_name: ?[]const u8 = null,
         summary_interrupted: bool = false,
@@ -3522,7 +3513,7 @@ const LiveTurn = struct {
         // A worker can append after the corresponding UI drain but before
         // publishing done. Starting the next turn would clear those events.
         if (mode == .rendered and (self.write_pending or self.ev_head < self.evs.items.len or
-            self.retry_head < self.retry_notes.items.len or self.agent_head < self.agent_statuses.items.len))
+            self.retry_head < self.retry_notes.items.len))
         {
             self.mu.unlock(iog.get());
             self.nudge();
@@ -3584,9 +3575,6 @@ const LiveTurn = struct {
         self.write_notice = null;
         self.write_pending = false;
         self.write_origin = .none;
-        for (self.agent_statuses.items[self.agent_head..]) |as| self.alloc.free(as.agent_id);
-        self.agent_statuses.items.len = 0;
-        self.agent_head = 0;
         self.next_seq = 1;
         self.last_model = self.alloc.dupe(u8, opts.model) catch null; // OOM: overflow retry skips model match (conservative)
         self.mu.unlock(iog.get());
@@ -3685,7 +3673,7 @@ const LiveTurnSink = struct {
                 .update => |u| try self.live.enqueueDetails(u.call_id, u.details_json),
                 else => {},
             },
-            .agent_status => |as| try self.live.enqueueAgent(as.agent_id, as.phase),
+            .agent_status => |as| try self.live.enqueueAgent(as.run_id, as.agent_id, as.phase),
             .retry => |r| try self.live.enqueueRetry(r),
             .compaction => |c| if (compactNote(c)) |note| try self.live.enqueueNote(try self.live.alloc.dupe(u8, note)),
             .session => |event| if (event.custom) |entries| {
@@ -4095,7 +4083,7 @@ const JsonSink = struct {
             },
             .tool => |payload| try self.emit("tool", payload),
             .session_write_err => |msg| try self.emit("session_write_err", msg),
-            .agent_status => |as| try self.emit("agent_status", as),
+            .agent_status => |as| try self.emit("agent_status", .{ .agent_id = as.agent_id, .phase = as.phase }),
             .retry => |r| switch (r) {
                 .start => |st| try self.emit("auto_retry_start", st),
                 .end => |en| try self.emit("auto_retry_end", .{ .success = en.success, .attempt = en.attempt, .final_error = en.final_error }),
@@ -5750,14 +5738,18 @@ fn execWithIoTuiHooksOwned(
     // A copy, so a models.json provider can replace the model and provider
     // names for every mode below.
     var run_cmd = run_arg;
+    // An embedded watchdog runs on a worker while the parent still owns
+    // slash commands, model access and session stores. It uses only its
+    // explicit tool bridge. Never swap or shut down the parent's bindings.
+    const publish_session = audit_hooks_in.run_hooks.watchdog == null;
     // ── P27: the owner's `pi-worktree` 1.3.3 package, native ────────────────
     // The four commands are published for a native run and for a Pi profile
     // that would load the package; `--worktree <name>` starts the run inside
     // that pz worktree, before the session directory, the resources or a tool
     // read the cwd.
-    const worktree_before = core_worktree.availability();
-    defer core_worktree.setAvailability(worktree_before);
-    core_worktree.setAvailability(core_worktree.availabilityFor(
+    const worktree_before = if (publish_session) core_worktree.availability() else undefined;
+    defer if (publish_session) core_worktree.setAvailability(worktree_before);
+    if (publish_session) core_worktree.setAvailability(core_worktree.availabilityFor(
         run_cmd.profile != null,
         if (run_cmd.profile) |*profile| plugin_enable.commandPackageEnabled(profile, "pi-worktree", .{ .no_extensions = run_cmd.no_extensions }) else false,
     ));
@@ -5765,29 +5757,29 @@ fn execWithIoTuiHooksOwned(
     // `/simplify` exists in a Pi-profile run that would load the package, and
     // nowhere else. A native run has no such command: the line is a prompt
     // template or a prompt there, exactly as in Pi without the package.
-    const simplify_before = simplify_cmd.enabled();
-    defer simplify_cmd.setEnabled(simplify_before);
-    simplify_cmd.setEnabled(run_cmd.profile != null and
+    const simplify_before = if (publish_session) simplify_cmd.enabled() else undefined;
+    defer if (publish_session) simplify_cmd.setEnabled(simplify_before);
+    if (publish_session) simplify_cmd.setEnabled(run_cmd.profile != null and
         if (run_cmd.profile) |*profile| plugin_enable.commandPackageEnabled(profile, simplify_cmd.package_name, .{ .no_extensions = run_cmd.no_extensions }) else false);
     // ── P21: the owner's `pi-advisor-flow` 0.8.3 package, native ─────────────
     // Its five `advisor*` commands exist in a Pi-profile run that would load
     // the package, and nowhere else. The package's two tools are published by
     // the same profile gate (`plugin_enable.resolve`).
-    const advisor_before = advisor_mod.enabled();
-    defer advisor_mod.setEnabled(advisor_before);
-    advisor_mod.setEnabled(run_cmd.profile != null and
+    const advisor_before = if (publish_session) advisor_mod.enabled() else undefined;
+    defer if (publish_session) advisor_mod.setEnabled(advisor_before);
+    if (publish_session) advisor_mod.setEnabled(run_cmd.profile != null and
         if (run_cmd.profile) |*profile| plugin_enable.commandPackageEnabled(profile, advisor_mod.package_name, .{ .no_extensions = run_cmd.no_extensions }) else false);
     // ── P17: the owner's `pi-blackhole` 0.5.3 package, native ─────────────────
     // The four `blackhole*` commands exist in a Pi-profile run that would load
     // the package, and nowhere else. Their config and pending files live under
     // the profile's agent directory, so the run hands the module that path.
-    const blackhole_before = blackhole_cmd.enabled();
-    defer blackhole_cmd.setEnabled(blackhole_before);
-    const blackhole_agent_dir_before = blackhole_cmd.agentDir();
-    defer blackhole_cmd.setAgentDir(blackhole_agent_dir_before);
-    blackhole_cmd.setEnabled(run_cmd.profile != null and
+    const blackhole_before = if (publish_session) blackhole_cmd.enabled() else undefined;
+    defer if (publish_session) blackhole_cmd.setEnabled(blackhole_before);
+    const blackhole_agent_dir_before = if (publish_session) blackhole_cmd.agentDir() else undefined;
+    defer if (publish_session) blackhole_cmd.setAgentDir(blackhole_agent_dir_before);
+    if (publish_session) blackhole_cmd.setEnabled(run_cmd.profile != null and
         if (run_cmd.profile) |*profile| plugin_enable.commandPackageEnabled(profile, blackhole_cmd.package_name, .{ .no_extensions = run_cmd.no_extensions }) else false);
-    blackhole_cmd.setAgentDir(if (run_cmd.profile) |*profile| profile.profile_dir else null);
+    if (publish_session) blackhole_cmd.setAgentDir(if (run_cmd.profile) |*profile| profile.profile_dir else null);
     if (run_cmd.worktree) |name| {
         const entered = try core_worktree.enter(alloc, name);
         alloc.free(entered);
@@ -5923,32 +5915,34 @@ fn execWithIoTuiHooksOwned(
     defer plugin_state.deinit();
     // The providers the profile's extensions register (rows P07 and P08): the
     // login list carries them only when the run has them.
-    const ext_providers_before = core.providers.auth.extensionProvidersSnapshot();
-    defer core.providers.auth.restoreExtensionProviders(ext_providers_before);
-    publishExtensionProviders(alloc, &plugin_state, selectedModelsPath(&run_cmd));
+    const ext_providers_before = if (publish_session) core.providers.auth.extensionProvidersSnapshot() else undefined;
+    defer if (publish_session) core.providers.auth.restoreExtensionProviders(ext_providers_before);
+    if (publish_session) publishExtensionProviders(alloc, &plugin_state, selectedModelsPath(&run_cmd));
     // P18: the owner's `pi-spark` package. The settings of the profile's
     // `spark.json` decide which of the package's features run, and the
     // presets it defines are published for the slash dispatcher and the
     // picker. The published state lives as long as the run does.
     var spark_config: spark.Config = .{};
     defer spark_config.deinit(alloc);
-    const spark_before = spark.published();
-    defer spark.publish(spark_before);
-    if (plugin_state.spark) {
-        if (run_cmd.profile) |profile| {
-            spark_config = try spark.configFromProfile(alloc, &profile);
-            sparkPublish(&spark_config);
+    const spark_before = if (publish_session) spark.published() else undefined;
+    defer if (publish_session) spark.publish(spark_before);
+    if (publish_session) {
+        if (plugin_state.spark) {
+            if (run_cmd.profile) |profile| {
+                spark_config = try spark.configFromProfile(alloc, &profile);
+                sparkPublish(&spark_config);
+            }
+        } else {
+            spark.publish(.{ .loaded = false });
         }
-    } else {
-        spark.publish(.{ .loaded = false });
     }
     // P04: the profile's `laguna-sampling.ts` extension decides whether the
     // Laguna sampling rule applies to this run's requests. The extension is a
     // TypeScript file, so pz runs the rule natively
     // (`core/providers/laguna_sampling.zig`).
-    const laguna_before = core.providers.laguna_sampling.active;
-    defer core.providers.laguna_sampling.setActive(laguna_before);
-    core.providers.laguna_sampling.setActive(plugin_state.laguna_sampling);
+    const laguna_before = if (publish_session) core.providers.laguna_sampling.active else undefined;
+    defer if (publish_session) core.providers.laguna_sampling.setActive(laguna_before);
+    if (publish_session) core.providers.laguna_sampling.setActive(plugin_state.laguna_sampling);
     // P13: the profile's `sleep_time.ts` extension starts the shared Mstore
     // consolidation daemon when Pi loads the extension. pz starts it at the
     // same point of the run: the profile loads the extension, so the daemon it
@@ -5990,17 +5984,19 @@ fn execWithIoTuiHooksOwned(
     // P20 part B: the package's nineteen slash commands answer from the run's
     // own registry, the profile's agent directory and the run's cwd. The
     // settings are the process's, so this run puts back what it found.
-    const subagents_cmds_before = subagents_cmds.snapshot();
-    defer subagents_cmds.restore(subagents_cmds_before);
+    const subagents_cmds_before = if (publish_session) subagents_cmds.snapshot() else undefined;
+    defer if (publish_session) subagents_cmds.restore(subagents_cmds_before);
     const subagents_cwd = try iog.cwdAlloc(alloc);
     defer alloc.free(subagents_cwd);
-    subagents_cmds.setAvailability(subagents_cmds.availabilityFor(run_cmd.profile != null, plugin_state.subagents));
-    subagents_cmds.configure(
-        subagents_cwd,
-        if (run_cmd.profile) |*profile| profile.profile_dir else null,
-        &subagents_run,
-        true,
-    );
+    if (publish_session) {
+        subagents_cmds.setAvailability(subagents_cmds.availabilityFor(run_cmd.profile != null, plugin_state.subagents));
+        subagents_cmds.configure(
+            subagents_cwd,
+            if (run_cmd.profile) |*profile| profile.profile_dir else null,
+            &subagents_run,
+            true,
+        );
+    }
     // The `subagent` tool resolves an agent name against the same directories
     // `/subagents` lists (`core/subagent_agents.zig`) before it starts a child.
     subagents_run.agent_dirs = .{
@@ -6012,7 +6008,7 @@ fn execWithIoTuiHooksOwned(
     // §6 R-15: the package applies its watchdog launch rules to every launch
     // (`rules.js:55-64`), so the `subagent` tool's children are checked the
     // same way `/run`'s are.
-    subagents_cmds.installLaunchRules(
+    if (publish_session) subagents_cmds.installLaunchRules(
         alloc,
         subagents_cwd,
         if (run_cmd.profile) |*profile| profile.profile_dir else null,
@@ -6051,37 +6047,41 @@ fn execWithIoTuiHooksOwned(
     // process-global: a run puts back what it found before its own `web_config`
     // and `web_access_store` die, or the next run (and the tests that run one
     // after another) reads a `Config` that points into this frame.
-    const web_before = web_access_cmds.snapshot();
-    defer web_access_cmds.restore(web_before);
-    const web_configured_before = web_access.configured_providers;
-    defer web_access.configured_providers = web_configured_before;
-    const web_allowed_before = web_access.allowed_providers;
-    defer web_access.allowed_providers = web_allowed_before;
-    if (web_config) |*cfg| {
-        web_access.configured_providers = cfg.providerSelection(alloc) catch &.{};
-        web_access.allowed_providers = cfg.allowedProviders(alloc) catch &.{};
-        try webSetProviderBase(&web_access_store, "searxng", cfg, &web_env);
-        try webSetProviderBase(&web_access_store, "firecrawl", cfg, &web_env);
+    const web_before = if (publish_session) web_access_cmds.snapshot() else undefined;
+    defer if (publish_session) web_access_cmds.restore(web_before);
+    const web_configured_before = if (publish_session) web_access.configured_providers else undefined;
+    const web_allowed_before = if (publish_session) web_access.allowed_providers else undefined;
+    defer if (publish_session) {
+        web_access.configured_providers = web_configured_before;
+        web_access.allowed_providers = web_allowed_before;
+    };
+    if (publish_session) {
+        if (web_config) |*cfg| {
+            web_access.configured_providers = cfg.providerSelection(alloc) catch &.{};
+            web_access.allowed_providers = cfg.allowedProviders(alloc) catch &.{};
+            try webSetProviderBase(&web_access_store, "searxng", cfg, &web_env);
+            try webSetProviderBase(&web_access_store, "firecrawl", cfg, &web_env);
+        }
+        web_access_cmds.setAvailability(web_access_cmds.availabilityFor(run_cmd.profile != null, plugin_state.web));
+        web_access_cmds.setConfig(if (web_config) |*cfg| cfg else null);
+        web_access_cmds.configure(
+            pi_cwd,
+            if (run_cmd.profile) |*profile| profile.profile_dir else null,
+            &web_access_store,
+            &plugin_client.http,
+            // The commands search with the same credentials the tools do: the
+            // environment's, then `web-search.json`'s (P23-C: `/websearch` and the
+            // curator window read them from here).
+            web_env.env(),
+            iog.unixMilli(),
+            true,
+            !run_cmd.offline,
+        );
     }
-    web_access_cmds.setAvailability(web_access_cmds.availabilityFor(run_cmd.profile != null, plugin_state.web));
-    web_access_cmds.setConfig(if (web_config) |*cfg| cfg else null);
-    web_access_cmds.configure(
-        pi_cwd,
-        if (run_cmd.profile) |*profile| profile.profile_dir else null,
-        &web_access_store,
-        &plugin_client.http,
-        // The commands search with the same credentials the tools do: the
-        // environment's, then `web-search.json`'s (P23-C: `/websearch` and the
-        // curator window read them from here).
-        web_env.env(),
-        iog.unixMilli(),
-        true,
-        !run_cmd.offline,
-    );
     var plugin_models: @import("../core/tools/model_access.zig").Access = .{};
     // P23-C: the curator window's server threads read the store's endpoints and
     // this run's environment, so they are closed before either goes.
-    defer web_access_cmds.shutdown();
+    defer if (publish_session) web_access_cmds.shutdown();
     var tools_rt = try initRunTools(.{
         .alloc = alloc,
         .tool_mask = run_cmd.tool_mask,
@@ -6196,6 +6196,10 @@ fn execWithIoTuiHooksOwned(
         if (run_cmd.new_from_center) try core.session.document.createEmpty(alloc, session_dir, sid);
         fs_store_impl = try core.session.fs_store.Store.init(.{
             .alloc = alloc,
+            // Whole documents grow with every turn. Return their pages
+            // between turns and keep the smaller replay events separate.
+            .work = std.heap.c_allocator,
+            .document_work = std.heap.page_allocator,
             .dir = session_dir,
             .flush = .{
                 .always = {},
@@ -6216,11 +6220,11 @@ fn execWithIoTuiHooksOwned(
     // capture records what the run does. The capture is on when the
     // extension is there and the run has a directory to stage the events in;
     // the commands exist either way and report what the capture has.
-    const hub_published_before = hub_activity.published();
-    defer hub_activity.setPublished(hub_published_before);
-    hub_activity.setPublished(plugin_state.hub);
-    const hub_recorder_before = hub_activity.current();
-    defer hub_activity.publish(hub_recorder_before);
+    const hub_published_before = if (publish_session) hub_activity.published() else undefined;
+    defer if (publish_session) hub_activity.setPublished(hub_published_before);
+    if (publish_session) hub_activity.setPublished(plugin_state.hub);
+    const hub_recorder_before = if (publish_session) hub_activity.current() else undefined;
+    defer if (publish_session) hub_activity.publish(hub_recorder_before);
     const hub_cwd = try iog.cwdAlloc(alloc);
     defer alloc.free(hub_cwd);
     var hub_spool: ?[]u8 = null;
@@ -6242,7 +6246,7 @@ fn execWithIoTuiHooksOwned(
         hub_recorder.sessionShutdown(250);
         hub_recorder.deinit();
     }
-    hub_activity.publish(&hub_recorder);
+    if (publish_session) hub_activity.publish(&hub_recorder);
     // The session events the run records are the run's own record of the
     // eight events the extension hooks: the user's message, the tool calls
     // and their results, the usage and the stop.
@@ -6256,7 +6260,7 @@ fn execWithIoTuiHooksOwned(
     // ends the run, where the boundary review runs. The watchdog is off unless
     // the settings turn it on; a print run says what it found on stderr.
     var watchdog_store: subagent_watchdog_store.Store = undefined;
-    if (plugin_state.subagents and run_cmd.profile != null) {
+    if (publish_session and plugin_state.subagents and run_cmd.profile != null) {
         watchdog_owner.bridge.setModes(run_cmd.pi_queue_modes.steering, run_cmd.pi_queue_modes.follow_up);
         watchdog_owner.install(if (run_cmd.mode != .tui) &watchdogStderrSink else null);
         audit_hooks.watchdog_messages = &watchdog_owner.bridge;
@@ -6273,26 +6277,26 @@ fn execWithIoTuiHooksOwned(
     // `/prompt-workflow --fork` fork its file, the way the package's
     // `context: "fork"` starts a child from the parent's session file; the
     // commands find the file from these two when a fork is asked for.
-    subagents_cmds.setSession(session_dir_path, &sid);
+    if (publish_session) subagents_cmds.setSession(session_dir_path, &sid);
     var blackhole_settings_source: blackhole_settings_session.Source = .{
         .alloc = alloc,
         .store = store.?,
         .dir_path = session_dir_path orelse "",
         .sid = &sid,
-        .enabled = !run_cmd.no_session and blackhole_cmd.enabled(),
+        .enabled = publish_session and !run_cmd.no_session and blackhole_cmd.enabled(),
     };
     defer blackhole_settings_source.deinit();
-    audit_hooks.blackhole_settings_source = if (blackhole_cmd.enabled()) &blackhole_settings_source else null;
+    audit_hooks.blackhole_settings_source = if (publish_session and blackhole_cmd.enabled()) &blackhole_settings_source else null;
     hooks.blackhole_settings_source = audit_hooks.blackhole_settings_source;
     var blackhole_source: BlackholeSessionSource = .{ .dir_path = session_dir_path orelse "", .sid = &sid };
-    var blackhole_config = try loadBlackholeEffectiveConfig(alloc, blackhole_cmd.agentDir(), pi_cwd, audit_hooks.blackhole_settings_source);
+    var blackhole_config = try loadBlackholeEffectiveConfig(alloc, if (publish_session) blackhole_cmd.agentDir() else null, pi_cwd, audit_hooks.blackhole_settings_source);
     defer blackhole_config.deinit();
     var blackhole_session = blackhole_tool.Session{
         .cwd = if (pi_cwd) |cwd| cwd else "",
         .recall_response_max_chars = blackhole_config.cfg.recall_response_max_chars,
         .loader = .{ .context = &blackhole_source, .load_fn = BlackholeSessionSource.load },
     };
-    tools_rt.plugin_blackhole = if (blackhole_cmd.enabled()) &blackhole_session else null;
+    tools_rt.plugin_blackhole = if (publish_session and blackhole_cmd.enabled()) &blackhole_session else null;
 
     // Restore the selected branch before constructing any provider transport.
     // Explicit command-line choices take precedence for this invocation.
@@ -6335,8 +6339,8 @@ fn execWithIoTuiHooksOwned(
     // content cache (`storage.ts:294-330`). A run with no session file keeps
     // its records in memory only, the way the package keeps them when its
     // session manager has nowhere to write.
-    web_access_cmds.configureSession(if (session_dir_path != null) store else null, if (session_dir_path != null) sid else null);
-    if (session_dir_path != null) {
+    if (publish_session) web_access_cmds.configureSession(if (session_dir_path != null) store else null, if (session_dir_path != null) sid else null);
+    if (publish_session and session_dir_path != null) {
         // `session_start` (`index.ts:1813`): the same read of the branch that a
         // later `session_tree` or resume does (P23-C).
         _ = web_access_cmds.sessionChanged(sid, iog.unixMilli()) catch 0;
@@ -6450,10 +6454,13 @@ fn execWithIoTuiHooksOwned(
             .credentialed = stored_names,
         });
         subagent_models = try subagentRegistry(alloc, &registry, registry_rows);
-        subagents_cmds.setRegistry(subagent_models);
+        if (publish_session) subagents_cmds.setRegistry(subagent_models);
         watchdog_model_text = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ run_cmd.cfg.provider, run_cmd.cfg.model });
-        subagents_cmds.setCurrentModel(watchdog_model_text);
+        if (publish_session) subagents_cmds.setCurrentModel(watchdog_model_text);
     }
+    // All modes below can launch children. Their callbacks must finish before
+    // provider / model storage and the selected profile are torn down.
+    defer subagents_run.stopAndJoin();
     // P18: the owner's `pi-spark` package. `--preset <name>` names the preset
     // the run starts on; the package applies it at `session_start`
     // (`src/features/presets/index.ts:22-24`, `:60-63`), so the preset wins
@@ -6586,12 +6593,12 @@ fn execWithIoTuiHooksOwned(
     try selectModelAccess(&model_adapter, &registry, resolveProviderForModel(run_cmd.cfg.provider, run_cmd.cfg.model), models_json.parseModelSpec(run_cmd.cfg.model).id);
     plugin_models = model_adapter.api().*;
     defer plugin_models = .{};
-    const previous_models = web_access_cmds.Ctx.fromGlobals(alloc).models;
-    web_access_cmds.configureModels(&plugin_models);
-    defer web_access_cmds.configureModels(previous_models);
+    const previous_models = if (publish_session) web_access_cmds.Ctx.fromGlobals(alloc).models else undefined;
+    if (publish_session) web_access_cmds.configureModels(&plugin_models);
+    defer if (publish_session) web_access_cmds.configureModels(previous_models);
     // P23-C: curator callbacks call these models from the server's threads;
     // they are cancelled and joined before the adapter goes.
-    defer web_access_cmds.shutdown();
+    defer if (publish_session) web_access_cmds.shutdown();
     if (native_route) |*route| route.model_access = &model_adapter;
     defer if (native_route) |*route| {
         route.model_access = null;
@@ -6843,8 +6850,11 @@ fn runPrint(
     var turn = try HubTurn.captureForProfile(alloc, current_sid, run_cmd.profile != null);
     defer turn.deinit();
     try turn.install(tools_rt, pol);
-    const previous_review_signal = subagents_cmds.swapWatchdogReviewSignal(.{ .cancel = audit_hooks.run_hooks.cancel, .abort_slot = audit_hooks.run_hooks.abort_slot });
-    defer _ = subagents_cmds.swapWatchdogReviewSignal(previous_review_signal);
+    const publish_session = audit_hooks.run_hooks.watchdog == null;
+    const previous_review_signal = if (publish_session) subagents_cmds.swapWatchdogReviewSignal(.{ .cancel = audit_hooks.run_hooks.cancel, .abort_slot = audit_hooks.run_hooks.abort_slot }) else undefined;
+    defer if (publish_session) {
+        _ = subagents_cmds.swapWatchdogReviewSignal(previous_review_signal);
+    };
     const sid = turn.sid;
     const home = run_cmd.home;
     // The piped stdin and the `@file` arguments of the command line go into
@@ -6930,17 +6940,17 @@ fn runPrint(
         .sleeper = &print_sleeper.sleeper,
         .cancel = audit_hooks.run_hooks.cancel,
         .abort_slot = audit_hooks.run_hooks.abort_slot,
-        .blackhole = blackhole_cmd.enabled(),
+        .blackhole = publish_session and blackhole_cmd.enabled(),
     };
     var memory_hooks: blackhole_hooks_mod.Hooks = .{
         .alloc = alloc,
         .base = audit_hooks.run_hooks.agent,
-        .active = run_cmd.profile != null and blackhole_cmd.enabled(),
+        .active = run_cmd.profile != null and publish_session and blackhole_cmd.enabled(),
         .http_idle_timeout_ms = run_cmd.pi_retry.httpIdleMs(),
         .store = store,
         .session_dir = if (audit_hooks.blackhole_settings_source) |source| source.dir_path else if (tools_rt.pi) |pi| pi.session_dir orelse "" else "",
         .sid = sid,
-        .agent_dir = blackhole_cmd.agentDir(),
+        .agent_dir = if (publish_session) blackhole_cmd.agentDir() else null,
         .cwd = turn.cwd,
         .provider = provider,
         .provider_label = run_cmd.cfg.provider,
@@ -8403,35 +8413,40 @@ fn runTui(
         const login_prov: ?core.providers.auth.Provider = if (run_cmd.offline) null else (if (native_rt) |nrt| nrt.expiredOAuthProvider() else null) orelse missing_login;
 
         if (login_prov) |prov| {
-            try ui.tr.infoText("starting login...");
-            ui.tr.scrollToBottom();
-            try ui.draw(out);
-            var login_buf: [4096]u8 = undefined;
-            var w_login_fbs = std.Io.Writer.fixed(&login_buf);
-            runLoginFlow(alloc, &w_login_fbs, .{
-                .prov = prov,
-                .prov_name = core.providers.auth.providerName(prov),
-                .key = "",
-            }, audit_hooks.auth()) catch |err| {
-                const em = try report.fromName(alloc, @errorName(err));
-                defer alloc.free(em);
-                try ui.tr.infoText(em);
-            };
-            const login_out = w_login_fbs.buffered();
-            if (login_out.len > 0) {
-                try infoTextSafe(alloc, &ui, login_out);
-            }
-            if (native_rt) |nrt| {
-                nrt.reloadAuth(alloc, audit_hooks.auth()) catch |err| {
-                    const message = try report.cli(alloc, "reload provider credentials", err);
-                    defer alloc.free(message);
-                    try infoTextSafe(alloc, &ui, message);
+            if (envz.getenv("PZ_DISABLE_BROWSER_OPEN") != null) {
+                try manualLoginHint(&ui, prov);
+            } else {
+                try ui.tr.infoText("starting login...");
+                ui.tr.scrollToBottom();
+                try ui.draw(out);
+                var login_buf: [4096]u8 = undefined;
+                var w_login_fbs = std.Io.Writer.fixed(&login_buf);
+                runLoginFlow(alloc, &w_login_fbs, .{
+                    .prov = prov,
+                    .prov_name = core.providers.auth.providerName(prov),
+                    .key = "",
+                }, audit_hooks.auth()) catch |err| {
+                    const em = try report.fromName(alloc, @errorName(err));
+                    defer alloc.free(em);
+                    try ui.tr.infoText(em);
                 };
+                const login_out = w_login_fbs.buffered();
+                if (login_out.len > 0) {
+                    try infoTextSafe(alloc, &ui, login_out);
+                }
+                if (native_rt) |nrt| {
+                    nrt.reloadAuth(alloc, audit_hooks.auth()) catch |err| {
+                        const message = try report.cli(alloc, "reload provider credentials", err);
+                        defer alloc.free(message);
+                        try infoTextSafe(alloc, &ui, message);
+                    };
+                }
             }
             try ui.draw(out);
         }
     }
 
+    var foreground: subagents_cmds.Foreground = .{};
     var initial_live_prompt: ?[]u8 = null;
     defer if (initial_live_prompt) |text| alloc.free(text);
     if (run_cmd.prompt) |prompt| {
@@ -8467,6 +8482,7 @@ fn runTui(
                 .refs = selection_refs,
                 .interactive = is_tty,
                 .keys_panel = &keys_panel,
+                .foreground = if (raw_on) &foreground else null,
                 .files = &files_tracker,
                 .settings_path = piSettingsPath(&run_cmd),
                 .import_ask = if (raw_on) &prompt_ask_ctx.ask_hook else null,
@@ -8776,11 +8792,39 @@ fn runTui(
         }
 
         var next_presence_scan: i64 = 0;
+        var next_fleet_scan: i64 = 0;
         var test_events_processed: usize = 0;
         while (true) {
+            if (try foreground.poll(alloc)) |reply| {
+                defer alloc.free(reply.text);
+                if (reply.text.len != 0) try infoTextSafe(alloc, &ui, reply.text);
+                next_fleet_scan = 0;
+                try ui.draw(out);
+            }
+            // Tick even when input / provider events keep the reader busy.
+            if (ui.ov) |*ov| if (ov.subagents) |panel| {
+                if (try panel.tick(iog.unixMilli())) try ui.draw(out);
+            };
+            const fleet_enabled = subagents_cmds.published() and pol.allowsCmd("subagents-fleet");
+            const fleet_now = core.loop.RequestClock.now();
+            if (fleet_now >= next_fleet_scan) {
+                next_fleet_scan = fleet_now +| 250;
+                var next: tui_harness.AgentActivity = .{};
+                if (fleet_enabled) {
+                    if (tools_rt.subagents) |run| next = tui_harness.AgentActivity.capture(run, iog.unixMilli(), bindings.fleetLabel());
+                } else if (foreground.job) |job| {
+                    next.key = "";
+                    next.add(job, iog.unixMilli());
+                }
+                if (foreground.job != null) next.stop_key = bindings.label(.stop_turn);
+                if (!std.meta.eql(ui.agents, next)) {
+                    ui.agents = next;
+                    if (ui.ov == null) try ui.draw(out);
+                }
+            }
             try presence.select(sid.*);
             if (presence.lease) |*lease| try lease.setTerminalTitle(title_name orelse "");
-            const run_state: center_presence.State = if (live_turn.isBusy()) .working else .ready;
+            const run_state: center_presence.State = if (live_turn.isBusy() or foreground.job != null) .working else .ready;
             if (presence.lease) |*lease| {
                 try lease.setName(ui.panels.session_name);
                 const stamp = ui.request_clock.read();
@@ -8824,7 +8868,7 @@ fn runTui(
                     try ui.draw(out);
                 }
             }
-            if (try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
+            if (foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
                 .sid = sid.*,
                 .model = model,
                 .provider_label = provider_label,
@@ -8853,7 +8897,7 @@ fn runTui(
             // P23-C: `pi-web-access` re-reads the new session's retained results on
             // `session_start` (`/resume`, `/fork`, `/new`; `index.ts:1813`).
             try web_access_cmds.syncSession(sid.*, iog.unixMilli());
-            try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
+            if (foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
 
             // pi's `/resume` selector reads its rows in slices: one per pass,
             // and no wait for a key while files are left.
@@ -8879,12 +8923,51 @@ fn runTui(
                     // submission dispatch. Accepting a match only fills the editor.
                     if (ui.ov == null and ui.ed.searchingHistory()) {
                         _ = try ui.onKey(key);
-                        if (!ui.ed.searchingHistory()) {
+                        if (!ui.ed.searchingHistory() and foreground.job == null) {
                             ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                             try ui.updatePreview();
                         }
                         try ui.draw(out);
                         continue;
+                    }
+                    if (ui.ov == null and fleet_enabled and bindings.opensFleet(key)) {
+                        const panel = try subagents_panels.openFleet(alloc, tools_rt.subagents, fleetControls(pol));
+                        ui.ov = .{ .items = &.{}, .title = "Subagents", .kind = .subagents, .subagents = panel };
+                        try ui.draw(out);
+                        continue;
+                    }
+                    // Do not start a parent turn or change sessions underneath
+                    // a foreground slash command. Keep the draft editable.
+                    if (foreground.job != null and ui.ov == null) {
+                        // The line checked here is the line submitted. Stale slash
+                        // or path choices must never replace it on Enter.
+                        ui.picker = null;
+                        ui.arg_src = null;
+                        ui.clearPathItems();
+                        if (bindings.matches(.stop_turn, key) or key == .ctrl_c) {
+                            foreground.stop();
+                            next_fleet_scan = 0;
+                            continue;
+                        }
+                        if (key == .ctrl_d and ui.editorText().len == 0) return;
+                        if (key == .ctrl_q or key == .alt_enter) {
+                            try ui.tr.infoText("Wait for the foreground child or detach it before submitting.");
+                            try ui.draw(out);
+                            continue;
+                        }
+                        if (key != .enter) {
+                            _ = try ui.onKey(key);
+                            try ui.draw(out);
+                            continue;
+                        }
+                        const command = slashCommandName(ui.editorText()) orelse "";
+                        if (!std.mem.eql(u8, command, "subagents-fleet") and !std.mem.eql(u8, command, "subagents-detach") and
+                            !std.mem.eql(u8, command, "subagents-steer") and !std.mem.eql(u8, command, "subagents-stop"))
+                        {
+                            try ui.tr.infoText("Foreground child still running. Your draft is ready to send when it finishes.");
+                            try ui.draw(out);
+                            continue;
+                        }
                     }
                     if (key == .ctrl_alt_p and ui.ov == null) {
                         if (try settings_turn.refuseControl(&ui)) {
@@ -9702,7 +9785,7 @@ fn runTui(
                         continue;
                     };
                     // Pi: Alt+Enter while idle behaves like Enter.
-                    const rendered = if (pre orelse alternate) |text| draftExpansion(alloc, text, resource_cmds) catch |err| {
+                    const rendered = if (foreground.job != null) null else if (pre orelse alternate) |text| draftExpansion(alloc, text, resource_cmds) catch |err| {
                         if (pre) |owned| alloc.free(owned);
                         return err;
                     } else null;
@@ -9753,7 +9836,7 @@ fn runTui(
                             // expanded text is what the model receives.
                             const expansion = if (rendered) |text|
                                 resources.Expansion{ .text = text }
-                            else if (tui_editor.isLoginCommand(prompt))
+                            else if (foreground.job != null or tui_editor.isLoginCommand(prompt))
                                 resources.Expansion{}
                             else
                                 try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
@@ -9772,6 +9855,7 @@ fn runTui(
                                     .ui = &ui,
                                     .refs = selection_refs,
                                     .keys_panel = &keys_panel,
+                                    .foreground = if (raw_on) &foreground else null,
                                     .files = &files_tracker,
                                     .settings_path = piSettingsPath(&run_cmd),
                                     .import_ask = if (raw_on) &prompt_ask_ctx.ask_hook else null,
@@ -9807,6 +9891,12 @@ fn runTui(
                                 provider,
                             );
                             if (reader.input_closed or cmd == .quit) return;
+                            if (cmd == .unhandled and foreground.job != null) {
+                                try ui.ed.setText(prompt);
+                                try ui.tr.infoText("The command is unavailable while the foreground child is running. Your draft was kept.");
+                                try ui.draw(out);
+                                continue;
+                            }
                             // UX-15: pi leaves no echo of a line it answers
                             // itself: the commands pi answers open a selector
                             // or show a status, not a copy of the typed line.
@@ -10421,7 +10511,7 @@ fn runTui(
                     }
                 },
                 .mouse => |mev| {
-                    if (ui.ov) |ov| if (ov.kind == .image) continue;
+                    if (ui.ov) |ov| if (ov.kind == .image or ov.subagents != null) continue;
                     if (ui.ov) |*ov| if (ov.center) |center| {
                         switch (mev) {
                             .scroll_up => _ = try center.handleKey(.up),
@@ -10460,6 +10550,15 @@ fn runTui(
                         // result that finishes it (Pi's `tool_execution_update`,
                         // `interactive-mode.js:2895-2901`).
                         const pev: core.providers.Event = switch (sev.ev) {
+                            .agent_status => |status| {
+                                try ui.tr.noteAgent(status.run_id, status.agent_id, switch (status.phase) {
+                                    .running => .running,
+                                    .done => .done,
+                                    .err => .err,
+                                    .canceled => .canceled,
+                                });
+                                continue;
+                            },
                             .details => |d| {
                                 try ui.tr.updateToolDetails(d.call_id, d.details_json);
                                 continue;
@@ -10492,19 +10591,6 @@ fn runTui(
                     }
 
                     try live_turn.renderNotes(&ui);
-
-                    while (live_turn.popAgent()) |as| {
-                        defer alloc.free(as.agent_id);
-                        const phase: tui_transcript.AgentPhase = switch (as.phase) {
-                            .running => .running,
-                            .done => .done,
-                            .err => .err,
-                            .canceled => .canceled,
-                        };
-                        ui.tr.updateAgent(as.agent_id, phase) catch {
-                            try ui.tr.agentBlock(as.agent_id, phase);
-                        };
-                    }
 
                     if (live_turn.takeCompletion(.rendered)) |done| {
                         ui.joinedTurn();
@@ -10644,7 +10730,8 @@ fn runTui(
                     if (tui_hooks.exit_on_idle and !live_turn.isBusy() and pending.total() == 0) return;
                 },
                 .model_next, .model_prev => {
-                    if (ui.ed.searchingHistory()) continue;
+                    if (ui.ed.searchingHistory() or foreground.job != null) continue;
+                    if (ui.ov) |overlay| if (overlay.subagents != null) continue;
                     if (ui.ov) |overlay| if (overlay.kind == .keys or overlay.kind == .image or overlay.kind == .mcp or overlay.center != null) continue;
                     if (try settings_turn.refuseControl(&ui)) {
                         try ui.draw(out);
@@ -10712,6 +10799,11 @@ fn runTui(
                             try ui.draw(out);
                             continue;
                         }
+                        if (ov.subagents) |panel| {
+                            try panel.paste(text);
+                            try ui.draw(out);
+                            continue;
+                        }
                         if (ov.kind == .keys or ov.kind == .image or ov.kind == .mcp) continue;
                         if (ov.kind == .settings) {
                             if (ov.isSettings()) {
@@ -10728,7 +10820,7 @@ fn runTui(
                             error.InvalidUtf8 => try ui.tr.infoText("[paste: invalid UTF-8]"),
                             else => return err,
                         };
-                        if (!ui.ed.searchingHistory()) {
+                        if (!ui.ed.searchingHistory() and foreground.job == null) {
                             ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                             try ui.updatePreview();
                         }
@@ -10761,11 +10853,6 @@ fn runTui(
                     // already has paints it in its own colour again: one extra
                     // frame, no timer and no loop.
                     if (ui.overlayFlashAwaitingClear()) try ui.draw(out);
-                    // P20-A: the fleet inspector refreshes on its own clock
-                    // (`REFRESH_MS`, `fleet.js:23`).
-                    if (ui.ov) |*ov| if (ov.subagents) |panel| {
-                        if (try panel.tick(iog.unixMilli())) try ui.draw(out);
-                    };
                     // Draw on idle polls while a turn is active too: provider
                     // deltas arrive in bursts, and without this the spinner
                     // freezes between bursts (UI looks hung during streaming).
@@ -11875,6 +11962,7 @@ fn runRpc(
     pi_info: json_event.Info,
     launch: RpcLaunch,
 ) !void {
+    defer clearPendingVerifier();
     const home = run_cmd.home;
     var ctl_audit = RuntimeCtlAudit{ .hooks = audit_hooks };
     var model: []const u8 = resolveDefault(run_cmd.cfg.model);
@@ -13074,11 +13162,18 @@ var pending_oauth_verifier: ?struct {
     }
 } = null;
 
-fn storePendingVerifier(alloc: std.mem.Allocator, prov: core.providers.auth.Provider, verifier: []const u8) void {
+fn manualLoginHint(ui: *tui_harness.Ui, prov: core.providers.auth.Provider) !void {
+    var buf: [160]u8 = undefined;
+    const hint = try std.fmt.bufPrint(&buf, "Browser launch is disabled. Use /login {s} to get a sign-in link.", .{core.providers.auth.providerName(prov)});
+    try ui.tr.infoText(hint);
+    ui.tr.scrollToBottom();
+}
+
+fn storePendingVerifier(alloc: std.mem.Allocator, prov: core.providers.auth.Provider, verifier: []const u8) !void {
     clearPendingVerifier();
     pending_oauth_verifier = .{
         .prov = prov,
-        .verifier = alloc.dupe(u8, verifier) catch return,
+        .verifier = try alloc.dupe(u8, verifier),
         .alloc = alloc,
     };
 }
@@ -13202,14 +13297,19 @@ fn runOAuthCallbackLogin(
     if (core.providers.auth.openBrowser(alloc, flow.url)) {
         try writeTextLine(alloc, out, "opened browser for {s} oauth\n", .{oauth_name});
     } else |_| {
+        // The TUI and RPC callers buffer the reply until we return. Without
+        // a browser the user cannot see the link during the callback wait.
+        try storePendingVerifier(alloc, prov, flow.verifier);
         try out.writeAll("could not open browser automatically\n");
         try writeTextLine(alloc, out, "auth url: {s}\n", .{flow.url});
+        try writeTextLine(alloc, out, "Paste the full redirected URL with /login {s} <callback-url>\n", .{oauth_name});
+        return;
     }
     try out.writeAll("waiting for oauth callback...\n");
 
     var callback = listener.waitForCodeState(alloc, 5 * 60 * 1000) catch |err| {
         if (err != error.OAuthCallbackTimeout) return err;
-        storePendingVerifier(alloc, prov, flow.verifier);
+        try storePendingVerifier(alloc, prov, flow.verifier);
         try writeTextLine(alloc, out, "auth url: {s}\n", .{flow.url});
         try out.writeAll("if your browser showed localhost callback URL, run:\n");
         try writeTextLine(alloc, out, "  /login {s} <callback-url>\n", .{oauth_name});
@@ -13228,6 +13328,26 @@ fn runOAuthCallbackLogin(
     );
     clearPendingVerifier();
     try writeTextLine(alloc, out, "{s} oauth login complete\n", .{oauth_name});
+}
+
+test "PZZ startup disabled browser offers manual login and immediately returns the link" {
+    const a = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(a, 96, 24, "m", "p");
+    defer ui.deinit();
+    try manualLoginHint(&ui, .anthropic);
+    try std.testing.expect(std.mem.indexOf(u8, ui.tr.blocks.items[0].text(), "/login anthropic") != null);
+    // Use the same explicit headless mode as the PTY fixture. Never open
+    // a real browser when a test is invoked outside the test runner.
+    if (envz.getenv("PZ_DISABLE_BROWSER_OPEN") == null) return error.SkipZigTest;
+    defer clearPendingVerifier();
+    var out = std.Io.Writer.Allocating.init(a);
+    defer out.deinit();
+    try runLoginFlow(a, &out.writer, .{ .prov = .anthropic, .prov_name = "anthropic", .key = "" }, .{});
+    const text = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "auth url: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "/login anthropic <callback-url>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "waiting for oauth") == null);
+    try std.testing.expect(takePendingVerifier(.anthropic) != null);
 }
 
 fn runRpcLogin(alloc: std.mem.Allocator, req: RpcReq, hooks: core.providers.auth.Hooks) ![]u8 {
@@ -14001,6 +14121,16 @@ fn handleSlashCommandWithStore(
             // now: Pi reads `ctx.modelRegistry` and `ctx.model` when the
             // command runs. Only a Pi-profile run has a catalog.
             var sub_ctx = subagents_cmds.Ctx.fromGlobals(alloc);
+            if (resume_view) |view| {
+                if (kind == .run and view.interactive) {
+                    if (view.new_session_busy) {
+                        try writeTextLine(alloc, out, "Finish the active turn and queued messages before starting /run.\n", .{});
+                        return .handled;
+                    }
+                    sub_ctx.foreground = view.foreground;
+                }
+                if (kind == .subagents_fleet) sub_ctx.fleet_controls = fleetControls(pol);
+            }
             var sub_refs: []const []const u8 = &.{};
             var sub_infos: []const subagents_cmds.ModelInfo = &.{};
             var sub_current: ?[]u8 = null;
@@ -16352,7 +16482,7 @@ const help_rows = [_]HelpRow{
     // package, listed in a run that publishes them (a Pi-profile run whose
     // profile loads the package).
     .{ .name = "subagents", .usage = "[agent] [model|thinking|prompt|details]", .desc = "Administer subagents: inspect metadata and update models, thinking, or prompts", .gate = .subagents },
-    .{ .name = "run", .usage = "<agent> [task] [--bg] [--fork]", .desc = "Run one subagent through workflowScript: /run agent[output=file] [task] [--bg] [--fork]", .gate = .subagents },
+    .{ .name = "run", .usage = "<agent>[timeoutMs=ms] [task] [--bg] [--fork]", .desc = "Run one subagent. Set a deadline with /run agent[timeoutMs=60000] task", .gate = .subagents },
     .{ .name = "subagent-cost", .desc = "Show parent and subagent child usage cost for this session", .gate = .subagents },
     .{ .name = "subagents-doctor", .desc = "Show subagent diagnostics", .gate = .subagents },
     .{ .name = "subagents-inspect-rpc", .desc = "Host integration bridge: answer an async child inspection request with a correlated widget payload (no model turn)", .gate = .subagents },
@@ -17152,6 +17282,7 @@ const ResumeView = struct {
     compact_surface: ?ManualSurface = null,
     new_session_busy: bool = false,
     keys_panel: ?*tui_keys.Panel = null,
+    foreground: ?*subagents_cmds.Foreground = null,
     ui: *tui_harness.Ui,
     refs: SelectionRefs,
     /// True when the run has a keyboard: the line-buffered TUI and the
@@ -31888,8 +32019,11 @@ const TurnCtx = struct {
         try turn.install(self.tools_rt, self.pol);
         const cancel = self.audit_hooks.run_hooks.cancel orelse self.cancel;
         const abort_slot = self.audit_hooks.run_hooks.abort_slot orelse self.abort_slot;
-        const previous_review_signal = subagents_cmds.swapWatchdogReviewSignal(.{ .cancel = cancel, .abort_slot = abort_slot });
-        defer _ = subagents_cmds.swapWatchdogReviewSignal(previous_review_signal);
+        const publish_session = self.audit_hooks.run_hooks.watchdog == null;
+        const previous_review_signal = if (publish_session) subagents_cmds.swapWatchdogReviewSignal(.{ .cancel = cancel, .abort_slot = abort_slot }) else undefined;
+        defer if (publish_session) {
+            _ = subagents_cmds.swapWatchdogReviewSignal(previous_review_signal);
+        };
         var run_hook_cancel_poll: RunHookCancelPoll = .{ .source = self.audit_hooks.run_hooks.cancel };
         run_hook_cancel_poll.install(self.native_route);
         defer run_hook_cancel_poll.deinit();
@@ -32020,19 +32154,19 @@ const TurnCtx = struct {
             .sleeper = &poll_sleeper.sleeper,
             .cancel = cancel,
             .abort_slot = abort_slot,
-            .blackhole = blackhole_cmd.enabled(),
+            .blackhole = publish_session and blackhole_cmd.enabled(),
         };
         var memory_store = core.loop.AuxiliaryStore{ .inner = self.store };
         var memory_hooks: blackhole_hooks_mod.Hooks = .{
             .alloc = self.alloc,
             .notices = self.notices,
             .base = self.audit_hooks.run_hooks.agent,
-            .active = self.pi_turns and blackhole_cmd.enabled(),
+            .active = self.pi_turns and publish_session and blackhole_cmd.enabled(),
             .http_idle_timeout_ms = self.pi_retry.httpIdleMs(),
             .store = &memory_store.session_store,
             .session_dir = if (self.audit_hooks.blackhole_settings_source) |source| source.dir_path else if (self.tools_rt.pi) |pi| pi.session_dir orelse "" else "",
             .sid = opts.sid,
-            .agent_dir = blackhole_cmd.agentDir(),
+            .agent_dir = if (publish_session) blackhole_cmd.agentDir() else null,
             .cwd = turn.cwd,
             .provider = self.provider,
             .provider_label = opts.provider_label,
@@ -39148,10 +39282,18 @@ test "PZZ live save alert completion waits for late messages, notes and agent st
     const event = live.popProvider() orelse return error.MissingProviderEvent;
     defer event.ev.deinit(alloc);
     try std.testing.expectEqualStrings("last words", event.ev.provider.text);
-    try sink.push(.{ .agent_status = .{ .agent_id = "helper", .phase = .done } });
+    try sink.push(.{ .agent_status = .{ .run_id = 7, .agent_id = "helper", .phase = .done } });
+    try sink.push(.{ .provider = .{ .text = "after child" } });
     try std.testing.expect(live.takeCompletion(.rendered) == null);
-    const status = live.popAgent() orelse return error.MissingAgentStatus;
-    defer alloc.free(status.agent_id);
+    const status = live.popProvider() orelse return error.MissingAgentStatus;
+    defer status.ev.deinit(alloc);
+    try std.testing.expect(status.ev == .agent_status);
+    try std.testing.expectEqual(@as(u64, 7), status.ev.agent_status.run_id);
+    try std.testing.expect(live.takeCompletion(.rendered) == null);
+    const after = live.popProvider() orelse return error.MissingProviderEvent;
+    defer after.ev.deinit(alloc);
+    try std.testing.expectEqualStrings("after child", after.ev.provider.text);
+    try std.testing.expect(event.seq < status.seq and status.seq < after.seq);
     try live.enqueueNote(try alloc.dupe(u8, "late note"));
     try std.testing.expect(live.takeCompletion(.rendered) == null);
     try live.renderNotes(&ui);
@@ -59647,4 +59789,104 @@ test "B5-ASK a canceled ask leaves no pointer into its frame; a claimed one wait
     live.mu.lockUncancelable(iog.get());
     defer live.mu.unlock(iog.get());
     try std.testing.expect(live.ask_txn == null);
+}
+
+test "PZZ native agent status direct and JSON sinks settle without exposing local sequence" {
+    const a = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(a, 72, 12, "model", "provider");
+    defer ui.deinit();
+    var bytes = std.Io.Writer.Allocating.init(a);
+    defer bytes.deinit();
+    var direct = TuiSink{ .ui = &ui, .out = &bytes.writer };
+    var wire = std.Io.Writer.Allocating.init(a);
+    defer wire.deinit();
+    var json = JsonSink{ .alloc = a, .out = &wire.writer };
+    for ([_]core.loop.AgentPhase{ .running, .done }) |phase| {
+        const event = core.loop.ModeEv{ .agent_status = .{ .run_id = 761, .agent_id = "scout", .phase = phase } };
+        try direct.push(event);
+        try json.push(event);
+    }
+    try std.testing.expectEqual(@as(usize, 1), ui.tr.blocks.items.len);
+    try std.testing.expectEqualStrings("Done \u{00B7} agent:scout", ui.tr.blocks.items[0].buf.items);
+    try (@import("ohsnap"){}).snap(@src(),
+        \\[]u8
+        \\  "{"type":"agent_status","event":{"agent_id":"scout","phase":"running"}}
+        \\{"type":"agent_status","event":{"agent_id":"scout","phase":"done"}}
+        \\"
+    ).expectEqual(wire.written());
+}
+
+test "PZZ startup closing RPC clears a pending browser-disabled login" {
+    if (envz.getenv("PZ_DISABLE_BROWSER_OPEN") == null) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    defer clearPendingVerifier();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "home");
+    try PiDialectE2e.writeProfile(&tmp,
+        \\{"providers":{"anthropic":{"baseUrl":"http://127.0.0.1:1","api":"anthropic-messages","models":[{"id":"m"}]}}}
+    , "{}");
+    const home = try iog.realpathAlloc(a, tmp.dir, "home");
+    defer a.free(home);
+    var buf: [32768]u8 = undefined;
+    const written = try PiProfileRpc.run(a, &tmp, home, "{\"id\":\"1\",\"cmd\":\"login\",\"provider\":\"anthropic\"}\n" ++
+        "{\"id\":\"2\",\"cmd\":\"quit\"}\n", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, written, "/login anthropic <callback-url>") != null);
+    try std.testing.expect(takePendingVerifier(.anthropic) == null);
+}
+
+test "PZZ fleet embedded watchdog keeps parent commands and model access during review" {
+    const a = std.testing.allocator;
+    const Probe = struct {
+        fn start(_: ?*anyopaque) !void {
+            const parent = subagents_cmds.Ctx.fromGlobals(a);
+            try std.testing.expect(subagents_cmds.published());
+            try std.testing.expectEqualStrings("owner", parent.cwd);
+            try std.testing.expect(parent.review_signal.cancel != null);
+            try std.testing.expect(web_access_cmds.Ctx.fromGlobals(a).models == null);
+            try std.testing.expect(blackhole_cmd.enabled());
+            try std.testing.expect(spark.published().loaded);
+            return error.SawParentBindings;
+        }
+        fn diff(_: ?*anyopaque, _: std.mem.Allocator, _: ?[]const u8, _: bool) !core.tools.plugin.Outcome {
+            return error.UnexpectedTool;
+        }
+        fn warn(_: ?*anyopaque, _: std.mem.Allocator, _: core.tools.plugin.WatchdogWarn) !core.tools.plugin.Outcome {
+            return error.UnexpectedTool;
+        }
+    };
+    var fx = try UxPiFixture.init(a);
+    defer fx.deinit(a);
+    var run = try fx.run(a, null);
+    defer run.cfg.deinit(a);
+    defer run.profile.?.deinit();
+    run.mode = .json;
+    run.cfg.mode = .json;
+    run.no_session = true;
+    run.prompt = "probe";
+    const previous = subagents_cmds.snapshot();
+    defer subagents_cmds.restore(previous);
+    subagents_cmds.configure("owner", null, null, true);
+    subagents_cmds.setAvailability(.native);
+    var outer: TurnCancelFlag = .{};
+    _ = subagents_cmds.swapWatchdogReviewSignal(.{ .cancel = &outer.cancel_src });
+    const prior_models = web_access_cmds.Ctx.fromGlobals(a).models;
+    defer web_access_cmds.configureModels(prior_models);
+    web_access_cmds.configureModels(null);
+    const before = blackhole_cmd.enabled();
+    defer blackhole_cmd.setEnabled(before);
+    blackhole_cmd.setEnabled(true);
+    const prior = spark.published();
+    defer spark.publish(prior);
+    spark.publish(.{ .loaded = true });
+    const bridge = core.tools.plugin.WatchdogBridge{ .diff_fn = Probe.diff, .warn_fn = Probe.warn };
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    try std.testing.expectError(error.SawParentBindings, execWithRunHooks(a, run, null, &output.writer, .{
+        .agent = .{ .agent_start = Probe.start },
+        .watchdog = &bridge,
+        .plugins = &.{ "watchdog_diff", "watchdog_warn" },
+    }));
+    try std.testing.expect(subagents_cmds.published());
+    try std.testing.expect(subagents_cmds.Ctx.fromGlobals(a).review_signal.cancel == &outer.cancel_src);
 }
