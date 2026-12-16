@@ -78,6 +78,7 @@ def env(h):
         PZ_NO_UPDATE="1",
         PZ_DISABLE_BROWSER_OPEN="1",
         PI_OFFLINE="1",
+        GIT_ALLOW_PROTOCOL="file",
         PI_SKIP_VERSION_CHECK="1",
         BENCH_KEY="fictional",
         NO_PROXY="127.0.0.1,localhost",
@@ -129,6 +130,8 @@ model = "gpt-5.2"
 check_for_update_on_startup = false
 approval_policy = "never"
 sandbox_mode = "read-only"
+[features]
+plugins = false
 [analytics]
 enabled = false
 [model_providers.bench]

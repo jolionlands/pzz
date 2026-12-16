@@ -1,5 +1,14 @@
 # Lessons Learned
 
+## Keep benchmark setup out of the sample
+
+Check what a new profile starts in the background. An empty Codex profile
+can clone its plugin catalog while a prompt is in flight or while the
+fixture removes the directory. Disable discovery at the source, limit Git
+to local files in the test environment and check every sample completed.
+Do not use a partial file for a median or treat an offline Git failure as
+proof that the client stopped doing setup.
+
 ## Watch the worker that owns the request
 
 Updating the parent stub alone leaves the child idle. Send the

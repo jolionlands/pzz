@@ -29,7 +29,9 @@ file does not establish that all the clients completed the workload.
   model in the workspace. Each turn records the pending request, milliseconds from
   Enter to the request, memory after the answer and request length.
   Saving is off for the short Pi and pz runs. Codex uses `--no-daemon`
-  and may make an extra request.
+  with plugins disabled in the temporary profile and may make an extra
+  request. Git is restricted to local files for the benchmark processes.
+  This setup excludes plugin catalog installation from the comparison.
 * `tall` sends a single 4,097-line answer and tests resize and a fresh
   conversation. `async` starts three background workers with a local
   package fixture, checks that all three requests arrived, then checks
@@ -47,6 +49,18 @@ counts the code shared by several children repeatedly. Sampled memory is
 not a high-water mark. The HTTP server is outside the measured tree.
 Use the CLI and TUI times to check client overhead only. A shared host,
 filesystem cache, model format and different built-in tools all affect them.
+
+## Clean profile check
+
+With Codex 0.177.4 on Linux x86-64, leaving plugin discovery enabled
+started a background Git clone in the fresh profile. One run failed during
+cleanup. Blocking network Git alone still left startup work in the sample.
+To check a fixture change, run both the CLI and TUI modes three times
+with the native Codex binary. Require all six rows, a clean exit and no
+plugin clone in the temporary directory. In the 2026-12-16 check each
+interactive run made six local requests for five prompts. Median Codex
+PSS after the fifth answer was 196 MiB with plugins disabled. This is a
+clean-profile comparison. An existing installation can load more services.
 
 ## Regression coverage
 
