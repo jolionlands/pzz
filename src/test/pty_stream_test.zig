@@ -725,7 +725,11 @@ test "UXR2-44 PTY 120x40: /tree sits below the chat and nothing of it is inside"
         .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
         .{ .inject = "hello" ++ enter },
         .{ .wait_for = .{ .text = "MARKERAA", .timeout_ms = 20000 } },
-        .{ .sleep = 500 },
+        // MARKERAA arrives in a delta. The provider can still be streaming
+        // or the session finishing, when /name correctly refuses to run.
+        if (is_win) .{ .wait_gone = .{ .text = "Streaming" } } else .{ .wait_for = .{ .text = "Streaming", .visible = false } },
+        if (is_win) .{ .wait_gone = .{ .text = "Working" } } else .{ .wait_for = .{ .text = "Working", .visible = false } },
+        if (is_win) .{ .wait_gone = .{ .text = "Finishing" } } else .{ .wait_for = .{ .text = "Finishing", .visible = false } },
         // A transcript line the tree does not repeat: the audit's leftover.
         .{ .inject = "/name demo-name" ++ enter },
         .{ .wait_for = .{ .text = "Session name set", .timeout_ms = 10000 } },

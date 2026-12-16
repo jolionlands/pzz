@@ -1,0 +1,114 @@
+# Memory and worker checks
+
+## Reproduce the comparison
+
+Use Linux with procfs and Python 3.11 or later. Build both binaries with
+the same Zig 0.17.0 toolchain, target and optimization mode. Run from a
+clean checkout. The paths below point to executables, except for the Pi
+JavaScript entry point.
+
+```sh
+zig build -Doptimize=ReleaseSafe -Dgit-hash="$(git rev-parse --short=12 HEAD)"
+python3 tools/ux/ram.py --pz zig-out/bin/pz --before "$BASELINE" \
+  --node "$NODE" --pi "$PI_JS" --codex "$CODEX" --runs 5 > short.jsonl
+python3 tools/ux/ram.py --pz zig-out/bin/pz --before "$BASELINE" \
+  --mode saved --turns 34 --runs 3 > saved.jsonl
+zig build test-pty -Dtest-filter=MEM-PTY --summary all
+```
+
+The comparison programs are optional. Use the native Codex executable.
+The script creates temporary profiles and a local HTTP server. It uses a
+synthetic key and messages. Each sample starts a new process tree. Inspect
+the exit status and row count before computing medians. A partial output
+file does not establish that all the clients completed the workload.
+
+* `CLI` measures a single prompt while the first response is held. The
+  timer runs from process launch until receipt of the request body.
+* `TUI` uses a 112 by 36 terminal. The first idle sample is three seconds
+  after launch. Each turn records the pending request, milliseconds from
+  Enter to the request, memory after the answer and request length.
+  Saving is off for the short Pi and pz runs. Codex uses `--no-daemon`
+  and may make an extra request.
+* `tall` sends a single 4,097-line answer and tests resize and a fresh
+  conversation. `async` starts three background workers with a local
+  package fixture, checks that all three requests arrived, then checks
+  that the inspector exposes all three distinct answers.
+* `saved` exercises pz session replay. Each response contains 30 reasoning
+  deltas and 120 answer deltas including a unique final marker. The runner
+  requires that marker on disk. The two large-output and worker workloads
+  and the saved workload only run against pz binaries.
+
+Memory vectors contain tree RSS in MiB, tree PSS in MiB, process count and
+root RSS in MiB. For comparisons use the median of the second element.
+Linux PSS divides shared pages between users of each page. Adding RSS
+counts the code shared by several children repeatedly. Sampled memory is
+not a high-water mark. The HTTP server is outside the measured tree.
+Use the CLI and TUI times to check client overhead only. A shared host,
+filesystem cache, model format and different built-in tools all affect them.
+
+## Regression coverage
+
+The separate `MEM-PTY` test drives 34 turns of the real program, waits
+for the last reply, verifies it in the saved JSONL file and requires a
+clean exit. Its sampled process is the chat client. Linux reads anonymous
+resident memory plus swap. ConPTY reads committed private bytes from the
+Windows process handle. Compare growth within each OS. Those counters
+are different from the whole-tree PSS figures in the benchmark.
+
+Keep the input reader draining while the child streams. An early run
+stalled after 20 turns because each read searched every earlier frame.
+The regression test now exercises every split of the answer marker.
+The inspector tests cover selection, independent scrolling, stopping
+while editing, a timed-out worker, a hidden draft after resize and a
+live answer that excludes reasoning. Model checks for the child inbox
+and thread dispatch visited 20,322 and 125 distinct states respectively.
+
+## 2026-12-16 check
+
+Zig 0.17.0 on Linux x86-64, Debug, fresh profile, local SSE and 34
+saved turns. The following are single-run regression samples from the
+same workload. Scheduling and allocator page reuse can move the numbers.
+Use the repeated ReleaseSafe measurements when comparing clients.
+
+| Run allocator | At turn 4 (KiB) | At turn 34 (KiB) | Growth (KiB) |
+| --- | ---: | ---: | ---: |
+| Freeing allocator with per-thread lists | 10,080 | 62,080 | 52,000 |
+| C allocator | 8,352 | 22,464 | 14,112 |
+
+The bound after turn 4 is 32 MiB on Linux and 64 MiB on Windows. The
+test does not establish a universal cap on application memory. Large tool
+results, additional workers, loaded extensions and longer histories change
+the workload.
+
+The combined focused run passed 424 of 440 tests with 16 skips. A filter
+with no matches ran four tests. The two previously failing narrow-view
+checks also passed in a separate 28-test rerun.
+
+The first POSIX spawn regression failed with one extra descriptor.
+An explicit close-on-exec error stream fixed it. The isolated check passed\n5/5 including the four harness tests.
+
+## Allocator comparison
+
+Three runs per setting on the same Linux x86-64 host with 32 logical
+CPUs and Zig 0.17.0 ReleaseSafe. The two builds used the same source
+snapshot (Git src tree `c8c21073152f`) apart from the allocator passed to
+`runCommand`. Each saved session made 34 requests, included the final
+answer and measured 441,161 bytes. The numbers below are medians in MiB
+of process-tree PSS. These runs isolate the allocator choice before the
+last compact-header and descriptor changes.
+
+| Workload | Zig SMP | C allocator |
+| --- | ---: | ---: |
+| Idle terminal | 9.70 | 9.04 |
+| Five short turns | 12.65 | 11.69 |
+| Three live workers | 20.38 | 19.65 |
+| One 4,097-line answer | 13.32 | 13.48 |
+| Saved chat at turn 4 | 13.85 | 13.53 |
+| Saved chat at turn 34 | 36.00 | 26.65 |
+
+At turn 34 the ranges were 30.75 to 41.25 MiB and 25.90 to 26.74 MiB.
+Median CLI time to the stub changed from 19.39 to 16.24 ms. Interactive
+turns two through five changed from 3.75 to 3.35 ms. These small timing
+differences do not establish a speedup on a shared machine. The tall
+reply still cost about the same amount with either allocator. In one
+longer run with the C allocator the 100th saved turn held 73.23 MiB.

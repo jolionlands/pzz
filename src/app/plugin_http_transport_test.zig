@@ -250,7 +250,10 @@ test "HTTP-FINAL per request connect deadline overrides default during quiet TLS
     const url = try std.fmt.allocPrint(a, "https://127.0.0.1:{d}/quiet", .{fixture.server.socket.address.getPort()});
     defer a.free(url);
     var req = request(url);
-    req.connect_timeout_ms = 250;
+    // Debug ClientHello preparation alone can exceed 250 ms. Keep the
+    // request window distinct from both the default and total deadlines.
+    req.timeout_ms = 7_000;
+    req.connect_timeout_ms = 1_500;
     var client: transport.Client = .{ .connect_ms = 40 };
     const before = std.Io.Clock.now(.awake, iog.get()).nanoseconds;
     const reply = try client.http.fetch(a, req, null);
@@ -259,7 +262,7 @@ test "HTTP-FINAL per request connect deadline overrides default during quiet TLS
     try std.testing.expect(reply == .failed);
     try std.testing.expectEqual(plugin.Http.FailureReason.timeout, reply.failed.reason);
     try std.testing.expect(fixture.seen.load(.acquire));
-    try std.testing.expect(elapsed >= 180 and elapsed < 2000);
+    try std.testing.expect(elapsed >= 1_200 and elapsed < 3_500);
 }
 
 test "HTTP-FINAL redirect target validates every resolved address before another dispatch" {

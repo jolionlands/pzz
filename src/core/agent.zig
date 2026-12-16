@@ -204,6 +204,9 @@ pub const OutputKind = enum {
     text,
 
     info,
+
+    /// Transient answer text. Only a later ordinary output is a result.
+    preview,
 };
 
 pub const Done = struct {
@@ -564,6 +567,17 @@ pub const Stub = struct {
 /// Maximum RPC frame size (1 MiB). Frames exceeding this are rejected.
 pub const max_frame_len: usize = 1 << 20;
 
+/// Measure the serialized JSON, without its newline. Reserve all digits of
+/// the sequence number because a queued steer has no sequence assigned yet.
+pub fn checkSteerSize(id: []const u8, text: []const u8) error{FrameTooLarge}!void {
+    if (id.len > max_frame_len or text.len > max_frame_len - id.len) return error.FrameTooLarge;
+    const frame = Frame.init(std.math.maxInt(u32), .{ .steer = .{ .id = id, .text = text } });
+    var buf: [256]u8 = undefined;
+    var counter = std.Io.Writer.Discarding.init(&buf);
+    std.json.Stringify.value(frame, .{}, &counter.writer) catch return error.FrameTooLarge;
+    if (counter.fullCount() > max_frame_len) return error.FrameTooLarge;
+}
+
 pub const ChildMode = enum {
     echo,
 
@@ -583,6 +597,8 @@ pub const ChildMode = enum {
     usage,
 
     oversize,
+
+    ignore_input,
 
     /// The child answers nothing: the run stays open until the parent stops
     /// it. P20's background job tests need a child that keeps working.
@@ -661,13 +677,12 @@ pub const ChildProc = struct {
 
     stdin_file: std.Io.File,
 
+    /// An interrupted write can leave an incomplete JSON line in the pipe.
+    send_failed: bool = false,
+
     stdout_file: std.Io.File,
 
     rpc_file: std.Io.File,
-
-    stdin_writer: std.Io.File.Writer,
-
-    rpc_reader: std.Io.File.Reader,
 
     el: EventLoop,
 
@@ -677,14 +692,8 @@ pub const ChildProc = struct {
     /// subagent that outlives its run dies with the parent. Empty on POSIX.
     job: agent_win.Job,
 
-    /// Windows: bytes read from the RPC pipe that do not form a whole frame
-    /// yet. The RPC pipe is not a socket, so the parent reads it through the
-    /// event loop's reader-thread bridge instead of a file reader.
+    /// Bytes after the last complete frame, retained across control polls.
     rpc_pending: std.ArrayListUnmanaged(u8) = .empty,
-
-    in_buf: [4096]u8 = undefined,
-
-    rpc_buf: [4096]u8 = undefined,
 
     /// Grace period before SIGTERM→SIGKILL escalation (ms).
     pub const kill_grace_ms: u32 = 150;
@@ -770,10 +779,6 @@ pub const ChildProc = struct {
 
         const is_posix = builtin.os.tag != .windows and builtin.os.tag != .wasi;
 
-        if (is_posix) {
-            try markOpenFdsCloexec();
-        }
-
         if (!is_posix) {
 
             // Windows: the RPC channel is a Win32 pipe pair, not a file
@@ -821,10 +826,6 @@ pub const ChildProc = struct {
 
         errdefer _ = std.c.close(rpc_w);
 
-        if (is_posix) {
-            try clearCloexec(rpc_w);
-        }
-
         const rpc_fd_str = try std.fmt.allocPrint(arena.allocator(), "{d}", .{rpc_w});
 
         const argv = [_][]const u8{
@@ -852,10 +853,6 @@ pub const ChildProc = struct {
         const builtin = @import("builtin");
 
         const is_posix = builtin.os.tag != .windows and builtin.os.tag != .wasi;
-
-        if (is_posix) {
-            try markOpenFdsCloexec();
-        }
 
         if (!is_posix) {
 
@@ -910,10 +907,6 @@ pub const ChildProc = struct {
 
         errdefer _ = std.c.close(rpc_w);
 
-        if (is_posix) {
-            try clearCloexec(rpc_w);
-        }
-
         const driver = if (driver_path) |path| try alloc.dupe(u8, path) else try driverPathAlloc(alloc);
 
         defer alloc.free(driver);
@@ -952,49 +945,53 @@ pub const ChildProc = struct {
 
         const is_posix = builtin.os.tag != .windows and builtin.os.tag != .wasi;
 
-        // 0.17: Child.init/spawn removed; std.process.spawn(io, opts) takes the
+        // The first .ignore spawn in Zig 0.17 opens a cached /dev/null
+        // after the parent's close-on-exec sweep. Pass a close-on-exec
+        // file instead. Only the dup onto stderr should survive exec.
+        const sink = try std.Io.Dir.openFileAbsolute(iog.get(), "/dev/null", .{ .mode = .write_only });
+        defer sink.close(iog.get());
 
-        // argv inside SpawnOptions and returns the Child by value.
-
+        // Keep both ends close-on-exec in the parent. Zig clears the
+        // writer's flag only in the forked child, so overlapping launches
+        // cannot inherit each other's writers or close the selected one.
+        const inherit = [_]std.Io.File{.{ .handle = rpc_w, .flags = .{ .nonblocking = false } }};
         var spawn_opts: std.process.SpawnOptions = .{
+            .inherit_files = &inherit,
             .argv = argv,
 
             .stdin = .pipe,
 
             .stdout = .pipe,
 
-            .stderr = .ignore,
+            .stderr = .{ .file = sink },
         };
 
         if (is_posix) spawn_opts.pgid = 0;
 
+        const stub = try Stub.init(agent_id, policy_hash);
+        const rpc_file: std.Io.File = .{ .handle = rpc_r, .flags = .{ .nonblocking = false } };
+        var el = try EventLoop.init();
+        errdefer el.deinit();
+        try el.register(rpc_r, .read);
+
+        try markOpenFdsCloexec();
         var proc = try std.process.spawn(iog.get(), spawn_opts);
-
-        // Parent closes write end; only child uses it.
-
-        _ = std.c.close(rpc_w);
+        errdefer proc.kill(iog.get());
 
         const stdin_file = proc.stdin orelse return error.BrokenPipe;
 
         const stdout_file = proc.stdout orelse return error.BrokenPipe;
 
+        try setNonBlock(stdin_file.handle);
+        try setNonBlock(stdout_file.handle);
+
+        // Until all setup succeeds, proc owns stdio and the caller's
+        // errdefers own both RPC descriptors. Transfer each exactly once.
         proc.stdin = null;
 
         proc.stdout = null;
 
-        // Set stdout pipe to non-blocking so spoolStdout can drain without hanging.
-
-        if (is_posix) {
-            try setNonBlock(stdout_file.handle);
-        }
-
-        const rpc_file: std.Io.File = .{ .handle = rpc_r, .flags = .{ .nonblocking = false } };
-
-        var el = try EventLoop.init();
-
-        errdefer el.deinit();
-
-        try el.register(rpc_r, .read);
+        _ = std.c.close(rpc_w);
 
         var out: ChildProc = undefined;
 
@@ -1005,18 +1002,17 @@ pub const ChildProc = struct {
         out.proc = proc;
 
         out.stdin_file = stdin_file;
+        out.send_failed = false;
 
         out.stdout_file = stdout_file;
 
         out.rpc_file = rpc_file;
 
-        out.stdin_writer = stdin_file.writerStreaming(iog.get(), &out.in_buf);
-
-        out.rpc_reader = rpc_file.readerStreaming(iog.get(), &out.rpc_buf);
+        out.rpc_pending = .empty;
 
         out.el = el;
 
-        out.stub = try Stub.init(agent_id, policy_hash);
+        out.stub = stub;
 
         return out;
     }
@@ -1042,6 +1038,7 @@ pub const ChildProc = struct {
 
         // must never be left running.
 
+        const stub = try Stub.init(agent_id, policy_hash);
         var job = try agent_win.Job.create();
 
         errdefer job.close();
@@ -1070,15 +1067,9 @@ pub const ChildProc = struct {
 
             // in the job yet, so kill the process itself as well.
 
-            if (proc.id) |h| {
-                agent_win.test_torn_down_pid = agent_win.processId(h);
-
-                agent_win.terminateProcess(h);
-            }
-
+            if (proc.id) |h| agent_win.test_torn_down_pid = agent_win.processId(h);
             job.terminate();
-
-            _ = proc.wait(iog.get()) catch {}; // cleanup: propagation impossible
+            proc.kill(iog.get());
         }
 
         // The parent must not hold the child end open: the child would never
@@ -1103,10 +1094,6 @@ pub const ChildProc = struct {
 
         const stdout_file = proc.stdout orelse return error.BrokenPipe;
 
-        proc.stdin = null;
-
-        proc.stdout = null;
-
         const rpc_file: std.Io.File = .{ .handle = pipe.read.?, .flags = .{ .nonblocking = false } };
 
         var el = try EventLoop.init();
@@ -1119,6 +1106,8 @@ pub const ChildProc = struct {
 
         try el.register(rpc_file.handle, .read);
 
+        proc.stdin = null;
+        proc.stdout = null;
         var out: ChildProc = undefined;
 
         out.alloc = alloc;
@@ -1128,18 +1117,15 @@ pub const ChildProc = struct {
         out.proc = proc;
 
         out.stdin_file = stdin_file;
+        out.send_failed = false;
 
         out.stdout_file = stdout_file;
 
         out.rpc_file = rpc_file;
 
-        out.stdin_writer = stdin_file.writerStreaming(iog.get(), &out.in_buf);
-
-        out.rpc_reader = rpc_file.readerStreaming(iog.get(), &out.rpc_buf);
-
         out.el = el;
 
-        out.stub = try Stub.init(agent_id, policy_hash);
+        out.stub = stub;
 
         out.job = job;
 
@@ -1339,11 +1325,18 @@ pub const ChildProc = struct {
     pub const cancel_deadline_ms: i64 = 2_000;
 
     pub fn connect(self: *ChildProc) !Hello {
-        try self.send(try self.stub.hello());
+        return self.connectControlled(std.math.maxInt(i64), null);
+    }
 
-        const deadline = iog.unixMilli() + hello_deadline_ms;
+    /// The handshake and run share the job's absolute deadline (Unix ms).
+    pub fn connectControlled(self: *ChildProc, deadline_ms: i64, control: ?*RunControl) !Hello {
+        const deadline = @min(deadline_ms, iog.unixMilli() +| hello_deadline_ms);
+        try checkControl(deadline, control);
+        var next = self.stub;
+        try self.sendChecked(try next.hello(), deadline, control);
+        self.stub = next;
 
-        const ev = try self.stub.recv(try self.recvDeadline(deadline));
+        const ev = try self.recvEvent(deadline, control, null);
 
         return switch (ev) {
             .ready => |ready| ready,
@@ -1357,14 +1350,13 @@ pub const ChildProc = struct {
     }
 
     pub fn runReqTimeout(self: *ChildProc, req: Request, timeout_ms: i64) !RunResult {
-        try self.send(try self.stub.run(req));
-
-        const deadline = iog.unixMilli() + timeout_ms;
+        const deadline = iog.unixMilli() +| timeout_ms;
+        try self.sendRun(req, deadline, null);
 
         var res: RunResult = .{};
 
         while (true) {
-            const ev = try self.stub.recv(try self.recvDeadline(deadline));
+            const ev = try self.recvEvent(deadline, null, null);
 
             switch (ev) {
                 .out => |out| res.out = out,
@@ -1391,14 +1383,13 @@ pub const ChildProc = struct {
     /// Like `runReqTimeout` but feeds each RPC event to a `ProgressStream`,
     /// enabling incremental progress reporting while the child runs.
     pub fn runReqStreaming(self: *ChildProc, req: Request, timeout_ms: i64, ps: *ProgressStream) !RunResult {
-        try self.send(try self.stub.run(req));
-
-        const deadline = iog.unixMilli() + timeout_ms;
+        const deadline = iog.unixMilli() +| timeout_ms;
+        try self.sendRun(req, deadline, null);
 
         var res: RunResult = .{};
 
         while (true) {
-            const ev = try self.stub.recv(try self.recvDeadline(deadline));
+            const ev = try self.recvEvent(deadline, null, null);
 
             _ = ps.feed(ev);
 
@@ -1438,38 +1429,41 @@ pub const ChildProc = struct {
         ps: *ProgressStream,
         control: ?*RunControl,
     ) !RunResult {
-        try self.send(try self.stub.run(req));
+        return self.runControlled(req, iog.unixMilli() +| timeout_ms, ps, control);
+    }
 
-        const deadline = iog.unixMilli() + timeout_ms;
+    /// Use the deadline already charged for spawn and handshake. The child
+    /// expects a relative duration on the wire, and may have a tighter limit.
+    pub fn runReqControlledUntil(
+        self: *ChildProc,
+        req: Request,
+        deadline_ms: i64,
+        ps: *ProgressStream,
+        control: ?*RunControl,
+    ) !RunResult {
+        var bounded = req;
+        if (req.deadline_ms) |ms| bounded.deadline_ms = @min(ms, deadline_ms -| iog.unixMilli());
+        return self.runControlled(bounded, deadline_ms, ps, control);
+    }
 
+    fn runControlled(self: *ChildProc, req: Request, deadline: i64, ps: *ProgressStream, control: ?*RunControl) !RunResult {
         var res: RunResult = .{};
+        const canceled: Done = .{ .id = req.id, .stop = .canceled };
+        if (control) |ctl| if (ctl.isCanceled()) return .{ .done = canceled };
+        if (iog.unixMilli() >= deadline) return error.Timeout;
+        self.sendRun(req, deadline, control) catch |err| switch (err) {
+            error.Canceled => return .{ .done = canceled },
+            else => return err,
+        };
 
         while (true) {
-            const now = iog.unixMilli();
-
-            const frame = self.recvDeadline(@min(deadline, now + control_poll_ms)) catch |err| switch (err) {
-                error.Timeout => {
-                    if (iog.unixMilli() >= deadline) return error.Timeout;
-
-                    if (control) |ctl| {
-                        if (ctl.isCanceled()) {
-                            res.done = .{ .id = req.id, .stop = .canceled };
-
-                            return res;
-                        }
-
-                        if (ctl.takeSteer()) |text| {
-                            try self.send(try self.stub.steer(text));
-                        }
-                    }
-
-                    continue;
+            const ev = self.recvEvent(deadline, control, ps) catch |err| switch (err) {
+                error.Canceled => {
+                    res.done = canceled;
+                    return res;
                 },
-
                 else => return err,
             };
-
-            const ev = try self.stub.recv(frame);
 
             _ = ps.feed(ev);
 
@@ -1496,25 +1490,18 @@ pub const ChildProc = struct {
     }
 
     pub fn cancelReq(self: *ChildProc) !Done {
-        try self.send(try self.stub.cancel());
+        const deadline = iog.unixMilli() +| cancel_deadline_ms;
+        return self.cancelUntil(deadline) catch |err| {
+            if (err == error.Timeout) self.killEscalate();
+            return err;
+        };
+    }
 
-        const deadline = iog.unixMilli() + cancel_deadline_ms;
+    fn cancelUntil(self: *ChildProc, deadline: i64) !Done {
+        try self.sendChecked(try self.stub.cancel(), deadline, null);
 
         while (true) {
-            const frame = self.recvDeadline(deadline) catch |err| {
-                if (err == error.Timeout) {
-
-                    // Deadline expired — escalate to SIGKILL.
-
-                    self.killEscalate();
-
-                    return error.Timeout;
-                }
-
-                return err;
-            };
-
-            const ev = try self.stub.recv(frame);
+            const ev = try self.recvEvent(deadline, null, null);
 
             switch (ev) {
                 .done => |done| return done,
@@ -1550,87 +1537,179 @@ pub const ChildProc = struct {
 
     }
 
-    fn send(self: *ChildProc, frame: Frame) !void {
+    fn sendRun(self: *ChildProc, req: Request, deadline: i64, control: ?*RunControl) !void {
+        var next = self.stub;
+        try self.sendChecked(try next.run(req), deadline, control);
+        self.stub = next;
+    }
+
+    fn checkControl(deadline: i64, control: ?*RunControl) !void {
+        if (control) |ctl| if (ctl.isCanceled()) return error.Canceled;
+        if (iog.unixMilli() >= deadline) return error.Timeout;
+    }
+
+    fn sendChecked(self: *ChildProc, frame: Frame, deadline: i64, control: ?*RunControl) !void {
+        if (self.send_failed) return error.BrokenPipe;
+        try checkControl(deadline, control);
         const raw = try encodeLineAlloc(self.alloc, frame);
-
         defer self.alloc.free(raw);
+        if (raw.len - 1 > max_frame_len) return error.FrameTooLarge;
 
-        try self.stdin_writer.interface.writeAll(raw);
+        var sent: usize = 0;
+        errdefer {
+            // A partial JSON record cannot be followed by another frame.
+            if (sent != 0) self.send_failed = true;
+        }
+        while (sent < raw.len) {
+            try checkControl(deadline, control);
+            const bytes = raw[sent..];
+            if (is_windows) {
+                const n = self.writeWindows(bytes) catch |err| {
+                    self.send_failed = true;
+                    return err;
+                };
+                if (n != 0) {
+                    sent += n;
+                    continue;
+                }
+            } else {
+                const rc = std.c.write(self.stdin_file.handle, bytes.ptr, @min(bytes.len, 64 * 1024));
+                if (rc > 0) {
+                    sent += @intCast(rc);
+                    continue;
+                }
+                if (rc == 0) return error.BrokenPipe;
+                switch (std.posix.errno(rc)) {
+                    .INTR => continue,
+                    .AGAIN => {},
+                    .PIPE => return error.BrokenPipe,
+                    else => return error.WriteFailed,
+                }
+            }
+            const remaining = deadline -| iog.unixMilli();
+            if (remaining <= 0) return error.Timeout;
+            if (is_windows) {
+                const delay: u64 = @intCast(@min(remaining, poll_sleep_ms));
+                try iog.sleepNs(delay * std.time.ns_per_ms);
+            } else {
+                const posix = std.posix;
+                var fds = [1]posix.pollfd{.{ .fd = self.stdin_file.handle, .events = posix.POLL.OUT, .revents = 0 }};
+                _ = try posix.poll(&fds, @intCast(@min(remaining, control_poll_ms)));
+                if (fds[0].revents & (posix.POLL.HUP | posix.POLL.ERR | posix.POLL.NVAL) != 0) return error.BrokenPipe;
+            }
+        }
+    }
 
-        try self.stdin_writer.interface.flush();
+    /// The parent owns the only writer. Never submit a synchronous Windows
+    /// pipe write larger than its current WriteQuotaAvailable.
+    fn writeWindows(self: *ChildProc, bytes: []const u8) !usize {
+        const win = std.os.windows;
+        const PipeLocal = extern struct {
+            pipe_type: u32,
+            configuration: u32,
+            max_instances: u32,
+            instances: u32,
+            inbound_quota: u32,
+            readable: u32,
+            outbound_quota: u32,
+            writable: u32,
+            state: u32,
+            end: u32,
+        };
+        var info: PipeLocal = undefined;
+        var iosb: win.IO_STATUS_BLOCK = undefined;
+        const status = win.ntdll.NtQueryInformationFile(self.stdin_file.handle, &iosb, &info, @sizeOf(PipeLocal), @fromBackingInt(@intCast(24))); // FilePipeLocalInformation
+        switch (@backingInt(status)) {
+            0 => {},
+            0xC000_014B, 0xC000_00B0, 0xC000_00B1 => return error.BrokenPipe,
+            else => return error.WriteFailed,
+        }
+        const count = @min(bytes.len, info.writable, 4096);
+        if (count != 0) try self.stdin_file.writeStreamingAll(iog.get(), bytes[0..count]);
+        return count;
     }
 
     fn recv(self: *ChildProc) !Frame {
         return self.recvDeadline(std.math.maxInt(i64));
     }
 
-    /// Receive a frame with an absolute deadline (ms since epoch).
-    /// Returns error.Timeout if deadline passes before a full line arrives.
-    fn recvDeadline(self: *ChildProc, deadline: i64) !Frame {
-        if (is_windows) return self.recvDeadlineWindows(deadline);
-
-        if (self.rpc_reader.interface.bufferedLen() == 0) {
-            const remain = deadline - iog.unixMilli();
-
-            if (remain <= 0) return error.Timeout;
-
-            // The RPC pipe is blocking: read from it only when the wait says
-            // there is something to read. A wait that ends without the pipe
-            // readable is a timeout, not a read that blocks until the child
-            // writes.
-
-            if (!try self.waitRpcMs(@intCast(@min(remain, std.math.maxInt(i32))))) return error.Timeout;
+    /// Validate every frame, including previews, before exposing its text.
+    /// Only ordinary events borrow the child's arena. A long stream of
+    /// previews must cost no more than one decoded frame at a time.
+    fn recvEvent(self: *ChildProc, deadline: i64, control: ?*RunControl, previews: ?*ProgressStream) !Event {
+        const a = self.arena.allocator();
+        // Preview callbacks may allocate from the same backing allocator.
+        // Keep decoded records in reusable scratch until an event survives.
+        var scratch = std.heap.ArenaAllocator.init(self.alloc);
+        defer scratch.deinit();
+        while (true) : (_ = scratch.reset(.retain_capacity)) {
+            var parsed = try self.recvControlled(scratch.allocator(), deadline, control);
+            defer parsed.deinit();
+            var ev = try self.stub.recv(parsed.value);
+            switch (ev) {
+                .ready => |*ready| {
+                    ready.agent_id = try a.dupe(u8, ready.agent_id);
+                    ready.policy_hash = try a.dupe(u8, ready.policy_hash);
+                },
+                .out => |*out| {
+                    if (out.kind == .preview) {
+                        if (previews) |stream| {
+                            if (stream.preview_fn) |push| try push(stream.cb, out.text);
+                        }
+                        continue;
+                    }
+                    out.id = try a.dupe(u8, out.id);
+                    out.text = try a.dupe(u8, out.text);
+                },
+                // recvUsage verified this exact id and left the run active.
+                .usage => |*usage| usage.id = self.stub.activeId() orelse return error.InvalidState,
+                .done => |*done| done.id = try a.dupe(u8, done.id),
+                .err => |*rpc_err| {
+                    if (rpc_err.id) |id| rpc_err.id = try a.dupe(u8, id);
+                    rpc_err.code = try a.dupe(u8, rpc_err.code);
+                    rpc_err.message = try a.dupe(u8, rpc_err.message);
+                },
+            }
+            return ev;
         }
-
-        // takeDelimiter consumes the '\n' it stops at. takeDelimiterExclusive
-
-        // leaves the delimiter in the buffer, so the next read starts on it,
-
-        // returns an empty line, and the RPC frame reader never advances.
-
-        const maybe_raw = self.rpc_reader.interface.takeDelimiter('\n') catch |err| switch (err) {
-            error.StreamTooLong => return error.FrameTooLarge,
-
-            else => {
-
-                // If no data available and we're past deadline, surface timeout.
-
-                if (iog.unixMilli() >= deadline) return error.Timeout;
-
-                return err;
-            },
-        };
-
-        const raw = maybe_raw orelse {
-
-            // EOF before a full line: same as the null-line path below.
-
-            if (iog.unixMilli() >= deadline) return error.Timeout;
-
-            return error.EndOfStream;
-        };
-
-        if (raw.len > max_frame_len) return error.FrameTooLarge;
-
-        const parsed = try decodeSlice(self.arena.allocator(), raw);
-
-        return parsed.value;
     }
 
-    /// Windows: read the RPC pipe through the event loop's reader-thread
-    /// bridge.
-    ///
-    /// The RPC pipe is a Win32 pipe, not a socket, so there is no file
-    /// reader to takeDelimiter from: the bridge queues the bytes the child
-    /// writes and the loop reports the handle as readable.
-    fn recvDeadlineWindows(self: *ChildProc, deadline: i64) !Frame {
-        const a = self.arena.allocator();
+    /// Check control between frames even if the child keeps the pipe full.
+    /// During hello the child cannot take a steer yet, so leave it queued.
+    fn recvControlled(self: *ChildProc, scratch: std.mem.Allocator, deadline: i64, control: ?*RunControl) !std.json.Parsed(Frame) {
+        const ctl = control orelse return self.recvOwnedDeadline(scratch, deadline);
+        while (true) {
+            try checkControl(deadline, ctl);
+            if (self.stub.state == .running) {
+                if (ctl.takeSteer()) |text| {
+                    try self.sendChecked(try self.stub.steer(text), deadline, ctl);
+                }
+            }
+            const slice = @min(deadline, iog.unixMilli() +| control_poll_ms);
+            return self.recvOwnedDeadline(scratch, slice) catch |err| switch (err) {
+                error.Timeout => continue,
+                else => return err,
+            };
+        }
+    }
 
+    fn recvDeadline(self: *ChildProc, deadline: i64) !Frame {
+        return (try self.recvOwnedDeadline(self.arena.allocator(), deadline)).value;
+    }
+
+    /// One read per readiness notification. A child can stop mid-line, so
+    /// keep the prefix and return to the timed wait for each new chunk.
+    fn recvOwnedDeadline(self: *ChildProc, alloc: std.mem.Allocator, deadline: i64) !std.json.Parsed(Frame) {
         var chunk: [4096]u8 = undefined;
+        var scanned: usize = 0;
 
         while (true) {
-            if (std.mem.indexOfScalar(u8, self.rpc_pending.items, '\n')) |idx| {
-                const line = try a.dupe(u8, self.rpc_pending.items[0..idx]);
+            const remain = deadline -| iog.unixMilli();
+            if (remain <= 0) return error.Timeout;
+
+            if (std.mem.indexOfScalarPos(u8, self.rpc_pending.items, scanned, '\n')) |idx| {
+                if (idx > max_frame_len) return error.FrameTooLarge;
+                const parsed = try decodeSlice(alloc, self.rpc_pending.items[0..idx]);
 
                 const rest = self.rpc_pending.items[idx + 1 ..];
 
@@ -1638,25 +1717,15 @@ pub const ChildProc = struct {
 
                 self.rpc_pending.shrinkRetainingCapacity(rest.len);
 
-                if (line.len > max_frame_len) return error.FrameTooLarge;
-
-                const parsed = try decodeSlice(a, line);
-
-                return parsed.value;
+                return parsed;
             }
 
-            // A pending line that already exceeds the limit can never become
+            scanned = self.rpc_pending.items.len;
+            if (scanned > max_frame_len) return error.FrameTooLarge;
+            if (!try self.waitRpcMs(@intCast(@min(remain, std.math.maxInt(i32))))) return error.Timeout;
 
-            // a valid frame.
-
-            if (self.rpc_pending.items.len > max_frame_len) return error.FrameTooLarge;
-
-            const remain = deadline - iog.unixMilli();
-
-            if (remain <= 0) return error.Timeout;
-
-            _ = try self.waitRpcMs(@intCast(@min(remain, std.math.maxInt(i32))));
-
+            // The bridge reads the POSIX pipe directly. On Windows it drains
+            // the queue filled by the event loop's reader thread.
             const n = self.el.bridgeRead(self.rpc_file.handle, &chunk) catch |err| switch (err) {
 
                 // The bridge has nothing queued yet: wait again.
@@ -1672,7 +1741,7 @@ pub const ChildProc = struct {
 
             if (n == 0) return error.EndOfStream;
 
-            try self.rpc_pending.appendSlice(a, chunk[0..n]);
+            try self.rpc_pending.appendSlice(self.arena.allocator(), chunk[0..n]);
         }
     }
 
@@ -1817,20 +1886,6 @@ fn setNonBlock(fd: std.posix.fd_t) !void {
     }
 }
 
-fn clearCloexec(fd: std.posix.fd_t) !void {
-    const flags_rc = std.posix.system.fcntl(fd, std.posix.F.GETFD, @as(c_int, 0));
-
-    switch (std.posix.errno(flags_rc)) {
-        .SUCCESS => {
-            const flags: c_int = @intCast(flags_rc);
-
-            _ = std.posix.system.fcntl(fd, std.posix.F.SETFD, flags & ~@as(c_int, std.posix.FD_CLOEXEC));
-        },
-
-        else => |err| return std.posix.unexpectedErrno(err),
-    }
-}
-
 fn linuxFdRange(first: std.posix.fd_t, last: std.posix.fd_t, flags: std.os.linux.CLOSE_RANGE) !void {
     const rc = std.os.linux.close_range(first, last, flags);
     switch (std.os.linux.errno(rc)) {
@@ -1928,22 +1983,16 @@ pub fn encodeAlloc(alloc: std.mem.Allocator, frame: Frame) error{OutOfMemory}![]
     return std.json.Stringify.valueAlloc(alloc, out, .{});
 }
 
-pub fn encodeLineAlloc(alloc: std.mem.Allocator, frame: Frame) ![]u8 {
+pub fn encodeLineAlloc(alloc: std.mem.Allocator, frame: Frame) error{OutOfMemory}![]u8 {
     var buf_w: std.Io.Writer.Allocating = .init(alloc);
-
-    errdefer buf_w.deinit();
-
-    const w = &buf_w.writer;
-
-    const raw = try encodeAlloc(alloc, frame);
-
-    defer alloc.free(raw);
-
-    try w.writeAll(raw);
-
-    try w.writeByte('\n');
-
-    return try buf_w.toOwnedSlice();
+    defer buf_w.deinit();
+    var out = frame;
+    out.protocol_version = protocol_version;
+    // This writer only grows memory. Encode straight into the line and
+    // report allocation failures distinctly from errors on the actual pipe.
+    std.json.Stringify.value(out, .{}, &buf_w.writer) catch return error.OutOfMemory;
+    buf_w.writer.writeByte('\n') catch return error.OutOfMemory;
+    return buf_w.toOwnedSlice();
 }
 
 pub fn decodeSlice(alloc: std.mem.Allocator, raw: []const u8) DecodeError!std.json.Parsed(Frame) {
@@ -2196,6 +2245,9 @@ pub const ProgressStream = struct {
 
     cb: *ProgressCb,
 
+    /// Controlled runs only. Text is borrowed until the callback returns.
+    preview_fn: ?*const fn (*ProgressCb, []const u8) anyerror!void = null,
+
     status: AgentStatus = .running,
 
     pub fn init(stub: *Stub, agent_id: []const u8, cb: *ProgressCb) ProgressStream {
@@ -2211,6 +2263,7 @@ pub const ProgressStream = struct {
     /// Feed a decoded RPC event into the stream. Updates status and
     /// emits to the callback. Returns the new status.
     pub fn feed(self: *ProgressStream, ev: Event) AgentStatus {
+        if (ev == .out and ev.out.kind == .preview) return self.status;
         self.status = AgentStatus.fromEvent(ev);
 
         switch (ev) {
@@ -4180,6 +4233,312 @@ test "P20 RPC usage: child reports accumulate without consuming output or comple
     try testing.expectEqual(@as(u64, 2000), result.usage.cost_micro_usd);
 }
 
+const FleetRpcProbe = struct {
+    control: RunControl = .{ .vt = &RunControl.Bind(@This(), isCanceled, takeSteer).vt },
+    cb: ProgressCb = .{ .vt = &ProgressCb.Bind(@This(), push).vt },
+    canceled: bool = false,
+    steered: bool = false,
+    reports: usize = 0,
+    outputs: usize = 0,
+    finishes: usize = 0,
+    previews: usize = 0,
+    keep: ?std.mem.Allocator = null,
+    source: ?*ChildProc = null,
+    stop_after_checks: ?usize = null,
+
+    fn isCanceled(self: *@This()) bool {
+        if (self.stop_after_checks) |*left| {
+            if (left.* == 0) return true;
+            left.* -= 1;
+        }
+        return self.canceled;
+    }
+
+    fn takeSteer(self: *@This()) ?[]const u8 {
+        if (self.reports != 1 or self.steered) return null;
+        self.steered = true;
+        return "redirect";
+    }
+
+    fn push(self: *@This(), ev: ProgressEvent) void {
+        switch (ev) {
+            .usage => {
+                self.reports += 1;
+                if (self.reports == 2) self.canceled = true;
+            },
+            .out => self.outputs += 1,
+            .done, .err => self.finishes += 1,
+        }
+    }
+
+    const draft: Msg = .{ .out = .{ .id = "live", .kind = .preview, .text = "draft " ++ @as([114]u8, @splat('x')) } };
+
+    fn preview(cb: *ProgressCb, text: []const u8) anyerror!void {
+        const self: *@This() = @fieldParentPtr("cb", cb);
+        try testing.expectEqualStrings(draft.out.text, text);
+        // A live callback may allocate in the same session between decode
+        // and deinit. That prevents an arena from reclaiming the last frame.
+        if (self.keep) |a| (try a.create(u8)).* = text[0];
+        self.previews += 1;
+        const child = self.source orelse return;
+        // Supply one frame at a time so the input buffer stays bounded too.
+        const seq = child.stub.recv_seq + 1;
+        if (self.previews < 1_000) return FleetRpcPipe.queue(child, seq, draft);
+        try FleetRpcPipe.queue(child, seq, .{ .usage = .{ .id = "live", .usage = .{ .output = 17 } } });
+        try FleetRpcPipe.queue(child, seq + 1, .{ .out = .{ .id = "live", .text = "final answer" } });
+        try FleetRpcPipe.queue(child, seq + 2, .{ .done = .{ .id = "live" } });
+    }
+
+    fn stopPreview(cb: *ProgressCb, text: []const u8) anyerror!void {
+        try preview(cb, text);
+        const self: *@This() = @fieldParentPtr("cb", cb);
+        self.canceled = true;
+    }
+
+    fn rejectPreview(cb: *ProgressCb, text: []const u8) anyerror!void {
+        try preview(cb, text);
+        return error.PreviewRejected;
+    }
+};
+
+test "PZZ fleet RPC stops before hello and request without dispatching either" {
+    const path = @import("build_options").agent_child_harness_path;
+    if (path.len == 0) return error.SkipZigTest;
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var child = try ChildProc.spawnHarness(testing.allocator, path, .echo, "early", hash);
+    defer child.deinit();
+    var probe = FleetRpcProbe{ .canceled = true };
+    const deadline = iog.unixMilli() + 5_000;
+    try testing.expectError(error.Canceled, child.connectControlled(deadline, &probe.control));
+    probe.canceled = false;
+    try testing.expectError(error.Timeout, child.connectControlled(iog.unixMilli(), &probe.control));
+    try testing.expectEqual(Stub.State.init, child.stub.state);
+    _ = try child.connectControlled(deadline, &probe.control);
+
+    var ps = ProgressStream.init(&child.stub, "early", &probe.cb);
+    const req: Request = .{ .id = "skip", .prompt = "do not send" };
+    probe.canceled = true;
+    const stopped = try child.runReqControlled(req, 5_000, &ps, &probe.control);
+    try testing.expectEqual(Stop.canceled, stopped.done.?.stop);
+    try testing.expectEqualStrings(req.id, stopped.done.?.id);
+    probe.canceled = false;
+    try testing.expectError(error.Timeout, child.runReqControlledUntil(req, iog.unixMilli(), &ps, &probe.control));
+    try testing.expectEqual(Stub.State.idle, child.stub.state);
+    const result = try child.runReqControlledUntil(.{ .id = "sent", .prompt = "only this" }, deadline, &ps, &probe.control);
+    try testing.expectEqualStrings("echo:only this", result.out.?.text);
+}
+
+test "PZZ fleet RPC steers then cancels between consecutive progress frames" {
+    const path = @import("build_options").agent_child_harness_path;
+    if (path.len == 0) return error.SkipZigTest;
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var child = try ChildProc.spawnHarness(testing.allocator, path, .usage, "busy", hash);
+    defer child.deinit();
+    var probe = FleetRpcProbe{};
+    const deadline = iog.unixMilli() + 5_000;
+    _ = try child.connectControlled(deadline, &probe.control);
+    var ps = ProgressStream.init(&child.stub, "busy", &probe.cb);
+    const res = try child.runReqControlledUntil(.{ .id = "busy", .prompt = "work" }, deadline, &ps, &probe.control);
+    try testing.expectEqual(Stop.canceled, res.done.?.stop);
+    try testing.expectEqual(@as(u64, 12), res.usage.input);
+    try testing.expect(res.out == null);
+    // The harness sends both reports, output and completion back-to-back.
+    // Its reply to the steer proves that the parent wrote the frame.
+    const out = try child.recvDeadline(deadline);
+    try testing.expectEqualStrings("echo:work", out.msg.out.text);
+    const done = try child.recvDeadline(deadline);
+    try testing.expectEqual(Stop.done, done.msg.done.stop);
+    const steer = try child.recvDeadline(deadline);
+    try testing.expectEqualStrings("steer:redirect", steer.msg.out.text);
+}
+
+// Loop the parent's writes back to its RPC reader for wire-level checks.
+const FleetRpcPipe = struct {
+    fn init(child: *ChildProc) !void {
+        const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        child.stub = try Stub.init("wire", hash);
+        _ = try child.stub.hello();
+        _ = try child.stub.recv(Frame.init(1, .{ .hello = .{ .role = .child, .agent_id = "wire", .policy_hash = hash } }));
+        const pipe: [2]std.posix.fd_t = if (is_windows) blk: {
+            const pair = try agent_win.Pipe.create();
+            break :blk .{ pair.read.?, pair.write.? };
+        } else try wake_pair.make();
+        child.rpc_file = .{ .handle = pipe[0], .flags = .{ .nonblocking = !is_windows } };
+        child.stdin_file = .{ .handle = pipe[1], .flags = .{ .nonblocking = !is_windows } };
+        child.send_failed = false;
+        errdefer child.rpc_file.close(iog.get());
+        errdefer child.stdin_file.close(iog.get());
+        child.alloc = testing.allocator;
+        child.el = try EventLoop.init();
+        errdefer child.el.deinit();
+        try child.el.register(pipe[0], .read);
+        child.arena = std.heap.ArenaAllocator.init(child.alloc);
+        child.rpc_pending = .empty;
+    }
+
+    fn queue(child: *ChildProc, seq: u32, msg: Msg) !void {
+        const raw = try encodeLineAlloc(testing.allocator, Frame.init(seq, msg));
+        defer testing.allocator.free(raw);
+        try child.rpc_pending.appendSlice(child.arena.allocator(), raw);
+    }
+
+    fn deinit(child: *ChildProc) void {
+        child.el.deinit();
+        child.arena.deinit();
+        child.rpc_file.close(iog.get());
+        child.stdin_file.close(iog.get());
+    }
+};
+
+test "PZZ fleet RPC retains a partial frame across a control poll" {
+    var child: ChildProc = undefined;
+    try FleetRpcPipe.init(&child);
+    defer FleetRpcPipe.deinit(&child);
+    const raw = try encodeLineAlloc(testing.allocator, Frame.init(2, .{ .done = .{ .id = "fragment" } }));
+    defer testing.allocator.free(raw);
+    try child.stdin_file.writeStreamingAll(iog.get(), raw[0..10]);
+    try testing.expectError(error.Timeout, child.recvDeadline(iog.unixMilli() + ChildProc.control_poll_ms));
+    try child.stdin_file.writeStreamingAll(iog.get(), raw[10..]);
+    const frame = try child.recvDeadline(iog.unixMilli() + 1_000);
+    try testing.expectEqualStrings("fragment", frame.msg.done.id);
+}
+
+test "PZZ fleet RPC sends the remaining budget only for a shared deadline" {
+    var child: ChildProc = undefined;
+    try FleetRpcPipe.init(&child);
+    defer FleetRpcPipe.deinit(&child);
+    var probe = FleetRpcProbe{};
+    var ps = ProgressStream.init(&child.stub, "wire", &probe.cb);
+    const req: Request = .{ .id = "limits", .prompt = "work", .deadline_ms = 30_000 };
+    const deadline = iog.unixMilli() + 5_000;
+    for ([_]bool{ true, false }, 2..) |shared, seq| {
+        // Queue the child's terminal frame first, leaving the parent's
+        // outgoing request in the pipe for inspection.
+        try FleetRpcPipe.queue(&child, @intCast(seq), .{ .done = .{ .id = req.id } });
+        if (shared) {
+            _ = try child.runReqControlledUntil(req, deadline, &ps, &probe.control);
+        } else {
+            _ = try child.runReqControlled(req, 5_000, &ps, &probe.control);
+        }
+        const wire = try child.recvDeadline(deadline);
+        const ms = wire.msg.run.deadline_ms.?;
+        if (shared) {
+            try testing.expect(ms > 0 and ms <= 5_000);
+        } else {
+            try testing.expectEqual(req.deadline_ms.?, ms);
+        }
+    }
+}
+
+test "PZZ fleet RPC keeps a thousand previews out of results, usage and retained memory" {
+    var child: ChildProc = undefined;
+    try FleetRpcPipe.init(&child);
+    defer FleetRpcPipe.deinit(&child);
+    var probe = FleetRpcProbe{ .source = &child };
+    var ps = ProgressStream.init(&child.stub, "wire", &probe.cb);
+    ps.preview_fn = FleetRpcProbe.preview;
+    try FleetRpcPipe.queue(&child, 2, FleetRpcProbe.draft);
+    const result = try child.runReqControlled(.{ .id = "live", .prompt = "work" }, 10_000, &ps, null);
+    try testing.expectEqual(AgentStatus.done, ps.feed(.{ .out = FleetRpcProbe.draft.out }));
+    try testing.expectEqual(@as(usize, 1_000), probe.previews);
+    try testing.expectEqual(@as(usize, 1), probe.outputs);
+    try testing.expectEqual(@as(usize, 1), probe.reports);
+    try testing.expectEqual(@as(usize, 1), probe.finishes);
+    try testing.expectEqual(@as(u64, 17), result.usage.output);
+    try testing.expectEqualStrings("final answer", result.out.?.text);
+    try testing.expectEqualStrings("live", result.done.?.id);
+    try testing.expectEqual(AgentStatus.done, ps.status);
+    try testing.expect(child.arena.queryCapacity() < 16 * 1024);
+}
+
+test "PZZ fleet RPC reuses frame storage when preview callbacks allocate in the session" {
+    var session = std.heap.ArenaAllocator.init(testing.allocator);
+    defer session.deinit();
+    var child: ChildProc = undefined;
+    try FleetRpcPipe.init(&child);
+    defer FleetRpcPipe.deinit(&child);
+    child.alloc = session.allocator();
+    var probe = FleetRpcProbe{ .source = &child, .keep = child.alloc };
+    var ps = ProgressStream.init(&child.stub, "wire", &probe.cb);
+    ps.preview_fn = FleetRpcProbe.preview;
+    try FleetRpcPipe.queue(&child, 2, FleetRpcProbe.draft);
+    const result = try child.runReqControlled(.{ .id = "live", .prompt = "work" }, 10_000, &ps, null);
+    try testing.expectEqual(@as(usize, 1_000), probe.previews);
+    try testing.expectEqualStrings("final answer", result.out.?.text);
+    try testing.expect(session.queryCapacity() < 64 * 1024);
+}
+
+test "PZZ fleet RPC cancellation after a preview never returns the draft" {
+    var child: ChildProc = undefined;
+    try FleetRpcPipe.init(&child);
+    defer FleetRpcPipe.deinit(&child);
+    var probe = FleetRpcProbe{};
+    var ps = ProgressStream.init(&child.stub, "wire", &probe.cb);
+    ps.preview_fn = FleetRpcProbe.stopPreview;
+    try FleetRpcPipe.queue(&child, 2, FleetRpcProbe.draft);
+    try FleetRpcPipe.queue(&child, 3, .{ .done = .{ .id = "live" } });
+    const result = try child.runReqControlled(.{ .id = "live", .prompt = "work" }, 5_000, &ps, &probe.control);
+    try testing.expectEqual(Stop.canceled, result.done.?.stop);
+    try testing.expect(result.out == null);
+    try testing.expectEqual(@as(usize, 1), probe.previews);
+    try testing.expectEqual(@as(usize, 0), probe.outputs);
+    try testing.expectEqual(@as(usize, 0), probe.finishes);
+}
+
+test "PZZ fleet RPC legacy and detached runs discard previews even without a final answer" {
+    for (0..3) |mode| {
+        var child: ChildProc = undefined;
+        try FleetRpcPipe.init(&child);
+        defer FleetRpcPipe.deinit(&child);
+        var probe = FleetRpcProbe{};
+        var ps = ProgressStream.init(&child.stub, "wire", &probe.cb);
+        if (mode == 1) ps.preview_fn = FleetRpcProbe.preview;
+        try FleetRpcPipe.queue(&child, 2, FleetRpcProbe.draft);
+        try FleetRpcPipe.queue(&child, 3, .{ .done = .{ .id = "live" } });
+        const req: Request = .{ .id = "live", .prompt = "work" };
+        const result = switch (mode) {
+            0 => try child.runReqTimeout(req, 5_000),
+            1 => try child.runReqStreaming(req, 5_000, &ps),
+            else => try child.runReqControlled(req, 5_000, &ps, null),
+        };
+        try testing.expectEqual(Stop.done, result.done.?.stop);
+        try testing.expect(result.out == null);
+        try testing.expectEqual(@as(usize, 0), probe.previews);
+        try testing.expectEqual(@as(usize, 0), probe.outputs);
+    }
+}
+
+test "PZZ fleet RPC validates preview ownership before propagating callback errors" {
+    for ([_]bool{ false, true }) |wrong_id| {
+        var child: ChildProc = undefined;
+        try FleetRpcPipe.init(&child);
+        defer FleetRpcPipe.deinit(&child);
+        var probe = FleetRpcProbe{};
+        var ps = ProgressStream.init(&child.stub, "wire", &probe.cb);
+        ps.preview_fn = FleetRpcProbe.rejectPreview;
+        var draft = FleetRpcProbe.draft;
+        if (wrong_id) draft.out.id = "other";
+        try FleetRpcPipe.queue(&child, 2, draft);
+        const result = child.runReqControlled(.{ .id = "live", .prompt = "work" }, 5_000, &ps, null);
+        try testing.expectError(if (wrong_id) error.UnexpectedId else error.PreviewRejected, result);
+        try testing.expectEqual(@as(usize, @intFromBool(!wrong_id)), probe.previews);
+        try testing.expectEqual(@as(usize, 0), probe.outputs);
+    }
+}
+
+test "PZZ fleet RPC preserves the terminal error after discarding a preview" {
+    var child: ChildProc = undefined;
+    try FleetRpcPipe.init(&child);
+    defer FleetRpcPipe.deinit(&child);
+    try FleetRpcPipe.queue(&child, 2, FleetRpcProbe.draft);
+    try FleetRpcPipe.queue(&child, 3, .{ .err = .{ .id = "live", .code = "stopped", .message = "interrupted" } });
+    const result = try child.runReqTimeout(.{ .id = "live", .prompt = "work" }, 5_000);
+    try testing.expect(result.out == null);
+    try testing.expectEqualStrings("live", result.err.?.id.?);
+    try testing.expectEqualStrings("stopped", result.err.?.code);
+    try testing.expectEqualStrings("interrupted", result.err.?.message);
+}
+
 test "P20 RPC limits: actual request encodes every run control" {
     const OhSnap = @import("ohsnap");
     const oh = OhSnap{};
@@ -4209,4 +4568,136 @@ test "P20 RPC limits: actual request encodes every run control" {
         \\?core.subagent_budget.Block
         \\  .all: void = void
     ).expectEqual(run.tool_budget_block);
+}
+
+test "PZZ fleet RPC stops sending when a child handshakes and then ignores input" {
+    const path = @import("build_options").agent_child_harness_path;
+    if (path.len == 0) return error.SkipZigTest;
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const large = try testing.allocator.alloc(u8, 512 * 1024);
+    defer testing.allocator.free(large);
+    @memset(large, 'p');
+    for ([_]bool{ false, true }) |cancel| {
+        var child = try ChildProc.spawnHarness(testing.allocator, path, .ignore_input, "full", hash);
+        defer child.deinit();
+        _ = try child.connect();
+        var probe: FleetRpcProbe = .{};
+        var ps = ProgressStream.init(&child.stub, "full", &probe.cb);
+        const req: Request = .{ .id = "blocked", .prompt = large };
+        const start = iog.unixMilli();
+        if (cancel) {
+            probe.stop_after_checks = 4;
+            const result = try child.runReqControlled(req, 10_000, &ps, &probe.control);
+            try testing.expectEqual(Stop.canceled, result.done.?.stop);
+            // The canceled line was only partly written. Retrying must fail
+            // without appending a new JSON frame to that prefix.
+            try testing.expectError(error.BrokenPipe, child.runReqTimeout(.{ .id = "retry", .prompt = "no" }, 500));
+        } else {
+            try testing.expectError(error.Timeout, child.runReqControlled(req, 500, &ps, &probe.control));
+        }
+        try testing.expect(iog.unixMilli() - start < 3000);
+    }
+}
+
+test "PZZ fleet RPC steer sizing accounts for escapes, id and the largest sequence" {
+    const id = "job-\"\\\n";
+    const escaped = "draft\x01\n\\\"";
+    const base = try encodeAlloc(testing.allocator, Frame.init(std.math.maxInt(u32), .{ .steer = .{ .id = id, .text = escaped } }));
+    defer testing.allocator.free(base);
+    const text = try testing.allocator.alloc(u8, escaped.len + max_frame_len - base.len + 1);
+    defer testing.allocator.free(text);
+    @memcpy(text[0..escaped.len], escaped);
+    @memset(text[escaped.len..], 'x');
+    try checkSteerSize(id, text[0 .. text.len - 1]);
+    try testing.expectError(error.FrameTooLarge, checkSteerSize(id, text));
+}
+
+test "PZZ fleet RPC refuses oversized encoded requests before writing and accepts a large replacement" {
+    const path = @import("build_options").agent_child_harness_path;
+    if (path.len == 0) return error.SkipZigTest;
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var child = try ChildProc.spawnHarness(testing.allocator, path, .echo, "limits", hash);
+    defer child.deinit();
+    _ = try child.connect();
+    const text = try testing.allocator.alloc(u8, max_frame_len / 2);
+    defer testing.allocator.free(text);
+    @memset(text, '"');
+    const req: Request = .{ .id = "size", .prompt = text };
+    try testing.expectError(error.FrameTooLarge, child.runReqTimeout(req, 5_000));
+    try testing.expectEqual(Stub.State.idle, child.stub.state);
+    @memset(text, 'x');
+    const result = try child.runReqTimeout(req, 10_000);
+    try testing.expectEqualStrings("echo:", result.out.?.text[0..5]);
+    try testing.expectEqualStrings(text, result.out.?.text[5..]);
+}
+
+test "PZZ fleet RPC usage borrows the verified active request id" {
+    var child: ChildProc = undefined;
+    try FleetRpcPipe.init(&child);
+    defer FleetRpcPipe.deinit(&child);
+    const id = "active";
+    _ = try child.stub.run(.{ .id = id, .prompt = "work" });
+    try FleetRpcPipe.queue(&child, 2, .{ .usage = .{ .id = id, .usage = .{ .input = 5 } } });
+    const ev = try child.recvEvent(iog.unixMilli() + 5_000, null, null);
+    try testing.expect(ev.usage.id.ptr == child.stub.activeId().?.ptr);
+    try testing.expectEqual(@as(u64, 5), ev.usage.usage.input);
+    try FleetRpcPipe.queue(&child, 3, .{ .usage = .{ .id = "other", .usage = .{} } });
+    try testing.expectError(error.UnexpectedId, child.recvEvent(iog.unixMilli() + 5_000, null, null));
+}
+
+fn checkRpcDescriptors(path: []const u8) !void {
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var child = try ChildProc.spawnHarness(testing.allocator, path, .fd_report_before_close, "parallel", hash);
+    defer child.deinit();
+    _ = try child.connect();
+    const res = try child.runReqTimeout(.{ .id = "fds", .prompt = "list" }, 5_000);
+    const out = res.out orelse return error.TestUnexpectedResult;
+    var extra: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, out.text, ',');
+    while (it.next()) |token| {
+        if (try std.fmt.parseInt(i32, token, 10) > 2) extra += 1;
+    }
+    if (extra != 1) std.debug.print("Unexpected child descriptors: {s}\n", .{out.text});
+    try testing.expectEqual(@as(usize, 1), extra);
+}
+
+test "PZZ fleet RPC the first POSIX spawn inherits only its own writer before cleanup" {
+    if (is_windows) return error.SkipZigTest;
+    const path = @import("build_options").agent_child_harness_path;
+    if (path.len == 0) return error.SkipZigTest;
+    try checkRpcDescriptors(path);
+}
+
+test "PZZ fleet RPC concurrent POSIX spawns inherit only their own RPC writer" {
+    if (is_windows) return error.SkipZigTest;
+    const path = @import("build_options").agent_child_harness_path;
+    if (path.len == 0) return error.SkipZigTest;
+    const Attempt = struct {
+        ready: std.Io.Event = .unset,
+        failure: ?anyerror = null,
+
+        fn main(self: *@This(), start: *std.Io.Event) void {
+            self.ready.set(iog.get());
+            start.waitUncancelable(iog.get());
+            checkRpcDescriptors(path) catch |err| {
+                self.failure = err;
+            };
+        }
+    };
+    var attempts: [4]Attempt = @splat(.{});
+    var start: std.Io.Event = .unset;
+    var threads: [attempts.len]std.Thread = undefined;
+    var started: usize = 0;
+    {
+        defer {
+            start.set(iog.get());
+            for (threads[0..started]) |thread| thread.join();
+        }
+        for (&attempts) |*attempt| {
+            threads[started] = try std.Thread.spawn(.{}, Attempt.main, .{ attempt, &start });
+            started += 1;
+        }
+        for (&attempts) |*attempt| attempt.ready.waitUncancelable(iog.get());
+    }
+    for (&attempts) |*attempt| if (attempt.failure) |err| return err;
 }

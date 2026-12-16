@@ -44,7 +44,7 @@ pub const Start = union(enum) {
 pub fn open(alloc: Allocator, ctx: Ctx, kind: cmds.Command, arg: []const u8) cmds.ExecError!?Start {
     return switch (kind) {
         .subagents => try openAdmin(alloc, ctx, arg),
-        .subagents_fleet => try openFleet(alloc, ctx),
+        .subagents_fleet => .{ .panel = try openFleet(alloc, ctx.run, ctx.fleet_controls) },
         else => null,
     };
 }
@@ -576,15 +576,6 @@ const FleetCtx = struct {
 const max_recent_runs: usize = 20;
 
 /// The package's state word for a job (`complete`, `failed`, `stopped`).
-fn stateWord(state: subagents.JobState) []const u8 {
-    return switch (state) {
-        .running => "running",
-        .done => "complete",
-        .err => "failed",
-        .canceled => "stopped",
-    };
-}
-
 fn jobUpdatedMs(job: *const subagents.Job) i64 {
     return job.ended_ms orelse job.started_ms;
 }
@@ -611,139 +602,155 @@ fn isoMs(a: Allocator, ms: i64) Allocator.Error![]const u8 {
 
 /// The last `count` non-blank lines of `text`.
 fn tailLines(a: Allocator, text: []const u8, count: usize, keep_blank: bool) Allocator.Error![]const []const u8 {
-    var all: std.ArrayListUnmanaged([]const u8) = .empty;
-    var iter = std.mem.splitScalar(u8, text, '\n');
-    while (iter.next()) |raw| {
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        if (!keep_blank and std.mem.trim(u8, line, " \t").len == 0) continue;
-        try all.append(a, line);
+    if (count == 0 or text.len == 0) return &.{};
+    const lines = try a.alloc([]const u8, @min(count, text.len + 1));
+    var first = lines.len;
+    var end = text.len;
+    while (first > 0) {
+        const start = if (std.mem.lastIndexOfScalar(u8, text[0..end], '\n')) |at| at + 1 else 0;
+        const line = std.mem.trimEnd(u8, text[start..end], "\r");
+        const visible = if (keep_blank) (end < text.len or line.len != 0) else std.mem.trim(u8, line, " \t").len != 0;
+        if (visible) {
+            first -= 1;
+            lines[first] = line;
+        }
+        if (start == 0) break;
+        end = start - 1;
     }
-    // A trailing newline leaves one empty line that is not content.
-    if (keep_blank and all.items.len > 0 and all.items[all.items.len - 1].len == 0) _ = all.pop();
-    const from = all.items.len -| count;
-    return all.items[from..];
+    return lines[first..];
 }
 
 fn oneLine(a: Allocator, text: []const u8, limit: usize) Allocator.Error![]const u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    var in_space = true;
-    for (text) |c| {
-        if (c == ' ' or c == '\t' or c == '\r' or c == '\n') {
-            if (!in_space) try out.append(a, ' ');
-            in_space = true;
-        } else {
-            try out.append(a, c);
-            in_space = false;
+    if (limit == 0) return "";
+    const buf = try a.alloc(u8, @min(text.len, limit * 4 + 4));
+    var used: usize = 0;
+    var space = false;
+    for (text) |byte| {
+        if (used == buf.len) break;
+        if (byte <= ' ' or byte == 0x7f) {
+            space = used != 0;
+            continue;
         }
+        if (space) {
+            buf[used] = ' ';
+            used += 1;
+            if (used == buf.len) break;
+            space = false;
+        }
+        buf[used] = byte;
+        used += 1;
     }
-    const trimmed = std.mem.trimEnd(u8, out.items, " ");
-    const cut = @import("../modes/tui/subagents_ui.zig").prefixFitting(trimmed, limit);
-    if (cut < trimmed.len) return std.fmt.allocPrint(a, "{s}\u{2026}", .{trimmed[0..@max(1, cut -| 1)]});
-    return trimmed;
+    const clipped = buf[0..used];
+    if (ui.prefixFitting(clipped, limit) == used and (used < buf.len or buf.len == text.len)) return clipped;
+    const cut = ui.prefixFitting(clipped, limit - 1);
+    return std.fmt.allocPrint(a, "{s}\u{2026}", .{std.mem.trimEnd(u8, clipped[0..cut], " ")});
 }
 
-/// `foregroundActiveDetail` (`fleet.js:320-350`).
-fn activeDetail(a: Allocator, job: *subagents.Job) Allocator.Error![]const []const u8 {
+const Preview = struct {
+    live: bool = false,
+    bytes: []const u8,
+    clipped: bool,
+};
+
+const preview_bytes = 24 * 1024;
+
+fn outputTail(a: Allocator, job: *subagents.Job, terminal: bool) Allocator.Error!Preview {
+    job.output_mu.lockUncancelable(iog.get());
+    defer job.output_mu.unlock(iog.get());
+    if (!terminal and job.preview.items.len != 0) {
+        return .{ .bytes = try a.dupe(u8, job.preview.items), .clipped = false, .live = true };
+    }
+    const written = job.output.items;
+    const result = if (terminal) job.result else null;
+    const text: []const u8 = if (job.isBackground() and written.len > 0) written else result orelse written;
+    var start = text.len -| preview_bytes;
+    while (start > 0 and start < text.len and text[start] & 0xc0 == 0x80) start += 1;
+    return .{ .bytes = try a.dupe(u8, text[start..]), .clipped = start > 0 };
+}
+
+fn fleetDetail(context: *anyopaque, a: Allocator, item: fleet_mod.Item, task: bool) Allocator.Error![]const []const u8 {
+    const self: *FleetCtx = @ptrCast(@alignCast(context));
+    const run = self.run orelse return &.{"No current run."};
+    const job = run.findJob(item.run_id) orelse return &.{"Run is no longer available."};
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    const state = job.getState();
+    const finished = state.terminal();
+    const background = job.isBackground();
+    const now = if (finished) jobUpdatedMs(job) else iog.unixMilli();
+    const elapsed = @max(0, now - job.started_ms);
+    const elapsed_label = ui.Duration{ .seconds = @intCast(@divFloor(elapsed, 1000)) };
     try out.append(a, try std.fmt.allocPrint(a, "Run: {s}", .{job.id}));
-    try out.append(a, "Source: foreground");
-    try out.append(a, "State: running");
+    try out.append(a, if (background) "Source: background" else "Source: foreground");
+    const label = cmds.fleetState(job, state);
+    try out.append(a, try std.fmt.allocPrint(a, "State: {s}", .{label}));
+    if (task) {
+        try out.append(a, try std.fmt.allocPrint(a, "Agent: {s}", .{job.agent_id}));
+        if (job.model) |m| try out.append(a, try std.fmt.allocPrint(a, "Model: {s}", .{m}));
+        try out.append(a, "");
+        try out.append(a, "Task:");
+        var end = @min(job.prompt.len, preview_bytes);
+        while (end > 0 and end < job.prompt.len and job.prompt[end] & 0xc0 == 0x80) end -= 1;
+        var lines = std.mem.splitScalar(u8, job.prompt[0..end], '\n');
+        while (lines.next()) |line| try out.append(a, std.mem.trimEnd(u8, line, "\r"));
+        if (end < job.prompt.len) try out.append(a, "(task preview truncated)");
+        return out.items;
+    }
     try out.append(a, "Mode: single");
-    try out.append(a, try std.fmt.allocPrint(a, "Child: 0 ({s})", .{job.agent_id}));
-    if (job.model) |model| try out.append(a, try std.fmt.allocPrint(a, "Model: {s}", .{displayModel(model)}));
+    if (background) {
+        var step: std.ArrayListUnmanaged(u8) = .empty;
+        try step.print(a, "Step: 0 ({s}) | {s}", .{ job.agent_id, label });
+        if (job.model) |model| try step.print(a, " | {s}", .{displayModel(model)});
+        try out.append(a, step.items);
+    } else {
+        try out.append(a, try std.fmt.allocPrint(a, "Child: 0 ({s})", .{job.agent_id}));
+        if (job.model) |model| try out.append(a, try std.fmt.allocPrint(a, "Model: {s}", .{displayModel(model)}));
+    }
     try out.append(a, try std.fmt.allocPrint(a, "Task: {s}", .{try oneLine(a, job.prompt, 160)}));
-    try out.append(a, try std.fmt.allocPrint(a, "Started: {s}", .{try isoMs(a, job.started_ms)}));
-    try out.append(a, "");
-    try out.append(a, "Transcript");
-    try out.append(a, "Live foreground output remains in the expanded subagent tool result. Persisted output and session paths appear here after the child settles.");
-    return out.toOwnedSlice(a);
-}
-
-/// `foregroundRecentDetail` (`fleet.js:110-133`).
-fn recentDetail(a: Allocator, job: *subagents.Job) Allocator.Error![]const []const u8 {
-    var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    try out.append(a, try std.fmt.allocPrint(a, "Run: {s}", .{job.id}));
-    try out.append(a, "Source: foreground");
-    try out.append(a, try std.fmt.allocPrint(a, "State: {s}", .{stateWord(job.getState())}));
-    try out.append(a, "Mode: single");
-    try out.append(a, try std.fmt.allocPrint(a, "Child: 0 ({s})", .{job.agent_id}));
-    if (job.model) |model| try out.append(a, try std.fmt.allocPrint(a, "Model: {s}", .{displayModel(model)}));
-    try out.append(a, try std.fmt.allocPrint(a, "Updated: {s}", .{try isoMs(a, jobUpdatedMs(job))}));
-    if (job.saved_output_path orelse job.output_path) |path| try out.append(a, try std.fmt.allocPrint(a, "Output: {s}", .{path}));
-    if (job.err_msg) |message| try out.append(a, try std.fmt.allocPrint(a, "Error: {s}", .{message}));
-    if (job.output_error) |message| try out.append(a, try std.fmt.allocPrint(a, "Output warning: {s}", .{message}));
-    try out.append(a, "");
-    try out.append(a, "Result transcript tail");
-    const text: []const u8 = if (job.result) |r| r else (job.outputCopy(a) catch "");
-    const lines = try tailLines(a, text, 200, false);
-    if (lines.len == 0) try out.append(a, "(no recovered output available)") else try out.appendSlice(a, lines);
-    return out.toOwnedSlice(a);
-}
-
-/// `formatAsyncRunTranscript` (`fleet-view.js:540-608`) for a run pz holds:
-/// the run, its state, the child, the artifacts and the tail of what the
-/// child wrote.
-fn backgroundDetail(a: Allocator, job: *subagents.Job) Allocator.Error![]const []const u8 {
-    var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const state = stateWord(job.getState());
-    try out.append(a, try std.fmt.allocPrint(a, "Run: {s}", .{job.id}));
-    try out.append(a, try std.fmt.allocPrint(a, "State: {s}", .{state}));
-    try out.append(a, "Mode: single");
-    // `stepStateLine` (`:437-450`).
-    var step: std.ArrayListUnmanaged(u8) = .empty;
-    try step.print(a, "Step: 0 ({s}) | {s}", .{ job.agent_id, state });
-    if (job.model) |model| try step.print(a, " | {s}", .{displayModel(model)});
-    // The worker writes the answer and the error before it publishes the
-    // state, so they are read once the state is terminal.
-    const finished = job.getState().terminal();
     if (finished) {
-        if (job.err_msg) |message| try step.print(a, " | error: {s}", .{message});
+        try out.append(a, try std.fmt.allocPrint(a, "Updated: {s}  ({f} elapsed)", .{ try isoMs(a, now), elapsed_label }));
+    } else {
+        const remaining = @max(0, job.timeout_ms - elapsed);
+        const left = ui.Duration{ .seconds = @intCast(@divFloor(remaining + 999, 1000)) };
+        try out.append(a, try std.fmt.allocPrint(a, "Elapsed: {f}  Timeout in {f}", .{ elapsed_label, left }));
     }
-    try out.append(a, step.items);
-    if (job.saved_output_path orelse job.output_path) |path| {
-        try out.append(a, "Artifacts:");
-        try out.append(a, try std.fmt.allocPrint(a, "  Output: {s}", .{path}));
+    const usage = job.usageReport();
+    if (usage.turns != 0) try out.append(a, try std.fmt.allocPrint(a, "Tokens: {d} in  {d} out", .{ usage.input, usage.output }));
+    if (finished) {
+        if (job.saved_output_path orelse job.output_path) |path| try out.append(a, try std.fmt.allocPrint(a, "Output: {s}", .{path}));
+        if (job.err_msg) |message| try out.append(a, try std.fmt.allocPrint(a, "Error: {s}", .{try oneLine(a, message, 512)}));
+        if (job.output_error) |message| try out.append(a, try std.fmt.allocPrint(a, "Output warning: {s}", .{try oneLine(a, message, 512)}));
     }
-    const written: []const u8 = job.outputCopy(a) catch "";
-    const text: []const u8 = if (written.len != 0) written else (if (finished) job.result orelse "" else "");
-    const lines = try tailLines(a, text, 201, true);
-    const truncated = lines.len > 200;
-    const shown = if (truncated) lines[lines.len - 200 ..] else lines;
-    try out.append(a, if (truncated) "Transcript tail (tail truncated):" else "Transcript tail:");
-    var any = false;
+
+    const preview = try outputTail(a, job, finished);
+    const lines = try tailLines(a, preview.bytes, 201, background);
+    const truncated = preview.clipped or lines.len > 200;
+    const title = if (preview.live) "Live answer" else if (!background and finished) "Result transcript tail" else "Transcript tail";
+    try out.append(a, try std.fmt.allocPrint(a, "{s}{s}:", .{ title, if (truncated) " (truncated)" else "" }));
+    const shown = lines[lines.len -| 200..];
     for (shown) |line| {
-        if (std.mem.trim(u8, line, " \t").len != 0) any = true;
+        if (std.mem.trim(u8, line, " \t").len == 0) continue;
+        try out.appendSlice(a, shown);
+        return out.items;
     }
-    if (!any) {
-        try out.append(a, "  (no transcript lines available yet)");
-    } else for (shown) |line| try out.append(a, try std.fmt.allocPrint(a, "  {s}", .{line}));
-    return out.toOwnedSlice(a);
+    try out.append(a, if (finished) "(no recovered output available)" else "(no transcript lines available yet)");
+    return out.items;
 }
 
-fn fleetItem(a: Allocator, job: *subagents.Job, kind: fleet_mod.Kind) Allocator.Error!fleet_mod.Item {
-    const prefix: []const u8 = switch (kind) {
-        .background => "async",
-        .foreground_active => "foreground-active",
-        .foreground_recent => "foreground-recent",
-    };
+fn fleetItem(job: *subagents.Job, kind: fleet_mod.Kind) fleet_mod.Item {
+    // Jobs and their immutable identifiers live until Run.deinit.
+    const state = job.getState();
     return .{
-        .key = try std.fmt.allocPrint(a, "{s}:{s}:0", .{ prefix, job.id }),
         .kind = kind,
-        .run_id = try a.dupe(u8, job.id),
-        .agent = try a.dupe(u8, job.agent_id),
-        .state = stateWord(job.getState()),
-        .detail = switch (kind) {
-            .background => try backgroundDetail(a, job),
-            .foreground_active => try activeDetail(a, job),
-            .foreground_recent => try recentDetail(a, job),
-        },
+        .run_id = job.id,
+        .agent = job.agent_id,
+        .state = cmds.fleetState(job, state),
     };
 }
 
 /// `collectFleetSnapshot` (`fleet.js:137-269`): the live foreground runs, the
 /// background runs (the live ones oldest first, then the newest finished
 /// ones), and the finished foreground runs.
-fn snapshot(context: *anyopaque, a: Allocator) anyerror![]const fleet_mod.Item {
+fn snapshot(context: *anyopaque, a: Allocator) Allocator.Error![]const fleet_mod.Item {
     const self: *FleetCtx = @ptrCast(@alignCast(context));
     const run = self.run orelse return &.{};
     const jobs = try run.snapshotJobs(a);
@@ -764,20 +771,25 @@ fn snapshot(context: *anyopaque, a: Allocator) anyerror![]const fleet_mod.Item {
     std.mem.sort(*subagents.Job, done_bg.items, {}, updatedAfter);
     std.mem.sort(*subagents.Job, done_fg.items, {}, updatedAfter);
     var items: std.ArrayListUnmanaged(fleet_mod.Item) = .empty;
-    for (live_fg.items) |job| try items.append(a, try fleetItem(a, job, .foreground_active));
-    for (live_bg.items) |job| try items.append(a, try fleetItem(a, job, .background));
-    for (done_bg.items[0..@min(done_bg.items.len, max_recent_runs)]) |job| try items.append(a, try fleetItem(a, job, .background));
-    for (done_fg.items) |job| try items.append(a, try fleetItem(a, job, .foreground_recent));
+    for (live_fg.items) |job| try items.append(a, fleetItem(job, .foreground_active));
+    for (live_bg.items) |job| try items.append(a, fleetItem(job, .background));
+    for (done_bg.items[0..@min(done_bg.items.len, max_recent_runs)]) |job| try items.append(a, fleetItem(job, .background));
+    for (done_fg.items) |job| try items.append(a, fleetItem(job, .foreground_recent));
     return items.toOwnedSlice(a);
 }
 
 fn fleetSteer(context: *anyopaque, a: Allocator, run_id: []const u8, message: []const u8, mode: fleet_mod.SteerMode) fleet_mod.Notice {
-    _ = mode;
+    if (mode != .steer) return .{ .text = "This child accepts steer messages only.", .is_error = true };
     const self: *FleetCtx = @ptrCast(@alignCast(context));
     const run = self.run orelse return .{ .text = "Fleet controls are unavailable in this context.", .is_error = true };
     const job = run.findJob(run_id) orelse return .{ .text = std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{run_id}) catch "No current-session async run found.", .is_error = true };
     if (job.getState() != .running) return .{ .text = std.fmt.allocPrint(a, "Subagent run '{s}' is not running.", .{run_id}) catch "The run is not running.", .is_error = true };
-    run.steer(run_id, message) catch |err| return .{ .text = std.fmt.allocPrint(a, "Subagent run '{s}' could not be steered ({s}).", .{ run_id, @errorName(err) }) catch "The run could not be steered.", .is_error = true };
+    run.steer(run_id, message) catch |err| {
+        if (err == error.FrameTooLarge) return .{ .text = cmds.steer_too_large, .is_error = true };
+        if (err == error.SteerQueueFull) return .{ .text = cmds.steer_queue_full, .is_error = true };
+        if (err == error.Finishing) return .{ .text = cmds.steer_finishing, .is_error = true };
+        return .{ .text = std.fmt.allocPrint(a, "Subagent run '{s}' could not be steered ({s}).", .{ run_id, @errorName(err) }) catch "The run could not be steered.", .is_error = true };
+    };
     return .{ .text = std.fmt.allocPrint(a, "Steered subagent run '{s}'.", .{run_id}) catch "Steered." };
 }
 
@@ -787,22 +799,13 @@ fn fleetStop(context: *anyopaque, a: Allocator, run_id: []const u8) fleet_mod.No
     const job = run.findJob(run_id) orelse return .{ .text = std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{run_id}) catch "No current-session async run found.", .is_error = true };
     if (job.getState().terminal()) return .{ .text = std.fmt.allocPrint(a, "Subagent run '{s}' is not running.", .{run_id}) catch "The run is not running.", .is_error = true };
     run.stop(run_id) catch |err| return .{ .text = std.fmt.allocPrint(a, "Subagent run '{s}' could not be stopped ({s}).", .{ run_id, @errorName(err) }) catch "The run could not be stopped.", .is_error = true };
-    return .{ .text = std.fmt.allocPrint(a, "Stopped subagent run '{s}'.", .{run_id}) catch "Stopped." };
-}
-
-/// `handleInspectorAction("inspector.open")` with no inspector plugin
-/// (`src/inspectors/actions.js:141`): pz has no inspector host.
-fn fleetInspect(context: *anyopaque, a: Allocator, run_id: []const u8) fleet_mod.Notice {
-    _ = context;
-    _ = a;
-    _ = run_id;
-    return .{ .text = "No inspector plugin is available. Start a supported inspector host, or use inspector.command for a standalone command.", .is_error = true };
+    return .{ .text = std.fmt.allocPrint(a, "Stop requested for '{s}'.", .{run_id}) catch "Stopping." };
 }
 
 /// `showFleet` (`slash-commands.js:575-591`).
-fn openFleet(alloc: Allocator, ctx: Ctx) cmds.Error!Start {
+pub fn openFleet(alloc: Allocator, run: ?*subagents.Run, controls: cmds.FleetControls) cmds.Error!*Panel {
     const state = try alloc.create(FleetCtx);
-    state.* = .{ .alloc = alloc, .run = ctx.run };
+    state.* = .{ .alloc = alloc, .run = run };
     var handed_over = false;
     defer if (!handed_over) FleetCtx.destroy(state);
     const panel = try Panel.create(alloc, null);
@@ -811,12 +814,15 @@ fn openFleet(alloc: Allocator, ctx: Ctx) cmds.Error!Start {
         .context = state,
         .snapshot = snapshot,
         .steer = fleetSteer,
+        .can_change_mode = false,
+        .allow_stop = controls.stop,
+        .allow_steer = controls.steer,
         .stop = fleetStop,
-        .inspect = fleetInspect,
+        .detail = fleetDetail,
         .destroy = FleetCtx.destroy,
     });
     handed_over = true;
-    return .{ .panel = panel };
+    return panel;
 }
 
 /// The models of a registry, for the pickers: each with its provider, its id
@@ -1296,6 +1302,23 @@ test "P20-A /subagents-fleet lists the run's jobs, steers a running one and stop
 
     var frm = try ui.Frame.init(testing.allocator, 130, 36);
     defer frm.deinit(testing.allocator);
+    {
+        ctx.fleet_controls = .{ .steer = false, .stop = false };
+        const locked = (try open(testing.allocator, ctx, .subagents_fleet, "")) orelse return error.TestUnexpectedResult;
+        const inspector = locked.panel;
+        defer inspector.deinit();
+        try inspector.renderBox(&frm, 0, 0, 130, 36);
+        const hints = try frameText(a, &frm);
+        try testing.expect(std.mem.indexOf(u8, hints, "s steer") == null);
+        try testing.expect(std.mem.indexOf(u8, hints, "D stop") == null);
+        for ("sD") |key| {
+            _ = try inspector.handleKey(.{ .char = key });
+            try inspector.renderBox(&frm, 0, 0, 130, 36);
+            try testing.expect(std.mem.indexOf(u8, try frameText(a, &frm), "blocked by policy") != null);
+        }
+        _ = try inspector.handleKey(.{ .char = 'y' });
+        try testing.expect(!run.findJob(bg_id).?.stop_requested.load(.acquire));
+    }
     try panel.renderBox(&frm, 0, 0, 130, 36);
     var screen = try frameText(a, &frm);
     // The running background run comes first (the package's order), then the
@@ -1318,7 +1341,13 @@ test "P20-A /subagents-fleet lists the run's jobs, steers a running one and stop
     // Steer the running run: the child receives the message.
     _ = try panel.handleKey(.{ .char = 'k' });
     _ = try panel.handleKey(.{ .char = 's' });
-    for ("look here") |c| _ = try panel.handleKey(.{ .char = c });
+    for ("look ") |c| _ = try panel.handleKey(.{ .char = c });
+    try panel.paste("here");
+    _ = try panel.handleKey(.tab);
+    try panel.renderBox(&frm, 0, 0, 130, 36);
+    screen = try frameText(a, &frm);
+    try testing.expect(std.mem.indexOf(u8, screen, "Steer message (steer): look here") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "Tab changes mode") == null);
     _ = try panel.handleKey(.enter);
     const job = run.findJob(bg_id).?;
     const deadline = iog.unixMilli() + 20_000;
@@ -1346,7 +1375,7 @@ test "P20-A /subagents-fleet lists the run's jobs, steers a running one and stop
     try panel.renderBox(&frm, 0, 0, 130, 36);
     screen = try frameText(a, &frm);
     try testing.expect(std.mem.indexOf(u8, screen, "\u{25A0} worker \u{00B7} subagent-2") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "Stopped subagent run 'subagent-2'.") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "Stop requested for 'subagent-2'.") != null);
 
     // Esc closes the inspector.
     try testing.expect(try panel.handleKey(.esc));
@@ -1386,7 +1415,8 @@ test "P20-A /subagents-fleet shows a live foreground run and a detached one" {
     try testing.expect(std.mem.indexOf(u8, screen, "Source: foreground") != null);
     try testing.expect(std.mem.indexOf(u8, screen, "Child: 0 (worker)") != null);
     try testing.expect(std.mem.indexOf(u8, screen, "Task: the long task of the worker") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "Live foreground output remains in the expanded subagent tool result.") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "Timeout in ") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "(no transcript lines available yet)") != null);
     // A foreground run has no fleet controls.
     _ = try panel.handleKey(.{ .char = 'D' });
     try panel.renderBox(&frm, 0, 0, 130, 36);
@@ -1409,4 +1439,53 @@ test "P20-A /subagents-fleet shows a live foreground run and a detached one" {
     _ = try panel.handleKey(.enter);
     const waited = try run.wait("subagent-1", 20_000);
     try testing.expectEqual(subagents.JobState.canceled, waited.state);
+}
+
+test "PZZ fleet reads the last lines without allocating for the whole transcript" {
+    const text = try testing.allocator.alloc(u8, 256 * 1024);
+    defer testing.allocator.free(text);
+    @memset(text, '\n');
+    const ending = "old\r\n \r\nnew\r\n\r\nend\r\n";
+    @memcpy(text[text.len - ending.len ..], ending);
+    var mem: [4096]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&mem);
+    const lines = try tailLines(fixed.allocator(), text, 3, true);
+    try testing.expectEqual(@as(usize, 3), lines.len);
+    try testing.expectEqualStrings("new", lines[0]);
+    try testing.expectEqualStrings("", lines[1]);
+    try testing.expectEqualStrings("end", lines[2]);
+    const nonblank = try tailLines(fixed.allocator(), text, 3, false);
+    try testing.expectEqualStrings("old", nonblank[0]);
+    try testing.expectEqualStrings("new", nonblank[1]);
+    try testing.expectEqualStrings("end", nonblank[2]);
+}
+
+test "PZZ fleet task summary keeps whole multibyte characters and bounds temporary storage" {
+    var mem: [4096]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&mem);
+    const label = try oneLine(fixed.allocator(), "a\u{754c}\u{754c}", 3);
+    try testing.expectEqualStrings("a\u{2026}", label);
+    const text = try testing.allocator.alloc(u8, 256 * 1024);
+    defer testing.allocator.free(text);
+    @memset(text, 'x');
+    const short = try oneLine(fixed.allocator(), text, 160);
+    try testing.expectEqual(@as(usize, 162), short.len);
+    try testing.expect(std.mem.endsWith(u8, short, "\u{2026}"));
+}
+
+test "PZZ fleet live answer is a snapshot and gives way to the final result" {
+    const a = std.testing.allocator;
+    var job = subagents.Job{ .id = @constCast("subagent-1"), .agent_id = @constCast("worker"), .prompt = "", .request_id = "" };
+    defer job.preview.deinit(a);
+    try job.preview.appendSlice(a, "draft");
+    const preview = try outputTail(a, &job, false);
+    defer a.free(preview.bytes);
+    job.preview.items[0] = 'D';
+    try std.testing.expect(preview.live);
+    try std.testing.expectEqualStrings("draft", preview.bytes);
+    job.result = @constCast("complete");
+    const final = try outputTail(a, &job, true);
+    defer a.free(final.bytes);
+    try std.testing.expect(!final.live);
+    try std.testing.expectEqualStrings("complete", final.bytes);
 }

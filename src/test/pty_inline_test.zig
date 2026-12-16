@@ -931,9 +931,12 @@ test "PZZ live queue modes PTY steering all delivers two separate user messages 
         .{ .wait_for = .{ .text = "Steering mode", .timeout_ms = 8000 } },
         .{ .inject = enter },
         .{ .sleep = 200 },
+        .{ .wait_for = .{ .text = "Esc to close", .timeout_ms = 8000 } },
         .{ .snapshot = "saved" },
         .{ .inject = "\x1b" },
-        .{ .sleep = 250 },
+        // A delayed read can combine Escape with the "b" in "begin" as
+        // Alt+B. Wait until the menu is off the current screen first.
+        if (is_win) .{ .wait_gone = .{ .text = "Esc to close" } } else .{ .wait_for = .{ .text = "Esc to close", .visible = false } },
         .{ .inject = "begin" ++ enter },
         .{ .wait_for = .{ .text = "QBatch0", .timeout_ms = 10000 } },
         .{ .inject = "PendingApple74" ++ enter ++ "PendingPear55" ++ enter },
