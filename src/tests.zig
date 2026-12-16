@@ -150,6 +150,7 @@ comptime {
     // CLI-12: Pi 1.4.0's rpc `{"type":"response",…}` records.
     _ = @import("modes/rpc_record.zig");
     _ = @import("modes/tui/harness.zig");
+    _ = @import("modes/tui/transcript.zig");
     _ = @import("modes/tui/cmdpicker.zig");
     _ = @import("modes/tui/input.zig");
     _ = @import("modes/tui/image.zig");

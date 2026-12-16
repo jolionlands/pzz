@@ -44,6 +44,8 @@ pub const InteractiveStep = union(enum) {
     sleep: u64,
     resize: struct { cols: u16, rows: u16 },
     signal: i32,
+    /// Store the child's committed private memory, in KiB, as a snapshot.
+    sample_private: []const u8,
 };
 
 pub const InteractiveOut = struct {
@@ -110,6 +112,24 @@ const WAIT_OBJECT_0: DWORD = 0;
 const STARTF_USESTDHANDLES: DWORD = 0x00000100;
 /// A live child must put bytes on the console pipe within this long.
 const first_output_ms: i64 = 5000;
+
+// PROCESS_MEMORY_COUNTERS_EX from psapi.h. WorkingSetSize alone can
+// fall under pressure as Windows trims a process without freeing memory.
+const ProcessMemoryCounters = extern struct {
+    cb: DWORD,
+    page_faults: DWORD,
+    peak_working_set: usize,
+    working_set: usize,
+    peak_paged_pool: usize,
+    paged_pool: usize,
+    peak_nonpaged_pool: usize,
+    nonpaged_pool: usize,
+    pagefile: usize,
+    peak_pagefile: usize,
+    private_usage: usize,
+};
+
+extern "kernel32" fn K32GetProcessMemoryInfo(process: HANDLE, info: *ProcessMemoryCounters, bytes: DWORD) callconv(.winapi) BOOL;
 
 extern "kernel32" fn CreatePipe(r: *HANDLE, w: *HANDLE, attrs: ?*anyopaque, size: DWORD) callconv(.winapi) BOOL;
 extern "kernel32" fn CreatePseudoConsole(size: COORD, in: HANDLE, out: HANDLE, flags: DWORD, hpc: *HPCON) callconv(.winapi) i32;
@@ -582,8 +602,8 @@ pub fn runCommandLineInteractive(
         while (waited < 2000 and !sh.exited()) : (waited += 10) sleepMs(10);
         if (sh.exited()) {
             var code: DWORD = 0;
-            _ = GetExitCodeProcess(sh.proc, &code);
-            term = .{ .exited = @truncate(code) };
+            const got_exit_code = GetExitCodeProcess(sh.proc, &code) != 0;
+            term = exitTerm(got_exit_code, code);
         } else {
             _ = TerminateProcess(sh.proc, 1);
             _ = WaitForSingleObject(sh.proc, 2000);
@@ -625,6 +645,25 @@ pub fn runCommandLineInteractive(
         .snapshots = try snaps.toOwnedSlice(alloc),
         .term = term,
     };
+}
+
+// Child.Term.exited is eight bits. Preserve wider Windows status codes
+// and never count a failed query or a status like 0x100 as success.
+fn exitTerm(ok: bool, code: DWORD) ?std.process.Child.Term {
+    if (!ok) return null;
+    if (code > std.math.maxInt(u8)) return .{ .unknown = code };
+    return .{ .exited = @intCast(code) };
+}
+
+test "MEM-PTY: a missing or wide Windows exit code cannot report a clean exit" {
+    try std.testing.expect(exitTerm(false, 0) == null);
+    try std.testing.expect(exitTerm(true, 0).?.success());
+    try std.testing.expectEqual(@as(u8, 255), exitTerm(true, 255).?.exited);
+    for ([_]DWORD{ 256, 0xc0000005 }) |code| {
+        const term = exitTerm(true, code).?;
+        try std.testing.expect(!term.success());
+        try std.testing.expectEqual(code, term.unknown);
+    }
 }
 
 fn runSteps(
@@ -741,6 +780,16 @@ fn runSteps(
                 sh.lock.lock();
                 defer sh.lock.unlock();
                 const grid = try sh.screen.textGrid();
+                errdefer alloc.free(grid);
+                try snaps.append(alloc, .{ .label = label, .grid = grid });
+            },
+            .sample_private => |label| {
+                if (sh.exited()) return error.ChildExited;
+                var info = std.mem.zeroes(ProcessMemoryCounters);
+                info.cb = @sizeOf(ProcessMemoryCounters);
+                if (K32GetProcessMemoryInfo(sh.proc, &info, info.cb) == 0 or info.cb != @sizeOf(ProcessMemoryCounters))
+                    return error.MissingProcessStatus;
+                const grid = try std.fmt.allocPrint(alloc, "{d}", .{info.private_usage / 1024});
                 errdefer alloc.free(grid);
                 try snaps.append(alloc, .{ .label = label, .grid = grid });
             },

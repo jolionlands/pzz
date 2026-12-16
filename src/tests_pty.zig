@@ -25,8 +25,8 @@ comptime {
         _ = @import("test/pty_posix.zig");
     }
     _ = @import("test/pty_stream_test.zig");
-    // MEM-PTY: a small chat's private memory stays flat over its turns (Linux; procfs).
-    if (builtin.os.tag == .linux) _ = @import("test/pty_memory_test.zig");
+    // MEM-PTY samples the real chat via procfs or the ConPTY child handle.
+    if (builtin.os.tag == .linux or builtin.os.tag == .windows) _ = @import("test/pty_memory_test.zig");
     // IR-1: the Pi-profile regular-mode (inline) renderer over a real terminal.
     _ = @import("test/pty_inline_test.zig");
     // IR-4: selectors and the slash menu in the document, in the editor slot.

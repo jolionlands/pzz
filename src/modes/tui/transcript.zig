@@ -126,6 +126,7 @@ const Block = struct {
     tool_gid: u64 = 0,
     tool_phase: ToolPhase = .none,
     agent_phase: AgentPhase = .none,
+    agent_run_id: u64 = 0,
     line_mode: LineMode = .wrap,
     /// A transient status line (Pi's `StatusIndicator`), replaced in place and removed when done.
     status: bool = false,
@@ -359,8 +360,7 @@ pub const Transcript = struct {
     img_ref_n: u8 = 0,
     retry: ?RetryStatus = null,
     retry_stop_key: []const u8 = "escape",
-    /// IR-6: one frame cell buffer, reused for every block of a `renderLines`
-    /// pass (grown to the tallest block; a repaint allocates nothing).
+    /// IR-6: one row of cells shared by every regular-mode cache miss.
     line_frame: ?frame.Frame = null,
     /// IR-6: the next line identity token; never reused within a session, so a
     /// stale token can only come from a line that is still alive.
@@ -994,74 +994,111 @@ pub const Transcript = struct {
         _ = try self.pushAnsi(self.takeSeq(), .meta, "", .{}, ansi_text, .{});
     }
 
-    /// Push an agent status block (collapsed one-liner with status indicator).
-    pub fn agentBlock(self: *Transcript, agent_id: []const u8, phase: AgentPhase) AppendError!void {
-        const prefix = switch (phase) {
-            .running => "~ ",
-            .done => "* ",
-            .err => "! ",
-            .canceled => "x ",
-            .none => "  ",
+    fn agentPrefix(phase: AgentPhase) []const u8 {
+        return switch (phase) {
+            .running => "Running · agent:",
+            .done => "Done · agent:",
+            .err => "Failed · agent:",
+            .canceled => "Canceled · agent:",
+            .none => "agent:",
         };
-        const st: frame.Style = switch (phase) {
+    }
+
+    fn agentStyle(phase: AgentPhase) frame.Style {
+        return switch (phase) {
             .running => theme.get().style(.thinking_text, .{ .bg = .tool_pending_bg }),
             .done => theme.get().style(.tool_output, .{ .bg = .tool_success_bg }),
             .err => theme.get().style(.err, .{ .bg = .tool_error_bg }),
             .canceled => theme.get().style(.dim, .{}),
             .none => theme.get().style(.dim, .{}),
         };
-        const label = try std.fmt.allocPrint(self.alloc, "{s}agent:{s}", .{ prefix, agent_id });
-        defer self.alloc.free(label);
-        const idx = try self.pushBlock(self.takeSeq(), .agent, label, st);
-        self.blocks.items[idx].agent_phase = phase;
-        self.blocks.items[idx].line_mode = .ellipsis;
     }
 
-    /// Update the most recent agent block matching `agent_id` to a new phase.
-    pub fn updateAgent(self: *Transcript, agent_id: []const u8, phase: AgentPhase) std.mem.Allocator.Error!void {
-        const needle = try std.fmt.allocPrint(self.alloc, "agent:{s}", .{agent_id});
-        defer self.alloc.free(needle);
+    fn pushAgent(self: *Transcript, run_id: u64, agent_id: []const u8, phase: AgentPhase) AppendError!void {
+        const role = try frame.sanitizeUtf8(self.alloc, agent_id);
+        defer self.alloc.free(role);
+        for (role) |*c| {
+            if (c.* < 0x20 or c.* == 0x7f) c.* = ' ';
+        }
+        // Reserve the longest label up front. Settlement only replaces the
+        // prefix, even when the last status is longer than the first.
+        var buf: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer buf.deinit(self.alloc);
+        try buf.ensureTotalCapacity(self.alloc, agentPrefix(.canceled).len + role.len);
+        buf.appendSliceAssumeCapacity(agentPrefix(phase));
+        buf.appendSliceAssumeCapacity(role);
+        _ = try self.insertBlock(.{
+            .seq = self.takeSeq(),
+            .kind = .agent,
+            .buf = buf,
+            .st = agentStyle(phase),
+            .agent_phase = phase,
+            .agent_run_id = run_id,
+            .line_mode = .ellipsis,
+        });
+    }
+
+    pub fn agentBlock(self: *Transcript, agent_id: []const u8, phase: AgentPhase) AppendError!void {
+        try self.pushAgent(0, agent_id, phase);
+    }
+
+    pub fn updateAgent(self: *Transcript, agent_id: []const u8, phase: AgentPhase) AppendError!void {
+        try self.noteAgent(0, agent_id, phase);
+    }
+
+    /// Every dispatch creates its own row. A terminal event can only settle
+    /// a live row, so a new sink can safely start numbering runs at one again.
+    pub fn noteAgent(self: *Transcript, run_id: u64, agent_id: []const u8, phase: AgentPhase) AppendError!void {
+        if (phase == .running) return self.pushAgent(run_id, agent_id, phase);
+        const prefix_len = agentPrefix(.running).len;
         var i = self.blocks.items.len;
         while (i > 0) {
             i -= 1;
-            var b = &self.blocks.items[i];
-            if (b.kind != .agent) continue;
-            if (std.mem.indexOf(u8, b.text(), needle) == null) continue;
+            const b = &self.blocks.items[i];
+            if (b.kind != .agent or b.agent_phase != .running or b.agent_run_id != run_id) continue;
+            // Direct transcript records have no dispatch number. Match the
+            // entire role, so "scout" cannot settle "scout2".
+            if (run_id == 0 and !std.mem.eql(u8, b.text()[prefix_len..], agent_id)) continue;
+            b.buf.replaceRangeAssumeCapacity(0, prefix_len, agentPrefix(phase));
             b.agent_phase = phase;
-            // Update display text prefix.
-            const prefix = switch (phase) {
-                .running => "~ ",
-                .done => "* ",
-                .err => "! ",
-                .canceled => "x ",
-                .none => "  ",
-            };
-            b.st = switch (phase) {
-                .running => theme.get().style(.thinking_text, .{ .bg = .tool_pending_bg }),
-                .done => theme.get().style(.tool_output, .{ .bg = .tool_success_bg }),
-                .err => theme.get().style(.err, .{ .bg = .tool_error_bg }),
-                .canceled => theme.get().style(.dim, .{}),
-                .none => theme.get().style(.dim, .{}),
-            };
-            if (b.buf.items.len >= 2) {
-                b.buf.items[0] = prefix[0];
-                b.buf.items[1] = prefix[1];
-            }
+            b.st = agentStyle(phase);
             b.touch();
             return;
         }
     }
 
-    /// Shared state threaded through block render sub-methods.
-    const RenderCtx = struct {
-        frm: *frame.Frame,
-        rect: Rect,
-        content_x: usize,
-        text_w: usize,
-        skip: usize,
-        skipped: usize,
-        row: usize,
-    };
+    /// Both targets paint rows in order. A screen keeps the entire rectangle,
+    /// while a line list encodes each finished row before reusing its cells.
+    /// Only the line target can allocate or fail during row conversion.
+    fn RenderCtx(comptime target: enum { screen, lines }) type {
+        return struct {
+            frm: *frame.Frame,
+            rect: Rect,
+            content_x: usize,
+            text_w: usize,
+            skip: usize,
+            skipped: usize,
+            row: usize,
+            encoder: if (target == .lines) struct {
+                alloc: std.mem.Allocator,
+                lines: [][]u8,
+                cap: color_detect.ColorDepth,
+            } else void,
+
+            fn screenY(ctx: *const @This()) usize {
+                return if (target == .lines) 0 else ctx.rect.y + ctx.row;
+            }
+
+            fn finishRow(ctx: *@This()) !void {
+                if (target == .lines) {
+                    const enc = ctx.encoder;
+                    enc.lines[ctx.row] = try row_conv.rowToLine(enc.alloc, ctx.frm, 0, enc.cap);
+                    if (ctx.row + 1 < ctx.rect.h) ctx.frm.clear();
+                }
+                ctx.row += 1;
+            }
+        };
+    }
 
     pub fn render(self: *Transcript, frm: *frame.Frame, rect: Rect) RenderError!void {
         self.scrollbar_hide_at = null;
@@ -1122,7 +1159,8 @@ pub const Transcript = struct {
             self.img_ref_n = 0;
             try rect.clear(frm);
 
-            var ctx = RenderCtx{
+            var ctx = RenderCtx(.screen){
+                .encoder = {},
                 .frm = frm,
                 .rect = rect,
                 .content_x = content_x,
@@ -1335,14 +1373,19 @@ pub const Transcript = struct {
                 for (painted.lines, painted.ids) |line, id| try out.appendLine(line, id);
             } else {
                 // No cache (the bypass): `out` owns them until the next frame.
-                try out.retain(painted.lines, painted.ids);
+                out.retain(painted.lines, painted.ids) catch |err| {
+                    var unowned = painted;
+                    unowned.deinit(self.alloc);
+                    return err;
+                };
                 for (painted.lines, painted.ids) |line, id| try out.appendLine(line, id);
             }
             out.stats.built += 1;
         }
     }
 
-    /// Paint one block into the reused scratch frame and convert its rows.
+    /// Convert a block as it is painted. The logical height is the row count,
+    /// but the scratch frame only needs the row currently being painted.
     fn paintLines(
         self: *Transcript,
         b: *Block,
@@ -1354,8 +1397,13 @@ pub const Transcript = struct {
         cap: color_detect.ColorDepth,
         frame_key: u64,
     ) !BlockLines {
-        const frm = try self.lineFrame(w, rows);
-        var ctx = RenderCtx{
+        const frm = try self.lineFrame(w);
+        const lines = try self.alloc.alloc([]u8, rows);
+        errdefer self.alloc.free(lines);
+        const ids = try self.alloc.alloc(u64, rows);
+        errdefer self.alloc.free(ids);
+        var ctx = RenderCtx(.lines){
+            .encoder = .{ .alloc = self.alloc, .lines = lines, .cap = cap },
             .frm = frm,
             .rect = .{ .x = 0, .y = 0, .w = w, .h = rows },
             .content_x = pad,
@@ -1364,10 +1412,14 @@ pub const Transcript = struct {
             .skipped = 0,
             .row = 0,
         };
+        errdefer {
+            for (lines[0..ctx.row]) |line| self.alloc.free(line);
+        }
         if (b.kind == .image) {
             // Regular mode draws the placeholder row, not the image itself
             // (image rows are IR-7's; the text row is what `render` writes).
             _ = try frm.write(ctx.content_x, 0, b.text(), b.st);
+            try ctx.finishRow();
         } else if (b.kind == .text or b.kind == .user) {
             try self.renderMdBlock(&ctx, md, b);
         } else if (b.kind == .thinking) {
@@ -1378,33 +1430,22 @@ pub const Transcript = struct {
             try renderWrapBlock(&ctx, b);
         }
 
-        const lines = try self.alloc.alloc([]u8, rows);
-        var done: usize = 0;
-        errdefer {
-            for (lines[0..done]) |line| self.alloc.free(line);
-            self.alloc.free(lines);
-        }
-        const ids = try self.alloc.alloc(u64, rows);
-        errdefer self.alloc.free(ids);
-        while (done < rows) : (done += 1) {
-            lines[done] = try row_conv.rowToLine(self.alloc, frm, done, cap);
-            ids[done] = self.takeLineId();
-        }
+        // Preserve any unpainted rows the count pass reserved as blank lines.
+        while (ctx.row < rows) try ctx.finishRow();
+        for (ids) |*id| id.* = self.takeLineId();
         return .{ .lines = lines, .ids = ids, .revision = b.rev, .frame_key = frame_key };
     }
 
-    /// The scratch frame of a `renderLines` pass, cleared and exactly
-    /// `rows` tall: a repaint of a block of the same height allocates nothing.
-    fn lineFrame(self: *Transcript, w: usize, rows: usize) !*frame.Frame {
+    fn lineFrame(self: *Transcript, w: usize) !*frame.Frame {
         if (self.line_frame) |*f| {
-            if (f.w == w and f.h == rows) {
+            if (f.w == w) {
                 f.clear();
                 return f;
             }
             f.deinit(self.alloc);
             self.line_frame = null;
         }
-        self.line_frame = try frame.Frame.init(self.alloc, w, rows);
+        self.line_frame = try frame.Frame.init(self.alloc, w, 1);
         return &self.line_frame.?;
     }
 
@@ -1471,10 +1512,13 @@ pub const Transcript = struct {
         const b = &self.blocks.items[idx];
         const tool = b.pi_tool.?;
         if (tool.has_result) return;
+        var next = tool.*;
+        next.details = try self.alloc.dupe(u8, details_json);
+        errdefer self.alloc.free(next.details.?);
+        next.partial = true;
+        try self.renderPiToolAs(b, &next);
         if (tool.details) |old| self.alloc.free(old);
-        tool.details = try self.alloc.dupe(u8, details_json);
-        tool.partial = true;
-        try self.renderPiTool(b);
+        tool.* = next;
     }
 
     /// The previews of a row whose cutting depends on the width (`codemode`'s script and output,
@@ -1487,6 +1531,9 @@ pub const Transcript = struct {
     fn retuneToolWidth(self: *Transcript, width: usize) AppendError!void {
         if (width == 0 or self.tool_width == width) return;
         self.tool_width = width;
+        // A partial pass can leave rows at either width. Retry all of them
+        // on the next draw, even if it requests this same width.
+        errdefer self.tool_width = 0;
         for (self.blocks.items) |*b| {
             if (b.pi_tool == null) continue;
             if (!b.pi_tool.?.user_bash and tool_view.kindOf(b.pi_tool.?.name) != .codemode) continue;
@@ -1510,7 +1557,7 @@ pub const Transcript = struct {
         return total;
     }
 
-    fn renderImageBlock(self: *Transcript, ctx: *RenderCtx, b: *const Block) RenderError!void {
+    fn renderImageBlock(self: *Transcript, ctx: *RenderCtx(.screen), b: *const Block) RenderError!void {
         const blk_h = self.imageRows();
         var img_skipped: usize = 0;
         var ir: usize = 0;
@@ -1540,7 +1587,7 @@ pub const Transcript = struct {
         }
     }
 
-    fn renderMdBlock(self: *Transcript, ctx: *RenderCtx, md: *markdown.Renderer, b: *const Block) RenderError!void {
+    fn renderMdBlock(self: *Transcript, ctx: anytype, md: *markdown.Renderer, b: *const Block) !void {
         _ = self;
         const txt = b.text();
         md.* = .{};
@@ -1569,22 +1616,22 @@ pub const Transcript = struct {
             }
             if (ctx.row >= ctx.rect.h) break;
 
-            const y = ctx.rect.y + ctx.row;
+            const y = ctx.screenY();
             if (!b.st.bg.isDefault()) try fillBgRow(ctx.frm, ctx.rect.x, y, ctx.rect.w, b.st.bg);
             _ = try md.renderLine(ctx.frm, ctx.content_x, y, line, ctx.text_w, b.st);
-            ctx.row += 1;
+            try ctx.finishRow();
         }
     }
 
     fn renderTableBlock(
-        ctx: *RenderCtx,
+        ctx: anytype,
         md: *markdown.Renderer,
         b: *const Block,
         header: []const u8,
         sep: []const u8,
         md_wit: *MdWrapIter,
         pending_md: *?[]const u8,
-    ) RenderError!void {
+    ) !void {
         var table_lines_buf: [64][]const u8 = undefined;
         var table_n: usize = 0;
         table_lines_buf[table_n] = header;
@@ -1615,10 +1662,10 @@ pub const Transcript = struct {
             ctx.skipped += 1;
             md.advanceSkipped(table_lines[0]);
         } else if (ctx.row < ctx.rect.h) {
-            const y = ctx.rect.y + ctx.row;
+            const y = ctx.screenY();
             if (!b.st.bg.isDefault()) try fillBgRow(ctx.frm, ctx.rect.x, y, ctx.rect.w, b.st.bg);
             try tbl.renderRowAligned(ctx.frm, ctx.content_x, y, ctx.text_w, table_lines[0], layout, b.st, true);
-            ctx.row += 1;
+            try ctx.finishRow();
         }
 
         // header/data separator
@@ -1632,10 +1679,10 @@ pub const Transcript = struct {
                 ctx.skipped += 1;
                 md.advanceSkipped(data_line);
             } else if (ctx.row < ctx.rect.h) {
-                const y = ctx.rect.y + ctx.row;
+                const y = ctx.screenY();
                 if (!b.st.bg.isDefault()) try fillBgRow(ctx.frm, ctx.rect.x, y, ctx.rect.w, b.st.bg);
                 try tbl.renderRowAligned(ctx.frm, ctx.content_x, y, ctx.text_w, data_line, layout, b.st, false);
-                ctx.row += 1;
+                try ctx.finishRow();
             }
             if (di + 1 < data_n) {
                 try emitRule(ctx, b, layout, .mid);
@@ -1646,48 +1693,48 @@ pub const Transcript = struct {
         try emitRule(ctx, b, layout, .bottom);
     }
 
-    fn emitRule(ctx: *RenderCtx, b: *const Block, layout: tbl.Layout, pos: tbl.Rule) RenderError!void {
+    fn emitRule(ctx: anytype, b: *const Block, layout: tbl.Layout, pos: tbl.Rule) !void {
         if (ctx.skipped < ctx.skip) {
             ctx.skipped += 1;
         } else if (ctx.row < ctx.rect.h) {
-            const y = ctx.rect.y + ctx.row;
+            const y = ctx.screenY();
             if (!b.st.bg.isDefault()) try fillBgRow(ctx.frm, ctx.rect.x, y, ctx.rect.w, b.st.bg);
             try tbl.renderRule(ctx.frm, ctx.content_x, y, ctx.text_w, layout, b.st, pos);
-            ctx.row += 1;
+            try ctx.finishRow();
         }
     }
 
-    fn renderEllipsisBlock(ctx: *RenderCtx, b: *const Block) RenderError!void {
+    fn renderEllipsisBlock(ctx: anytype, b: *const Block) !void {
         if (ctx.skipped < ctx.skip) {
             ctx.skipped += 1;
             return;
         }
         if (ctx.row >= ctx.rect.h) return;
-        const y = ctx.rect.y + ctx.row;
+        const y = ctx.screenY();
         if (!b.st.bg.isDefault()) try fillBgRow(ctx.frm, ctx.rect.x, y, ctx.rect.w, b.st.bg);
         _ = try writeEllipsisUtf8(ctx.frm, ctx.content_x, y, ctx.text_w, b.text(), b.st);
-        ctx.row += 1;
+        try ctx.finishRow();
     }
 
     /// UXJ-17/18: a thinking block's header row, in the theme's `dim` role,
     /// and — while the block is expanded — the thinking under it.
-    fn renderThinkingBlock(self: *const Transcript, ctx: *RenderCtx, b: *const Block) RenderError!void {
+    fn renderThinkingBlock(self: *const Transcript, ctx: anytype, b: *const Block) !void {
         var buf: [192]u8 = undefined;
         var sum_buf: [96]u8 = undefined;
         const head = thinkingHeader(&buf, &sum_buf, b, self.thinking_expanded);
         if (ctx.skipped < ctx.skip) {
             ctx.skipped += 1;
         } else if (ctx.row < ctx.rect.h) {
-            const y = ctx.rect.y + ctx.row;
+            const y = ctx.screenY();
             if (!b.st.bg.isDefault()) try fillBgRow(ctx.frm, ctx.rect.x, y, ctx.rect.w, b.st.bg);
             _ = try writeEllipsisUtf8(ctx.frm, ctx.content_x, y, ctx.text_w, head, theme.get().style(.dim, .{}));
-            ctx.row += 1;
+            try ctx.finishRow();
         }
         if (!self.thinkingBody(b)) return;
         try renderWrapBlock(ctx, b);
     }
 
-    fn renderWrapBlock(ctx: *RenderCtx, b: *const Block) RenderError!void {
+    fn renderWrapBlock(ctx: anytype, b: *const Block) !void {
         const txt = b.text();
         var wit = wrapIter(txt, ctx.text_w);
         while (wit.next()) |line| {
@@ -1696,7 +1743,7 @@ pub const Transcript = struct {
                 continue;
             }
             if (ctx.row >= ctx.rect.h) break;
-            const y = ctx.rect.y + ctx.row;
+            const y = ctx.screenY();
             if (!b.st.bg.isDefault()) try fillBgRow(ctx.frm, ctx.rect.x, y, ctx.rect.w, b.st.bg);
             if (b.hasSpans()) {
                 const base_off = @intFromPtr(line.ptr) - @intFromPtr(txt.ptr);
@@ -1704,7 +1751,7 @@ pub const Transcript = struct {
             } else {
                 _ = try ctx.frm.write(ctx.content_x, y, line, b.st);
             }
-            ctx.row += 1;
+            try ctx.finishRow();
         }
     }
 
@@ -1983,8 +2030,8 @@ pub const Transcript = struct {
         const safe = try frame.sanitizeUtf8(self.alloc, t);
         defer self.alloc.free(safe);
         var buf: std.ArrayListUnmanaged(u8) = .empty;
-        try appendNormalized(self.alloc, &buf, safe);
         errdefer buf.deinit(self.alloc);
+        try appendNormalized(self.alloc, &buf, safe);
         return self.insertBlock(.{
             .seq = seq,
             .kind = kind,
@@ -2146,15 +2193,18 @@ pub const Transcript = struct {
     /// Pi-profile tool call: one block per call, re-rendered in place when the
     /// result arrives (Pi's ToolExecutionComponent).
     fn appendPiToolCall(self: *Transcript, seq: u64, tc: core.providers.ToolCall, now_ms: i64) AppendError!void {
-        const tool = try self.alloc.create(PiTool);
-        errdefer self.alloc.destroy(tool);
-        const name = try self.alloc.dupe(u8, tc.name);
-        errdefer self.alloc.free(name);
-        const args = try self.alloc.dupe(u8, tc.args);
-        errdefer self.alloc.free(args);
-        tool.* = .{ .name = name, .args = args, .started_ms = now_ms, .now_ms = now_ms };
-        const idx = try self.pushBlock(seq, .tool, "", theme.get().style(.tool_output, .{ .bg = .tool_pending_bg }));
-        self.blocks.items[idx].pi_tool = tool;
+        const idx = owned: {
+            const tool = try self.alloc.create(PiTool);
+            errdefer self.alloc.destroy(tool);
+            const name = try self.alloc.dupe(u8, tc.name);
+            errdefer self.alloc.free(name);
+            const args = try self.alloc.dupe(u8, tc.args);
+            errdefer self.alloc.free(args);
+            tool.* = .{ .name = name, .args = args, .started_ms = now_ms, .now_ms = now_ms };
+            const slot = try self.pushBlock(seq, .tool, "", theme.get().style(.tool_output, .{ .bg = .tool_pending_bg }));
+            self.blocks.items[slot].pi_tool = tool;
+            break :owned slot;
+        };
         self.tagToolAt(idx, toolGroup(tc.id), .call);
         try self.renderPiTool(&self.blocks.items[idx]);
     }
@@ -2178,24 +2228,31 @@ pub const Transcript = struct {
         };
         const b = &self.blocks.items[idx];
         const tool = b.pi_tool.?;
-        tool.has_result = true;
-        tool.is_err = tr.is_err;
+        // Render against borrowed inputs and newly owned result fields. Keep
+        // the live row and its previous snapshot intact until that succeeds.
+        var next = tool.*;
+        next.has_result = true;
+        next.is_err = tr.is_err;
         // CM-9: the final result replaces any `onUpdate` snapshot the row was showing, so the row
         // is no longer partial: the output is drawn and the timer is final (`renderer.js:116-118`).
-        tool.partial = false;
+        next.partial = false;
         // Pi's timing line measures from the call to the result. The result's
         // own recorded duration (Pi's `durationMs`) wins when the executor
         // provides one; pz's tool results carry none yet, so the row's clock
         // is the source.
-        tool.now_ms = now_ms;
+        next.now_ms = now_ms;
+        next.out = try self.toolOutputText(tr.output);
+        errdefer self.alloc.free(next.out);
+        next.details = if (tr.details_json) |json| try self.alloc.dupe(u8, json) else null;
+        errdefer if (next.details) |d| self.alloc.free(d);
+        next.diff = try diffFromDetails(self.alloc, tr.details_json);
+        errdefer if (next.diff) |d| self.alloc.free(d);
+        try self.renderPiToolAs(b, &next);
         if (tool.out.len != 0) self.alloc.free(tool.out);
-        tool.out = try self.toolOutputText(tr.output);
         if (tool.diff) |d| self.alloc.free(d);
-        tool.diff = diffFromDetails(self.alloc, tr.details_json);
         if (tool.details) |d| self.alloc.free(d);
-        tool.details = if (tr.details_json) |json| try self.alloc.dupe(u8, json) else null;
+        tool.* = next;
         self.tagToolAt(idx, gid, .result);
-        try self.renderPiTool(b);
     }
 
     fn findPiTool(self: *Transcript, gid: u64) ?usize {
@@ -2209,7 +2266,10 @@ pub const Transcript = struct {
     }
 
     fn renderPiTool(self: *Transcript, b: *Block) AppendError!void {
-        const tool = b.pi_tool.?;
+        try self.renderPiToolAs(b, b.pi_tool.?);
+    }
+
+    fn renderPiToolAs(self: *Transcript, b: *Block, tool: *const PiTool) AppendError!void {
         const t = theme.get();
         var r = try tool_view.render(self.alloc, .{
             .name = tool.name,
@@ -2241,44 +2301,40 @@ pub const Transcript = struct {
             .output_pad = self.output_pad,
         });
         defer r.deinit(self.alloc);
-        if (tool.user_bash) {
-            // Pi's `BashExecutionComponent` sits in a plain Container: no tool background, and the
-            // whole row is `muted` (or `dim` for `!!`) except the header (`bash-execution.js:35-56`).
-            const safe = try frame.sanitizeUtf8(self.alloc, r.text);
-            defer self.alloc.free(safe);
-            b.buf.clearRetainingCapacity();
-            try b.buf.appendSlice(self.alloc, safe);
-            b.spans.clearRetainingCapacity();
-            b.st = .{ .fg = t.muted };
-            for (r.spans) |s| {
-                try b.spans.append(self.alloc, .{
-                    .start = s.start,
-                    .end = s.end,
-                    // Pi bolds the `$ command` header and nothing else in this row
-                    // (`bash-execution.js:151`: `theme.fg(this.colorKey, theme.bold(...))`).
-                    .st = .{ .fg = roleColor(s.role), .bold = s.role == .bash_mode or s.role == .dim_header },
-                });
-            }
-            b.touch();
-            return;
+
+        // The tool owns the complete result for future expansion. Keep just the
+        // current preview here, and finish allocating before replacing either
+        // part of the previous display.
+        const safe = try frame.sanitizeUtf8(self.alloc, r.text);
+        errdefer self.alloc.free(safe);
+        if (!tool.expanded and tool.has_result and b.spans.capacity > r.spans.len) {
+            const compact = try self.alloc.alloc(Span, r.spans.len);
+            b.spans.deinit(self.alloc);
+            b.spans = .fromOwnedSlice(compact);
+        } else {
+            try b.spans.ensureTotalCapacityPrecise(self.alloc, r.spans.len);
         }
+        b.buf.deinit(self.alloc);
+        b.buf = .fromOwnedSlice(safe);
+        b.spans.clearRetainingCapacity();
+
         const bg = if (!tool.has_result)
             t.tool_pending_bg
         else if (tool.is_err)
             t.tool_error_bg
         else
             t.tool_success_bg;
-        const safe = try frame.sanitizeUtf8(self.alloc, r.text);
-        defer self.alloc.free(safe);
-        b.buf.clearRetainingCapacity();
-        try b.buf.appendSlice(self.alloc, safe);
-        b.spans.clearRetainingCapacity();
-        b.st = .{ .fg = t.tool_output, .bg = bg };
+        // Pi's BashExecutionComponent has no tool background and bolds just
+        // the command header (bash-execution.js:35-56,151).
+        b.st = if (tool.user_bash) .{ .fg = t.muted } else .{ .fg = t.tool_output, .bg = bg };
         for (r.spans) |s| {
-            try b.spans.append(self.alloc, .{
+            b.spans.appendAssumeCapacity(.{
                 .start = s.start,
                 .end = s.end,
-                .st = .{ .fg = roleColor(s.role), .bg = bg, .bold = s.role == .title },
+                .st = if (tool.user_bash)
+                    .{ .fg = roleColor(s.role), .bold = s.role == .bash_mode or s.role == .dim_header }
+                else
+                    .{ .fg = roleColor(s.role), .bg = bg, .bold = s.role == .title },
             });
         }
         b.touch();
@@ -2298,23 +2354,65 @@ pub const Transcript = struct {
     /// ctrl+o in Pi mode: expand or collapse every tool block (Pi's
     /// `toggleToolOutputExpansion`). Null when there is nothing to toggle.
     pub fn toggleToolExpansion(self: *Transcript) AppendError!?bool {
-        var expanded = false;
-        var any = false;
-        for (self.blocks.items) |*b| {
-            if (b.pi_tool) |tool| {
-                expanded = !tool.expanded;
-                any = true;
-                break;
+        // Stage only changed displays. The source output, details and line
+        // caches stay on the live blocks, and an unchanged preview can be
+        // discarded immediately even when it is a very long single line.
+        const Change = struct {
+            block: *Block,
+            buf: std.ArrayListUnmanaged(u8),
+            spans: std.ArrayListUnmanaged(Span),
+            st: frame.Style,
+        };
+        var pending: std.ArrayListUnmanaged(Change) = .empty;
+        defer pending.deinit(self.alloc);
+        errdefer {
+            for (pending.items) |*p| {
+                p.buf.deinit(self.alloc);
+                p.spans.deinit(self.alloc);
             }
         }
-        if (!any) return null;
+
+        var target: ?bool = null;
         for (self.blocks.items) |*b| {
-            if (b.pi_tool) |tool| {
-                tool.expanded = expanded;
-                try self.renderPiTool(b);
+            const tool = b.pi_tool orelse continue;
+            if (target == null) target = !tool.expanded;
+            if (tool.expanded == target.?) continue;
+            var candidate = tool.*;
+            candidate.expanded = target.?;
+            var next = Block{ .kind = .tool, .buf = .empty, .st = .{} };
+            errdefer next.deinit(self.alloc);
+            try self.renderPiToolAs(&next, &candidate);
+            if (sameToolPreview(b, &next)) {
+                next.deinit(self.alloc);
+                continue;
             }
+            try pending.append(self.alloc, .{ .block = b, .buf = next.buf, .spans = next.spans, .st = next.st });
+        }
+
+        // No fallible work follows. A failed toggle leaves every row in its
+        // original state so a second press retries in the same direction.
+        const expanded = target orelse return null;
+        for (pending.items) |p| {
+            p.block.buf.deinit(self.alloc);
+            p.block.spans.deinit(self.alloc);
+            p.block.buf = p.buf;
+            p.block.spans = p.spans;
+            p.block.st = p.st;
+            p.block.touch();
+        }
+        for (self.blocks.items) |b| {
+            if (b.pi_tool) |tool| tool.expanded = expanded;
         }
         return expanded;
+    }
+
+    fn sameToolPreview(a: *const Block, b: *const Block) bool {
+        if (a.spans.items.len != b.spans.items.len or !frame.Style.eql(a.st, b.st)) return false;
+        if (!std.mem.eql(u8, a.text(), b.text())) return false;
+        for (a.spans.items, b.spans.items) |left, right| {
+            if (!std.meta.eql(left, right)) return false;
+        }
+        return true;
     }
 
     /// Pi's bashExecution status: the user interrupted the command, so the
@@ -2619,15 +2717,18 @@ fn roleColor(role: tool_view.Role) frame.Color {
 }
 
 /// The edit tool's unified diff travels in the result's details JSON.
-fn diffFromDetails(alloc: std.mem.Allocator, details_json: ?[]const u8) ?[]u8 {
+fn diffFromDetails(alloc: std.mem.Allocator, details_json: ?[]const u8) std.mem.Allocator.Error!?[]u8 {
     const raw = details_json orelse return null;
-    const parsed = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch return null;
+    const parsed = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
     defer parsed.deinit();
     switch (parsed.value) {
         .object => |o| {
             const field = o.get("diff") orelse return null;
             return switch (field) {
-                .string => |s| alloc.dupe(u8, s) catch null,
+                .string => |s| try alloc.dupe(u8, s),
                 else => null,
             };
         },
@@ -4356,6 +4457,77 @@ test "UX33 scroll steps wrap no blocks once cached and scrollToTop reaches the f
     try std.testing.expect(tr.scroll_off < std.math.maxInt(usize) / 4);
 }
 
+test "PZZ native agent status opens on start and settles only the exact active role" {
+    const alloc = std.testing.allocator;
+    var tr = Transcript.init(alloc);
+    defer tr.deinit();
+    try tr.updateAgent("scout", .running);
+    try tr.updateAgent("scout2", .running);
+    try std.testing.expectEqual(@as(usize, 2), tr.count());
+    try tr.updateAgent("scout", .done);
+    try tr.updateAgent("scout", .running);
+    try tr.updateAgent("scout2", .err);
+    try std.testing.expectEqual(@as(usize, 3), tr.count());
+
+    var frm = try frame.Frame.init(alloc, 32, 6);
+    defer frm.deinit(alloc);
+    try tr.render(&frm, .{ .x = 0, .y = 0, .w = 32, .h = 6 });
+    const rows = try frameRowsSnap(alloc, &frm, 0, 4);
+    defer alloc.free(rows);
+    try expectSnapText(@src(), "0: Done ? agent:scout\n1:\n2: Failed ? agent:scout2\n3:\n4: Running ? agent:scout", rows);
+    try tr.updateAgent("scout", .canceled);
+    try std.testing.expectEqual(AgentPhase.done, tr.blocks.items[0].agent_phase);
+    try std.testing.expectEqual(AgentPhase.canceled, tr.blocks.items[2].agent_phase);
+}
+
+test "PZZ native agent status repaints one cached row for overlapping calls with the same role" {
+    const a = std.testing.allocator;
+    var tr = Transcript.init(a);
+    defer tr.deinit();
+    tr.no_line_cache = false;
+    var lines = LineList.init(a);
+    defer lines.deinit();
+    var role = "reader".*;
+    try tr.noteAgent(1, &role, .running);
+    try tr.noteAgent(2, &role, .running);
+    @memset(&role, 'x');
+    try tr.renderLines(&lines, .{ .width = 32 });
+    try std.testing.expectEqual(@as(usize, 3), lines.count());
+    try tr.noteAgent(1, "reader", .done);
+    try tr.noteAgent(1, "reader", .err);
+    try tr.renderLines(&lines, .{ .width = 32 });
+    try std.testing.expectEqual(@as(usize, 1), lines.stats.built);
+    try std.testing.expectEqual(@as(usize, 1), lines.stats.hit);
+    try std.testing.expect(std.mem.indexOf(u8, lines.lines.items[0], "Done · agent:reader") != null);
+    try std.testing.expect(std.mem.indexOf(u8, lines.lines.items[2], "Running · agent:reader") != null);
+    try tr.noteAgent(2, "reader", .err);
+    // A later turn can have a new mode sink with a fresh sequence.
+    try tr.noteAgent(1, "reader", .running);
+    try tr.noteAgent(1, "reader", .canceled);
+    try std.testing.expectEqual(@as(usize, 3), tr.count());
+    try expectSnapText(@src(), "Done · agent:reader", tr.blocks.items[0].text());
+    try expectSnapText(@src(), "Failed · agent:reader", tr.blocks.items[1].text());
+    try expectSnapText(@src(), "Canceled · agent:reader", tr.blocks.items[2].text());
+}
+
+test "PZZ native agent status releases partial starts and needs no allocation to finish" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn check(a: std.mem.Allocator) !void {
+            var tr = Transcript.init(a);
+            defer tr.deinit();
+            try tr.noteAgent(1, "scout", .running);
+        }
+    }.check, .{});
+
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var tr = Transcript.init(failing.allocator());
+    defer tr.deinit();
+    try tr.noteAgent(1, "name\nwith\x1bcontrol", .running);
+    failing.fail_index = failing.alloc_index;
+    try tr.noteAgent(1, "name\nwith\x1bcontrol", .canceled);
+    try expectSnapText(@src(), "Canceled · agent:name with control", tr.blocks.items[0].text());
+}
+
 test "agent block renders collapsed with status prefix" {
     var tr = Transcript.init(std.testing.allocator);
     defer tr.deinit();
@@ -4371,9 +4543,9 @@ test "agent block renders collapsed with status prefix" {
 
     var raw: [30]u8 = undefined;
     const r0 = try rowAscii(&frm, 0, raw[0..]);
-    try std.testing.expect(std.mem.indexOf(u8, r0, "~ agent:scout") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r0, "Running ? agent:scout") != null);
     const r2 = try rowAscii(&frm, 2, raw[0..]);
-    try std.testing.expect(std.mem.indexOf(u8, r2, "* agent:critic") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r2, "Done ? agent:critic") != null);
 }
 
 test "updateAgent changes phase and style" {
@@ -4387,9 +4559,8 @@ test "updateAgent changes phase and style" {
     try tr.updateAgent("scout", .done);
     try std.testing.expectEqual(AgentPhase.done, tr.blocks.items[0].agent_phase);
 
-    // Prefix should now be "* ".
     const txt = tr.blocks.items[0].text();
-    try std.testing.expect(std.mem.startsWith(u8, txt, "* agent:scout"));
+    try expectSnapText(@src(), "Done · agent:scout", txt);
 
     // Style should reflect success.
     const t = theme.get();
@@ -4495,6 +4666,268 @@ test "CM9-live: an update snapshot redraws the codemode row while the script run
     // A snapshot for a row that has already finished changes nothing.
     try tr.updateToolDetails("call-1", "{\"calls\":[]}");
     try std.testing.expect(std.mem.indexOf(u8, tr.blocks.items[0].text(), "from the file") != null);
+}
+
+fn expectRegularRows(tr: *Transcript, lines: *LineList, width: usize) !void {
+    const a = std.testing.allocator;
+    try tr.renderLines(lines, .{ .width = width });
+    try std.testing.expectEqual(tr.rowCount(width), lines.count());
+    var frm = try frame.Frame.init(a, width, lines.count());
+    defer frm.deinit(a);
+    try tr.render(&frm, .{ .x = 0, .y = 0, .w = width, .h = frm.h });
+    for (lines.lines.items, 0..) |line, y| {
+        const expected = try row_conv.rowToLine(a, &frm, y, .truecolor);
+        defer a.free(expected);
+        try std.testing.expectEqualStrings(expected, line);
+    }
+}
+
+test "PZZ regular scratch keeps one row for a tall document and allocates nothing on cache hits" {
+    var meter = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const a = meter.allocator();
+    var tr = Transcript.init(a);
+    defer tr.deinit();
+    tr.regular = true;
+    tr.no_line_cache = false;
+    const body: [2048][2]u8 = @splat("x\n".*);
+    try tr.append(.{ .text = std.mem.asBytes(&body) });
+    try tr.append(.{ .text = "final marker" });
+    var lines = LineList.init(a);
+    defer lines.deinit();
+    try tr.renderLines(&lines, .{ .width = 120 });
+    try std.testing.expectEqual(@as(usize, 2049), lines.count());
+    try std.testing.expect(std.mem.indexOf(u8, lines.lines.items[2048], "final marker") != null);
+    try std.testing.expectEqual(@as(usize, 120), tr.line_frame.?.cells.len);
+    const id = lines.ids.items[2048];
+    meter.fail_index = meter.alloc_index;
+    try tr.renderLines(&lines, .{ .width = 120 });
+    try std.testing.expectEqual(@as(usize, 1), lines.stats.hit);
+    try std.testing.expectEqual(@as(usize, 0), lines.stats.built);
+    try std.testing.expectEqual(id, lines.ids.items[2048]);
+}
+
+test "PZZ regular scratch matches full frames across painters and widths" {
+    const a = std.testing.allocator;
+    var tr = Transcript.init(a);
+    defer tr.deinit();
+    tr.regular = true;
+    tr.pi = true;
+    tr.replay = true;
+    try tr.userText("A user row with a colored background\nshort");
+    try tr.append(.{ .thinking = "First thought\n\nNext thought" });
+    try tr.append(.{ .text = "# Heading\n\n| a | b |\n|---|---|\n| x | y |\n| 1 | 2 |\nafter\n" ++
+        "\x60\x60\x60zig\nconst hello = 42;\n\x60\x60\x60\n**bold** e\u{301} \u{754c} and words wrapping on a narrower screen." });
+    try tr.agentBlock("a-long-agent-name-that-will-be-ellipsized", .done);
+    try tr.infoText("wide \u{754c}\n\na");
+    try tr.imageBlock("placeholder.png");
+    var lines = LineList.init(a);
+    defer lines.deinit();
+    for ([_]bool{ false, true }) |expanded| {
+        tr.thinking_expanded = expanded;
+        for ([_]usize{ 120, 34 }) |width| {
+            try expectRegularRows(&tr, &lines, width);
+            try std.testing.expectEqual(width, tr.line_frame.?.cells.len);
+        }
+    }
+}
+
+test "PZZ regular scratch releases expanded tool bytes and spans on collapse and replays after resize" {
+    const a = std.testing.allocator;
+    var output: std.ArrayListUnmanaged(u8) = .empty;
+    defer output.deinit(a);
+    try output.appendSlice(a, "first marker\n");
+    for (0..160) |_| try output.appendSlice(a, "one line of shell output\n");
+    try output.appendSlice(a, "last marker");
+    for ([_]bool{ false, true }) |user_bash| {
+        var tr = Transcript.init(a);
+        defer tr.deinit();
+        tr.regular = true;
+        tr.pi = true;
+        tr.no_line_cache = false;
+        if (user_bash) {
+            try tr.piBashStart("echo hello", false, 1);
+            try tr.piBashFinish(output.items, 0, false, null);
+        } else {
+            try tr.appendSeqAt(1, .{ .tool_call = .{ .id = "b", .name = "bash", .args = "{\"command\":\"echo hello\"}" } }, 1);
+            try tr.appendSeqAt(2, .{ .tool_result = .{ .id = "b", .output = output.items } }, 51);
+        }
+        var lines = LineList.init(a);
+        defer lines.deinit();
+        const b = &tr.blocks.items[0];
+        try std.testing.expect((try tr.toggleToolExpansion()).?);
+        try expectRegularRows(&tr, &lines, 120);
+        const expanded_bytes = b.buf.capacity;
+        const expanded_spans = b.spans.capacity;
+        const expanded_rows = lines.count();
+        try std.testing.expect(expanded_rows >= 162);
+        try std.testing.expect(std.mem.indexOf(u8, b.text(), "first marker") != null);
+        try std.testing.expect(!(try tr.toggleToolExpansion()).?);
+        try expectRegularRows(&tr, &lines, 36);
+        try std.testing.expect(lines.count() < expanded_rows / 2);
+        try std.testing.expect(b.buf.capacity < expanded_bytes / 2);
+        try std.testing.expect(b.spans.capacity < expanded_spans / 2);
+        try std.testing.expectEqual(@as(usize, 36), tr.line_frame.?.cells.len);
+        try std.testing.expect(std.mem.indexOf(u8, b.text(), "first marker") == null);
+        try std.testing.expect(std.mem.indexOf(u8, b.text(), "last marker") != null);
+        try std.testing.expectEqualStrings(output.items, b.pi_tool.?.out);
+        try std.testing.expect((try tr.toggleToolExpansion()).?);
+        try expectRegularRows(&tr, &lines, 120);
+        try std.testing.expectEqual(expanded_rows, lines.count());
+        try std.testing.expect(std.mem.indexOf(u8, b.text(), "first marker") != null);
+    }
+}
+
+// Keep failure indices deterministic when the allocator could otherwise
+// grow or shrink a tool buffer in place depending on the surrounding heap.
+const ScratchTestAllocator = @import("../../core/no_grow.zig").NoGrow;
+
+test "PZZ regular scratch releases partial rows on encoding and cache bypass failures" {
+    const Check = struct {
+        fn run(a: std.mem.Allocator, no_cache: bool) !void {
+            var tr = Transcript.init(a);
+            defer tr.deinit();
+            tr.regular = true;
+            tr.no_line_cache = false;
+            try tr.append(.{ .text = "first\nsecond\nthird" });
+            var lines = LineList.init(a);
+            defer lines.deinit();
+            tr.renderLines(&lines, .{ .width = 120, .no_cache = no_cache }) catch |err| switch (err) {
+                error.WriteFailed => return error.OutOfMemory,
+                else => return err,
+            };
+        }
+    };
+    var stable = ScratchTestAllocator.init(std.testing.allocator);
+    for ([_]bool{ false, true }) |no_cache| {
+        try std.testing.checkAllAllocationFailures(stable.allocator(), Check.run, .{no_cache});
+    }
+}
+
+test "PZZ regular scratch retains the previous tool preview when collapse fails" {
+    var stable = ScratchTestAllocator.init(std.testing.allocator);
+    try std.testing.checkAllAllocationFailures(stable.allocator(), struct {
+        fn check(a: std.mem.Allocator) !void {
+            var tr = Transcript.init(a);
+            defer tr.deinit();
+            tr.pi = true;
+            try tr.appendSeqAt(1, .{ .tool_call = .{ .id = "b", .name = "bash", .args = "echo hello" } }, 1);
+            try tr.appendSeqAt(2, .{ .tool_result = .{ .id = "b", .output = "first\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\nlast" } }, 51);
+            _ = try tr.toggleToolExpansion();
+            const b = &tr.blocks.items[0];
+            const rev = b.rev;
+            const spans = b.spans.items.len;
+            _ = tr.toggleToolExpansion() catch |err| {
+                try std.testing.expect(b.pi_tool.?.expanded);
+                try std.testing.expectEqual(rev, b.rev);
+                try std.testing.expectEqual(spans, b.spans.items.len);
+                try std.testing.expect(std.mem.indexOf(u8, b.text(), "first") != null);
+                return err;
+            };
+        }
+    }.check, .{});
+}
+
+test "PZZ regular scratch retries a failed multi-tool toggle in the same direction" {
+    var stable = ScratchTestAllocator.init(std.testing.allocator);
+    var failing = std.testing.FailingAllocator.init(stable.allocator(), .{});
+    var tr = Transcript.init(failing.allocator());
+    defer tr.deinit();
+    tr.pi = true;
+    for ([_][]const u8{ "a", "b" }) |id| {
+        try tr.append(.{ .tool_call = .{ .id = id, .name = "bash", .args = "echo hello" } });
+        try tr.append(.{ .tool_result = .{ .id = id, .output = "first\n2\n3\n4\n5\n6\n7\n8\n9\nlast" } });
+    }
+    for ([_]bool{ true, false }) |target| {
+        const revs = [_]u64{ tr.blocks.items[0].rev, tr.blocks.items[1].rev };
+        var offset: usize = 0;
+        while (true) : (offset += 1) {
+            // Walk past the entire first row and inject failures throughout the second.
+            failing.fail_index = failing.alloc_index + offset;
+            const state = tr.toggleToolExpansion() catch |err| {
+                if (err != error.OutOfMemory) return err;
+                for (tr.blocks.items, revs) |b, rev| {
+                    try std.testing.expectEqual(!target, b.pi_tool.?.expanded);
+                    try std.testing.expectEqual(rev, b.rev);
+                    try std.testing.expectEqual(!target, std.mem.indexOf(u8, b.text(), "first") != null);
+                }
+                continue;
+            };
+            try std.testing.expect(offset > 0);
+            try std.testing.expectEqual(target, state.?);
+            for (tr.blocks.items) |b| {
+                try std.testing.expectEqual(target, b.pi_tool.?.expanded);
+                try std.testing.expectEqual(target, std.mem.indexOf(u8, b.text(), "first") != null);
+            }
+            break;
+        }
+    }
+}
+
+test "PZZ regular scratch reuses unchanged tool text and spans on toggle" {
+    var tr = Transcript.init(std.testing.allocator);
+    defer tr.deinit();
+    tr.pi = true;
+    const single_line: [8192]u8 = @splat('x');
+    try tr.append(.{ .tool_call = .{ .id = "a", .name = "bash", .args = "echo hello" } });
+    try tr.append(.{ .tool_result = .{ .id = "a", .output = &single_line } });
+    const b = &tr.blocks.items[0];
+    const buf = b.buf.items.ptr;
+    const spans = b.spans.items.ptr;
+    try std.testing.expect((try tr.toggleToolExpansion()).?);
+    try std.testing.expect(b.buf.items.ptr == buf and b.spans.items.ptr == spans);
+    try std.testing.expect(std.mem.indexOf(u8, b.text(), &single_line) != null);
+}
+
+test "PZZ regular scratch retries shell borders at the same width after resize runs out of memory" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const a = failing.allocator();
+    var tr = Transcript.init(a);
+    defer tr.deinit();
+    tr.regular = true;
+    tr.pi = true;
+    try tr.piBashStart("echo hi", false, 1);
+    try tr.piBashFinish("hi", 0, false, null);
+    var lines = LineList.init(a);
+    defer lines.deinit();
+    try tr.renderLines(&lines, .{ .width = 80 });
+    failing.fail_index = failing.alloc_index;
+    try std.testing.expectError(error.OutOfMemory, tr.renderLines(&lines, .{ .width = 36 }));
+    failing.fail_index = std.math.maxInt(usize);
+    try tr.renderLines(&lines, .{ .width = 36 });
+    var rows = std.mem.splitScalar(u8, tr.blocks.items[0].text(), '\n');
+    _ = rows.next();
+    try std.testing.expectEqual(@as(usize, 35), cpCount(rows.next().?));
+}
+
+test "PZZ regular scratch failed tool replacements preserve partial details and final output" {
+    var stable = ScratchTestAllocator.init(std.testing.allocator);
+    try std.testing.checkAllAllocationFailures(stable.allocator(), struct {
+        fn check(a: std.mem.Allocator) !void {
+            var tr = Transcript.init(a);
+            defer tr.deinit();
+            tr.pi = true;
+            try tr.append(.{ .tool_call = .{ .id = "a", .name = "bash", .args = "echo hello" } });
+            const tool = tr.blocks.items[0].pi_tool.?;
+            try tr.updateToolDetails("a", "{\"calls\":[]}");
+            tr.updateToolDetails("a", "{\"calls\":[1]}") catch |err| {
+                try std.testing.expectEqualStrings("{\"calls\":[]}", tool.details.?);
+                return err;
+            };
+            tr.append(.{ .tool_result = .{ .id = "a", .output = "first", .details_json = "{\"diff\":\"old\"}" } }) catch |err| {
+                try std.testing.expect(tool.partial and !tool.has_result);
+                try std.testing.expectEqualStrings("{\"calls\":[1]}", tool.details.?);
+                return err;
+            };
+            tr.append(.{ .tool_result = .{ .id = "a", .output = "second", .details_json = "{\"diff\":\"new\"}" } }) catch |err| {
+                try std.testing.expectEqualStrings("first", tool.out);
+                try std.testing.expectEqualStrings("old", tool.diff.?);
+                try std.testing.expectEqualStrings("{\"diff\":\"old\"}", tool.details.?);
+                return err;
+            };
+            try std.testing.expectEqualStrings("second", tool.out);
+            try std.testing.expectEqualStrings("new", tool.diff.?);
+        }
+    }.check, .{});
 }
 
 test "PZZ Pi shell replay owns the partial row after allocation failure" {
