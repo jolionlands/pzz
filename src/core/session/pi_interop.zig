@@ -2349,6 +2349,8 @@ test "P17 Pi import leaves missing and invalid entry times at the session date" 
         \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/work"}
         \\{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"hello","timestamp":0}}
         \\{"type":"message","id":"b","parentId":"a","timestamp":"invalid","message":{"role":"user","content":"again","timestamp":2}}
+        \\{"type":"message","id":"c","parentId":"b","timestamp":"1970-01-01T00:00:00.Z","message":{"role":"user","content":"third","timestamp":3}}
+        \\{"type":"message","id":"d","parentId":"c","timestamp":"1970-01-00T24:00:00.000Z","message":{"role":"user","content":"fourth","timestamp":4}}
         \\
     ;
     var source = try pi.parseSession(alloc, raw);
@@ -2357,8 +2359,8 @@ test "P17 Pi import leaves missing and invalid entry times at the session date" 
     defer freeEvents(alloc, events);
     var saved = try exportSession(alloc, events, .{ .session_id = "copy", .cwd = "/work", .timestamp = source.header.timestamp });
     defer saved.deinit();
-    try std.testing.expectEqual(@as(usize, 2), saved.entries.items.len);
-    for (saved.entries.items, [_]i64{ 0, 2 }) |entry, ms| {
+    try std.testing.expectEqual(@as(usize, 4), saved.entries.items.len);
+    for (saved.entries.items, [_]i64{ 0, 2, 3, 4 }) |entry, ms| {
         try std.testing.expectEqualStrings(source.header.timestamp, entry.timestamp().?);
         try std.testing.expectEqual(@as(?i64, ms), getInt(entry.messageObject().?, "timestamp"));
     }

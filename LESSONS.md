@@ -1878,3 +1878,4 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 - Test adjacent assistant entries, including interrupted replies. A native stream stop can precede usage, so only an imported entry boundary should close the projected message.
 - Record whether a real entry date parsed to zero. Missing and malformed dates use the session date even when the message has its own timestamp.
 - Synchronize keyboard tests on a joined turn or the current setting row. A streamed prefix and a fixed delay can both arrive before the action is available.
+- Reject invalid fields and empty fractions before calculating a timestamp. Share calendar checks across saved entries, observer dates and HTTP retry dates.

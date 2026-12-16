@@ -689,6 +689,7 @@ test "PZZ Pi shell history stores a single canonical command with owned metadata
     try std.testing.expectEqual(@as(usize, 1), doc.entries.items.len);
     const message = doc.entries.items[0].messageObject().?;
     try std.testing.expectEqualStrings("bashExecution", message.get("role").?.string);
+    try std.testing.expectEqualStrings("243", message.get("timestamp").?.number_string);
     try std.testing.expectEqualStrings("printed", message.get("output").?.string);
     try std.testing.expect(message.get("excludeFromContext").?.bool);
     try std.testing.expect(message.get("toolCallId") == null);

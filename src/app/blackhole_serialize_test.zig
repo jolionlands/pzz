@@ -174,10 +174,13 @@ test "P17 serialize message timestamp never falls back to entry metadata" {
 
 test "P17 serialize ISO offsets fractions and invalid timestamps" {
     try std.testing.expectEqual(@as(?i64, 1767323045123), ser.isoMs("2026-01-02T03:04:05.123Z"));
+    try std.testing.expectEqual(@as(?i64, 0), ser.isoMs("1969-12-31T19:00:00-0500"));
+    try std.testing.expectEqual(@as(?i64, 951782400000), ser.isoMs("2000-02-29T00:00:00Z"));
     try std.testing.expectEqual(ser.isoMs("2026-01-02T03:04:05Z"), ser.isoMs("2026-01-02T05:34:05+02:30"));
     for ([_][]const u8{
         "2026-01-02_03:04:05Z", "2026-01-02T03:04_05Z", "2026-01-02T25:04:05Z",
         "2026-01-02T03:60:05Z", "2026-01-02T03:04:60Z", "2026-01-02T03:04:05junk",
+        "1900-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "1970-01-01T00:00:00.Z",
         "2026-13-02T03:04:05Z", "2026-01-00T03:04:05Z", "2026-01-02T03:04:05+25:00",
     }) |raw| {
         try std.testing.expectEqual(@as(?i64, null), ser.isoMs(raw));

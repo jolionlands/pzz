@@ -79,55 +79,20 @@ fn digits(s: []const u8) ?i64 {
 /// Pi ISO instant with Z or a numeric zone. Fractional seconds are truncated to
 /// milliseconds like Date; invalid syntax returns null rather than implying UTC.
 pub fn isoMs(iso: []const u8) ?i64 {
-    if (iso.len < 20 or iso[4] != '-' or iso[7] != '-' or iso[10] != 'T' or iso[13] != ':' or iso[16] != ':') return null;
-    const y = digits(iso[0..4]) orelse return null;
-    const mo = digits(iso[5..7]) orelse return null;
-    const d = digits(iso[8..10]) orelse return null;
-    const h = digits(iso[11..13]) orelse return null;
-    const mi = digits(iso[14..16]) orelse return null;
-    const sec = digits(iso[17..19]) orelse return null;
-    if (mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or sec > 59) return null;
-    var at: usize = 19;
-    var frac: i64 = 0;
-    if (iso[at] == '.') {
-        at += 1;
-        const first = at;
-        var scale: i64 = 100;
-        while (at < iso.len and std.ascii.isDigit(iso[at])) : (at += 1) {
-            if (scale != 0) {
-                frac += (iso[at] - '0') * scale;
-                scale = @divTrunc(scale, 10);
-            }
-        }
-        if (at == first) return null;
-    }
-    if (at >= iso.len) return null;
+    if (iso.len < 20 or iso[10] != 'T') return null;
+    const at = 19 + (std.mem.indexOfAny(u8, iso[19..], "Z+-") orelse return null);
+    const utc = pi.isoToUnixMs(iso[0..at]) orelse return null;
     const zone = iso[at..];
-    var offset: i64 = 0;
-    if (std.mem.eql(u8, zone, "Z")) {
-        // UTC.
-    } else {
-        if ((zone.len != 6 and zone.len != 5) or (zone[0] != '+' and zone[0] != '-')) return null;
-        const zh = digits(zone[1..3]) orelse return null;
-        const zm = if (zone.len == 6) blk: {
-            if (zone[3] != ':') return null;
-            break :blk digits(zone[4..6]) orelse return null;
-        } else digits(zone[3..5]) orelse return null;
-        if (zh > 23 or zm > 59) return null;
-        offset = (zh * 60 + zm) * 60 * (if (zone[0] == '+') @as(i64, 1) else -1);
-    }
-    return (civilSecs(y, mo, d, h, mi, sec) - offset) * 1000 + frac;
-}
-
-fn civilSecs(y: i64, mo: i64, d: i64, h: i64, mi: i64, sec: i64) i64 {
-    const yy = if (mo <= 2) y - 1 else y;
-    const era = @divFloor(yy, 400);
-    const yoe = yy - era * 400;
-    const mp = @mod(mo + 9, 12);
-    const doy = @divFloor(153 * mp + 2, 5) + d - 1;
-    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-    const days = era * 146097 + doe - 719468;
-    return ((days * 24 + h) * 60 + mi) * 60 + sec;
+    if (std.mem.eql(u8, zone, "Z")) return utc;
+    if ((zone.len != 6 and zone.len != 5) or (zone[0] != '+' and zone[0] != '-')) return null;
+    const zh = digits(zone[1..3]) orelse return null;
+    const zm = if (zone.len == 6) blk: {
+        if (zone[3] != ':') return null;
+        break :blk digits(zone[4..6]) orelse return null;
+    } else digits(zone[3..5]) orelse return null;
+    if (zh > 23 or zm > 59) return null;
+    const offset = (zh * 60 + zm) * 60_000;
+    return if (zone[0] == '+') utc - offset else utc + offset;
 }
 
 pub fn fmtLocalIso(buf: *[16]u8, iso: []const u8) []const u8 {
