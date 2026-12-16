@@ -116,12 +116,22 @@ fn missingTitle(entries: []const pi.Entry, context: []const pi.Entry) ?*const pi
     return null;
 }
 
+fn entryTime(entry: *const pi.Entry) ?i64 {
+    return pi.isoToUnixMs(entry.timestamp() orelse return null);
+}
+
+fn setEntryTime(event: *schema.Event, instant: ?i64) void {
+    if (event.at_ms != 0) return;
+    event.at_ms = instant orelse return;
+    event.pi_entry_epoch = event.at_ms == 0;
+}
+
 fn titleEvent(alloc: std.mem.Allocator, entry: *const pi.Entry) !schema.Event {
     // A missing or blank name clears the title. A null event.name would
     // instead be a plain noop and resurrect the previous name on export.
     const name = std.mem.trim(u8, entry.sessionName() orelse "", " \t\r\n");
     var event = schema.nameEvent(try alloc.dupe(u8, name));
-    if (entry.timestamp()) |ts| event.at_ms = pi.isoToUnixMs(ts) orelse 0;
+    setEntryTime(&event, entryTime(entry));
     return event;
 }
 
@@ -474,12 +484,12 @@ fn importEntry(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Eve
     // Pi 1.4.0 removed the legacy `retainedTail` compaction field: an entry
     // that still carries one is an ordinary compaction, and the field is
     // ignored. The entries a session contributes are its own tree.
-    const own_time = if (entry.timestamp()) |timestamp| pi.isoToUnixMs(timestamp) orelse 0 else 0;
+    const own_time = entryTime(entry);
     const start = out.items.len;
     try importEntryOne(alloc, out, entry, carriers, proj);
     const message_ms = if (entry.messageObject()) |m| getInt(m, "timestamp") else null;
     for (out.items[start..]) |*event| {
-        if (event.at_ms == 0) event.at_ms = own_time;
+        setEntryTime(event, own_time);
         event.pi_message_time = if (message_ms) |ms| .{ .ms = ms } else .absent;
     }
 }
@@ -1524,7 +1534,7 @@ fn argsValue(arena: std.mem.Allocator, args: []const u8) !Arguments {
 /// The timestamp pi writes for an event: the time of the event, or the
 /// session's creation time when the event carries none.
 fn timestampOf(arena: std.mem.Allocator, ev: schema.Event, options: ExportOptions) ![]const u8 {
-    if (ev.at_ms == 0) return arena.dupe(u8, options.timestamp);
+    if (ev.at_ms == 0 and !ev.pi_entry_epoch) return arena.dupe(u8, options.timestamp);
     const buf = pi.isoFromUnixMs(ev.at_ms);
     return arena.dupe(u8, &buf);
 }
@@ -1975,7 +1985,7 @@ test "session title clears and rename times survive Pi event round trips" {
     const raw =
         \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w"}
         \\{"type":"session_info","id":"a","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","name":"  earlier  "}
-        \\{"type":"session_info","id":"b","parentId":"a","timestamp":"2026-01-01T00:00:02.000Z"}
+        \\{"type":"session_info","id":"b","parentId":"a","timestamp":"1970-01-01T00:00:00.000Z"}
         \\
     ;
     var session = try pi.parseSession(alloc, raw);
@@ -1983,14 +1993,16 @@ test "session title clears and rename times survive Pi event round trips" {
     const events = try importEvents(alloc, &session);
     defer freeEvents(alloc, events);
     try std.testing.expectEqual(@as(usize, 2), events.len);
-    var saved = try exportSession(alloc, events, .{ .session_id = "copy", .cwd = "/w", .timestamp = "2026-01-01T00:00:00.000Z" });
+    const cleared = try events[1].dupe(alloc);
+    defer cleared.free(alloc);
+    var saved = try exportSession(alloc, &.{ events[0], cleared }, .{ .session_id = "copy", .cwd = "/w", .timestamp = "2026-01-01T00:00:00.000Z" });
     defer saved.deinit();
     const entries = saved.entries.items;
     try std.testing.expectEqual(@as(usize, 2), entries.len);
     try std.testing.expectEqualStrings("earlier", entries[0].sessionName().?);
     try std.testing.expectEqualStrings("", entries[1].sessionName().?);
     try std.testing.expectEqualStrings("2026-01-01T00:00:01.000Z", entries[0].timestamp().?);
-    try std.testing.expectEqualStrings("2026-01-01T00:00:02.000Z", entries[1].timestamp().?);
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00.000Z", entries[1].timestamp().?);
 }
 
 test "session title follows the document across branch changes and compaction" {
@@ -2289,12 +2301,12 @@ test "P17 Pi import preserves absent and explicit message times independently of
     const raw =
         \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/work"}
         \\{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hello","timestamp":1}}
-        \\{"type":"message","id":"a1","parentId":"a","timestamp":"2026-01-01T00:00:01.500Z","message":{"role":"assistant","content":[{"type":"text","text":"first"}],"timestamp":2}}
+        \\{"type":"message","id":"a1","parentId":"a","timestamp":"1970-01-01T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"first"}],"timestamp":2}}
         \\{"type":"message","id":"b","parentId":"a1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{}}],"stopReason":"toolUse","timestamp":0}}
         \\{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"toolResult","toolName":"read","toolCallId":"call","content":[{"type":"text","text":"done"}],"timestamp":-1}}
         \\{"type":"message","id":"c1","parentId":"c","timestamp":"2026-01-01T00:00:03.500Z","message":{"role":"assistant","content":[{"type":"text","text":"interrupted"}],"stopReason":"aborted","timestamp":3}}
         \\{"type":"message","id":"d","parentId":"c1","timestamp":"2026-01-01T00:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}
-        \\{"type":"message","id":"e","parentId":"d","timestamp":"2026-01-01T00:00:05.000Z","message":{"role":"user","content":"thanks"}}
+        \\{"type":"message","id":"e","parentId":"d","timestamp":"1970-01-01T00:00:00.000Z","message":{"role":"user","content":"thanks"}}
         \\{"type":"message","id":"f","parentId":"e","timestamp":"2026-01-01T00:00:06.000Z","message":{"role":"bashExecution","command":"echo ok","output":"ok","exitCode":0}}
         \\
     ;
@@ -2328,6 +2340,27 @@ test "P17 Pi import preserves absent and explicit message times independently of
             }
             try std.testing.expectEqual(times.len, i);
         }
+    }
+}
+
+test "P17 Pi import leaves missing and invalid entry times at the session date" {
+    const alloc = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/work"}
+        \\{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"hello","timestamp":0}}
+        \\{"type":"message","id":"b","parentId":"a","timestamp":"invalid","message":{"role":"user","content":"again","timestamp":2}}
+        \\
+    ;
+    var source = try pi.parseSession(alloc, raw);
+    defer source.deinit();
+    const events = try importEvents(alloc, &source);
+    defer freeEvents(alloc, events);
+    var saved = try exportSession(alloc, events, .{ .session_id = "copy", .cwd = "/work", .timestamp = source.header.timestamp });
+    defer saved.deinit();
+    try std.testing.expectEqual(@as(usize, 2), saved.entries.items.len);
+    for (saved.entries.items, [_]i64{ 0, 2 }) |entry, ms| {
+        try std.testing.expectEqualStrings(source.header.timestamp, entry.timestamp().?);
+        try std.testing.expectEqual(@as(?i64, ms), getInt(entry.messageObject().?, "timestamp"));
     }
 }
 

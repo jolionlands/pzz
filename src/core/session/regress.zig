@@ -101,6 +101,7 @@ test "session persistence regression covers compacted replay and retry restore" 
         \\  .pi_response_pending: bool = false
         \\  .pi_message_time: core.session.schema.Event.MessageTime
         \\    .native: void = void
+        \\  .pi_entry_epoch: bool = false
         \\  .pi_assistant_end: bool = false
         \\  .steering_prompt: bool = false
         \\  .publish_existing: bool = false

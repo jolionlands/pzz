@@ -212,6 +212,7 @@ fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
         normalized.pi_assistant = event.pi_assistant;
         normalized.pi_response_pending = event.pi_response_pending;
         normalized.pi_message_time = event.pi_message_time;
+        normalized.pi_entry_epoch = event.pi_entry_epoch;
         normalized.pi_assistant_end = event.pi_assistant_end;
     }
     const arena = session.allocator();

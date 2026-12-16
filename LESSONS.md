@@ -1876,3 +1876,5 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 - Exercise time readers on a saved document. Its parser preserves JSON number text, which an in-memory integer fixture misses.
 - Keep an imported message timestamp separate from the entry date. Check missing, zero and nonzero values through an import and export.
 - Test adjacent assistant entries, including interrupted replies. A native stream stop can precede usage, so only an imported entry boundary should close the projected message.
+- Record whether a real entry date parsed to zero. Missing and malformed dates use the session date even when the message has its own timestamp.
+- Synchronize keyboard tests on a joined turn or the current setting row. A streamed prefix and a fixed delay can both arrive before the action is available.
