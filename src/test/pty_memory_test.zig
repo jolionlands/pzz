@@ -27,7 +27,7 @@ const turns: usize = 34;
 const warm: usize = 4;
 /// Allow for allocator and debug-build variation. Windows counts
 /// committed pages even when they are not in the working set.
-const bound_kib: u64 = if (is_win) 64 * 1024 else 32 * 1024;
+const bound_kib: u64 = if (is_win) 64 * 1024 else 10 * 1024;
 
 const lexicon = [_][]const u8{ "alpha", "bravo", "charlie", "delta", "echo" };
 
@@ -118,6 +118,16 @@ test "MEM-PTY: private memory stays flat over 34 turns of a small chat" {
         try texts.append(alloc, seen);
         try steps.append(alloc, .{ .wait_for = .{ .text = seen, .timeout_ms = 30000 } });
         try steps.append(alloc, .{ .sleep = 300 });
+        // A streamed word is visible before the turn has finished saving.
+        // Sample between turns, after the busy row has disappeared.
+        if (i + 1 == warm or i + 1 == turns) {
+            for ([_][]const u8{ "Streaming", "Working", "Finishing" }) |busy| {
+                try steps.append(alloc, if (is_win)
+                    .{ .wait_gone = .{ .text = busy, .timeout_ms = 10000 } }
+                else
+                    .{ .wait_for = .{ .text = busy, .visible = false, .timeout_ms = 10000 } });
+            }
+        }
         if (i + 1 == warm) try steps.append(alloc, .{ .sample_private = "warm" });
     }
     try steps.append(alloc, .{ .sample_private = "end" });

@@ -980,6 +980,9 @@ fn runConhostSteps(
         },
         .sleep => |ms| sleepMs(ms),
         .resize => |r| try helperResize(alloc, helper, pid, r.cols, r.rows),
+        // This driver owns cmd.exe, not the chat process. A sample here
+        // would report the shell's memory. MEM-PTY uses the ConPTY handle.
+        .sample_private => return error.PrivateSampleRequiresConPty,
         // A console process has no SIGTERM to send; nothing to do.
         .signal => sleepMs(20),
     };

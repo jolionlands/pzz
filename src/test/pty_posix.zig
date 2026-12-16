@@ -2285,8 +2285,24 @@ const WaitFor = struct {
     /// For scrolling, require the text to appear or disappear in the current
     /// grid. Otherwise earlier frames also count, as for transient notices.
     visible: ?bool = null,
+    /// A setting's label and value must be in the same current row.
+    row_value: ?[]const u8 = null,
+
+    fn needsGrid(self: WaitFor) bool {
+        return self.visible != null or self.row_value != null;
+    }
 
     fn matches(self: WaitFor, screen: *const PtyScreen, scanned: usize) !bool {
+        if (self.row_value) |value| {
+            const grid = try screen.textGrid();
+            defer screen.vs.alloc.free(grid);
+            var rows = std.mem.splitScalar(u8, grid, '\n');
+            while (rows.next()) |row| {
+                if (std.mem.indexOf(u8, row, self.text) != null and std.mem.indexOf(u8, row, value) != null)
+                    return self.visible orelse true;
+            }
+            return !(self.visible orelse true);
+        }
         const present = try screen.hasText(self.text);
         if (self.visible) |wanted| return present == wanted;
         return present or containsNew(screen.plain.items, self.text, scanned);
@@ -2629,7 +2645,7 @@ fn runPty(
                                     // plainly on screen can be missing from `plain`.
                                     // The grid is what the user sees: check it before
                                     // failing.
-                                    if (wf.visible == null and grid.len > 0 and std.mem.indexOf(u8, grid, wf.text) != null) break;
+                                    if (!wf.needsGrid() and grid.len > 0 and std.mem.indexOf(u8, grid, wf.text) != null) break;
                                     const plain_tail = if (screen.plain.items.len > 500) screen.plain.items[screen.plain.items.len - 500 ..] else screen.plain.items;
                                     const has_partial = std.mem.indexOf(u8, screen.plain.items, wf.text[0..@min(3, wf.text.len)]);
                                     std.debug.print("wait_for timeout: needle=\"{s}\" plain_len={d} partial_at={?d}\nplain_tail:\n{s}\ngrid:\n{s}\n", .{ wf.text, screen.plain.items.len, has_partial, plain_tail, grid });
@@ -2650,7 +2666,7 @@ fn runPty(
                 // Force VScreen snapshot into plain buffer after wait_for succeeds.
                 // The text may have been found in VScreen grid but not yet in plain
                 // (hash dedup can skip if the frame didn't change visually).
-                if ((mode != .interactive or wf.visible != null) and !try wf.matches(&screen, 0)) return error.PrematureExit;
+                if ((mode != .interactive or wf.needsGrid()) and !try wf.matches(&screen, 0)) return error.PrematureExit;
                 try screen.snapshotForce();
             },
             .snapshot => |label| {
@@ -3833,6 +3849,18 @@ fn ux11RestoreScreen() void {
     initial_rows = 40;
 }
 
+test "UX11 PTY: the value must belong to the current setting row" {
+    var screen = try PtyScreen.init(std.testing.allocator, 60, 6);
+    defer screen.deinit();
+    const match: WaitFor = .{ .text = "Skill commands", .row_value = "false" };
+    try screen.feed("Skill commands  true\r\nOther  false");
+    try std.testing.expect(!try match.matches(&screen, 0));
+    try screen.feed("\x1b[HSkill commands  false");
+    try std.testing.expect(try match.matches(&screen, 0));
+    try screen.feed("\x1b[HSkill commands  true ");
+    try std.testing.expect(!try match.matches(&screen, 0));
+}
+
 test "UX11 PTY: the Pi-profile settings list shows pi's settings and writes the change to the profile" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3856,14 +3884,15 @@ test "UX11 PTY: the Pi-profile settings list shows pi's settings and writes the 
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 10000 } },
         .{ .inject = "/settings\n" },
         .{ .wait_for = .{ .text = "Auto-compact", .timeout_ms = 8000 } },
-        .{ .sleep = 600 },
+        .{ .wait_for = .{ .text = "(1/34)", .visible = true } },
+        .{ .wait_for = .{ .text = "Type to search", .visible = true } },
         .{ .snapshot = "settings" },
         // The fourth row of pi's list is "Skill commands".
         .{ .inject = "\x1b[B\x1b[B\x1b[B" },
-        .{ .sleep = 500 },
+        .{ .wait_for = .{ .text = "(4/34)", .visible = true } },
         .{ .snapshot = "skill-commands" },
         .{ .inject = "\r" },
-        .{ .sleep = 600 },
+        .{ .wait_for = .{ .text = "Skill commands", .row_value = "false", .timeout_ms = 10000 } },
         .{ .snapshot = "changed" },
         .{ .inject = "\x03\x03" },
         .{ .sleep = 500 },
@@ -3910,7 +3939,8 @@ test "UX11 PTY: the Pi-profile settings list shows pi's settings and writes the 
     defer std.testing.allocator.free(bytes);
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, bytes, .{});
     defer parsed.deinit();
-    try std.testing.expectEqual(false, parsed.value.object.get("enableSkillCommands").?.bool);
+    const written = parsed.value.object.get("enableSkillCommands") orelse return error.MissingSkillSetting;
+    try std.testing.expect(written == .bool and !written.bool);
     try std.testing.expectEqualStrings("stub", parsed.value.object.get("defaultProvider").?.string);
     try std.testing.expectEqualStrings("stub-1", parsed.value.object.get("defaultModel").?.string);
 }

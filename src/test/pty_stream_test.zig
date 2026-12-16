@@ -188,11 +188,45 @@ pub const SlowSse = struct {
         }
         send(fd, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n") catch return false;
         conn.shutdown(iog.get(), .send) catch {};
+        // A complete request has nothing to drain. Waiting for the peer
+        // to close after [DONE] can time out and stop serving later turns.
+        if (len >= want) return true;
         var drain: [256]u8 = undefined;
         _ = core.providers.oauth_callback.sockRead(fd, &drain, 2_000) catch return false;
         return true;
     }
 };
+
+test "MEM-PTY: a complete SSE reply does not require the client to close before the next turn" {
+    // The Windows stdio socket reader has no receive timeout.
+    if (is_win) return error.SkipZigTest;
+    var stub = SlowSse{
+        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+        .words = &.{"marker"},
+        .gap_ms = 0,
+        .serves = 2,
+    };
+    defer stub.server.deinit(iog.get());
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&stub});
+    defer stub.pokeJoin(thread);
+    var addr = stub.server.socket.address;
+    const first = try addr.connect(iog.get(), .{ .mode = .stream });
+    defer first.close(iog.get());
+    const second = try addr.connect(iog.get(), .{ .mode = .stream });
+    defer second.close(iog.get());
+    for ([_]std.posix.fd_t{ first.socket.handle, second.socket.handle }, [_][]const u8{ "marker0", "marker1" }) |fd, marker| {
+        try SlowSse.send(fd, "POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}");
+        var buf: [2048]u8 = undefined;
+        var len: usize = 0;
+        while (len < buf.len and std.mem.indexOf(u8, buf[0..len], "[DONE]") == null) {
+            const n = try core.providers.oauth_callback.sockRead(fd, buf[len..], 4000);
+            if (n == 0) break;
+            len += n;
+        }
+        try std.testing.expect(std.mem.indexOf(u8, buf[0..len], marker) != null);
+        try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "[DONE]") != null);
+    }
+}
 
 test "PTY Pi profile TUI shows streamed text progressively from a slow SSE stub" {
     const alloc = std.testing.allocator;

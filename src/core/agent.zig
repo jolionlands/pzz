@@ -1091,6 +1091,7 @@ pub const ChildProc = struct {
         };
 
         const stdin_file = proc.stdin orelse return error.BrokenPipe;
+        try nonblockingWindowsInput(stdin_file.handle);
 
         const stdout_file = proc.stdout orelse return error.BrokenPipe;
 
@@ -1600,33 +1601,33 @@ pub const ChildProc = struct {
         }
     }
 
-    /// The parent owns the only writer. Never submit a synchronous Windows
-    /// pipe write larger than its current WriteQuotaAvailable.
+    /// Zig opens the parent end for writing data and attributes. Querying
+    /// FilePipeLocalInformation also needs read access. Instead make this
+    /// synchronous byte-stream handle complete writes with the space available.
+    fn nonblockingWindowsInput(handle: std.os.windows.HANDLE) !void {
+        const win = std.os.windows;
+        const PipeInformation = extern struct { read_mode: u32, completion_mode: u32 };
+        const complete_operation = 1;
+        var mode: PipeInformation = .{ .read_mode = 0, .completion_mode = complete_operation };
+        var iosb: win.IO_STATUS_BLOCK = undefined;
+        const status = win.ntdll.NtSetInformationFile(handle, &iosb, &mode, @sizeOf(PipeInformation), .Pipe);
+        if (status != .SUCCESS) return error.AgentPipeModeFailed;
+    }
+
+    /// A full pipe may accept zero bytes. sendChecked polls the deadline
+    /// and cancellation before resuming at the exact byte offset.
     fn writeWindows(self: *ChildProc, bytes: []const u8) !usize {
         const win = std.os.windows;
-        const PipeLocal = extern struct {
-            pipe_type: u32,
-            configuration: u32,
-            max_instances: u32,
-            instances: u32,
-            inbound_quota: u32,
-            readable: u32,
-            outbound_quota: u32,
-            writable: u32,
-            state: u32,
-            end: u32,
-        };
-        var info: PipeLocal = undefined;
         var iosb: win.IO_STATUS_BLOCK = undefined;
-        const status = win.ntdll.NtQueryInformationFile(self.stdin_file.handle, &iosb, &info, @sizeOf(PipeLocal), @fromBackingInt(@intCast(24))); // FilePipeLocalInformation
-        switch (@backingInt(status)) {
-            0 => {},
-            0xC000_014B, 0xC000_00B0, 0xC000_00B1 => return error.BrokenPipe,
+        // The child may have sent its hello without reading ours. On a
+        // 4 KiB pipe a full-buffer request can then make no progress.
+        const count: u32 = @intCast(@min(bytes.len, 2048));
+        switch (win.ntdll.NtWriteFile(self.stdin_file.handle, null, null, null, &iosb, bytes.ptr, count, null, null)) {
+            .SUCCESS => return iosb.Information,
+            .PIPE_BUSY => return 0,
+            .PIPE_BROKEN, .PIPE_DISCONNECTED, .PIPE_CLOSING => return error.BrokenPipe,
             else => return error.WriteFailed,
         }
-        const count = @min(bytes.len, info.writable, 4096);
-        if (count != 0) try self.stdin_file.writeStreamingAll(iog.get(), bytes[0..count]);
-        return count;
     }
 
     fn recv(self: *ChildProc) !Frame {
@@ -4015,9 +4016,14 @@ test "windows: the child answers through the inherited RPC pipe" {
 
     // comes back over the inherited RPC handle.
 
-    const res = try child.runReq(.{ .id = "job-handle", .prompt = "through the pipe" });
-
-    try testing.expectEqualStrings("echo:through the pipe", res.out.?.text);
+    // Cross several 4 KiB pipe buffers and verify every byte, including
+    // the boundary between a short write and the next attempt.
+    var prompt: [12345]u8 = undefined;
+    for (&prompt, 0..) |*b, i| b.* = 'a' + @as(u8, @intCast(i % 26));
+    const res = try child.runReqTimeout(.{ .id = "job-handle", .prompt = &prompt }, 10_000);
+    const text = (res.out orelse return error.MissingAnswer).text;
+    try testing.expect(std.mem.startsWith(u8, text, "echo:"));
+    try testing.expectEqualStrings(&prompt, text["echo:".len..]);
 
     try testing.expect(res.done != null);
 }
@@ -4368,6 +4374,7 @@ const FleetRpcPipe = struct {
         child.send_failed = false;
         errdefer child.rpc_file.close(iog.get());
         errdefer child.stdin_file.close(iog.get());
+        if (is_windows) try ChildProc.nonblockingWindowsInput(child.stdin_file.handle);
         child.alloc = testing.allocator;
         child.el = try EventLoop.init();
         errdefer child.el.deinit();
@@ -4589,6 +4596,7 @@ test "PZZ fleet RPC stops sending when a child handshakes and then ignores input
             probe.stop_after_checks = 4;
             const result = try child.runReqControlled(req, 10_000, &ps, &probe.control);
             try testing.expectEqual(Stop.canceled, result.done.?.stop);
+            try testing.expect(child.send_failed);
             // The canceled line was only partly written. Retrying must fail
             // without appending a new JSON frame to that prefix.
             try testing.expectError(error.BrokenPipe, child.runReqTimeout(.{ .id = "retry", .prompt = "no" }, 500));

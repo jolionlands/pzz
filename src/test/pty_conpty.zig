@@ -211,7 +211,13 @@ fn appendQuoted(alloc: std.mem.Allocator, out: *std.ArrayList(u8), arg: []const 
 extern "kernel32" fn GetLastError() callconv(.winapi) DWORD;
 extern "kernel32" fn CancelIoEx(h: HANDLE, ov: ?*anyopaque) callconv(.winapi) BOOL;
 
-const overall_deadline_ms: i64 = 60_000;
+fn watchdogBudgetMs(steps: []const InteractiveStep) i64 {
+    // The memory workload streams 34 saved turns. At 60 seconds the ARM
+    // debug runner was still making progress through turn 20. Preserve the
+    // ordinary watchdog and each step's individual timeout.
+    for (steps) |step| if (step == .sample_private) return 180_000;
+    return 60_000;
+}
 const close_grace_ms: i64 = 10_000;
 
 const Spin = struct {
@@ -390,8 +396,8 @@ fn readerMain(sh: *Shared) void {
     }
 }
 
-fn watchdogMain(sh: *Shared) void {
-    const deadline = iog.unixMilli() + overall_deadline_ms;
+fn watchdogMain(sh: *Shared, budget_ms: i64) void {
+    const deadline = iog.unixMilli() + budget_ms;
     var next_snap = iog.unixMilli() + 1000;
     while (!sh.finished.load(.acquire)) {
         // Rolling state file, so a hang anywhere still leaves evidence.
@@ -581,7 +587,7 @@ pub fn runCommandLineInteractive(
         _ = TerminateProcess(sh.proc, 1);
         return err;
     };
-    const watchdog = std.Thread.spawn(.{}, watchdogMain, .{&sh}) catch |err| {
+    const watchdog = std.Thread.spawn(.{}, watchdogMain, .{ &sh, watchdogBudgetMs(steps) }) catch |err| {
         _ = TerminateProcess(sh.proc, 1);
         return err;
     };

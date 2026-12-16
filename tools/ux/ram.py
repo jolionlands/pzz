@@ -494,6 +494,18 @@ class Tui:
         return tree(self.p.pid)
 
 
+def wait_saved(q, reply, timeout=10):
+    """A visible marker can precede the atomic replacement of the session."""
+    marker = reply.encode()
+    deadline = time.monotonic() + timeout
+    while True:
+        if any(marker in f.read_bytes() for f in (q.home / "sessions").rglob("*.jsonl")):
+            return
+        if q.p.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError(f"answer was not saved: {reply}")
+        q.pump(0.1)
+
+
 def mix(q, msg):
     start = len(q.s.seen)
     marker = msg.encode()
@@ -531,6 +543,8 @@ def mix(q, msg):
     if received not in reply:
         if received not in clearansi(q.rx[now:]):
             raise RuntimeError(("reply_missing", q.app, msg, repr(reply[-90:])))
+    if params.mode == "saved":
+        wait_saved(q, received)
     return (stat, at, q.stats(), idx[1])
 
 
@@ -538,6 +552,15 @@ def uiwork(app):
     q = Tui(app)
     try:
         q.pump(3.0)
+        if app == "codex":
+            # The editor can paint before the workspace has an active model.
+            # A prompt sent then may be queued before the timed Enter.
+            def ready():
+                return "gpt-5.2 default" in clearansi(q.rx)
+
+            q.pump(25, ready)
+            if not ready():
+                raise RuntimeError("Codex did not show the configured model in the workspace")
         idle = q.stats()
         q.s.generate = lambda path, b, i: reply(path, "LocalAnswer71" + str(i))
         if params.mode == "saved":

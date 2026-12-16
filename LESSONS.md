@@ -27,6 +27,20 @@ terminal capture can itself stall a test if every read searches every old
 frame. Search the new bytes plus the overlap needed for a split match.
 See [the workload and measurements](docs/ram.md).
 
+Give the model's replay events their own arena at a stable address. The
+file buffer can go away before projection, the decoded document before
+the first read, and the event pages when the reader closes. Avoid passing
+the display loader an arena that retains the large values it trims.
+
+On Windows, run a real child. The parent pipe that Zig opens for writes
+cannot reliably answer a quota query. Select nonblocking byte-stream mode
+and test a full pipe with an unread hello as well as a long echo. A chat
+memory check needs the child process handle, never the shell's counters.
+
+Wait for the final row a test will inspect. A single terminal repaint may
+span several reads. In a multi-request SSE fixture, serve the next request
+after the complete response even if the previous client is slow to close.
+
 ## Keep the selected provider and the request destination together
 
 A reload can change the order of equal model IDs. Enter accepts the

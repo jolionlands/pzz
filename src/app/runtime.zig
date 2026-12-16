@@ -6196,6 +6196,10 @@ fn execWithIoTuiHooksOwned(
         if (run_cmd.new_from_center) try core.session.document.createEmpty(alloc, session_dir, sid);
         fs_store_impl = try core.session.fs_store.Store.init(.{
             .alloc = alloc,
+            // Whole documents grow with every turn. Return their pages
+            // between turns and keep the smaller replay events separate.
+            .work = std.heap.c_allocator,
+            .document_work = std.heap.page_allocator,
             .dir = session_dir,
             .flush = .{
                 .always = {},

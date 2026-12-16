@@ -24,8 +24,9 @@ file does not establish that all the clients completed the workload.
 
 * `CLI` measures a single prompt while the first response is held. The
   timer runs from process launch until receipt of the request body.
-* `TUI` uses a 112 by 36 terminal. The first idle sample is three seconds
-  after launch. Each turn records the pending request, milliseconds from
+* `TUI` uses a 112 by 36 terminal. The first idle sample is at least three
+  seconds after launch. For Codex the runner also waits for the configured
+  model in the workspace. Each turn records the pending request, milliseconds from
   Enter to the request, memory after the answer and request length.
   Saving is off for the short Pi and pz runs. Codex uses `--no-daemon`
   and may make an extra request.
@@ -35,7 +36,8 @@ file does not establish that all the clients completed the workload.
   that the inspector exposes all three distinct answers.
 * `saved` exercises pz session replay. Each response contains 30 reasoning
   deltas and 120 answer deltas including a unique final marker. The runner
-  requires that marker on disk. The two large-output and worker workloads
+  requires each marker on disk before taking its post-turn sample. It fails
+  after ten seconds if a reply is missing. The large-output and worker workloads
   and the saved workload only run against pz binaries.
 
 Memory vectors contain tree RSS in MiB, tree PSS in MiB, process count and
@@ -63,7 +65,26 @@ while editing, a timed-out worker, a hidden draft after resize and a
 live answer that excludes reasoning. Model checks for the child inbox
 and thread dispatch visited 20,322 and 125 distinct states respectively.
 
-## 2026-12-16 check
+## Saved session checks
+
+The old Linux limit allowed 32 MiB of growth. The regression test now
+requires less than 10 MiB of growth between turns 4 and 34. It waits for
+streaming and finishing indicators to clear. On Windows the limit remains
+64 MiB of private commit. The 34-turn workload has a three-minute ConPTY
+watchdog. The per-step and application deadlines are unchanged.
+
+The filesystem store uses pages for the file, decoded model document and
+projected events. Their release points are separate. The reader must still
+return intact messages after the document is gone. The display path keeps
+its own shortening behavior. The B6-F4 tests check these lifetimes.
+
+A single Linux Debug run of the updated test measured 7,036 KiB at
+turn 4 and 7,876 KiB at turn 34. All 87 focused tests passed.
+The workload used Zig 0.17.0, a local SSE server and a fresh profile.
+These two samples measure anonymous resident memory plus swap. They
+exclude shared code and do not measure peak usage while loading the file.
+
+## 2026-12-16 initial check
 
 Zig 0.17.0 on Linux x86-64, Debug, fresh profile, local SSE and 34
 saved turns. The following are single-run regression samples from the
@@ -75,8 +96,8 @@ Use the repeated ReleaseSafe measurements when comparing clients.
 | Freeing allocator with per-thread lists | 10,080 | 62,080 | 52,000 |
 | C allocator | 8,352 | 22,464 | 14,112 |
 
-The bound after turn 4 is 32 MiB on Linux and 64 MiB on Windows. The
-test does not establish a universal cap on application memory. Large tool
+The initial limit after turn 4 was 32 MiB on Linux and 64 MiB on Windows.
+The test does not establish a universal cap on application memory. Large tool
 results, additional workers, loaded extensions and longer histories change
 the workload.
 
@@ -85,7 +106,8 @@ with no matches ran four tests. The two previously failing narrow-view
 checks also passed in a separate 28-test rerun.
 
 The first POSIX spawn regression failed with one extra descriptor.
-An explicit close-on-exec error stream fixed it. The isolated check passed\n5/5 including the four harness tests.
+An explicit close-on-exec error stream fixed it. The isolated check passed
+5/5 including the four harness tests.
 
 ## Allocator comparison
 
