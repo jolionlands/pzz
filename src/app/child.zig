@@ -9,8 +9,8 @@
 //! each. The parent writes to the child's stdin and reads the child's answer
 //! from the pipe the child inherited. The child answers the handshake with a
 //! `hello` frame that carries the same policy hash the parent passed, runs
-//! the turn the `run` frame names, and ends the turn with an `out` frame (the
-//! answer) and a `done` frame.
+//! the turn the `run` frame names, and returns the answer (if any) in an
+//! `out` frame followed by a `done` frame.
 //!
 //! The turn is a pz run of its own: the child parses a command line of its
 //! own (`-p --prompt <the task>`), so the provider, the model, the tools and
@@ -155,18 +155,11 @@ const Channel = struct {
     /// True when the frame that ends the current run was sent.
     terminal: bool = false,
 
-    /// A new run starts: its own answer, error or cancel must be sent, even
-    /// though the previous run of a reused child already ended.
-    fn beginRun(self: *Channel) !void {
-        self.mu.lock(iog.get()) catch return error.LockFailed;
-        defer self.mu.unlock(iog.get());
-        self.terminal = false;
-    }
-
     /// Sends a frame of the protocol.
     fn send(self: *Channel, msg: agent.Msg) !void {
         self.mu.lock(iog.get()) catch return error.LockFailed;
         defer self.mu.unlock(iog.get());
+        if (self.terminal and (msg == .usage or msg == .out)) return;
         try self.sendLocked(msg);
     }
 
@@ -176,6 +169,10 @@ const Channel = struct {
         self.mu.lock(iog.get()) catch return error.LockFailed;
         defer self.mu.unlock(iog.get());
         if (self.terminal) return;
+        try self.sendCancelLocked(id);
+    }
+
+    fn sendCancelLocked(self: *Channel, id: []const u8) !void {
         self.terminal = true;
         try self.sendLocked(.{ .done = .{ .id = id, .stop = .canceled } });
     }
@@ -186,7 +183,7 @@ const Channel = struct {
         defer self.mu.unlock(iog.get());
         if (self.terminal) return;
         self.terminal = true;
-        try self.sendLocked(.{ .out = .{ .id = id, .kind = .text, .text = text } });
+        if (text.len != 0) try self.sendLocked(.{ .out = .{ .id = id, .kind = .text, .text = text } });
         try self.sendLocked(.{ .done = .{ .id = id, .stop = .done } });
     }
 
@@ -212,78 +209,185 @@ const Channel = struct {
     }
 };
 
-/// The frames the parent sent while the child works.
+/// Each decoded frame owns its strings. The consumer borrows the head
+/// request until finishRun, even when the watcher appends another run.
 const Inbox = struct {
+    const Parsed = std.json.Parsed(agent.Frame);
+    const State = enum { accepting, sealed, canceled, overloaded };
+
+    const Pending = struct {
+        request: Parsed,
+        state: State = .accepting,
+        steers: std.ArrayListUnmanaged(Parsed) = .empty,
+
+        fn deinit(self: *Pending, alloc: std.mem.Allocator) void {
+            for (self.steers.items) |msg| msg.deinit();
+            self.steers.deinit(alloc);
+            self.request.deinit();
+        }
+    };
+
     alloc: std.mem.Allocator,
+    channel: *Channel,
     mu: std.Io.Mutex = .init,
-    /// The runs the parent asked for.
-    runs: std.ArrayListUnmanaged(agent.Run) = .empty,
-    /// The messages the parent steered the child with.
-    steers: std.ArrayListUnmanaged([]const u8) = .empty,
-    /// True when the parent closed the channel.
+    runs: std.ArrayListUnmanaged(Pending) = .empty,
+    // Count both kinds of frames, including the borrowed run. Charge the
+    // decoder's arena capacity, including ancillary strings and spare space.
+    max_frames: usize = 64,
+    max_bytes: usize = 8 * agent.max_frame_len,
+    frames: usize = 0,
+    bytes: usize = 0,
+    overloaded: bool = false,
+    canceling: bool = false,
     closed: bool = false,
 
-    /// Frees the queues (the frames themselves belong to the watcher's arena).
     fn deinit(self: *Inbox) void {
+        for (self.runs.items) |*req| req.deinit(self.alloc);
         self.runs.deinit(self.alloc);
-        self.steers.deinit(self.alloc);
     }
 
-    /// A frame that could not be queued is a lost run or steer: the error is
-    /// returned so the watcher reports it and the child fails loudly.
-    fn pushRun(self: *Inbox, req: agent.Run) !void {
-        self.mu.lock(iog.get()) catch return error.LockFailed;
+    /// Take ownership even on error. A steer arriving after its request
+    /// ended must never become an instruction for a later request.
+    fn queue(self: *Inbox, frame: Parsed) !void {
+        errdefer frame.deinit();
+        const bytes = frame.arena.queryCapacity();
+        self.mu.lockUncancelable(iog.get());
         defer self.mu.unlock(iog.get());
-        try self.runs.append(self.alloc, req);
+        const full = self.frames >= self.max_frames or bytes > self.max_bytes - self.bytes;
+        switch (frame.value.msg) {
+            .run => {
+                // One fatal error follows the admitted runs. Never accumulate
+                // rejected IDs or wait for a slot in the only cancel reader.
+                if (full or self.overloaded) {
+                    self.overloaded = true;
+                    frame.deinit();
+                    return;
+                }
+                try self.runs.append(self.alloc, .{ .request = frame });
+            },
+            .steer => |steer| {
+                for (self.runs.items) |*req| {
+                    if (!std.mem.eql(u8, req.request.value.msg.run.id, steer.id)) continue;
+                    if (req.state != .accepting or full) {
+                        if (req.state == .accepting) req.state = .overloaded;
+                        frame.deinit();
+                        return;
+                    }
+                    try req.steers.append(self.alloc, frame);
+                    break;
+                } else {
+                    frame.deinit();
+                    return;
+                }
+            },
+            else => return error.InvalidFrame,
+        }
+        self.frames += 1;
+        self.bytes += bytes;
     }
 
-    fn pushSteer(self: *Inbox, text: []const u8) !void {
-        self.mu.lock(iog.get()) catch return error.LockFailed;
-        defer self.mu.unlock(iog.get());
-        try self.steers.append(self.alloc, text);
+    fn release(self: *Inbox, frame: Parsed) void {
+        self.frames -= 1;
+        self.bytes -= frame.arena.queryCapacity();
     }
 
-    /// A failed lock would read as "closed" or "no work" and lose a run, so
-    /// every inbox operation returns it instead.
-    fn close(self: *Inbox) !void {
-        self.mu.lock(iog.get()) catch return error.LockFailed;
+    /// Only a live head may stop the process. A later job gets its canceled
+    /// terminal in FIFO order. A stale or already answered ID has no effect.
+    fn cancel(self: *Inbox, id: []const u8) !bool {
+        const ch = self.channel;
+        ch.mu.lock(iog.get()) catch return error.LockFailed;
+        defer ch.mu.unlock(iog.get());
+        {
+            self.mu.lockUncancelable(iog.get());
+            defer self.mu.unlock(iog.get());
+            for (self.runs.items, 0..) |*req, i| {
+                if (!std.mem.eql(u8, req.request.value.msg.run.id, id)) continue;
+                // A duplicate can arrive as a queued cancellation becomes
+                // the head. It must not stop the jobs behind that handoff.
+                if (req.state == .canceled) return false;
+                if (i != 0) {
+                    req.state = .canceled;
+                    return false;
+                }
+                if (ch.terminal) return false;
+                req.state = .canceled;
+                self.canceling = true;
+                break;
+            } else return false;
+        }
+        try ch.sendCancelLocked(id);
+        return true;
+    }
+
+    fn close(self: *Inbox) void {
+        self.mu.lockUncancelable(iog.get());
         defer self.mu.unlock(iog.get());
         self.closed = true;
     }
 
-    /// The next run the parent asked for, or null when the parent closed the
-    /// channel and there is no run left.
     fn nextRun(self: *Inbox) !?agent.Run {
         while (true) {
-            self.mu.lock(iog.get()) catch return error.LockFailed;
-            if (self.runs.items.len > 0) {
-                const req = self.runs.orderedRemove(0);
-                self.mu.unlock(iog.get());
-                return req;
+            const next: ?agent.Run = blk: {
+                self.mu.lockUncancelable(iog.get());
+                defer self.mu.unlock(iog.get());
+                if (self.canceling) return null;
+                if (self.runs.items.len > 0) break :blk self.runs.items[0].request.value.msg.run;
+                if (self.overloaded) break;
+                if (self.closed) return null;
+                break :blk null;
+            };
+            if (next) |req| {
+                if (!try self.reject(req.id)) return req;
+                self.finishRun();
+                continue;
             }
-            if (self.closed) {
-                self.mu.unlock(iog.get());
-                return null;
-            }
-            self.mu.unlock(iog.get());
             try iog.sleepNs(2 * std.time.ns_per_ms);
         }
+        try self.channel.send(.{ .err = .{ .code = "child_overloaded", .message = "Child run queue full", .fatal = true } });
+        return error.InboxFull;
     }
 
-    /// The next message the parent steered the child with, or null.
-    fn takeSteer(self: *Inbox) !?[]const u8 {
-        self.mu.lock(iog.get()) catch return error.LockFailed;
+    /// Never write to the parent under the inbox lock.
+    fn reject(self: *Inbox, id: []const u8) !bool {
+        self.mu.lockUncancelable(iog.get());
+        const state = self.runs.items[0].state;
+        self.mu.unlock(iog.get());
+        switch (state) {
+            .overloaded => try self.channel.sendError(id, "child_overloaded", "Child steer queue full"),
+            .canceled => try self.channel.sendCancel(id),
+            .accepting, .sealed => return false,
+        }
+        return true;
+    }
+
+    fn finishRun(self: *Inbox) void {
+        // As in cancel, take the writer lock first. The terminal flag belongs
+        // to the head, including the gap before the main thread picks it up.
+        self.channel.mu.lockUncancelable(iog.get());
+        self.mu.lockUncancelable(iog.get());
+        var req = self.runs.orderedRemove(0);
+        self.release(req.request);
+        for (req.steers.items) |msg| self.release(msg);
+        self.channel.terminal = self.canceling;
+        self.mu.unlock(iog.get());
+        self.channel.mu.unlock(iog.get());
+        req.deinit(self.alloc);
+    }
+
+    fn takeSteer(self: *Inbox) ?Parsed {
+        self.mu.lockUncancelable(iog.get());
         defer self.mu.unlock(iog.get());
-        if (self.steers.items.len == 0) return null;
-        return self.steers.orderedRemove(0);
+        const req = &self.runs.items[0];
+        if (req.state != .accepting) return null;
+        // Close admission under the same lock as the final empty check.
+        if (req.steers.items.len == 0) {
+            req.state = .sealed;
+            return null;
+        }
+        const msg = req.steers.orderedRemove(0);
+        self.release(msg);
+        return msg;
     }
-};
-
-/// What the watcher thread needs.
-const WatcherCtx = struct {
-    alloc: std.mem.Allocator,
-    inbox: *Inbox,
-    channel: *Channel,
 };
 
 /// Reads the frames the parent writes to the child's stdin.
@@ -291,16 +395,11 @@ const WatcherCtx = struct {
 /// The watcher owns the standard input of the child: the turn runs in the
 /// main thread, and only the watcher reads what the parent sends, so a
 /// cancel is seen while the child works.
-fn watcherMain(ctx: *WatcherCtx) void {
-    // The frames borrow this arena, and the main thread reads them after the
-    // watcher is gone. The arena is therefore never freed: the child exits
-    // as soon as the run is over.
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    const alloc = arena.allocator();
+fn watcherMain(inbox: *Inbox) void {
     var buf: [4096]u8 = undefined;
     const stdin_file = std.Io.File.stdin();
     var reader = stdin_file.readerStreaming(iog.get(), &buf);
-    switch (watchFrames(alloc, &reader.interface, ctx.inbox, ctx.channel)) {
+    switch (watchFrames(&reader.interface, inbox)) {
         // The run is over: the parent was told so, and the child stops. The
         // turn in the main thread dies with the process.
         .canceled => std.process.exit(0),
@@ -311,34 +410,51 @@ fn watcherMain(ctx: *WatcherCtx) void {
 /// How the watcher loop ended.
 const WatchEnd = enum { eof, canceled };
 
+/// Fast path borrows the reader buffer. A full buffer is not EOF. A
+/// larger request may span reads up to the protocol's frame limit.
+fn readFrame(reader: *std.Io.Reader, spill: *std.Io.Writer) !?[]const u8 {
+    const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
+        error.ReadFailed => return err,
+        error.StreamTooLong => {
+            _ = reader.streamDelimiterLimit(spill, '\n', .limited(agent.max_frame_len + 1)) catch |stream_err| switch (stream_err) {
+                error.StreamTooLong => return error.FrameTooLarge,
+                else => return stream_err,
+            };
+            if (reader.bufferedLen() != 0) reader.toss(1);
+            return spill.buffered();
+        },
+    } orelse return null;
+    if (raw.len > agent.max_frame_len) return error.FrameTooLarge;
+    return raw;
+}
+
 /// The watcher loop over any reader: queues runs and steers, answers a
 /// cancel, and closes the inbox when the parent closes the channel.
-fn watchFrames(alloc: std.mem.Allocator, reader: *std.Io.Reader, inbox: *Inbox, channel: *Channel) WatchEnd {
+fn watchFrames(reader: *std.Io.Reader, inbox: *Inbox) WatchEnd {
+    const alloc = inbox.alloc;
+    const channel = inbox.channel;
     while (true) {
-        // takeDelimiter consumes the '\n' it stops at, so the next read
-        // starts at the first byte of the next frame.
-        const raw = (reader.takeDelimiter('\n') catch break) orelse break;
+        var spill = std.Io.Writer.Allocating.init(alloc);
+        defer spill.deinit();
+        const raw = (readFrame(reader, &spill.writer) catch |err| {
+            channel.send(.{ .err = .{ .code = "bad_frame", .message = @errorName(err), .fatal = true } }) catch |e| dieOn("report a frame read failure", e);
+            break;
+        }) orelse break;
         if (raw.len == 0) continue;
-        // A frame that does not decode may be the run the parent waits on:
-        // dropping it would leave the parent waiting for its deadline. The
-        // parent is told with a fatal error frame without an id, which ends
-        // its current run (`agent.recvErr`).
         const parsed = agent.decodeSlice(alloc, raw) catch |err| {
             channel.send(.{ .err = .{ .code = "bad_frame", .message = @errorName(err), .fatal = true } }) catch |e| dieOn("report a malformed frame", e);
             continue;
         };
         switch (parsed.value.msg) {
-            .hello => {},
-            .run => |req| inbox.pushRun(req) catch |err| dieOn("queue a run", err),
-            .steer => |steer| inbox.pushSteer(steer.text) catch |err| dieOn("queue a steer", err),
+            .run, .steer => inbox.queue(parsed) catch |err| dieOn("queue a request", err),
             .cancel => |cancel| {
-                channel.sendCancel(cancel.id) catch |err| dieOn("send the cancel frame", err);
-                return .canceled;
+                defer parsed.deinit();
+                if (inbox.cancel(cancel.id) catch |err| dieOn("send the cancel frame", err)) return .canceled;
             },
-            else => {},
+            else => parsed.deinit(),
         }
     }
-    inbox.close() catch |err| dieOn("close the inbox", err);
+    inbox.close();
     return .eof;
 }
 
@@ -350,8 +466,9 @@ const LiveHooks = struct {
     gate: ?budget_mod.ToolGate = null,
     mu: std.Io.Mutex = .init,
     nudge: ?[]u8 = null,
-    /// Last denial text, owned until the next call or deinit.
-    denial: ?[]u8 = null,
+    /// Tool results borrow their denial text until the run ends. Another
+    /// callback can arrive while a previous result is still being consumed.
+    denials: std.ArrayListUnmanaged([]u8) = .empty,
     /// Deadline checkpoint (`checkpointBeforeDeadlineMs`): once the run is
     /// within `checkpoint_ms` of `deadline_ms`, one steer asks for a wrap-up.
     start_ms: i64 = 0,
@@ -362,7 +479,8 @@ const LiveHooks = struct {
 
     fn deinit(self: *LiveHooks) void {
         if (self.nudge) |n| self.alloc.free(n);
-        if (self.denial) |d| self.alloc.free(d);
+        for (self.denials.items) |text| self.alloc.free(text);
+        self.denials.deinit(self.alloc);
     }
 
     fn runHooks(self: *LiveHooks) runtime.RunHooks {
@@ -383,8 +501,10 @@ const LiveHooks = struct {
             if (self.nudge) |old| self.alloc.free(old);
             self.nudge = n;
         }
-        if (self.denial) |old| self.alloc.free(old);
-        self.denial = d.block_reason;
+        if (d.block_reason) |reason| {
+            errdefer self.alloc.free(reason);
+            try self.denials.append(self.alloc, reason);
+        }
         return d.block_reason;
     }
 
@@ -400,9 +520,9 @@ const LiveHooks = struct {
                     self.checkpointed = true;
                     const m = try budget_mod.checkpointMessage(self.alloc, @max(remaining, 0));
                     if (self.nudge) |old| {
-                        defer self.alloc.free(old);
                         defer self.alloc.free(m);
                         self.nudge = try std.fmt.allocPrint(self.alloc, "{s}\n\n{s}", .{ old, m });
+                        self.alloc.free(old);
                     } else self.nudge = m;
                 }
             }
@@ -421,13 +541,122 @@ const LiveHooks = struct {
 
 /// What a turn of the child produced.
 const Turn = struct {
-    /// The answer of the turn.
+    /// Owned by the caller. The first answer can become the steer buffer.
     text: []u8 = "",
     /// The provider usage the turn's responses reported.
     usage: agent.Usage = .{},
     /// Why the turn failed, when it failed.
     err: ?[]const u8 = null,
+
+    fn parse(alloc: std.mem.Allocator, bytes: []const u8) !Turn {
+        return take(alloc, try events.parse(alloc, bytes));
+    }
+
+    fn take(alloc: std.mem.Allocator, result: events.Parsed) Turn {
+        var parsed = result;
+        defer parsed.deinit(alloc);
+        const text = parsed.text;
+        parsed.text = &.{};
+        return .{ .text = text, .usage = parsed.usage };
+    }
 };
+
+/// Consume the JSONL as the provider writes it. Only a split record, the
+/// authoritative result and a small live excerpt survive between writes.
+const EventWriter = struct {
+    writer: std.Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
+    channel: *Channel,
+    id: []const u8,
+    collector: events.Collector,
+    line: std.ArrayListUnmanaged(u8) = .empty,
+    failure: ?anyerror = null,
+    preview: [4096]u8 = undefined,
+    used: usize = 0,
+    next_preview_ms: i64 = 0,
+
+    fn init(alloc: std.mem.Allocator, channel: *Channel, id: []const u8) EventWriter {
+        return .{
+            .channel = channel,
+            .id = id,
+            .collector = .{ .alloc = alloc, .track_calls = false },
+        };
+    }
+
+    fn deinit(self: *EventWriter) void {
+        self.line.deinit(self.collector.alloc);
+        self.collector.deinit();
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *EventWriter = @fieldParentPtr("writer", w);
+        if (self.failure != null) return error.WriteFailed;
+        var written: usize = 0;
+        for (data, 0..) |part, i| {
+            const count = if (i + 1 == data.len) splat else 1;
+            for (0..count) |_| {
+                self.append(part) catch |err| {
+                    self.failure = err;
+                    return error.WriteFailed;
+                };
+                written += part.len;
+            }
+        }
+        return written;
+    }
+
+    fn append(self: *EventWriter, bytes: []const u8) !void {
+        var rest = bytes;
+        while (std.mem.indexOfScalar(u8, rest, '\n')) |i| {
+            if (self.line.items.len == 0) {
+                try self.accept(rest[0..i]);
+            } else {
+                try self.line.appendSlice(self.collector.alloc, rest[0..i]);
+                try self.accept(self.line.items);
+                if (self.line.capacity > 64 * 1024) {
+                    self.line.clearAndFree(self.collector.alloc);
+                } else self.line.clearRetainingCapacity();
+            }
+            rest = rest[i + 1 ..];
+        }
+        if (rest.len != 0) try self.line.appendSlice(self.collector.alloc, rest);
+    }
+
+    fn accept(self: *EventWriter, line: []const u8) !void {
+        const doc = (try self.collector.record(line)) orelse return;
+        defer doc.deinit();
+        const bytes = events.delta(doc.value) orelse return;
+        if (bytes.len == 0) return;
+        var start = bytes.len -| self.preview.len;
+        while (start > 0 and start < bytes.len and bytes[start] & 0xc0 == 0x80) start += 1;
+        const tail = bytes[start..];
+        if (start != 0) self.used = 0;
+        if (self.used + tail.len > self.preview.len) {
+            // Drop at least half at once to avoid moving 4 KiB per token.
+            var drop = @max(self.used / 2, self.used + tail.len - self.preview.len);
+            while (drop < self.used and self.preview[drop] & 0xc0 == 0x80) drop += 1;
+            std.mem.copyForwards(u8, self.preview[0 .. self.used - drop], self.preview[drop..self.used]);
+            self.used -= drop;
+        }
+        @memcpy(self.preview[self.used..][0..tail.len], tail);
+        self.used += tail.len;
+        const now = iog.unixMilli();
+        if (now < self.next_preview_ms) return;
+        self.next_preview_ms = now +| 160;
+        try self.channel.send(.{ .out = .{ .id = self.id, .kind = .preview, .text = self.preview[0..self.used] } });
+    }
+
+    fn finish(self: *EventWriter) !Turn {
+        if (self.failure) |err| return err;
+        if (self.line.items.len != 0) try self.accept(self.line.items);
+        return Turn.take(self.collector.alloc, try self.collector.finish());
+    }
+};
+
+fn appendSteer(alloc: std.mem.Allocator, answer: *std.ArrayListUnmanaged(u8), text: []const u8) !void {
+    try answer.ensureUnusedCapacity(alloc, 2 + text.len);
+    answer.appendSliceAssumeCapacity("\n\n");
+    answer.appendSliceAssumeCapacity(text);
+}
 
 /// Runs one turn of the child: a pz run of its own, with the task the
 /// parent named.
@@ -442,7 +671,7 @@ const Turn = struct {
 /// runs the operations of one handle one at a time, so a terminal probe of
 /// that handle would wait for the watcher's read and the turn would never
 /// start (`cli.selectModeForRun`).
-fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: Args) !Turn {
+fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: Args, channel: *Channel) !Turn {
     var argv: std.ArrayListUnmanaged([]const u8) = .empty;
     defer argv.deinit(alloc);
     // `--mode json` names the mode as `-p` does, and prints the records that
@@ -476,7 +705,7 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
     defer cmd.deinit(alloc);
     switch (cmd) {
         .run => |run_cmd| {
-            var out: std.Io.Writer.Allocating = .init(alloc);
+            var out = EventWriter.init(alloc, channel, req.id);
             defer out.deinit();
             var hooks_state: LiveHooks = .{
                 .alloc = alloc,
@@ -488,12 +717,10 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
             };
             defer hooks_state.deinit();
             const sid = runtime.execWithRunHooks(alloc, run_cmd, null, &out.writer, hooks_state.runHooks()) catch |err| {
-                return .{ .err = @errorName(err) };
+                return .{ .err = @errorName(out.failure orelse err) };
             };
             alloc.free(sid);
-            var parsed = try events.parse(alloc, out.written());
-            defer parsed.deinit(alloc);
-            return .{ .text = try alloc.dupe(u8, parsed.text), .usage = parsed.usage };
+            return out.finish();
         },
         else => return .{ .err = "the child's command line did not name a run" },
     }
@@ -605,7 +832,9 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
     var rpc_writer = rpc_file.writerStreaming(iog.get(), &rpc_buf);
     try agent.closeInheritedFds(args.rpc);
 
-    var channel = Channel{ .alloc = alloc, .writer = &rpc_writer.interface };
+    // RPC input, output and turn buffers are independent of the startup arena.
+    const turn_alloc = std.heap.smp_allocator;
+    var channel = Channel{ .alloc = turn_alloc, .writer = &rpc_writer.interface };
 
     // The handshake: the parent reads this frame first and compares the
     // policy hash with its own.
@@ -615,38 +844,46 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
         .policy_hash = resolved.hash_hex[0..],
     } });
 
-    var inbox = Inbox{ .alloc = alloc };
-    var watcher_ctx = WatcherCtx{ .alloc = alloc, .inbox = &inbox, .channel = &channel };
-    const watcher = try std.Thread.spawn(.{}, watcherMain, .{&watcher_ctx});
+    var inbox = Inbox{ .alloc = turn_alloc, .channel = &channel };
+    defer inbox.deinit();
+    const watcher = try std.Thread.spawn(.{}, watcherMain, .{&inbox});
     defer watcher.join();
 
     while (inbox.nextRun() catch |e| dieOn("take the next run", e)) |req| {
-        channel.beginRun() catch |e| dieOn("start a run", e);
-        const turn = runTurn(alloc, req.prompt, req, limitsForRun(args, req)) catch |err| {
+        defer inbox.finishRun();
+        const turn = runTurn(turn_alloc, req.prompt, req, limitsForRun(args, req), &channel) catch |err| {
             channel.sendError(req.id, "child_failed", @errorName(err)) catch |e| dieOn("report a failed run", e);
             continue;
         };
+        var answer: std.ArrayListUnmanaged(u8) = .fromOwnedSlice(turn.text);
+        defer answer.deinit(turn_alloc);
         if (turn.err) |message| {
             channel.sendError(req.id, "child_failed", message) catch |e| dieOn("report a failed run", e);
             continue;
         }
         // A message the parent steered the child with is a task of its own:
         // the child takes it into account before it answers.
-        var answer = turn.text;
         channel.send(.{ .usage = .{ .id = req.id, .usage = turn.usage } }) catch |e| dieOn("send the usage frame", e);
-        while (inbox.takeSteer() catch |e| dieOn("take a steer", e)) |message| {
-            const steered = runTurn(alloc, message, req, limitsForRun(args, req)) catch |err| {
+        while (inbox.takeSteer()) |steer| {
+            defer steer.deinit();
+            const message = steer.value.msg.steer.text;
+            const steered = runTurn(turn_alloc, message, req, limitsForRun(args, req), &channel) catch |err| {
                 channel.sendError(req.id, "child_failed", @errorName(err)) catch |e| dieOn("report a failed steer", e);
                 break;
             };
+            defer turn_alloc.free(steered.text);
             if (steered.err) |message_text| {
                 channel.sendError(req.id, "child_failed", message_text) catch |e| dieOn("report a failed steer", e);
                 break;
             }
             channel.send(.{ .usage = .{ .id = req.id, .usage = steered.usage } }) catch |e| dieOn("send the usage frame", e);
-            answer = try std.fmt.allocPrint(alloc, "{s}\n\n{s}", .{ answer, steered.text });
+            appendSteer(turn_alloc, &answer, steered.text) catch |err| {
+                channel.sendError(req.id, "child_failed", @errorName(err)) catch |e| dieOn("report a failed steer", e);
+                break;
+            };
         }
-        channel.sendAnswer(req.id, answer) catch |e| dieOn("send the answer", e);
+        if (inbox.reject(req.id) catch |e| dieOn("report a rejected steer", e)) continue;
+        channel.sendAnswer(req.id, answer.items) catch |e| dieOn("send the answer", e);
     }
 }
 
@@ -819,24 +1056,80 @@ test "P20-A a child of an agent with a refinement overlay gets the overlay appen
     try std.testing.expectEqual(@as(usize, 2), argv.items.len);
 }
 
+test "P20 child turn releases parsed records on success and allocation failure" {
+    const native =
+        \\{"type":"provider","event":{"text":"native","tool_call":{"name":"read"}}}
+    ;
+    const pi =
+        \\{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first"}]}}
+        \\{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"last"}]}}
+    ;
+    const Case = struct {
+        fn check(alloc: std.mem.Allocator, bytes: []const u8, want: []const u8) !void {
+            const turn = try Turn.parse(alloc, bytes);
+            defer alloc.free(turn.text);
+            try std.testing.expectEqualStrings(want, turn.text);
+        }
+    };
+    // Exercise a failed shrink of both the text and the tool list.
+    var stable = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    try std.testing.checkAllAllocationFailures(stable.allocator(), Case.check, .{ native, "native" });
+    try std.testing.checkAllAllocationFailures(stable.allocator(), Case.check, .{ native ++ "\n" ++ pi, "last" });
+}
+
+test "P20 child turn owns repeated steer text without reallocating each prefix" {
+    var counter = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    const alloc = counter.allocator();
+    {
+        var answer: std.ArrayListUnmanaged(u8) = .fromOwnedSlice(try alloc.dupe(u8, "first"));
+        defer answer.deinit(alloc);
+        const chunk: [256]u8 = @splat('x');
+        for (0..64) |_| try appendSteer(alloc, &answer, &chunk);
+        var parts = std.mem.splitSequence(u8, answer.items, "\n\n");
+        try std.testing.expectEqualStrings("first", parts.next().?);
+        for (0..64) |_| try std.testing.expectEqualStrings(&chunk, parts.next().?);
+        try std.testing.expect(parts.next() == null);
+        // Count cumulative allocations with in-place growth disabled. Copying
+        // each prefix costs over 32 times the size of this answer.
+        try std.testing.expect(counter.allocated_bytes < 8 * answer.items.len);
+    }
+    try std.testing.expectEqual(counter.allocated_bytes, counter.freed_bytes);
+}
+
+test "P20 child turn keeps its answer intact if a steer cannot fit" {
+    var fail_alloc = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1, .resize_fail_index = 0 });
+    const alloc = fail_alloc.allocator();
+    var answer: std.ArrayListUnmanaged(u8) = .fromOwnedSlice(try alloc.dupe(u8, "first"));
+    defer answer.deinit(alloc);
+    try std.testing.expectError(error.OutOfMemory, appendSteer(alloc, &answer, "next"));
+    try std.testing.expectEqualStrings("first", answer.items);
+}
+
 test "P20 a reused child answers its second run" {
     const a = std.testing.allocator;
     var buf: [4096]u8 = undefined;
     var w = iog.writerFixed(&buf);
     var ch = Channel{ .alloc = a, .writer = &w };
-    // The production run loop opens this boundary after taking each Run.
-    try ch.beginRun();
+    var inbox = Inbox{ .alloc = a, .channel = &ch };
+    defer inbox.deinit();
+    try std.testing.expectEqual(WatchEnd.eof, try feedInbox(&inbox, &.{
+        .{ .run = .{ .id = "r1", .prompt = "a" } },
+        .{ .run = .{ .id = "r2", .prompt = "b" } },
+        .{ .run = .{ .id = "r3", .prompt = "c" } },
+        .{ .run = .{ .id = "r4", .prompt = "d" } },
+    }));
     try ch.sendAnswer("r1", "one");
     try ch.sendError("r1", "late_error", "must not replace its answer");
-    try ch.beginRun();
+    inbox.finishRun();
     try ch.sendAnswer("r2", "two");
     try ch.sendAnswer("r2", "duplicate");
-    try ch.beginRun();
+    inbox.finishRun();
     try ch.sendError("r3", "child_failed", "x");
     try ch.sendAnswer("r3", "late answer");
-    try ch.beginRun();
+    inbox.finishRun();
     try ch.sendError("r4", "child_failed", "y");
     try ch.sendError("r4", "duplicate_error", "must not repeat");
+    inbox.finishRun();
     var lines = std.mem.splitScalar(u8, w.buffered(), '\n');
     var frames: usize = 0;
     var answers: usize = 0;
@@ -878,14 +1171,14 @@ test "P20 a malformed frame from the parent is reported, not dropped" {
     var out_buf: [4096]u8 = undefined;
     var w = iog.writerFixed(&out_buf);
     var ch = Channel{ .alloc = a, .writer = &w };
-    var inbox = Inbox{ .alloc = a };
+    var inbox = Inbox{ .alloc = a, .channel = &ch };
     defer inbox.deinit();
     var r = iog.readerFixed("{not json\n" ++
         "{\"protocol_version\":99,\"seq\":1,\"msg\":{\"run\":{\"id\":\"r9\",\"prompt\":\"p\"}}}\n");
     // The watcher loop over any reader: a frame that does not decode is an
     // error frame (fatal, id null) so the parent's run ends instead of
     // waiting for its deadline.
-    const end = watchFrames(a, &r, &inbox, &ch);
+    const end = watchFrames(&r, &inbox);
     try std.testing.expectEqual(WatchEnd.eof, end);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, w.buffered(), "\"bad_frame\""));
     try std.testing.expectEqual(@as(usize, 0), inbox.runs.items.len);
@@ -897,7 +1190,7 @@ test "P20 a valid run and a cancel are routed by the watcher loop" {
     var out_buf: [4096]u8 = undefined;
     var w = iog.writerFixed(&out_buf);
     var ch = Channel{ .alloc = a, .writer = &w };
-    var inbox = Inbox{ .alloc = a };
+    var inbox = Inbox{ .alloc = a, .channel = &ch };
     defer inbox.deinit();
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
@@ -905,14 +1198,39 @@ test "P20 a valid run and a cancel are routed by the watcher loop" {
     const cancel_line = try agent.encodeLineAlloc(arena.allocator(), .init(2, .{ .cancel = .{ .id = "r1" } }));
     const all = try std.mem.concat(arena.allocator(), u8, &.{ run_line, cancel_line });
     var r = iog.readerFixed(all);
-    const end = watchFrames(arena.allocator(), &r, &inbox, &ch);
+    const end = watchFrames(&r, &inbox);
     try std.testing.expectEqual(WatchEnd.canceled, end);
     try std.testing.expectEqual(@as(usize, 1), inbox.runs.items.len);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "\"canceled\"") != null);
 }
 
+test "P20 child turn releases the budget nudge if checkpoint preparation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn check(alloc: std.mem.Allocator) !void {
+            var state: LiveHooks = .{
+                .alloc = alloc,
+                .nudge = try alloc.dupe(u8, "soft limit"),
+                .deadline_ms = 1,
+                .checkpoint_ms = 1,
+                .armed = true,
+            };
+            defer state.deinit();
+            var arena = std.heap.ArenaAllocator.init(alloc);
+            defer arena.deinit();
+            _ = try LiveHooks.prepareRequest(&state, &.{
+                .alloc = arena.allocator(),
+                .msgs = &.{},
+                .model = "test",
+                .thinking_level = "off",
+            });
+            try std.testing.expect(state.nudge == null);
+        }
+    }.check, .{});
+}
+
 test "P20 child budget uses the public plugin name rather than the plugin kind" {
-    const a = std.testing.allocator;
+    var counter = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const a = counter.allocator();
     var state: LiveHooks = .{
         .alloc = a,
         .gate = .{ .budget = .{ .hard = 1, .block = .{ .names = &.{"todo_write"} } } },
@@ -928,4 +1246,391 @@ test "P20 child budget uses the public plugin name rather than the plugin kind" 
     try std.testing.expect((try LiveHooks.beforeTool(&state, "todo_write", call)) == null);
     const reason = (try LiveHooks.beforeTool(&state, "todo_write", call)).?;
     try std.testing.expect(std.mem.indexOf(u8, reason, "'todo_write' tool is blocked") != null);
+    // Runtime results borrow each denial through the end of the run, even
+    // if another tool has already reached its budget check.
+    const next = (try LiveHooks.beforeTool(&state, "todo_write", call)).?;
+    try std.testing.expect(counter.allocated_bytes - counter.freed_bytes >= reason.len + next.len);
+    try std.testing.expect(std.mem.indexOf(u8, reason, "after 2 tool calls") != null);
+}
+
+test "P20 child watcher accepts a request larger than the read buffer and releases pending frames" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const prompt = try a.alloc(u8, 24 * 1024);
+    defer a.free(prompt);
+    @memset(prompt, 'z');
+    const raw = try agent.encodeLineAlloc(a, .init(1, .{ .run = .{ .id = "r1", .prompt = prompt } }));
+    defer a.free(raw);
+    const steer = try agent.encodeLineAlloc(a, .init(2, .{ .steer = .{ .id = "r1", .text = "check again" } }));
+    defer a.free(steer);
+    const all = try std.mem.concat(a, u8, &.{ raw, steer });
+    defer a.free(all);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "requests", .data = all });
+    const file = try tmp.dir.openFile(iog.get(), "requests", .{ .mode = .read_only });
+    defer file.close(iog.get());
+    var buf: [4096]u8 = undefined;
+    var reader = file.readerStreaming(iog.get(), &buf);
+    var out_buf: [4096]u8 = undefined;
+    var w = iog.writerFixed(&out_buf);
+    var ch = Channel{ .alloc = a, .writer = &w };
+    var inbox = Inbox{ .alloc = a, .channel = &ch };
+    defer inbox.deinit();
+    try std.testing.expectEqual(WatchEnd.eof, watchFrames(&reader.interface, &inbox));
+    try std.testing.expectEqual(@as(usize, 1), inbox.runs.items.len);
+    @memset(&buf, 0);
+    const req = (try inbox.nextRun()) orelse return error.MissingRun;
+    try std.testing.expectEqualStrings(prompt, req.prompt);
+    const queued = inbox.takeSteer() orelse return error.MissingSteer;
+    defer queued.deinit();
+    try std.testing.expectEqualStrings("check again", queued.value.msg.steer.text);
+    try std.testing.expect(inbox.takeSteer() == null);
+    try inbox.queue(try agent.decodeSlice(a, steer));
+    try std.testing.expect(inbox.takeSteer() == null);
+    inbox.finishRun();
+}
+
+test "P20 child watcher reports an oversized frame instead of silently ending the stream" {
+    const a = std.testing.allocator;
+    var raw = try a.alloc(u8, agent.max_frame_len + 2);
+    defer a.free(raw);
+    @memset(raw, 'x');
+    raw[raw.len - 1] = '\n';
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "oversize", .data = raw });
+    const file = try tmp.dir.openFile(iog.get(), "oversize", .{ .mode = .read_only });
+    defer file.close(iog.get());
+    var buf: [4096]u8 = undefined;
+    var reader = file.readerStreaming(iog.get(), &buf);
+    var out_buf: [4096]u8 = undefined;
+    var w = iog.writerFixed(&out_buf);
+    var ch = Channel{ .alloc = a, .writer = &w };
+    var inbox = Inbox{ .alloc = a, .channel = &ch };
+    defer inbox.deinit();
+    try std.testing.expectEqual(WatchEnd.eof, watchFrames(&reader.interface, &inbox));
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "FrameTooLarge") != null);
+    try std.testing.expect(inbox.closed);
+}
+
+fn expectInboxFrames(alloc: std.mem.Allocator) !void {
+    var w = iog.writerFixed(&.{});
+    var ch = Channel{ .alloc = alloc, .writer = &w };
+    var inbox = Inbox{ .alloc = alloc, .channel = &ch };
+    defer inbox.deinit();
+    const msgs = [_]agent.Msg{
+        .{ .run = .{ .id = "first", .prompt = "a" } },
+        .{ .run = .{ .id = "next", .prompt = "b" } },
+        .{ .steer = .{ .id = "next", .text = "b1" } },
+        .{ .steer = .{ .id = "first", .text = "a1" } },
+        .{ .steer = .{ .id = "first", .text = "discard on failure" } },
+        .{ .steer = .{ .id = "next", .text = "b2" } },
+        .{ .steer = .{ .id = "expired", .text = "unused" } },
+    };
+    for (msgs, 1..) |msg, seq| {
+        const encoded = try agent.encodeLineAlloc(std.testing.allocator, .init(@intCast(seq), msg));
+        defer std.testing.allocator.free(encoded);
+        try inbox.queue(try agent.decodeSlice(alloc, encoded));
+    }
+    inbox.close();
+    try std.testing.expectEqualStrings("first", (try inbox.nextRun()).?.id);
+    {
+        const steer = inbox.takeSteer().?;
+        defer steer.deinit();
+        try std.testing.expectEqualStrings("a1", steer.value.msg.steer.text);
+    }
+    // The first request failed while it still had a queued steer.
+    inbox.finishRun();
+    try std.testing.expectEqualStrings("b", (try inbox.nextRun()).?.prompt);
+    for ([_][]const u8{ "b1", "b2" }) |expected| {
+        const steer = inbox.takeSteer().?;
+        defer steer.deinit();
+        try std.testing.expectEqualStrings(expected, steer.value.msg.steer.text);
+    }
+    try std.testing.expect(inbox.takeSteer() == null);
+    inbox.finishRun();
+    try std.testing.expect(try inbox.nextRun() == null);
+}
+
+test "P20 child watcher releases runs and isolates failed and pipelined steers on allocation failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, expectInboxFrames, .{});
+}
+
+test "P20 child watcher releases every consumed request before shutdown" {
+    var counter = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const a = counter.allocator();
+    var out_buf: [4096]u8 = undefined;
+    var w = iog.writerFixed(&out_buf);
+    var ch = Channel{ .alloc = a, .writer = &w };
+    var inbox = Inbox{ .alloc = a, .channel = &ch };
+    defer inbox.deinit();
+    const request_line = try agent.encodeLineAlloc(a, .init(1, .{ .run = .{ .id = "r", .prompt = "prompt" } }));
+    defer a.free(request_line);
+    const steer = try agent.encodeLineAlloc(a, .init(2, .{ .steer = .{ .id = "r", .text = "extra" } }));
+    defer a.free(steer);
+    const input = try std.mem.concat(a, u8, &.{ request_line, steer });
+    defer a.free(input);
+    var held: ?usize = null;
+    for (0..64) |_| {
+        var reader = iog.readerFixed(input);
+        try std.testing.expectEqual(WatchEnd.eof, watchFrames(&reader, &inbox));
+        try std.testing.expectEqualStrings("prompt", (try inbox.nextRun()).?.prompt);
+        const msg = inbox.takeSteer().?;
+        try std.testing.expectEqualStrings("extra", msg.value.msg.steer.text);
+        msg.deinit();
+        inbox.finishRun();
+        const used = counter.allocated_bytes - counter.freed_bytes;
+        if (held) |n| try std.testing.expectEqual(n, used);
+        held = used;
+    }
+}
+
+test "PZZ fleet child streams only visible deltas and retains one final answer" {
+    const Case = struct {
+        fn check(a: std.mem.Allocator) !void {
+            var buf: [2048]u8 = undefined;
+            var w = iog.writerFixed(&buf);
+            var ch = Channel{ .alloc = a, .writer = &w };
+            var stream = EventWriter.init(a, &ch, "r");
+            defer stream.deinit();
+            const hidden =
+                \\{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"NEVER"}}
+                \\{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"SECRET"}}
+                \\
+            ;
+            const change =
+                \\{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"wave海"}}
+                \\
+            ;
+            const end =
+                \\{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"wave海!"}],"usage":{"input":12,"output":2}}}
+            ;
+            try stream.append(hidden);
+            try std.testing.expectEqual(@as(usize, 0), w.buffered().len);
+            const split = std.mem.indexOf(u8, change, "海").? + 1;
+            try stream.append(change[0..split]);
+            try std.testing.expectEqual(@as(usize, 0), w.buffered().len);
+            try stream.append(change[split..]);
+            try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "preview") != null);
+            try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "wave") != null);
+            try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "NEVER") == null);
+            try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "SECRET") == null);
+            try stream.append(end);
+            const turn = try stream.finish();
+            defer a.free(turn.text);
+            try std.testing.expectEqualStrings("wave海!", turn.text);
+            try std.testing.expectEqual(@as(u64, 2), turn.usage.output);
+        }
+    };
+    var stable = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    try std.testing.checkAllAllocationFailures(stable.allocator(), Case.check, .{});
+}
+
+test "PZZ fleet child bounds UTF-8 previews and suppresses updates after cancellation" {
+    const a = std.testing.allocator;
+    var buf: [32768]u8 = undefined;
+    var w = iog.writerFixed(&buf);
+    var ch = Channel{ .alloc = a, .writer = &w };
+    var stream = EventWriter.init(a, &ch, "r");
+    defer stream.deinit();
+    const first = "{\"type\":\"provider\",\"event\":{\"text\":\"prefix\"}}\n";
+    try stream.writer.writeAll(first);
+    stream.next_preview_ms = 0;
+    try stream.writer.writeAll("{\"type\":\"provider\",\"event\":{\"text\":\"");
+    const wide: [22000][3]u8 = @splat("海".*);
+    try stream.writer.writeAll(std.mem.asBytes(&wide));
+    try stream.writer.writeAll("\"}}\n");
+    try std.testing.expectEqual(@as(usize, 0), stream.line.capacity);
+    try std.testing.expectEqualStrings(std.mem.asBytes(&wide)[0 .. 1365 * 3], stream.preview[0..stream.used]);
+    try ch.sendCancel("r");
+    const size = w.buffered().len;
+    stream.next_preview_ms = 0;
+    try stream.writer.writeAll(first);
+    try ch.send(.{ .usage = .{ .id = "r", .usage = .{} } });
+    try std.testing.expectEqual(size, w.buffered().len);
+    const turn = try stream.finish();
+    defer a.free(turn.text);
+    try std.testing.expectEqual(@as(usize, 66012), turn.text.len);
+}
+
+test "PZZ fleet broken preview sink propagates the original error" {
+    var w = iog.writerFixed(&.{});
+    var ch = Channel{ .alloc = std.testing.allocator, .writer = &w };
+    var stream = EventWriter.init(std.testing.allocator, &ch, "r");
+    defer stream.deinit();
+    try std.testing.expectError(error.WriteFailed, stream.writer.writeAll("{\"type\":\"provider\",\"event\":{\"text\":\"yes\"}}\n"));
+    try std.testing.expectError(error.WriteFailed, stream.finish());
+}
+
+test "PZZ fleet tool-only answer emits a valid terminal frame without empty output" {
+    const a = std.testing.allocator;
+    var buf: [2048]u8 = undefined;
+    var writer = iog.writerFixed(&buf);
+    var channel = Channel{ .alloc = a, .writer = &writer };
+    try channel.sendAnswer("tool", "");
+    const frame = try agent.decodeSlice(a, std.mem.trimEnd(u8, writer.buffered(), "\n"));
+    defer frame.deinit();
+    try std.testing.expect(frame.value.msg == .done);
+    try std.testing.expectEqualStrings("tool", frame.value.msg.done.id);
+    try std.testing.expectEqual(agent.Stop.done, frame.value.msg.done.stop);
+}
+
+fn feedInbox(inbox: *Inbox, msgs: []const agent.Msg) !WatchEnd {
+    const a = std.testing.allocator;
+    var bytes: std.Io.Writer.Allocating = .init(a);
+    defer bytes.deinit();
+    for (msgs, 1..) |msg, n| {
+        const line = try agent.encodeLineAlloc(a, .init(@intCast(n), msg));
+        defer a.free(line);
+        try bytes.writer.writeAll(line);
+    }
+    var reader = iog.readerFixed(bytes.writer.buffered());
+    return watchFrames(&reader, inbox);
+}
+
+test "PZZ fleet child ignores stale cancels during and between runs" {
+    const a = std.testing.allocator;
+    var buf: [2048]u8 = undefined;
+    var writer = iog.writerFixed(&buf);
+    var ch = Channel{ .alloc = a, .writer = &writer };
+    var inbox = Inbox{ .alloc = a, .channel = &ch };
+    defer inbox.deinit();
+    try std.testing.expectEqual(WatchEnd.eof, try feedInbox(&inbox, &.{
+        .{ .cancel = .{ .id = "missing" } },
+        .{ .run = .{ .id = "first", .prompt = "a" } },
+        .{ .run = .{ .id = "next", .prompt = "b" } },
+        .{ .cancel = .{ .id = "missing" } },
+    }));
+    try std.testing.expectEqual(@as(usize, 0), writer.buffered().len);
+    try std.testing.expectEqualStrings("first", (try inbox.nextRun()).?.id);
+    try ch.sendAnswer("first", "ok");
+    const size = writer.buffered().len;
+    try std.testing.expectEqual(WatchEnd.eof, try feedInbox(&inbox, &.{
+        .{ .cancel = .{ .id = "first" } },
+    }));
+    inbox.finishRun();
+    try std.testing.expectEqual(WatchEnd.eof, try feedInbox(&inbox, &.{
+        .{ .cancel = .{ .id = "first" } },
+    }));
+    try std.testing.expectEqual(size, writer.buffered().len);
+    try std.testing.expectEqual(WatchEnd.canceled, try feedInbox(&inbox, &.{
+        .{ .cancel = .{ .id = "next" } },
+    }));
+    const last = try agent.decodeSlice(a, std.mem.trimEnd(u8, writer.buffered()[size..], "\n"));
+    defer last.deinit();
+    try std.testing.expectEqualStrings("next", last.value.msg.done.id);
+    try std.testing.expectEqual(agent.Stop.canceled, last.value.msg.done.stop);
+}
+
+test "PZZ fleet child reports canceled and overloaded jobs in admission order" {
+    const a = std.testing.allocator;
+    var buf: [2048]u8 = undefined;
+    var writer = iog.writerFixed(&buf);
+    var ch = Channel{ .alloc = a, .writer = &writer };
+    var inbox = Inbox{ .alloc = a, .channel = &ch, .max_frames = 4 };
+    defer inbox.deinit();
+    try std.testing.expectEqual(WatchEnd.eof, try feedInbox(&inbox, &.{
+        .{ .run = .{ .id = "first", .prompt = "a" } },
+        .{ .run = .{ .id = "second", .prompt = "b" } },
+        .{ .run = .{ .id = "third", .prompt = "c" } },
+        .{ .steer = .{ .id = "third", .text = "accepted" } },
+        .{ .steer = .{ .id = "third", .text = "too many" } },
+        .{ .run = .{ .id = "fourth", .prompt = "d" } },
+        .{ .run = .{ .id = "fifth", .prompt = "e" } },
+        .{ .cancel = .{ .id = "second" } },
+    }));
+    try std.testing.expectEqual(@as(usize, 4), inbox.frames);
+    try std.testing.expectEqual(@as(usize, 0), writer.buffered().len);
+    const first = (try inbox.nextRun()).?;
+    try std.testing.expectEqualStrings("first", first.id);
+    try ch.sendAnswer(first.id, "");
+    inbox.finishRun();
+    try std.testing.expect(!try inbox.cancel("second"));
+    try std.testing.expectError(error.InboxFull, inbox.nextRun());
+    try std.testing.expectEqual(@as(usize, 0), inbox.frames);
+    try std.testing.expectEqual(@as(usize, 0), inbox.bytes);
+    var lines = std.mem.tokenizeScalar(u8, writer.buffered(), '\n');
+    for (0..4) |i| {
+        const frame = try agent.decodeSlice(a, lines.next() orelse return error.MissingTerminal);
+        defer frame.deinit();
+        switch (i) {
+            0, 1 => {
+                try std.testing.expect(frame.value.msg == .done);
+                const done = frame.value.msg.done;
+                try std.testing.expectEqualStrings(if (i == 0) "first" else "second", done.id);
+                try std.testing.expectEqual(if (i == 0) agent.Stop.done else agent.Stop.canceled, done.stop);
+            },
+            else => {
+                try std.testing.expect(frame.value.msg == .err);
+                const err = frame.value.msg.err;
+                try std.testing.expectEqualStrings("child_overloaded", err.code);
+                if (i == 2) {
+                    try std.testing.expectEqualStrings("third", err.id.?);
+                } else {
+                    try std.testing.expect(err.id == null and err.fatal);
+                }
+            },
+        }
+    }
+    try std.testing.expect(lines.next() == null);
+}
+
+test "PZZ fleet child releases decoded capacity and rejects aggregate steer overflow" {
+    const a = std.testing.allocator;
+    var buf: [2048]u8 = undefined;
+    var writer = iog.writerFixed(&buf);
+    var ch = Channel{ .alloc = a, .writer = &writer };
+    var inbox = Inbox{ .alloc = a, .channel = &ch };
+    defer inbox.deinit();
+    try std.testing.expectEqual(WatchEnd.eof, try feedInbox(&inbox, &.{
+        .{ .run = .{ .id = "job", .prompt = "hello", .system_prompt = "role" } },
+    }));
+    const req = (try inbox.nextRun()).?;
+    const run_bytes = inbox.bytes;
+    const raw = try agent.encodeLineAlloc(a, .init(2, .{ .steer = .{ .id = "job", .text = "again" } }));
+    defer a.free(raw);
+    const steer = try agent.decodeSlice(a, raw);
+    inbox.max_bytes = run_bytes + steer.arena.queryCapacity();
+    try inbox.queue(steer);
+    try std.testing.expectEqual(inbox.max_bytes, inbox.bytes);
+    const taken = inbox.takeSteer() orelse return error.MissingSteer;
+    taken.deinit();
+    try std.testing.expectEqual(run_bytes, inbox.bytes);
+    try inbox.queue(try agent.decodeSlice(a, raw));
+    try inbox.queue(try agent.decodeSlice(a, raw));
+    try std.testing.expectEqual(inbox.max_bytes, inbox.bytes);
+    try std.testing.expect(inbox.takeSteer() == null);
+    try std.testing.expect(try inbox.reject(req.id));
+    inbox.finishRun();
+    try std.testing.expectEqual(@as(usize, 0), inbox.bytes);
+    try std.testing.expectEqual(@as(usize, 0), inbox.frames);
+    try std.testing.expect(try inbox.nextRun() == null);
+    const frame = try agent.decodeSlice(a, std.mem.trimEnd(u8, writer.buffered(), "\n"));
+    defer frame.deinit();
+    try std.testing.expect(frame.value.msg == .err);
+    try std.testing.expectEqualStrings("job", frame.value.msg.err.id.?);
+    try std.testing.expectEqualStrings("child_overloaded", frame.value.msg.err.code);
+}
+
+test "PZZ fleet child still reads cancellation through a full inbox" {
+    const a = std.testing.allocator;
+    var buf: [2048]u8 = undefined;
+    var writer = iog.writerFixed(&buf);
+    var ch = Channel{ .alloc = a, .writer = &writer };
+    var inbox = Inbox{ .alloc = a, .channel = &ch, .max_frames = 2 };
+    defer inbox.deinit();
+    try std.testing.expectEqual(WatchEnd.canceled, try feedInbox(&inbox, &.{
+        .{ .run = .{ .id = "first", .prompt = "a" } },
+        .{ .steer = .{ .id = "first", .text = "already queued" } },
+        .{ .run = .{ .id = "excess", .prompt = "b" } },
+        .{ .cancel = .{ .id = "excess" } },
+        .{ .cancel = .{ .id = "first" } },
+    }));
+    try std.testing.expect(try inbox.nextRun() == null);
+    try std.testing.expect(inbox.takeSteer() == null);
+    const frame = try agent.decodeSlice(a, std.mem.trimEnd(u8, writer.buffered(), "\n"));
+    defer frame.deinit();
+    try std.testing.expect(frame.value.msg == .done);
+    try std.testing.expectEqualStrings("first", frame.value.msg.done.id);
+    try std.testing.expectEqual(agent.Stop.canceled, frame.value.msg.done.stop);
 }

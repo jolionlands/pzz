@@ -378,6 +378,26 @@ fn statusDelay(head: std.http.Client.Response.Head, attempt: u64, policy: Reques
     }
 }
 
+/// The std client reports a failed socket as a bare `ReadFailed` or
+/// `WriteFailed` and keeps the cause on the connection (`std/http/Client.zig`,
+/// `Request.receiveHead`: "the `Connection.getReadError` method ... can be
+/// used to get more detailed information"). A reset or timeout while the
+/// request is sent or its head is awaited (a VPN switch, a dropped Wi-Fi) has
+/// to reach `pi_http_error.transportText` as that socket error, so the turn
+/// gets "Connection error." and the retry. A failure with no socket cause (TLS
+/// record, decoder) keeps its bare name and its fatal path.
+pub const SocketCause = std.Io.net.Stream.Reader.Error || std.Io.net.Stream.Writer.Error || error{ ReadFailed, WriteFailed };
+
+pub fn readCause(conn: ?*const std.http.Client.Connection) SocketCause {
+    const c = conn orelse return error.ReadFailed;
+    return c.stream_reader.err orelse error.ReadFailed;
+}
+
+pub fn writeCause(conn: ?*const std.http.Client.Connection) SocketCause {
+    const c = conn orelse return error.WriteFailed;
+    return c.stream_writer.err orelse error.WriteFailed;
+}
+
 fn checkCanceled(cancel: ?*providers.CancelPoll) !void {
     if (cancel) |c| if (c.isCanceled()) return error.Canceled;
     if (providers.start_interrupt.cancel) |c| if (c.isCanceled()) return error.Canceled;
@@ -472,12 +492,17 @@ pub fn retryLoopWithPolicy(
         };
 
         stream.req.transfer_encoding = .{ .content_length = body.len };
-        var bw = try stream.req.sendBodyUnflushed(&stream.send_buf);
-        try bw.writer.writeAll(body);
-        try bw.end();
-        try stream.req.connection.?.flush();
+        // Every write below fails only with `WriteFailed`; the cause is on the
+        // connection.
+        var bw = stream.req.sendBodyUnflushed(&stream.send_buf) catch return writeCause(stream.req.connection);
+        bw.writer.writeAll(body) catch return writeCause(stream.req.connection);
+        bw.end() catch return writeCause(stream.req.connection);
+        stream.req.connection.?.flush() catch return writeCause(stream.req.connection);
 
-        stream.response = try stream.req.receiveHead(&stream.redir_buf);
+        stream.response = stream.req.receiveHead(&stream.redir_buf) catch |err| switch (err) {
+            error.ReadFailed => return readCause(stream.req.connection),
+            else => |e| return e,
+        };
         const status_int: u16 = @intFromEnum(stream.response.head.status);
 
         // On 401 without OAuth: no refresh possible, propagate immediately.

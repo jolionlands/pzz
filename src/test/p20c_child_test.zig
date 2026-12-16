@@ -217,9 +217,33 @@ test "P20C the child answers the handshake and honours a cancel" {
     try std.testing.expectEqualStrings("worker", hello.agent_id);
     try std.testing.expectEqualStrings(resolved.hash_hex[0..], hello.policy_hash);
 
-    // A cancel ends the run: the child answers it with the frame of a
-    // canceled run.
-    _ = try child.stub.run(.{ .id = "subagent-0", .prompt = "the child task" });
+    // Keep the provider local and pending until cancellation. Advancing
+    // just the parent's stub sends no request, so the child must ignore a
+    // cancel for that unknown ID.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true });
+    defer server.deinit(iog.get());
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(profile);
+    const models = try std.fmt.allocPrint(
+        alloc,
+        "{{\"providers\":{{\"acme\":{{\"baseUrl\":\"http://127.0.0.1:{d}/v1\",\"api\":\"openai-completions\",\"apiKey\":\"test\"," ++
+            "\"models\":[{{\"id\":\"m\",\"contextWindow\":32000,\"maxTokens\":4096}}]}}}}}}",
+        .{server.socket.address.getPort()},
+    );
+    defer alloc.free(models);
+    try iog.writeFile(tmp.dir, "models.json", models);
+    const frame = try child.stub.run(.{
+        .id = "subagent-0",
+        .prompt = "the child task",
+        .model = "acme/m",
+        .pi_profile = profile,
+    });
+    const line = try core.agent.encodeLineAlloc(alloc, frame);
+    defer alloc.free(line);
+    try child.stdin_file.writeStreamingAll(iog.get(), line);
     const done = try child.cancelReq();
+    try std.testing.expectEqualStrings("subagent-0", done.id);
     try std.testing.expectEqual(core.agent.Stop.canceled, done.stop);
 }

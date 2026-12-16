@@ -219,6 +219,54 @@ the command runs stays available for editing. Pasted control characters are
 part of the paste. If the 8 MiB input buffer fills, pz stops the command so
 you can review the pending input.
 
+## Watching subagents
+
+With subagents enabled, start a worker by name. For example, if your
+profile defines a worker called `scout`, this gives it one minute.
+
+```text
+/run scout[timeoutMs=60000] Find the relevant tests --bg
+```
+
+The status area above the editor shows up to three workers. It includes
+their IDs, mode, elapsed time and time remaining when space allows. In a
+narrow terminal the final 30 seconds take priority over elapsed time.
+Timeouts come first in the summary. A count such as `+2` means two more
+jobs have statuses that did not fit. The default and maximum run time
+are both 30 minutes.
+Completed, canceled, failed and timed-out jobs stay in the strip for ten
+seconds. The inspector keeps the 20 most recent completed background
+jobs from the current session.
+
+Open the inspector with **F6** or `/subagents-fleet`. When another binding
+uses F6, the strip shows the available shortcut, F7 or F8. Narrow terminals
+open on the worker list. Press Enter to read the selected worker's details.
+
+| Key | Action |
+| --- | --- |
+| j / k or Down / Up | Select the next or previous worker |
+| J / K or Page Down / Page Up | Scroll the selected worker's output |
+| Enter | Switch between the roster and detail view |
+| p | Show the original task or return to the list |
+| s | Write a message to a running background worker |
+| D | Request a stop and confirm the target with Enter or Y |
+| Esc | Cancel the current action or close the inspector |
+
+The inspector shows the latest visible answer while a worker is replying.
+Only the selected worker's output is loaded for display. The transcript
+preview shows at most the last 200 lines within a 24 KiB window. A finishing
+worker has stopped taking messages. Stop and steer controls depend on the
+current policy.
+
+Without `--bg`, a foreground worker leaves the editor available for drafting.
+Close the inspector before pressing Esc to stop the foreground run. Use
+`/subagents-detach` to let the job finish in the background.
+
+A model that started background work can request the answer with
+`bg_wait({id: "subagent-1"})`. A shorter `timeoutMs` on the wait leaves
+active workers running. With `all: true`, completed results share a 64 KiB
+answer budget. A clipped result includes the call to fetch that answer by ID.
+
 ## Background jobs
 
 `/bg` runs a command in the background:

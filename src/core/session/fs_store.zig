@@ -14,6 +14,7 @@ pub const Store = struct {
     /// the file it could not write.
     dir_path: ?[]const u8,
     wr: writer.Writer,
+    replay_alloc: std.mem.Allocator,
     replay_opts: reader.Opts,
     /// A publish failed and the caller that published has seen it.
     known_failure: bool = false,
@@ -26,6 +27,9 @@ pub const Store = struct {
         /// The allocator for a publish or replay. It must release memory
         /// when the flush ends or the last borrowed replay event expires.
         work: std.mem.Allocator = std.heap.smp_allocator,
+        /// Optional backing for the file, decoded document and model event
+        /// arenas. Their pages can be returned at three different times.
+        document_work: ?std.mem.Allocator = null,
         /// The path the session directory was opened from, for the messages
         /// that name a file.
         dir_path: ?[]const u8 = null,
@@ -34,13 +38,14 @@ pub const Store = struct {
     pub fn init(cfg: Init) !Store {
         const wr = try writer.Writer.init(cfg.alloc, cfg.dir, .{
             .flush = cfg.flush,
-            .work = cfg.work,
+            .work = cfg.document_work orelse cfg.work,
         });
         return .{
             .alloc = cfg.alloc,
             .dir = cfg.dir,
             .dir_path = cfg.dir_path,
             .wr = wr,
+            .replay_alloc = cfg.work,
             .replay_opts = cfg.replay,
         };
     }
@@ -61,19 +66,22 @@ pub const Store = struct {
         try self.wr.flushSid(sid);
         // The run's allocator can be an arena. Neither the temporary document
         // nor the reader's events should accumulate across prompts in it.
-        const work = self.wr.work;
+        const work = self.replay_alloc;
         const owned = try work.create(OwnedReplay);
         errdefer work.destroy(owned);
+        // The allocator stored by ReplayReader must keep the same address
+        // until its last borrowed event expires. Views still release their
+        // untrimmed inputs as soon as display.load has shortened them.
+        owned.* = .{ .alloc = work, .rdr = undefined, .model_events = .init(self.wr.work) };
+        errdefer owned.model_events.deinit();
+        const events = if (mode == .model) owned.model_events.allocator() else work;
         const result = switch (mode) {
-            .model => reader.ReplayReader.init(work, self.dir, sid, self.replay_opts),
+            .model => reader.ReplayReader.initForStore(events, self.wr.work, self.dir, sid, self.replay_opts),
             .view => reader.ReplayReader.initView(work, self.dir, sid, self.replay_opts),
         };
-        owned.* = .{
-            .alloc = work,
-            .rdr = result catch |err| switch (err) {
-                error.FileNotFound => try self.pendingShell(sid, work),
-                else => return err,
-            },
+        owned.rdr = result catch |err| switch (err) {
+            error.FileNotFound => try self.pendingShell(sid, events),
+            else => return err,
         };
         return &owned.reader;
     }
@@ -157,6 +165,7 @@ const OwnedReplay = struct {
     reader: session.Reader = .{ .vt = &session.Reader.Bind(@This(), @This().next, @This().deinit).vt },
     alloc: std.mem.Allocator,
     rdr: reader.ReplayReader,
+    model_events: std.heap.ArenaAllocator,
 
     fn next(self: *OwnedReplay) !?session.Event {
         return self.rdr.next();
@@ -164,6 +173,7 @@ const OwnedReplay = struct {
 
     fn deinit(self: *OwnedReplay) void {
         self.rdr.deinit();
+        self.model_events.deinit();
         const alloc = self.alloc;
         alloc.destroy(self);
     }
