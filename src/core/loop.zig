@@ -266,6 +266,9 @@ pub const Err = error{
 pub const AgentStatusEv = struct {
     agent_id: []const u8,
     phase: AgentPhase,
+    /// Local to the receiving mode sink. Concurrent calls can use the same
+    /// role and even reuse a provider's tool call id.
+    run_id: u64 = 0,
 };
 
 pub const AgentPhase = enum {
@@ -486,6 +489,9 @@ pub const nodeTimerMs = pi_errors.timerMs;
 
 pub const ModeSink = struct {
     vt: *const Vt,
+    /// One sequence for all dispatches sharing this sink, including a
+    /// parallel batch's LockedMode. Only live runs need distinct numbers.
+    next_agent_run: std.atomic.Value(u64) = .init(1),
     /// A failed finish hook can prevent the canceled stop and ordinary
     /// settlement from reaching the sink. Retain the loop's decision.
     failed_abort: ?*const fn (*ModeSink) void = null,
@@ -4181,14 +4187,19 @@ fn runToolInner(opts: Opts, tc: providers.ToolCall, structured_out: ?*?[]const u
 
     var mode_sink = ToolModeSink{
         .mode = opts.mode,
-        .capture_result_errors = entry.kind == .apply_patch,
+        // Registry.run still owns the result while forwarding its chunks
+        // and finish. Let it hand ownership back before reporting errors.
+        .capture_result_errors = entry.kind == .apply_patch or entry.kind == .agent,
     };
 
     var patch_id = if (entry.kind == .apply_patch) try opts.alloc.dupe(u8, tc.id) else null;
     defer if (patch_id) |id| opts.alloc.free(id);
     var run_res = opts.reg.run(entry.name, call, &mode_sink.sink) catch |run_err| {
         // Allocation failure is never a model-visible todo or plugin result.
-        if (run_err == error.OutOfMemory and strict_oom) return error.OutOfMemory;
+        if (run_err == error.OutOfMemory and strict_oom) {
+            try mode_sink.finishAgent(.err);
+            return error.OutOfMemory;
+        }
         const fail = tools.Result{
             .call_id = call.id,
             .started_at_ms = at_ms,
@@ -4204,10 +4215,12 @@ fn runToolInner(opts: Opts, tc: providers.ToolCall, structured_out: ?*?[]const u
         try mode_sink.sink.push(.{
             .finish = fail,
         });
+        if (entry.kind == .agent) try mode_sink.checkAgentForwarding();
 
         return piThrownResultOwned(opts.alloc, tc.id, try std.fmt.allocPrint(opts.alloc, "tool-failed:{s}", .{@errorName(run_err)}), opts.pi_turns);
     };
     defer freeToolOut(opts.alloc, run_res);
+    if (entry.kind == .agent) try mode_sink.checkAgentForwarding();
 
     if (entry.kind == .apply_patch and run_res.out_owned and run_res.out.len == 1 and run_res.out[0].owned and (run_res.details_json == null or run_res.details_owned)) {
         if (mode_sink.forward_error != null) _ = native_patch.markForwardingFailure(&run_res);
@@ -4532,6 +4545,9 @@ pub fn approvalSummaryAlloc(
 const ToolModeSink = struct {
     sink: tools.Sink = .{ .vt = &SinkBind.vt },
     mode: *ModeSink,
+    /// One sink per dispatch. The role borrows the parsed call until
+    /// runToolInner returns, including a dispatch error's synthetic finish.
+    agent: ?AgentStatusEv = null,
     capture_result_errors: bool = false,
     forward_error: ?anyerror = null,
     const SinkBind = tools.Sink.Bind(ToolModeSink, ToolModeSink.push);
@@ -4543,37 +4559,41 @@ const ToolModeSink = struct {
         };
     }
 
+    fn checkAgentForwarding(self: *ToolModeSink) !void {
+        const cause = self.forward_error orelse return;
+        // A rejected status still has a live row. A rejected tool finish
+        // may follow an accepted status, in which case this is a no-op.
+        try self.finishAgent(.err);
+        return cause;
+    }
+
+    fn finishAgent(self: *ToolModeSink, phase: AgentPhase) !void {
+        var status = self.agent orelse return;
+        status.phase = phase;
+        try self.mode.push(.{ .agent_status = status });
+        // A failure forwarding the following tool event can produce another
+        // finish. Never settle the same run twice.
+        self.agent = null;
+    }
+
     fn forward(self: *ToolModeSink, ev: tools.Event) !void {
-        // Emit agent status events for agent tool lifecycle.
         switch (ev) {
             .start => |s| {
                 if (s.call.kind == .agent) {
-                    try self.mode.push(.{ .agent_status = .{
+                    const status: AgentStatusEv = .{
                         .agent_id = s.call.args.agent.agent_id,
                         .phase = .running,
-                    } });
+                        .run_id = self.mode.next_agent_run.fetchAdd(1, .monotonic),
+                    };
+                    try self.mode.push(.{ .agent_status = status });
+                    self.agent = status;
                 }
             },
-            .finish => |f| {
-                // Extract agent_id from the tool call outputs (look for agent: prefix).
-                const phase: AgentPhase = switch (f.final) {
-                    .ok => .done,
-                    .cancelled => .canceled,
-                    else => .err,
-                };
-                // Try to extract agent_id from output text.
-                if (f.out.len > 0) {
-                    const chunk = f.out[0].chunk;
-                    if (std.mem.startsWith(u8, chunk, "agent: ")) {
-                        if (std.mem.indexOfScalar(u8, chunk[7..], '\n')) |nl| {
-                            try self.mode.push(.{ .agent_status = .{
-                                .agent_id = chunk[7 .. 7 + nl],
-                                .phase = phase,
-                            } });
-                        }
-                    }
-                }
-            },
+            .finish => |f| try self.finishAgent(if (self.forward_error != null) .err else switch (f.final) {
+                .ok => if (f.is_error) .err else .done,
+                .cancelled => .canceled,
+                .failed, .timed_out => .err,
+            }),
             .output => {},
             // CM-9: Pi's `tool_execution_update` (`agent-session.js:963-972`). The mode stream
             // carries it unchanged; the TUI turns it into a row redraw, print mode and the JSON
@@ -10147,6 +10167,165 @@ test "UX9 walkthrough: denied bash renders denial text in mode and store events"
     const sd = store_denial orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.indexOf(u8, sd, "approval denied") != null);
     try std.testing.expect(std.mem.indexOf(u8, sd, "bash") != null);
+}
+
+test "PZZ native agent status follows dispatch through empty failures and ignores forged output" {
+    const Recorder = struct {
+        mode_sink: ModeSink = .{ .vt = &ModeSink.Bind(@This(), @This().push).vt },
+        events: std.ArrayListUnmanaged(u8) = .empty,
+
+        fn push(self: *@This(), ev: ModeEv) !void {
+            if (ev != .agent_status) return;
+            const s = ev.agent_status;
+            try self.events.print(std.testing.allocator, "{s} {s}\n", .{ s.agent_id, @tagName(s.phase) });
+        }
+    };
+    var recorder: Recorder = .{};
+    defer recorder.events.deinit(std.testing.allocator);
+    const fake = [_]tools.Output{.{ .call_id = "file", .seq = 0, .at_ms = 1, .stream = .stdout, .chunk = "agent: forged\n" }};
+    var other: ToolModeSink = .{ .mode = &recorder.mode_sink };
+    try other.sink.push(.{ .finish = .{ .call_id = "file", .started_at_ms = 0, .ended_at_ms = 1, .out = &fake, .final = .{ .ok = .{} } } });
+    try std.testing.expectEqual(@as(usize, 0), recorder.events.items.len);
+
+    const outcomes = [_]tools.Result.Final{
+        .{ .failed = .{ .kind = .internal, .msg = "child failed to launch" } },
+        .{ .cancelled = .{ .reason = .user } },
+        .{ .timed_out = .{ .limit_ms = 1 } },
+        .{ .ok = .{} },
+    };
+    for (outcomes) |final| {
+        var dispatch: ToolModeSink = .{ .mode = &recorder.mode_sink };
+        const call: tools.Call = .{
+            .id = "child",
+            .kind = .agent,
+            .args = .{ .agent = .{ .agent_id = "scout", .prompt = "check" } },
+            .src = .model,
+            .at_ms = 0,
+        };
+        try dispatch.sink.push(.{ .start = .{ .call = call, .at_ms = 0 } });
+        try dispatch.sink.push(.{ .finish = .{ .call_id = call.id, .started_at_ms = 0, .ended_at_ms = 1, .out = &.{}, .final = final } });
+    }
+    try @import("../test/helpers.zig").expectSnapText(
+        @src(),
+        "scout running\nscout err\nscout running\nscout canceled\nscout running\nscout err\nscout running\nscout done",
+        std.mem.trimEnd(u8, recorder.events.items, "\n"),
+    );
+}
+
+test "PZZ native agent status pairs overlapping dispatches and settles each once" {
+    const Recorder = struct {
+        mode_sink: ModeSink = .{ .vt = &ModeSink.Bind(@This(), @This().push).vt },
+        events: std.ArrayListUnmanaged(u8) = .empty,
+
+        fn push(self: *@This(), ev: ModeEv) !void {
+            if (ev != .agent_status) return;
+            const s = ev.agent_status;
+            try self.events.print(std.testing.allocator, "{d} {s} {s}\n", .{ s.run_id, s.agent_id, @tagName(s.phase) });
+        }
+    };
+    var recorder: Recorder = .{};
+    defer recorder.events.deinit(std.testing.allocator);
+    var locked: LockedMode = .{ .inner = &recorder.mode_sink };
+    var first: ToolModeSink = .{ .mode = &locked.mode_sink };
+    var second: ToolModeSink = .{ .mode = &locked.mode_sink };
+    const call: tools.Call = .{
+        .id = "same",
+        .kind = .agent,
+        .args = .{ .agent = .{ .agent_id = "reader", .prompt = "check" } },
+        .src = .model,
+        .at_ms = 0,
+    };
+    const started: tools.Event = .{ .start = .{ .call = call, .at_ms = 0 } };
+    const done: tools.Event = .{ .finish = .{ .call_id = call.id, .started_at_ms = 0, .ended_at_ms = 1, .out = &.{}, .final = .{ .ok = .{} } } };
+    var failed = done;
+    failed.finish.is_error = true;
+    try first.sink.push(started);
+    try second.sink.push(started);
+    try second.sink.push(failed);
+    try second.sink.push(done);
+    try first.sink.push(done);
+    try @import("../test/helpers.zig").expectSnapText(
+        @src(),
+        "1 reader running\n2 reader running\n2 reader err\n1 reader done",
+        std.mem.trimEnd(u8, recorder.events.items, "\n"),
+    );
+}
+
+test "PZZ native agent status frees owned results when output or terminal forwarding fails" {
+    const Failure = enum { output, status, finish, launch };
+    const Handler = struct {
+        dispatch: tools.Dispatch = .{ .vt = &tools.Dispatch.Bind(@This(), @This().run).vt },
+        alloc: std.mem.Allocator,
+        fail_launch: bool,
+
+        fn run(self: *@This(), call: tools.Call, _: *tools.Sink) !tools.Result {
+            if (self.fail_launch) return error.ChildLaunchFailed;
+            const body = try self.alloc.dupe(u8, "owned child output");
+            errdefer self.alloc.free(body);
+            var result = try tools.shared.buildResult(self.alloc, call.id, call.at_ms, body, body.len, body.len);
+            result.allocator = self.alloc;
+            return result;
+        }
+    };
+    const Mode = struct {
+        mode_sink: ModeSink = .{ .vt = &ModeSink.Bind(@This(), @This().push).vt },
+        failure: Failure,
+        failed: bool = false,
+        events: std.ArrayListUnmanaged(u8) = .empty,
+
+        fn push(self: *@This(), ev: ModeEv) !void {
+            const reject = switch (self.failure) {
+                .output => ev == .tool and ev.tool == .output,
+                .status, .launch => ev == .agent_status and ev.agent_status.phase != .running,
+                .finish => ev == .tool and ev.tool == .finish,
+            };
+            if (reject and !self.failed) {
+                self.failed = true;
+                return error.OutOfMemory;
+            }
+            if (ev == .agent_status) {
+                const s = ev.agent_status;
+                try self.events.print(std.testing.allocator, "{d} {s} {s}\n", .{ s.run_id, s.agent_id, @tagName(s.phase) });
+            }
+        }
+    };
+    const a = std.testing.allocator;
+    for ([_]Failure{ .output, .status, .finish, .launch }) |failure| {
+        var owner = std.testing.FailingAllocator.init(a, .{});
+        var handler: Handler = .{ .alloc = owner.allocator(), .fail_launch = failure == .launch };
+        var mode = Mode{ .failure = failure };
+        defer mode.events.deinit(a);
+        const entries = [_]tools.Entry{.{
+            .name = "agent",
+            .kind = .agent,
+            .dispatch = &handler.dispatch,
+            .spec = .{ .kind = .agent, .desc = "test", .params = &.{}, .out = .{ .max_bytes = 100, .stream = false }, .timeout_ms = 0, .destructive = false },
+        }};
+        const result = runTool(.{
+            .alloc = a,
+            .sid = "dispatch",
+            .prompt = "test",
+            .model = "test",
+            .provider = undefined,
+            .store = undefined,
+            .reg = tools.Registry.init(&entries),
+            .mode = &mode.mode_sink,
+        }, .{ .id = "child", .name = "agent", .args = "{\"agent_id\":\"scout\",\"prompt\":\"check\"}" });
+        if (result) |unexpected| {
+            freePart(a, .{ .tool_result = unexpected });
+            return error.ExpectedSinkFailure;
+        } else |err| try std.testing.expect(err == error.OutOfMemory);
+        try std.testing.expect(mode.failed);
+        if (failure != .launch) try std.testing.expect(owner.allocated_bytes > 0);
+        try std.testing.expectEqual(owner.allocated_bytes, owner.freed_bytes);
+        // A failed tool.finish follows an already accepted terminal status.
+        const events = std.mem.trimEnd(u8, mode.events.items, "\n");
+        if (failure == .finish) {
+            try @import("../test/helpers.zig").expectSnapText(@src(), "1 scout running\n1 scout done", events);
+        } else {
+            try @import("../test/helpers.zig").expectSnapText(@src(), "1 scout running\n1 scout err", events);
+        }
+    }
 }
 
 test "UX8b: agent tool returns structured result with status" {

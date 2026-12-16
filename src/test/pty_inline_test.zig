@@ -931,9 +931,12 @@ test "PZZ live queue modes PTY steering all delivers two separate user messages 
         .{ .wait_for = .{ .text = "Steering mode", .timeout_ms = 8000 } },
         .{ .inject = enter },
         .{ .sleep = 200 },
+        .{ .wait_for = .{ .text = "Esc to close", .timeout_ms = 8000 } },
         .{ .snapshot = "saved" },
         .{ .inject = "\x1b" },
-        .{ .sleep = 250 },
+        // A delayed read can combine Escape with the "b" in "begin" as
+        // Alt+B. Wait until the menu is off the current screen first.
+        if (is_win) .{ .wait_gone = .{ .text = "Esc to close" } } else .{ .wait_for = .{ .text = "Esc to close", .visible = false } },
         .{ .inject = "begin" ++ enter },
         .{ .wait_for = .{ .text = "QBatch0", .timeout_ms = 10000 } },
         .{ .inject = "PendingApple74" ++ enter ++ "PendingPear55" ++ enter },
@@ -1468,6 +1471,20 @@ test "PZZ prompt history PTY cancels and recalls an older prompt for editing in 
     }
 }
 
+// A terminal can deliver the file line before the message counts. Wait
+// for the later row and check the whole report in the same visible frame.
+fn waitForAssistantCount() InteractiveStep {
+    if (is_win) return .{ .wait_for = .{ .text = "Assistant: 1", .timeout_ms = 10000 } };
+    return .{ .wait_for = .{ .text = "Assistant: 1", .timeout_ms = 10000, .visible = true } };
+}
+
+fn expectOneExchange(grid: []const u8) !void {
+    for ([_][]const u8{ "File: In-memory", "User: 1", "Assistant: 1", "32,000", "Context" }) |needle| {
+        errdefer std.debug.print("missing in session report: {s}\n", .{needle});
+        try std.testing.expect(std.mem.indexOf(u8, grid, needle) != null);
+    }
+}
+
 test "PZZ local slash PTY cancels and confirms a local JSONL import" {
     const a = std.testing.allocator;
     var fx = try Fixture.init(a, &.{"UNEXPECTED_REPLY"});
@@ -1505,6 +1522,7 @@ test "PZZ local slash PTY cancels and confirms a local JSONL import" {
         .{ .snapshot = "child" },
         .{ .inject = "/status" ++ enter },
         .{ .wait_for = .{ .text = "File: In-memory", .timeout_ms = 6000 } },
+        waitForAssistantCount(),
         .{ .snapshot = "status" },
         .{ .inject = "\x03\x03" },
         .{ .sleep = 350 },
@@ -1513,7 +1531,7 @@ test "PZZ local slash PTY cancels and confirms a local JSONL import" {
     defer out.deinit(a);
     try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "RestoredReply95") != null);
-    for ([_][]const u8{ "User: 1", "Assistant: 1", "Provider: acme", "Model: m" }) |text|
+    for ([_][]const u8{ "File: In-memory", "User: 1", "Assistant: 1", "Provider: acme", "Model: m" }) |text|
         try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, text) != null);
     try std.testing.expect(std.mem.indexOf(u8, out.output, "UNEXPECTED_REPLY") == null);
     const after = try fx.tmp.dir.readFileAlloc(iog.get(), "source.jsonl", a, .limited(4096));
@@ -1615,6 +1633,7 @@ test "PZZ local slash PTY clones the current conversation without writing a sess
         .{ .wait_for = .{ .text = "Cloned session ", .timeout_ms = 10000 } },
         .{ .inject = "/status" ++ enter },
         .{ .wait_for = .{ .text = "File: In-memory", .timeout_ms = 10000 } },
+        waitForAssistantCount(),
         .{ .snapshot = "memory" },
         .{ .inject = "\x03\x03" },
         .{ .sleep = 500 },
@@ -1622,8 +1641,7 @@ test "PZZ local slash PTY clones the current conversation without writing a sess
     var out = try H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps);
     defer out.deinit(a);
     try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
-    for ([_][]const u8{ "User: 1", "Assistant: 1", "32,000", "Context" }) |needle|
-        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
+    try expectOneExchange(out.snapshots[0].grid);
 }
 
 test "PZZ model route PTY honors the active provider after reload and an explicit switch" {
@@ -1694,6 +1712,7 @@ test "PZZ session report PTY shows in-memory messages and the active model windo
         .{ .sleep = 500 },
         .{ .inject = "/status" ++ enter },
         .{ .wait_for = .{ .text = "File: In-memory", .timeout_ms = 10000 } },
+        waitForAssistantCount(),
         .{ .snapshot = "memory" },
         .{ .inject = "\x03\x03" },
         .{ .sleep = 500 },
@@ -1701,8 +1720,7 @@ test "PZZ session report PTY shows in-memory messages and the active model windo
     var out = try H.runPtyInteractive(a, fx.cwd, &env, fx.argv(), &steps);
     defer out.deinit(a);
     try std.testing.expectEqual(@as(usize, 1), out.snapshots.len);
-    for ([_][]const u8{ "User: 1", "Assistant: 1", "32,000", "Context" }) |needle|
-        try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, needle) != null);
+    try expectOneExchange(out.snapshots[0].grid);
 }
 
 test "PZZ session aliases rename and show status without a provider request" {

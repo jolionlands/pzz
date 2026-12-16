@@ -103,6 +103,18 @@ pub fn repeat(a: Allocator, text: []const u8, count: usize) Allocator.Error![]u8
     return out;
 }
 
+/// Compact duration shared by the activity strip and fleet inspector.
+pub const Duration = struct {
+    seconds: u64,
+
+    pub fn format(self: Duration, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const s = self.seconds;
+        if (s >= 3600) return w.print("{d}h{d:0>2}m", .{ s / 3600, s / 60 % 60 });
+        if (s >= 60) return w.print("{d}m{d:0>2}s", .{ s / 60, s % 60 });
+        return w.print("{d}s", .{s});
+    }
+};
+
 pub fn lineWidth(line: Line) usize {
     var n: usize = 0;
     for (line) |span| n += wc.strwidth(span.text);
@@ -129,6 +141,7 @@ pub fn prefixFitting(text: []const u8, cols: usize) usize {
 /// it took.
 pub fn put(frm: *Frame, x: usize, y: usize, limit: usize, text: []const u8, st: Style) !usize {
     var col = x;
+    var base: ?usize = null;
     var i: usize = 0;
     while (i < text.len) {
         const n = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
@@ -136,10 +149,12 @@ pub fn put(frm: *Frame, x: usize, y: usize, limit: usize, text: []const u8, st: 
         const cp: u21 = std.unicode.utf8Decode(text[i .. i + n]) catch 0xFFFD;
         const cw: usize = wc.wcwidth(cp);
         if (cw == 0) {
+            if (cp >= 0x300) if (base) |b| frm.addMark(b, y, cp);
             i += n;
             continue;
         }
         if (col + cw > limit or col >= frm.w) break;
+        base = col;
         try frm.set(col, y, cp, st);
         col += cw;
         i += n;

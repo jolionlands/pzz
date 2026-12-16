@@ -27,11 +27,6 @@ const RunOut = struct {
     }
 };
 
-const PtyStep = struct {
-    wait_ms: u64 = 0,
-    input: []const u8,
-};
-
 fn pzBinAlloc(alloc: std.mem.Allocator) ![]u8 {
     return try iog.realpathAlloc(alloc, iog.cwd(), build_options.pz_bin_path);
 }
@@ -206,96 +201,6 @@ fn readReady(fd: std.posix.fd_t, out: *std.ArrayList(u8), alloc: std.mem.Allocat
         read_any = true;
         if (n < buf.len) return read_any;
     }
-}
-
-fn runPzPty(
-    alloc: std.mem.Allocator,
-    cwd: []const u8,
-    env: *const std.process.Environ.Map,
-    pz_args: []const []const u8,
-    input: []const u8,
-    pre_ms: u64,
-    post_ms: u64,
-) !RunOut {
-    const steps = [_]PtyStep{
-        .{ .wait_ms = pre_ms, .input = input },
-    };
-    return runPzPtySteps(alloc, cwd, env, pz_args, &steps, post_ms);
-}
-
-fn appendShellArgRef(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, idx: usize) !void {
-    var tmp: [32]u8 = undefined;
-    if (idx < 10) {
-        try buf.appendSlice(alloc, try std.fmt.bufPrint(&tmp, "${d}", .{idx}));
-        return;
-    }
-    try buf.appendSlice(alloc, try std.fmt.bufPrint(&tmp, "${{{d}}}", .{idx}));
-}
-
-fn appendSleepMs(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, ms: u64) !void {
-    if (ms == 0) return;
-    var tmp: [48]u8 = undefined;
-    const text = try std.fmt.bufPrint(&tmp, "sleep {d}.{d:0>3}; ", .{ ms / 1000, ms % 1000 });
-    try buf.appendSlice(alloc, text);
-}
-
-fn runPzPtySteps(
-    alloc: std.mem.Allocator,
-    cwd: []const u8,
-    env: *const std.process.Environ.Map,
-    pz_args: []const []const u8,
-    steps: []const PtyStep,
-    settle_ms: u64,
-) !RunOut {
-    const pz_bin = try pzBinAlloc(alloc);
-    defer alloc.free(pz_bin);
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const step_paths = try alloc.alloc([]u8, steps.len);
-    defer {
-        for (step_paths) |path| alloc.free(path);
-        alloc.free(step_paths);
-    }
-    for (steps, 0..) |step, i| {
-        const rel = try std.fmt.allocPrint(alloc, "step-{d}.in", .{i});
-        defer alloc.free(rel);
-        const tty_input = try ttyInputAlloc(alloc, step.input);
-        defer alloc.free(tty_input);
-        try tmp.dir.writeFile(iog.get(), .{ .sub_path = rel, .data = tty_input });
-        step_paths[i] = try iog.realpathAlloc(alloc, tmp.dir, rel);
-    }
-
-    var script = std.ArrayList(u8).empty;
-    defer script.deinit(alloc);
-    try script.appendSlice(alloc, "{ ");
-    for (steps, 0..) |step, i| {
-        try appendSleepMs(&script, alloc, step.wait_ms);
-        try script.appendSlice(alloc, "cat \"");
-        try appendShellArgRef(&script, alloc, i + 1);
-        try script.appendSlice(alloc, "\"; ");
-    }
-    try appendSleepMs(&script, alloc, settle_ms);
-    // util-linux script takes the command with -c; the positional form used
-    // before is a macOS-ism and only printed "unrecognized option" here.
-    try script.appendSlice(alloc, "} | /usr/bin/script -qec \"");
-    try appendShellArgRef(&script, alloc, steps.len + 1);
-    for (pz_args, 0..) |_, i| {
-        try script.appendSlice(alloc, " \"");
-        try appendShellArgRef(&script, alloc, steps.len + 2 + i);
-        try script.appendSlice(alloc, "\"");
-    }
-    try script.appendSlice(alloc, "\" /dev/null");
-
-    var argv = std.ArrayList([]const u8).empty;
-    defer argv.deinit(alloc);
-    try argv.appendSlice(alloc, &.{ "/bin/sh", "-c", script.items, "sh" });
-    for (step_paths) |path| try argv.append(alloc, path);
-    try argv.append(alloc, pz_bin);
-    for (pz_args) |arg| try argv.append(alloc, arg);
-
-    return runProc(alloc, cwd, env, argv.items, "");
 }
 
 const screenHasText = pty_screen_mod.screenHasText;
@@ -814,49 +719,18 @@ test "real pz PTY renders slash help over the live terminal path" {
     var env = try baseEnv(std.testing.allocator, home_abs);
     defer env.deinit();
 
-    const pz_bin = try pzBinAlloc(std.testing.allocator);
-    defer std.testing.allocator.free(pz_bin);
-    const slash_path = try std.fs.path.join(std.testing.allocator, &.{ cwd_abs, ".pty-slash" });
-    defer std.testing.allocator.free(slash_path);
-    defer iog.deleteFileAbsolute(slash_path) catch {}; // test: error irrelevant
-    {
-        var f = try iog.createFileAbsolute(slash_path, .{ .truncate = true });
-        defer f.close(iog.get());
-        try iog.fileWriteAll(f, "/");
-    }
-    const quit_path = try std.fs.path.join(std.testing.allocator, &.{ cwd_abs, ".pty-quit" });
-    defer std.testing.allocator.free(quit_path);
-    defer iog.deleteFileAbsolute(quit_path) catch {}; // test: error irrelevant
-    {
-        var f = try iog.createFileAbsolute(quit_path, .{ .truncate = true });
-        defer f.close(iog.get());
-        try iog.fileWriteAll(f, "\x03\x03");
-    }
-
-    var out = try runProc(
-        std.testing.allocator,
-        cwd_abs,
-        &env,
-        &.{
-            "/bin/sh",
-            "-c",
-            "{ sleep 0.2; cat \"$1\"; sleep 0.8; cat \"$2\"; sleep 0.2; } | /usr/bin/script -qec \"$3 $4 $5\" /dev/null",
-            "sh",
-            slash_path,
-            quit_path,
-            pz_bin,
-            "--no-config",
-            "--no-session",
-        },
-        "",
-    );
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "@path", .timeout_ms = 10000 } },
+        .{ .inject = "/" },
+        .{ .wait_for = .{ .text = "/changelog", .timeout_ms = 5000 } },
+        .{ .inject = "\x03\x03" },
+    };
+    var out = try runPtyInteractive(std.testing.allocator, cwd_abs, &env, &.{ "--no-config", "--no-session" }, &steps);
     defer out.deinit(std.testing.allocator);
-
     switch (out.term) {
         .exited => |code| try std.testing.expectEqual(@as(u8, 0), code),
         else => return error.TestUnexpectedResult,
     }
-    try std.testing.expect(std.mem.indexOf(u8, out.stdout, "/changelog") != null);
 }
 
 test "real pz PTY walkthrough opens command settings login and resume surfaces" {
@@ -2172,13 +2046,37 @@ test "UX11 PTY compact with active session shows compaction result" {
     try std.testing.expect(out.output.len > 0);
 }
 
+test "PZZ startup PTY disabled browser leaves an unauthenticated editor responsive" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(iog.get(), "home/.pz");
+    const cwd = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(cwd);
+    const home = try iog.realpathAlloc(a, tmp.dir, "home");
+    defer a.free(home);
+    var env = try baseEnv(a, home);
+    defer env.deinit();
+    for ([_][]const u8{ "ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "PZ_PROVIDER_CMD", "PZ_API_KEY", "PZ_OFFLINE", "PZ_CONFIG", "XDG_CONFIG_HOME" }) |key| {
+        _ = env.swapRemove(key);
+    }
+    try env.put("PZ_DISABLE_BROWSER_OPEN", "1");
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Browser launch is disabled", .timeout_ms = 15000 } },
+        .{ .wait_for = .{ .text = "/login anthropic", .timeout_ms = 5000 } },
+        .{ .inject = "editable" },
+        .{ .wait_for = .{ .text = "editable", .timeout_ms = 3000 } },
+        .{ .inject = "\x15\x03\x03" },
+    };
+    var out = try runPty(a, cwd, &env, &.{ "--provider", "anthropic", "--no-session" }, &steps, .real_env);
+    defer out.deinit(a);
+    try std.testing.expect(out.term == .exited and out.term.exited == 0);
+}
+
 test "real-env PTY: pz starts and exits without crash" {
     // Spawn pz with the real process environment (no HOME override).
     // This catches crashes from real-world HOME/config/VCS state.
     const alloc = std.testing.allocator;
-    const pz_bin = try pzBinAlloc(alloc);
-    defer alloc.free(pz_bin);
-
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const cwd = try iog.realpathAlloc(alloc, tmp.dir, ".");
@@ -2192,19 +2090,20 @@ test "real-env PTY: pz starts and exits without crash" {
     try env.put("LINES", "32");
     try env.put("PZ_SKIP_VERSION_CHECK", "1");
 
-    // Send Ctrl-C immediately to exit.
-    var out = try runPzPty(alloc, cwd, &env, &.{}, "\x03\x03", 300, 500);
+    // Wait for the real editor before sending input. An escape sequence or
+    // a partial startup frame isn't evidence that the session is responsive.
+    try env.put("PZ_DISABLE_BROWSER_OPEN", "1");
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "@path", .timeout_ms = 15000 } },
+        .{ .inject = "\x03\x03" },
+    };
+    var out = try runPty(alloc, cwd, &env, &.{}, &steps, .real_env);
     defer out.deinit(alloc);
-
+    try std.testing.expect(std.mem.trim(u8, out.output, " \t\r\n").len != 0);
     switch (out.term) {
-        // A real-HOME run with no config starts an OAuth flow at startup (see
-        // runtime.zig auto-login), and the injected ctrl-c cancels it, so 1 is a
-        // clean exit here. The test is about not crashing, not about the code.
+        // A fresh home can exit 1 when the user interrupts sign-in.
         .exited => |code| try std.testing.expect(code == 0 or code == 1),
-        .signal => |sig| {
-            // SIGINT (2) is acceptable; SIGABRT (6) is not.
-            if (@intFromEnum(sig) == @as(u32, @intCast(c.SIGABRT))) return error.TestUnexpectedResult;
-        },
+        .signal => |sig| try std.testing.expectEqual(@as(u32, @intCast(c.SIGINT)), @as(u32, @backingInt(sig))),
         else => return error.TestUnexpectedResult,
     }
 }
@@ -2380,9 +2279,61 @@ pub var initial_rows: u16 = 40;
 /// SIGTERM, for the `signal` step (plan IR-7).
 pub const sig_term: i32 = c.SIGTERM;
 
+const WaitFor = struct {
+    text: []const u8,
+    timeout_ms: u64 = 5000,
+    /// For scrolling, require the text to appear or disappear in the current
+    /// grid. Otherwise earlier frames also count, as for transient notices.
+    visible: ?bool = null,
+    /// A setting's label and value must be in the same current row.
+    row_value: ?[]const u8 = null,
+
+    fn needsGrid(self: WaitFor) bool {
+        return self.visible != null or self.row_value != null;
+    }
+
+    fn matches(self: WaitFor, screen: *const PtyScreen, scanned: usize) !bool {
+        if (self.row_value) |value| {
+            const grid = try screen.textGrid();
+            defer screen.vs.alloc.free(grid);
+            var rows = std.mem.splitScalar(u8, grid, '\n');
+            while (rows.next()) |row| {
+                if (std.mem.indexOf(u8, row, self.text) != null and std.mem.indexOf(u8, row, value) != null)
+                    return self.visible orelse true;
+            }
+            return !(self.visible orelse true);
+        }
+        const present = try screen.hasText(self.text);
+        if (self.visible) |wanted| return present == wanted;
+        return present or containsNew(screen.plain.items, self.text, scanned);
+    }
+};
+
+// The history only grows. After a miss keep just enough of the old tail
+// to see a match split across reads. Rescanning every previous screen here
+// can stop the harness draining the PTY long enough to time out the stream.
+fn containsNew(history: []const u8, needle: []const u8, scanned: usize) bool {
+    const start = scanned -| (needle.len -| 1);
+    return std.mem.indexOf(u8, history[start..], needle) != null;
+}
+
+test "MEM-PTY: wait_for checks history once and handles every split" {
+    const answer = "zulu21";
+    const history = "earlier screen " ++ answer;
+    try std.testing.expect(containsNew(history, answer, 0));
+    for (0..answer.len) |split| {
+        const n = history.len - answer.len + split;
+        try std.testing.expect(!containsNew(history[0..n], answer, 0));
+        try std.testing.expect(containsNew(history, answer, n));
+    }
+    try std.testing.expect(!containsNew(history, "earlier", history.len));
+    try std.testing.expect(containsNew(history, "1", history.len - 1));
+    try std.testing.expect(containsNew(history, "", history.len));
+}
+
 pub const InteractiveStep = union(enum) {
     inject: []const u8,
-    wait_for: struct { text: []const u8, timeout_ms: u64 = 5000 },
+    wait_for: WaitFor,
     snapshot: []const u8, // label for ohsnap
     extract_ast: []const u8, // label — captures TuiAst from vscreen
     sleep: u64,
@@ -2449,32 +2400,45 @@ fn sessionFileStored(dir_path: []const u8) bool {
     return false;
 }
 
-/// The private memory of `pid` in KiB: `RssAnon` plus `VmSwap` of /proc/<pid>/status. 0 where there is no procfs.
-fn privateKib(pid: c.pid_t) u64 {
+/// Missing data must fail the sample, including a process that exited early.
+fn privateKib(pid: c.pid_t) !u64 {
     var path_buf: [64]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/status" ++ [_]u8{0}, .{pid}) catch return 0;
+    const path = try std.fmt.bufPrint(&path_buf, "/proc/{d}/status" ++ [_]u8{0}, .{pid});
     const pz_path: [*:0]const u8 = @ptrCast(path.ptr);
     const fd = std.c.open(pz_path, .{ .ACCMODE = .RDONLY });
-    if (fd < 0) return 0;
+    if (fd < 0) return error.MissingProcessStatus;
     defer _ = std.c.close(fd);
     var buf: [16 * 1024]u8 = undefined;
     var len: usize = 0;
     while (len < buf.len) {
-        const n = readFd(fd, buf[len..]) catch return 0;
+        const n = try readFd(fd, buf[len..]);
         if (n == 0) break;
         len += n;
     }
-    const bytes = buf[0..len];
-    var total: u64 = 0;
+    return parsePrivateKib(buf[0..len]);
+}
+
+fn parsePrivateKib(bytes: []const u8) !u64 {
+    var anon: ?u64 = null;
+    var swap: ?u64 = null;
     var lines = std.mem.splitScalar(u8, bytes, '\n');
     while (lines.next()) |line| {
-        if (!std.mem.startsWith(u8, line, "RssAnon:") and !std.mem.startsWith(u8, line, "VmSwap:")) continue;
-        const colon = std.mem.indexOfScalar(u8, line, ':').?;
-        const num = std.mem.trim(u8, line[colon + 1 ..], " \t");
-        const end = std.mem.indexOfScalar(u8, num, ' ') orelse num.len;
-        total += std.fmt.parseInt(u64, num[0..end], 10) catch 0;
+        var fields = std.mem.tokenizeAny(u8, line, " \t");
+        const name = fields.next() orelse continue;
+        const slot = if (std.mem.eql(u8, name, "RssAnon:")) &anon else if (std.mem.eql(u8, name, "VmSwap:")) &swap else continue;
+        slot.* = try std.fmt.parseInt(u64, fields.next() orelse return error.MissingMemoryField, 10);
+        if (!std.mem.eql(u8, fields.next() orelse "", "kB")) return error.InvalidUnit;
     }
-    return total;
+    const resident = anon orelse return error.MissingMemoryField;
+    const swapped = swap orelse return error.MissingMemoryField;
+    return std.math.add(u64, resident, swapped);
+}
+
+test "MEM-PTY missing or malformed process samples cannot be mistaken for low usage" {
+    try std.testing.expectError(error.MissingMemoryField, parsePrivateKib("State:\tZ (zombie)\n"));
+    try std.testing.expectError(error.MissingMemoryField, parsePrivateKib("VmSwap:\t0 kB\n"));
+    try std.testing.expectError(error.InvalidUnit, parsePrivateKib("RssAnon: 1500 B\nVmSwap: 0 kB\n"));
+    try std.testing.expectEqual(@as(u64, 1510), try parsePrivateKib("Name:\tpz\nRssAnon:\t1500 kB\nVmSwap:\t10 kB\n"));
 }
 
 fn waitPtyChild(pid: c.pid_t, options: c_int) !?std.process.Child.Term {
@@ -2524,7 +2488,7 @@ pub fn runPtyInteractive(
     pz_args: []const []const u8,
     steps: []const InteractiveStep,
 ) !InteractiveOut {
-    return runPty(alloc, cwd, env, pz_args, steps, false);
+    return runPty(alloc, cwd, env, pz_args, steps, .interactive);
 }
 
 /// Use a detached PTY so closing the master tests EOF, independent of SIGHUP.
@@ -2535,7 +2499,7 @@ pub fn runDetachedHangup(
     pz_args: []const []const u8,
     steps: []const InteractiveStep,
 ) !InteractiveOut {
-    return runPty(alloc, cwd, env, pz_args, steps, true);
+    return runPty(alloc, cwd, env, pz_args, steps, .hangup);
 }
 
 fn runPty(
@@ -2544,8 +2508,9 @@ fn runPty(
     env: *const std.process.Environ.Map,
     pz_args: []const []const u8,
     steps: []const InteractiveStep,
-    hangup: bool,
+    mode: enum { interactive, hangup, real_env },
 ) !InteractiveOut {
+    const hangup = mode == .hangup;
     const pz_bin = try pzBinAlloc(alloc);
     defer alloc.free(pz_bin);
 
@@ -2553,7 +2518,7 @@ fn runPty(
     var cargv = CStringList.init(alloc);
     defer cargv.deinit();
     try cargv.appendDupZ(pz_bin);
-    if (pinsNoConfig(pz_args)) try cargv.appendDupZ("--no-config");
+    if (mode != .real_env and pinsNoConfig(pz_args)) try cargv.appendDupZ("--no-config");
     for (pz_args) |arg| try cargv.appendDupZ(arg);
     try cargv.items.append(alloc, null); // sentinel
 
@@ -2667,9 +2632,7 @@ fn runPty(
                     if (dn == 0) break;
                     try screen.feed(dbuf[0..dn]);
                 }
-                const already_found = (try screen.hasText(wf.text)) or
-                    std.mem.indexOf(u8, screen.plain.items, wf.text) != null;
-                if (!already_found) {
+                if (!try wf.matches(&screen, 0)) {
                     while (true) {
                         var buf: [4096]u8 = undefined;
                         const n = readFd(master_fd, &buf) catch |err| switch (err) {
@@ -2682,7 +2645,7 @@ fn runPty(
                                     // plainly on screen can be missing from `plain`.
                                     // The grid is what the user sees: check it before
                                     // failing.
-                                    if (grid.len > 0 and std.mem.indexOf(u8, grid, wf.text) != null) break;
+                                    if (!wf.needsGrid() and grid.len > 0 and std.mem.indexOf(u8, grid, wf.text) != null) break;
                                     const plain_tail = if (screen.plain.items.len > 500) screen.plain.items[screen.plain.items.len - 500 ..] else screen.plain.items;
                                     const has_partial = std.mem.indexOf(u8, screen.plain.items, wf.text[0..@min(3, wf.text.len)]);
                                     std.debug.print("wait_for timeout: needle=\"{s}\" plain_len={d} partial_at={?d}\nplain_tail:\n{s}\ngrid:\n{s}\n", .{ wf.text, screen.plain.items.len, has_partial, plain_tail, grid });
@@ -2695,15 +2658,15 @@ fn runPty(
                             else => return err,
                         };
                         if (n == 0) break;
+                        const scanned = screen.plain.items.len;
                         try screen.feed(buf[0..n]);
-                        if (try screen.hasText(wf.text)) break;
-                        if (std.mem.indexOf(u8, screen.plain.items, wf.text) != null) break;
+                        if (try wf.matches(&screen, scanned)) break;
                     }
                 }
                 // Force VScreen snapshot into plain buffer after wait_for succeeds.
                 // The text may have been found in VScreen grid but not yet in plain
                 // (hash dedup can skip if the frame didn't change visually).
-                if (hangup and !(try screen.hasText(wf.text)) and std.mem.indexOf(u8, screen.plain.items, wf.text) == null) return error.PrematureExit;
+                if ((mode != .interactive or wf.needsGrid()) and !try wf.matches(&screen, 0)) return error.PrematureExit;
                 try screen.snapshotForce();
             },
             .snapshot => |label| {
@@ -2712,7 +2675,7 @@ fn runPty(
                 try snaps.append(alloc, .{ .label = label, .grid = grid });
             },
             .sample_private => |label| {
-                const grid = try std.fmt.allocPrint(alloc, "{d}", .{privateKib(pid)});
+                const grid = try std.fmt.allocPrint(alloc, "{d}", .{try privateKib(pid)});
                 errdefer alloc.free(grid);
                 try snaps.append(alloc, .{ .label = label, .grid = grid });
             },
@@ -2803,7 +2766,7 @@ fn runPty(
 
     const deadline = iog.unixMilli() + 2000;
     var result = try waitPtyChild(pid, c.WNOHANG);
-    while (hangup and result == null and iog.unixMilli() < deadline) {
+    while (mode != .interactive and result == null and iog.unixMilli() < deadline) {
         try iog.sleepNs(10 * std.time.ns_per_ms);
         result = try waitPtyChild(pid, c.WNOHANG);
     }
@@ -3886,6 +3849,18 @@ fn ux11RestoreScreen() void {
     initial_rows = 40;
 }
 
+test "UX11 PTY: the value must belong to the current setting row" {
+    var screen = try PtyScreen.init(std.testing.allocator, 60, 6);
+    defer screen.deinit();
+    const match: WaitFor = .{ .text = "Skill commands", .row_value = "false" };
+    try screen.feed("Skill commands  true\r\nOther  false");
+    try std.testing.expect(!try match.matches(&screen, 0));
+    try screen.feed("\x1b[HSkill commands  false");
+    try std.testing.expect(try match.matches(&screen, 0));
+    try screen.feed("\x1b[HSkill commands  true ");
+    try std.testing.expect(!try match.matches(&screen, 0));
+}
+
 test "UX11 PTY: the Pi-profile settings list shows pi's settings and writes the change to the profile" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3909,14 +3884,15 @@ test "UX11 PTY: the Pi-profile settings list shows pi's settings and writes the 
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 10000 } },
         .{ .inject = "/settings\n" },
         .{ .wait_for = .{ .text = "Auto-compact", .timeout_ms = 8000 } },
-        .{ .sleep = 600 },
+        .{ .wait_for = .{ .text = "(1/34)", .visible = true } },
+        .{ .wait_for = .{ .text = "Type to search", .visible = true } },
         .{ .snapshot = "settings" },
         // The fourth row of pi's list is "Skill commands".
         .{ .inject = "\x1b[B\x1b[B\x1b[B" },
-        .{ .sleep = 500 },
+        .{ .wait_for = .{ .text = "(4/34)", .visible = true } },
         .{ .snapshot = "skill-commands" },
         .{ .inject = "\r" },
-        .{ .sleep = 600 },
+        .{ .wait_for = .{ .text = "Skill commands", .row_value = "false", .timeout_ms = 10000 } },
         .{ .snapshot = "changed" },
         .{ .inject = "\x03\x03" },
         .{ .sleep = 500 },
@@ -3963,7 +3939,8 @@ test "UX11 PTY: the Pi-profile settings list shows pi's settings and writes the 
     defer std.testing.allocator.free(bytes);
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, bytes, .{});
     defer parsed.deinit();
-    try std.testing.expectEqual(false, parsed.value.object.get("enableSkillCommands").?.bool);
+    const written = parsed.value.object.get("enableSkillCommands") orelse return error.MissingSkillSetting;
+    try std.testing.expect(written == .bool and !written.bool);
     try std.testing.expectEqualStrings("stub", parsed.value.object.get("defaultProvider").?.string);
     try std.testing.expectEqualStrings("stub-1", parsed.value.object.get("defaultModel").?.string);
 }
@@ -4455,7 +4432,7 @@ test "P20-A PTY: /subagents-fleet opens the inspector, keeps to the terminal and
     try std.testing.expect(std.mem.indexOf(u8, empty, "Subagent fleet inspector \u{00B7} live controls") != null);
     try std.testing.expect(std.mem.indexOf(u8, empty, "no children") != null);
     try std.testing.expect(std.mem.indexOf(u8, empty, "No current-session Fleet jobs.") != null);
-    try std.testing.expect(std.mem.indexOf(u8, empty, "Prompt Audit") != null);
+    try std.testing.expect(std.mem.indexOf(u8, empty, "Esc close") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "\u{2570}") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[2].grid, "Subagent fleet inspector") == null);
 }
@@ -4494,7 +4471,15 @@ test "P20-A PTY: /subagents-detach and /subagents-refine answer the package's te
     try std.testing.expect(out.snapshots.len >= 1);
     const grid = out.snapshots[0].grid;
     try std.testing.expect(std.mem.indexOf(u8, grid, "No active foreground single-subagent run to detach.") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "No proposal child was launched and no overlay was written.") != null);
+    // A narrow viewport can wrap the sentence before its final word.
+    var words = std.mem.tokenizeAny(u8, grid, " \t\r\n");
+    var flat: std.ArrayListUnmanaged(u8) = .empty;
+    defer flat.deinit(alloc);
+    while (words.next()) |word| {
+        if (flat.items.len > 0) try flat.append(alloc, ' ');
+        try flat.appendSlice(alloc, word);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, flat.items, "No proposal child was launched and no overlay was written.") != null);
     try std.testing.expect(std.mem.indexOf(u8, grid, "Discovered agents:") != null);
 }
 
@@ -5090,4 +5075,398 @@ test "B5-REFRESH PTY: /hub-refresh reads the hub's live catalog and reports its 
     const cache = try tmp.dir.readFileAlloc(iog.get(), "home/.pz/hub-catalog.json", alloc, .limited(1 << 20));
     defer alloc.free(cache);
     try std.testing.expect(std.mem.indexOf(u8, cache, "qwen4-35b-a3b") != null);
+}
+
+test "PZZ fleet PTY live background F6 opens in a draft, inspects and follows completion" {
+    try pzzLiveFleet(.background);
+}
+
+test "PZZ fleet PTY foreground run keeps F6 and draft editing responsive" {
+    try pzzLiveFleet(.foreground);
+}
+
+test "PZZ fleet PTY foreground run stops on Escape without clearing the draft" {
+    try pzzLiveFleet(.stop);
+}
+
+test "PZZ fleet PTY a timeout is explicit in the editor and in the inspector" {
+    try pzzLiveFleet(.timeout);
+}
+
+test "PZZ fleet PTY read-only policy denies steer and stop on F6 and slash opens" {
+    try pzzLiveFleet(.locked);
+}
+
+test "PZZ fleet PTY stale slash completion cannot replace the typed foreground command" {
+    try pzzLiveFleet(.stale);
+}
+
+test "PZZ fleet PTY live answer appears before completion and is replaced by the final result" {
+    try pzzLiveFleet(.stream);
+}
+
+test "PZZ fleet PTY scrolls detail independently of the selected job" {
+    try pzzLiveFleet(.scroll);
+}
+
+test "PZZ fleet PTY resize protects a hidden draft and shows the stop target" {
+    try pzzLiveFleet(.resize);
+}
+
+fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stale, stream, scroll, resize }) !void {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+
+    const SlowSse = @import("pty_stream_test.zig").SlowSse;
+    var detail: [35][]const u8 = undefined;
+    @memset(&detail, "working through the list\\n");
+    var stub = SlowSse{
+        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+        .serves = if (mode == .scroll) 2 else 1,
+        .raw = if (mode == .scroll) &detail else &.{},
+        .thinking = if (mode == .stream) &.{"NEVERREVEAL"} else &.{},
+        .words = if (mode == .stream) &.{ "visible-prefix", "worker-finished" } else &.{"worker-finished"},
+        .gap_ms = if (mode == .stream) 1550 else 10,
+        .header_delay_ms = switch (mode) {
+            .stream => 200,
+            .scroll => 0,
+            .resize => 5000,
+            else => 3200,
+        },
+    };
+    defer stub.server.deinit(iog.get());
+    const models = try std.fmt.allocPrint(
+        alloc,
+        "{{\"providers\":{{\"stub\":{{\"baseUrl\":\"http://127.0.0.1:{d}/v1\",\"api\":\"openai-completions\",\"apiKey\":\"test\"," ++
+            "\"models\":[{{\"id\":\"stub-1\",\"contextWindow\":32000,\"maxTokens\":4096}}]}}}}}}",
+        .{stub.port()},
+    );
+    defer alloc.free(models);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&stub});
+    defer stub.pokeJoin(thread);
+    if (mode == .scroll) {
+        ux11PinScreen(120, 32);
+        defer ux11RestoreScreen();
+        // Wait for both jobs to settle. The newest is first, and each
+        // answer's final line carries its zero-based connection number.
+        // With 30 terminal rows the inspector has 19 detail rows. Include
+        // a second page for the header above the 35 output lines.
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/run worker first --bg\r" },
+            .{ .wait_for = .{ .text = "1 done", .timeout_ms = 10000 } },
+            .{ .inject = "/run worker second --bg\r" },
+            .{ .wait_for = .{ .text = "2 done", .timeout_ms = 10000 } },
+            .{ .inject = "\x1b[17~" },
+            .{ .wait_for = .{ .text = "1/2  Esc close", .visible = true } },
+            .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
+            .{ .snapshot = "tail" },
+            .{ .inject = "\x1b[5~\x1b[5~" },
+            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = true } },
+            .{ .wait_for = .{ .text = "worker-finished1", .visible = false } },
+            .{ .snapshot = "top" },
+            .{ .inject = "J" },
+            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = false } },
+            .{ .wait_for = .{ .text = "Source: background", .visible = true } },
+            .{ .snapshot = "line down" },
+            .{ .inject = "K" },
+            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = true } },
+            .{ .inject = "\x1b[6~\x1b[6~" },
+            .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
+            .{ .snapshot = "page down" },
+            .{ .inject = "j" },
+            .{ .wait_for = .{ .text = "2/2  Esc close", .visible = true } },
+            .{ .wait_for = .{ .text = "worker-finished0", .visible = true } },
+            .{ .inject = "k" },
+            .{ .wait_for = .{ .text = "1/2  Esc close", .visible = true } },
+            .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
+            .{ .inject = "q" },
+            .{ .wait_for = .{ .text = "F6 fleet", .visible = true } },
+            .{ .inject = "\x03\x03" },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+        defer result.deinit(alloc);
+        try std.testing.expect(result.term == .exited and result.term.exited == 0);
+        try std.testing.expectEqual(@as(usize, 4), result.snapshots.len);
+        for (result.snapshots, 0..) |shot, i| {
+            try std.testing.expect(std.mem.indexOf(u8, shot.grid, "1/2  Esc close") != null);
+            try std.testing.expectEqual(i == 0 or i == 3, std.mem.indexOf(u8, shot.grid, "worker-finished1") != null);
+        }
+        return;
+    }
+    if (mode == .resize) {
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/run worker wait --bg\r" },
+            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .inject = "\x1b[17~" },
+            .{ .wait_for = .{ .text = "Subagent fleet inspector" } },
+            .{ .inject = "skeep" },
+            .{ .wait_for = .{ .text = "Steer message (steer): keep" } },
+            .{ .resize = .{ .cols = 20, .rows = 9 } },
+            .{ .wait_for = .{ .text = "Esc cancels draft", .visible = true } },
+            .{ .inject = "q\x1b[200~hidden\x1b[201~\r" },
+            .{ .sleep = 200 },
+            .{ .resize = .{ .cols = 22, .rows = 10 } },
+            .{ .wait_for = .{ .text = "Steer: keep\u{258C}", .visible = true } },
+            .{ .inject = "\x1b" },
+            .{ .wait_for = .{ .text = "#1", .visible = true } },
+            .{ .inject = "D" },
+            .{ .wait_for = .{ .text = "Stop #1?", .visible = true } },
+            .{ .resize = .{ .cols = 20, .rows = 9 } },
+            .{ .wait_for = .{ .text = "Esc closes fleet", .visible = true } },
+            .{ .inject = "Y\r" },
+            .{ .sleep = 200 },
+            .{ .resize = .{ .cols = 120, .rows = 40 } },
+            .{ .wait_for = .{ .text = "worker-finished", .timeout_ms = 10000, .visible = true } },
+            .{ .inject = "q" },
+            .{ .wait_for = .{ .text = "1 done", .visible = true } },
+            .{ .inject = "\x03\x03" },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--tui-mode", "fullscreen" }, &steps);
+        defer result.deinit(alloc);
+        try std.testing.expect(result.term == .exited and result.term.exited == 0);
+        return;
+    }
+    if (mode == .stream) {
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/run worker summarize notes --bg\r" },
+            .{ .wait_for = .{ .text = "replying", .timeout_ms = 10000 } },
+            .{ .inject = "\x1b[17~" },
+            .{ .wait_for = .{ .text = "Live answer", .timeout_ms = 5000 } },
+            .{ .wait_for = .{ .text = "visible-prefix", .timeout_ms = 5000 } },
+            .{ .snapshot = "live" },
+            .{ .wait_for = .{ .text = "worker-finished", .timeout_ms = 10000 } },
+            .{ .sleep = 2300 },
+            .{ .snapshot = "settled" },
+            .{ .inject = "q" },
+            .{ .sleep = 150 },
+            .{ .inject = "\x03\x03" },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+        defer result.deinit(alloc);
+        try std.testing.expectEqual(@as(usize, 2), result.snapshots.len);
+        try std.testing.expect(std.mem.indexOf(u8, result.output, "NEVERREVEAL") == null);
+        const live = result.snapshots[0].grid;
+        const settled = result.snapshots[1].grid;
+        try std.testing.expect(std.mem.indexOf(u8, live, "State: replying") != null);
+        try std.testing.expect(std.mem.indexOf(u8, live, "visible-prefix") != null);
+        try std.testing.expect(std.mem.indexOf(u8, live, "worker-finished") == null);
+        try std.testing.expect(std.mem.indexOf(u8, settled, "Live answer") == null);
+        try std.testing.expect(std.mem.indexOf(u8, settled, "worker-finished") != null);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, settled, "visible-prefix"));
+        return;
+    }
+    if (mode == .locked) {
+        var dir = try tmp.dir.openDir(iog.get(), "cwd", .{});
+        defer dir.close(iog.get());
+        try writePolicy(dir, .{ .rules = &.{
+            .{ .pattern = "runtime/cmd/subagents-stop", .effect = .deny },
+            .{ .pattern = "runtime/cmd/subagents-steer", .effect = .deny },
+            .{ .pattern = "runtime/cmd/*", .effect = .allow },
+            .{ .pattern = "runtime/*/*", .effect = .allow },
+        } });
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/run worker summarize notes --bg\r" },
+            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .inject = "\x1b[17~" },
+            .{ .wait_for = .{ .text = "Subagent fleet inspector", .timeout_ms = 5000 } },
+            .{ .inject = "s" },
+            .{ .wait_for = .{ .text = "Steering is blocked by policy", .timeout_ms = 4000 } },
+            .{ .inject = "q" },
+            .{ .sleep = 150 },
+            .{ .inject = "/subagents-fleet\r" },
+            .{ .sleep = 350 },
+            .{ .inject = "D" },
+            .{ .wait_for = .{ .text = "Stopping is blocked by policy", .timeout_ms = 4000 } },
+            .{ .inject = "y" },
+            .{ .wait_for = .{ .text = "worker-finished", .timeout_ms = 12000 } },
+            .{ .inject = "q" },
+            .{ .sleep = 300 },
+            .{ .inject = "\x03\x03" },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+        defer result.deinit(alloc);
+        try std.testing.expect(result.term == .exited and result.term.exited == 0);
+        for ([_][]const u8{ "Steering is blocked by policy", "Stopping is blocked by policy", "worker-finished" }) |expected| {
+            try std.testing.expect(std.mem.indexOf(u8, result.output, expected) != null);
+        }
+        return;
+    }
+    if (mode == .stale) {
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/run worker summarize notes\r" },
+            .{ .wait_for = .{ .text = "worker #1 FG", .timeout_ms = 8000 } },
+            .{ .inject = "\x1b[200~/quit\x1b[201~" },
+            .{ .sleep = 120 },
+            .{ .inject = "\x15/subagents-fleet\r" },
+            .{ .wait_for = .{ .text = "Source: foreground", .timeout_ms = 4000 } },
+            .{ .inject = "q" },
+            .{ .sleep = 120 },
+            .{ .inject = "pendingdraft\r" },
+            .{ .wait_for = .{ .text = "Foreground child still running", .timeout_ms = 4000 } },
+            .{ .wait_for = .{ .text = "worker-finished", .timeout_ms = 12000 } },
+            .{ .snapshot = "draft" },
+            .{ .inject = "\x03\x03\x03" },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+        defer result.deinit(alloc);
+        try std.testing.expectEqual(@as(usize, 1), result.snapshots.len);
+        try std.testing.expect(std.mem.indexOf(u8, result.snapshots[0].grid, "pendingdraft") != null);
+        return;
+    }
+    if (mode == .timeout) {
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/run worker[timeoutMs=1500] summarize notes --bg\r" },
+            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .resize = .{ .cols = 28, .rows = 24 } },
+            .{ .wait_for = .{ .text = "s left", .visible = true } },
+            .{ .inject = "unfinished" },
+            .{ .wait_for = .{ .text = "1 timed out", .visible = true, .timeout_ms = 10000 } },
+            .{ .snapshot = "deadline" },
+            .{ .resize = .{ .cols = 120, .rows = 40 } },
+            .{ .inject = "\x1b[17~" },
+            .{ .wait_for = .{ .text = "State: timed out", .timeout_ms = 5000 } },
+            .{ .snapshot = "inspecting" },
+            .{ .inject = "q" },
+            .{ .sleep = 300 },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 500 },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+        defer result.deinit(alloc);
+        const shots = result.snapshots;
+        try std.testing.expectEqual(@as(usize, 2), shots.len);
+        try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "1 timed out") != null);
+        try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "unfinished") != null);
+        try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "State: timed out") != null);
+        return;
+    }
+    if (mode != .background) {
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/run worker summarize notes\r" },
+            .{ .wait_for = .{ .text = "worker #1 FG", .timeout_ms = 8000 } },
+            .{ .snapshot = "working" },
+            .{ .inject = "newdraft" },
+            .{ .sleep = 160 },
+            .{ .inject = "\x1b[17~" },
+            .{ .wait_for = .{ .text = "Source: foreground", .timeout_ms = 5000 } },
+            .{ .snapshot = "inspecting" },
+            .{ .inject = "q" },
+            .{ .sleep = 160 },
+            .{ .inject = if (mode == .stop) "\x1b" else "" },
+            .{ .wait_for = .{ .text = if (mode == .stop) "child agent was stopped" else "worker-finished", .timeout_ms = 12000 } },
+            .{ .sleep = 300 },
+            .{ .snapshot = "settled" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 500 },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+        defer result.deinit(alloc);
+        const shots = result.snapshots;
+        try std.testing.expectEqual(@as(usize, 3), shots.len);
+        try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "Esc stop") != null);
+        try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "Timeout in") != null);
+        try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, "newdraft") != null);
+        const final = if (mode == .stop) "1 canceled" else "1 done";
+        try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, final) != null);
+        return;
+    }
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "/run worker summarize notes --bg\r" },
+        .{ .wait_for = .{ .text = "1 running", .timeout_ms = 8000 } },
+        .{ .inject = "keepdraft" },
+        .{ .sleep = 180 },
+        .{ .snapshot = "active" },
+        .{ .inject = "\x1b[17~" },
+        .{ .wait_for = .{ .text = "Subagent fleet inspector", .timeout_ms = 5000 } },
+        .{ .snapshot = "job" },
+        .{ .inject = "s" },
+        .{ .inject = "\r" },
+        .{ .wait_for = .{ .text = "Steer message cannot be empty.", .timeout_ms = 5000 } },
+        .{ .inject = "\t\x1b[200~fleet-only\x1b[201~" },
+        .{ .wait_for = .{ .text = "Steer message (steer): fleet-only", .timeout_ms = 5000 } },
+        .{ .inject = "\x1b" },
+        .{ .sleep = 180 },
+        .{ .inject = "p" },
+        .{ .wait_for = .{ .text = "Agent: worker", .timeout_ms = 5000 } },
+        .{ .snapshot = "task" },
+        .{ .inject = "\r" },
+        .{ .wait_for = .{ .text = "worker-finished", .timeout_ms = 12000 } },
+        .{ .resize = .{ .cols = 34, .rows = 24 } },
+        .{ .sleep = 400 },
+        .{ .snapshot = "settled" },
+        .{ .inject = "q" },
+        .{ .sleep = 500 },
+        .{ .snapshot = "draft" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+    defer result.deinit(alloc);
+    const shots = result.snapshots;
+    try std.testing.expectEqual(@as(usize, 5), shots.len);
+    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "F6 fleet") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "worker #1 BG") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "non-interactive run") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "Timeout in") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, "summarize notes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[3].grid, "worker-finished") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[3].grid, "complete") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "keepdraft") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "fleet-only") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "1 done") != null);
+}
+
+test "PZZ native agent status PTY an unavailable child settles in one failed row" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(iog.get(), "home/.pz");
+    try tmp.dir.createDirPath(iog.get(), "cwd");
+    const cwd = try iog.realpathAlloc(a, tmp.dir, "cwd");
+    defer a.free(cwd);
+    const home = try iog.realpathAlloc(a, tmp.dir, "home");
+    defer a.free(home);
+    var env = try baseEnv(a, home);
+    defer env.deinit();
+    // Only the parent has a provider. The isolated child cannot complete.
+    const cmd =
+        "cat >/dev/null; if [ -e phase-two ]; then printf 'text:parent-complete\\nstop:done\\n'; " ++
+        "else touch phase-two; printf '%s\\n' " ++
+        "'tool_call:call_1|agent|{\"agent_id\":\"scout\",\"prompt\":\"test row\"}' 'stop:tool'; fi";
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "go\r" },
+        .{ .wait_for = .{ .text = "parent-complete", .timeout_ms = 30000 } },
+        .{ .sleep = 250 },
+        .{ .snapshot = "failed child" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var result = try runPtyInteractive(a, cwd, &env, &.{ "--no-config", "--no-session", "--provider-cmd", cmd }, &steps);
+    defer result.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), result.snapshots.len);
+    const grid = result.snapshots[0].grid;
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, grid, "agent:scout"));
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Failed \u{00B7} agent:scout") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Running \u{00B7} agent:scout") == null);
 }

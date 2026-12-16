@@ -24,6 +24,7 @@ const spark_editor = @import("spark_editor.zig");
 const path_complete_mod = @import("path_complete.zig");
 const image_mod = @import("image.zig");
 const spinner = @import("spinner.zig");
+pub const AgentActivity = @import("agent_activity.zig").Activity;
 
 pub const Ui = struct {
     alloc: std.mem.Allocator,
@@ -72,6 +73,7 @@ pub const Ui = struct {
     /// Pi's pending-messages area: "Steering: x", "Follow-up: y", then the
     /// dequeue hint, newline separated. Empty when nothing is queued.
     queue_text: []u8 = &.{},
+    agents: AgentActivity = .{},
     /// Pi-profile mode: the TUI renders what Pi 1.4.0 renders where the two
     /// differ (status line, tool blocks, no scrollbar). Native pz keeps its own.
     pi: bool = false,
@@ -529,6 +531,15 @@ pub const Ui = struct {
     /// The height of the transcript viewport. The draw pass uses the same
     /// numbers, so a scroll to a prompt lands where the render expects it.
     pub fn transcriptHeight(self: *const Ui) usize {
+        const room = self.chatRoom();
+        return room - self.agentHeight(room);
+    }
+
+    fn agentHeight(self: *const Ui, room: usize) usize {
+        return if (self.ov == null) self.agents.height(self.frm.w, room) else 0;
+    }
+
+    fn chatRoom(self: *const Ui) usize {
         const w = self.frm.w;
         const h = self.frm.h;
         const footer_h = footerRows(h, self.pathOnBorder(w));
@@ -701,8 +712,10 @@ pub const Ui = struct {
         const plan_h = plan_only_h + q_h;
         const avail_ed = if (h > footer_h + border_h + plan_h + 1) h - footer_h - border_h - plan_h - 1 else 1;
         const editor_h: usize = @min(@min(want_ed, max_ed), avail_ed);
-        const tx_h = self.transcriptHeight();
-        const editor_top = tx_h + plan_h;
+        const room = self.chatRoom();
+        const agent_h = self.agentHeight(room);
+        const tx_h = room - agent_h;
+        const editor_top = room + plan_h;
 
         if (!skip_transcript and tx_h > 0 and w > 0) {
             try self.tr.render(&self.frm, .{
@@ -719,16 +732,18 @@ pub const Ui = struct {
         if (border_h >= 1 and editor_h > 0) {
             try self.drawBorderWithStatus(editor_top);
         }
+        try self.agents.draw(&self.frm, tx_h, agent_h);
+
         if (q_h > 0 and w > 0) {
             var lines = std.mem.splitScalar(u8, self.queue_text, '\n');
             var row: usize = 0;
             while (row < q_h) : (row += 1) {
                 const line = lines.next() orelse break;
                 const clipped = frame.clipCols(line, w -| 1) catch line;
-                _ = try self.frm.write(1, tx_h + row, clipped, theme.get().style(.dim, .{}));
+                _ = try self.frm.write(1, room + row, clipped, theme.get().style(.dim, .{}));
             }
         }
-        if (plan_only_h > 0 and w > 0) try self.panels.renderPlan(&self.frm, .{ .x = 0, .y = tx_h + q_h, .w = w, .h = plan_only_h });
+        if (plan_only_h > 0 and w > 0) try self.panels.renderPlan(&self.frm, .{ .x = 0, .y = room + q_h, .w = w, .h = plan_only_h });
 
         if (editor_h > 0) {
             // Editor scroll: ensure cursor row is visible
@@ -939,9 +954,10 @@ pub const Ui = struct {
         // It is built fresh every frame, so its lines carry no cache token and
         // `MainScreen` compares their bytes.
         var y = @min(info.tx_rows, h);
+        try bottom.ensureTotalCapacity(self.alloc, h - y);
         while (y < h) : (y += 1) {
             const line = try render.rowToLine(self.alloc, &self.frm, y, self.renderer.cap);
-            try bottom.append(self.alloc, line);
+            bottom.appendAssumeCapacity(line);
             try lines.appendLine(line, transcript.LineList.uncached_id);
         }
 
@@ -5345,4 +5361,163 @@ test "PZZ deadline frames distinguish wait, stream, tool and retry on narrow ter
     try std.testing.expect(std.mem.indexOf(u8, ui.requestStatus(5000, 5000), "left") == null);
     ui.tool_since_ms = 5000;
     try std.testing.expect(std.mem.startsWith(u8, ui.requestStatus(0, 6100), "Tool 1s"));
+}
+
+test "PZZ fleet regular mode releases bottom rows on allocation failure" {
+    var ui = try Ui.init(std.testing.allocator, 64, 12, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    ui.enableMainScreen();
+    try ui.ed.insertSlice("visible row");
+    // Only the temporary bottom rows use ui.alloc here. The document and
+    // renderer keep their own allocators across draws.
+    var raw: [16384]u8 = undefined;
+    for (0..64) |offset| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = offset });
+        ui.alloc = failing.allocator();
+        defer ui.alloc = std.testing.allocator;
+        var out = TestBuf.init(&raw);
+        if (ui.drawMain(&out)) {
+            try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+            try std.testing.expect(offset > 1);
+            return;
+        } else |err| {
+            if (!failing.has_induced_failure) return err;
+            try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        }
+    }
+    return error.MissingSuccess;
+}
+
+test "PZZ fleet narrow activity keeps urgency, timeout and remainder intact" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |regular| {
+        var ui = try Ui.init(a, 28, 20, "m", "p");
+        defer ui.deinit();
+        ui.setPiMode(true);
+        if (regular) ui.enableMainScreen();
+        var vs = try vscreen_mod.VScreen.init(a, 28, 20);
+        defer vs.deinit();
+        try ui.ed.insertSlice("draft");
+        var worker: core.subagents.Job = .{
+            .id = @constCast("subagent-1"),
+            .agent_id = @constCast("helper"),
+            .prompt = "",
+            .request_id = "",
+            .started_ms = 10_000,
+            .timeout_ms = 30_000,
+            .background = true,
+        };
+        ui.agents.add(&worker, 37_000);
+        worker.id = @constCast("subagent-2");
+        ui.agents.add(&worker, 37_000);
+        worker.id = @constCast("subagent-3");
+        worker.ended_ms = 36_500;
+        worker.timed_out = true;
+        worker.state.store(@backingInt(core.subagents.JobState.err), .release);
+        ui.agents.add(&worker, 37_000);
+        var raw: [65536]u8 = undefined;
+        var out = TestBuf.init(&raw);
+        try ui.draw(&out);
+        vs.feed(out.view());
+        for ([_][]const u8{ "F6  1 timed out  +2", "3s left", "timed out helper", "draft" }) |needle| {
+            _ = try uxj11Find(vs, a, needle);
+        }
+        ui.agents.stop_key = "Esc";
+        out.clear();
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "F6 Esc stop 1 timed out +2");
+        _ = try uxj11Find(vs, a, "draft");
+    }
+}
+
+test "PZZ fleet live activity respects editor and queue in both layouts and expires" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |regular| {
+        var ui = try Ui.init(a, 96, 24, "m", "p");
+        defer ui.deinit();
+        ui.setPiMode(true);
+        if (regular) ui.enableMainScreen();
+        var vs = try vscreen_mod.VScreen.init(a, 96, 24);
+        defer vs.deinit();
+        var draft = "pending-message".*;
+        try ui.setQueueFor(&.{&draft}, &.{}, .{ .os = .posix });
+        try ui.ed.insertSlice("keep this draft");
+        const room = ui.transcriptHeight();
+        var worker: core.subagents.Job = .{
+            .id = @constCast("subagent-21"),
+            .agent_id = @constCast("worker"),
+            .model = @constCast("test-model"),
+            .prompt = @constCast("private task"),
+            .request_id = "",
+            .started_ms = 10_000,
+            .timeout_ms = 30_000,
+            .background = true,
+        };
+        var old = core.subagents.Job{
+            .id = @constCast("subagent-19"),
+            .agent_id = @constCast("scout"),
+            .prompt = "",
+            .request_id = "",
+            .started_ms = 5_000,
+            .ended_ms = 12_000,
+        };
+        old.state.store(@backingInt(core.subagents.JobState.err), .release);
+        ui.agents.add(&old, 14_000);
+        ui.agents.add(&worker, 14_000);
+        try std.testing.expectEqual(room - 3, ui.transcriptHeight());
+        var raw: [65536]u8 = undefined;
+        var out = TestBuf.init(&raw);
+        try ui.draw(&out);
+        vs.feed(out.view());
+        for ([_][]const u8{ "F6 fleet", "1 running", "1 failed", "worker #21 BG  4s  26s left", "test-model", "scout", "pending-message", "keep this draft" }) |needle| {
+            _ = try uxj11Find(vs, a, needle);
+        }
+        try std.testing.expect(std.mem.indexOf(u8, out.view(), "private task") == null);
+        worker.replying.store(true, .release);
+        ui.agents = .{};
+        ui.agents.add(&worker, 15_000);
+        out.clear();
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "replying worker");
+        _ = try uxj11Find(vs, a, "1 running");
+        _ = try uxj11Find(vs, a, "keep this draft");
+        old.timed_out = true;
+        ui.agents = .{};
+        ui.agents.add(&old, 14_500);
+        out.clear();
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "1 timed out");
+        _ = try uxj11Find(vs, a, "timed out scout");
+        worker.stop_requested.store(true, .release);
+        ui.agents = .{};
+        ui.agents.add(&worker, 15_000);
+        out.clear();
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "stopping");
+        worker.ended_ms = 16_000;
+        worker.state.store(@backingInt(core.subagents.JobState.canceled), .release);
+        ui.agents = .{};
+        ui.agents.add(&worker, 16_000);
+        out.clear();
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "1 canceled");
+        ui.agents = .{};
+        ui.agents.add(&worker, 26_000);
+        try std.testing.expectEqual(room, ui.transcriptHeight());
+        out.clear();
+        try ui.draw(&out);
+        vs.feed(out.view());
+        _ = try uxj11Find(vs, a, "keep this draft");
+        for (0..24) |y| {
+            const row = try vs.rowText(a, y);
+            defer a.free(row);
+            try std.testing.expect(std.mem.indexOf(u8, row, "F6 fleet") == null);
+        }
+    }
 }

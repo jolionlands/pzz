@@ -29,6 +29,21 @@ pub const ReplayReader = struct {
     }
 
     pub fn initDiagnostic(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, opts: Opts, diagnostic: *Diagnostic) !ReplayReader {
+        return readModel(alloc, .{ .file = alloc, .document = alloc }, dir, sid, opts, diagnostic);
+    }
+
+    /// Store reads run on every turn. Release the file before projection
+    /// and the decoded document before returning the owned events.
+    pub fn initForStore(alloc: std.mem.Allocator, work: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, opts: Opts) !ReplayReader {
+        var diagnostic: Diagnostic = .{};
+        var arena = std.heap.ArenaAllocator.init(work);
+        defer arena.deinit();
+        return readModel(alloc, .{ .file = work, .document = arena.allocator() }, dir, sid, opts, &diagnostic);
+    }
+
+    const Scratch = struct { file: std.mem.Allocator, document: std.mem.Allocator };
+
+    fn readModel(alloc: std.mem.Allocator, scratch: Scratch, dir: std.Io.Dir, sid: []const u8, opts: Opts, diagnostic: *Diagnostic) !ReplayReader {
         diagnostic.* = .{};
         if (opts.max_line_bytes == 0) return error.InvalidMaxLineBytes;
         const name = try path.sidJsonlAlloc(alloc, sid);
@@ -37,8 +52,8 @@ pub const ReplayReader = struct {
         defer file.close(iog.get());
         var line_no: usize = 0;
         var doc = read: {
-            const bytes = try iog.readFileAllocHandle(alloc, file, pi.max_session_bytes);
-            defer alloc.free(bytes);
+            const bytes = try iog.readFileAllocHandle(scratch.file, file, pi.max_session_bytes);
+            defer scratch.file.free(bytes);
             var lines = std.mem.splitScalar(u8, bytes, '\n');
             while (lines.next()) |raw| {
                 line_no += 1;
@@ -49,7 +64,7 @@ pub const ReplayReader = struct {
             }
             // A valid document ends in LF. The last split is the empty tail.
             line_no -= 1;
-            break :read try pi.parseReplay(alloc, bytes, diagnostic);
+            break :read try pi.parseReplay(scratch.document, bytes, diagnostic);
         };
         defer doc.deinit();
         const events = try interop.importEventsDiagnosticOpts(alloc, &doc, diagnostic, .{ .pi_carriers = opts.pi_carriers });
