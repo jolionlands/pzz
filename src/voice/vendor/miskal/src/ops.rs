@@ -481,6 +481,20 @@ pub mod x86 {
     use super::{exp_fast, EPS};
     use std::arch::x86_64::*;
 
+    // Keep the same rounding as linear::fma. A runtime-dispatched AVX-512
+    // function can have FMA even when the scalar build target does not.
+    #[inline(always)]
+    unsafe fn exp_madd_512(a: __m512, b: __m512, c: __m512) -> __m512 {
+        #[cfg(target_feature = "fma")]
+        {
+            _mm512_fmadd_ps(a, b, c)
+        }
+        #[cfg(not(target_feature = "fma"))]
+        {
+            _mm512_add_ps(_mm512_mul_ps(a, b), c)
+        }
+    }
+
     /// Bit-identical AVX-512 version of ops::exp_fast (uses vscalefps for 2^kf).
     #[inline(always)]
     pub unsafe fn exp_fast_512(x: __m512) -> __m512 {
@@ -489,18 +503,18 @@ pub mod x86 {
             _mm512_add_ps(_mm512_mul_ps(x, _mm512_set1_ps(std::f32::consts::LOG2_E)), _mm512_set1_ps(0.5)),
             _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC,
         );
-        let r = _mm512_fmadd_ps(
+        let r = exp_madd_512(
             kf,
             _mm512_set1_ps(2.121_944_4e-4),
-            _mm512_fmadd_ps(kf, _mm512_set1_ps(-0.693_359_4), x),
+            exp_madd_512(kf, _mm512_set1_ps(-0.693_359_4), x),
         );
         let mut p = _mm512_set1_ps(1.987_569_1e-4);
-        p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.398_199_9e-3));
-        p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(8.333_452e-3));
-        p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(4.166_579_6e-2));
-        p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.666_666_5e-1));
-        p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(5.000_000_1e-1));
-        let y = _mm512_fmadd_ps(p, _mm512_mul_ps(r, r), _mm512_add_ps(r, _mm512_set1_ps(1.0)));
+        p = exp_madd_512(p, r, _mm512_set1_ps(1.398_199_9e-3));
+        p = exp_madd_512(p, r, _mm512_set1_ps(8.333_452e-3));
+        p = exp_madd_512(p, r, _mm512_set1_ps(4.166_579_6e-2));
+        p = exp_madd_512(p, r, _mm512_set1_ps(1.666_666_5e-1));
+        p = exp_madd_512(p, r, _mm512_set1_ps(5.000_000_1e-1));
+        let y = exp_madd_512(p, _mm512_mul_ps(r, r), _mm512_add_ps(r, _mm512_set1_ps(1.0)));
         _mm512_scalef_ps(y, kf)
     }
 
@@ -1292,13 +1306,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exp_fast_scalar_tracks_clamped_exp() {
+        for i in -1000..=1000 {
+            let v = i as f32 * 0.1;
+            let want = f64::from(v.clamp(-87.0, 88.0)).exp();
+            let rel = (f64::from(exp_fast(v)) - want).abs() / want;
+            assert!(rel < 2.5e-7, "v={v} relative error={rel}");
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
     fn exp_fast_512_bit_exact() {
-        #[cfg(target_arch = "x86_64")]
-        if crate::kernels::isa() == crate::kernels::Isa::Avx512Vnni {
+        if std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("fma")
+        {
             let mut vals = Vec::new();
             for i in -1000..=1000 {
                 vals.push(i as f32 * 0.1);
             }
+            // Include both clamp boundaries and fill the last vector.
+            vals.extend([-100.0, -87.1, -87.0, -86.9, -85.6, -1.0, -0.0, 0.0,
+                         0.1, 0.5, 1.0, 87.9, 88.0, 88.1, 100.0]);
+            assert_eq!(vals.len() % 16, 0);
             for chunk in vals.chunks_exact(16) {
                 let mut got = [0f32; 16];
                 unsafe {
@@ -1314,6 +1345,9 @@ mod tests {
                     assert_eq!(got[i].to_bits(), want.to_bits(), "v={v} got={} want={}", got[i], want);
                 }
             }
+            eprintln!("AVX-512 exponential matched {} scalar values bit for bit", vals.len());
+        } else {
+            eprintln!("AVX-512 exponential unavailable on this CPU");
         }
     }
 }

@@ -454,11 +454,11 @@ impl Model {
                 if cur.len() < len1 {
                     cur.resize(len1, 0.0);
                 }
-                let mut handled1 = false;
                 #[cfg(target_arch = "x86_64")]
-                if c == 128 {
-                    handled1 = stem_conv1_c128(mel, t_mel, nm, lo1, hi1, f1, &s.conv1_w, &s.conv1_b, &mut cur[..len1]);
-                }
+                let handled1 = c == 128
+                    && stem_conv1_c128(mel, t_mel, nm, lo1, hi1, f1, &s.conv1_w, &s.conv1_b, &mut cur[..len1]);
+                #[cfg(not(target_arch = "x86_64"))]
+                let handled1 = false;
                 if !handled1 {
                     for t1 in lo1..hi1 {
                         for fo in 0..f1 {
@@ -498,11 +498,11 @@ impl Model {
                     if dwo.len() < dlen {
                         dwo.resize(dlen, 0.0);
                     }
-                    let mut handled_dw = false;
                     #[cfg(target_arch = "x86_64")]
-                    if c == 128 {
-                        handled_dw = stem_dw_c128(&cur, cur_lo, fin, lo, hi, fo_n, dw_w, dw_b, &mut dwo[..dlen]);
-                    }
+                    let handled_dw = c == 128
+                        && stem_dw_c128(&cur, cur_lo, fin, lo, hi, fo_n, dw_w, dw_b, &mut dwo[..dlen]);
+                    #[cfg(not(target_arch = "x86_64"))]
+                    let handled_dw = false;
                     if !handled_dw {
                         for t in lo..hi {
                             for fo in 0..fo_n {

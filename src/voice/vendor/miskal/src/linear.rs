@@ -187,8 +187,6 @@ impl Linear {
             let mut active: Vec<u32> = Vec::with_capacity(256);
             #[cfg(target_arch = "x86_64")]
             let use512 = crate::kernels::isa() == crate::kernels::Isa::Avx512Vnni;
-            #[cfg(not(target_arch = "x86_64"))]
-            let use512 = false;
             for ti in 0..t {
                 let pr = &p[ti * n..(ti + 1) * n];
                 let mut push_nz = |o: usize, pv: f32| {

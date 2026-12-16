@@ -229,7 +229,7 @@ jobs:
       - name: install Rust
         run: rustup toolchain install 1.100.1 --profile minimal --target ${{ matrix.target }}
       - name: test audio capture and decoding
-        run: cargo test --release --locked --manifest-path src/voice/Cargo.toml -p pz-voice -p lct-engine --target ${{ matrix.target }}
+        run: cargo test --release --locked --manifest-path src/voice/Cargo.toml -p pz-voice -p lct-engine --target ${{ matrix.target }} -- --show-output
       - name: test pack integrity and replacement
         run: python src/voice/test_pack.py
       - name: bundle the pinned offline model
