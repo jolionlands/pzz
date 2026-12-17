@@ -8759,9 +8759,13 @@ fn runTui(
             .show_url = @import("mcp_cmd.zig").openInBrowser,
         } };
         defer mcp_panel.login.deinit();
-        var dictation: tui_voice.Session = .{};
+        var dictation: tui_voice.Session = .{ .bindings = &bindings };
         defer dictation.close(&ui);
-        var voice_models: tui_voice_models.Session = .{ .offline = run_cmd.offline };
+        var voice_models: tui_voice_models.Session = .{
+            .offline = run_cmd.offline,
+            .keys_panel = &keys_panel,
+            .allow_keys = pol.allowsCmd("settings"),
+        };
         defer voice_models.close(&ui);
         var drain_voice_keys = false;
         var center_cache: center_index.Cache = .{};
@@ -9017,7 +9021,8 @@ fn runTui(
                     }
                     // Only the direct key or a literal local command can
                     // open a microphone. Prompts, RPC and startup cannot.
-                    if (ui.ov == null and (key == .f9 or
+                    const dictate = bindings.matches(.voice, key);
+                    if (ui.ov == null and (dictate or
                         (key == .enter and std.mem.eql(u8, localDraftCommand(ui.editorText()) orelse "", "voice"))))
                     {
                         last_cancel_ms = 0;
@@ -9036,7 +9041,7 @@ fn runTui(
                                 try ui.updatePreview();
                             }
                         } else {
-                            try dictation.start(alloc, &ui, if (key == .f9) .shortcut else .command, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now());
+                            try dictation.start(alloc, &ui, if (dictate) .shortcut else .command, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now());
                         }
                         try ui.draw(out);
                         continue;
@@ -13962,7 +13967,7 @@ fn handleSlashCommandWithStore(
             const rows: usize = if (resume_view) |view| view.ui.transcriptHeight() else 0;
             try writeSlashHelp(out, width, rows);
         },
-        .voice => try out.writeAll("Use /voice to manage speech models or F9 to dictate in the interactive composer.\n"),
+        .voice => try out.writeAll("Use /voice for models, /voice record to dictate or /voice key to change the shortcut in the interactive composer.\n"),
         .quit, .exit => return .quit,
         .session => {
             const context_only = std.mem.eql(u8, cmd, "context");
@@ -14736,6 +14741,7 @@ fn handleSlashCommandWithStore(
             var shortcuts: tui_hotkeys.ComposerKeys = .{};
             if (resume_view) |view| if (view.keys_panel) |panel| {
                 shortcuts.center = panel.bindings.label(.command_center);
+                shortcuts.voice = panel.bindings.voiceLabel();
                 if (panel.bindings.stop_turn != .escape) shortcuts.stop = panel.bindings.label(.stop_turn);
             };
             if (pi_layout) {
@@ -15489,7 +15495,7 @@ fn buildPiSettingsOverlay(alloc: std.mem.Allocator, run_cmd: *const cli.Run) !tu
     rows[initialized] = .{
         .id = "pz-keys",
         .label = "Keys",
-        .description = "Change keyboard shortcuts for the command center and stopping a turn.",
+        .description = "Change shortcuts for dictation, the command center and stopping a turn.",
         .value = try alloc.dupe(u8, "Edit shortcuts"),
         .values = &.{},
     };
@@ -16673,7 +16679,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "hotkeys", .desc = "Keyboard shortcuts" },
     // B5: both pickers offer these two; the list names them too.
     .{ .name = "keys", .desc = "Edit keyboard shortcuts" },
-    .{ .name = "voice", .desc = "Voice models, playback and dictation (F9)" },
+    .{ .name = "voice", .desc = "Voice models, playback and dictation (/voice key)" },
     .{ .name = "image", .usage = "<path>", .desc = "Preview a local image" },
     // `/exit` is `/quit` under its other name, and the list spells both.
     .{ .name = "quit", .alias = "exit", .desc = "Exit" },

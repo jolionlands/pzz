@@ -1,5 +1,13 @@
 # Lessons Learned
 
+## Use the same saved shortcut everywhere dictation can start
+
+Load the profile's shortcut for the composer, model picker, recording meter and both help views. Leave the microphone closed when changing the shortcut. Offer an arrow-key list and an Off choice so a user can avoid keys intercepted by the laptop. Check all three assignments under the existing file lock and keep an unclaimed function key for the subagent list.
+
+Do not assume a function key reaches the terminal. Test that the former key leaves a draft untouched and that a replacement starts and finishes dictation after a restart. Keep the key editor in the test root so a filtered run actually discovers its tests.
+
+Before the change the terminal timed out waiting for the typed text on either side of F9, and the input, keyboard editor and help tests all failed by name. A separate failing resize test caught the last item scrolling out of sight. On Zig 0.17.0 the combined Linux filter passed 91 tests with no failures, including keyboard-only setup without the speech pack and a restart with dictation shortcuts disabled. A real terminal at 32 columns by 9 rows kept Off and its controls visible after resizing. The recording exercise used a synthetic helper.
+
 ## Verify the selected speech profile again when acting
 
 List local models without opening an audio device. Keep separate selections for input and output. Show the size before an explicit download and reject stale choices under the settings lock. Pass the selected bytes to the decoder only after checking their lengths and digests.

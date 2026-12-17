@@ -257,7 +257,7 @@ fn voiceCopy(a: std.mem.Allocator, root: []const u8, from: []const u8, name: []c
     return dest;
 }
 
-const voice_key = "\x1b[20~";
+const voice_key = "\x1bm";
 
 // A stale frame containing the same status must not release the next step.
 fn voiceScreen(text: []const u8, visible: bool) InteractiveStep {
@@ -418,6 +418,117 @@ test "VOICE-MODELS PTY lists both directions, confirms downloads, cancels refres
     }
 }
 
+test "VOICE-KEY F9 never opens the microphone and dictation is editable in the keyboard panel" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "keys kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "keys kit/pz.exe" else "keys kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "keys kit/voice/pz-voice.exe" else "keys kit/voice/pz-voice");
+    defer a.free(stub);
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "before" ++ "\x1b[20~" ++ "after" },
+        voiceScreen("beforeafter", true),
+        .{ .inject = "\x15/keys" ++ enter },
+        voiceScreen("Dictation shortcut", true),
+        .{ .inject = "\x1b[B\x1b[B" ++ enter },
+        voiceScreen("Alt+I", true),
+        .{ .inject = "\x1bi" },
+        voiceScreen("Saved", true),
+        .{ .inject = "\x1b" },
+        voiceScreen("Keyboard shortcuts", false),
+        .{ .inject = "Prefix91\x1bm" ++ " ok" },
+        voiceScreen("Prefix91 ok", true),
+        .{ .inject = "\x1bi" },
+        voiceScreen("Listening", true),
+        voiceScreen("Alt+I", true),
+        .{ .inject = "\x1bi" },
+        voiceScreen("Prefix91 ok spoken draft", true),
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var output = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+    defer output.deinit(a);
+}
+
+test "VOICE-KEY quick setup, voice menu and disabled shortcut survive a restart" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "shortcut kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "shortcut kit/pz.exe" else "shortcut kit/pz");
+    defer a.free(binary);
+
+    // The quick editor works even before a speech pack has been installed.
+    const setup = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "/voice key" ++ enter },
+        voiceScreen("Alt+I", true),
+        .{ .inject = "\x1b[B\x1b[B" ++ enter },
+        voiceScreen("Saved", true),
+        voiceScreen("Dictation shortcut  Alt+S", true),
+        .{ .inject = "\x1b" },
+        voiceScreen("Keyboard shortcuts", false),
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var first = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &setup);
+    defer first.deinit(a);
+
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "shortcut kit/voice/pz-voice.exe" else "shortcut kit/voice/pz-voice");
+    defer a.free(stub);
+    const menu = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "/voice" ++ enter },
+        voiceScreen("Dictate a draft  (Alt+S)", true),
+        .{ .inject = "k" },
+        voiceScreen("Alt+I", true),
+        .{ .resize = .{ .cols = 32, .rows = 9 } },
+        .{ .sleep = 400 },
+        .{ .inject = "\x1b[A\x1b[A\x1b[A" },
+        voiceScreen("> Off", true),
+        voiceScreen("Enter save", true),
+        .{ .resize = .{ .cols = 112, .rows = 36 } },
+        .{ .sleep = 400 },
+        .{ .inject = enter },
+        voiceScreen("Saved", true),
+        voiceScreen("Dictation shortcut  Off", true),
+        .{ .inject = "\x1b" },
+        voiceScreen("Keyboard shortcuts", false),
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var second = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &menu);
+    defer second.deinit(a);
+
+    const disabled = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "kept72\x1bs\x1bm\x1b[20~" ++ " OK" },
+        voiceScreen("kept72 OK", true),
+        .{ .inject = "\x15/voice record" ++ enter },
+        voiceScreen("Listening", true),
+        voiceScreen("Enter Finish", true),
+        .{ .snapshot = "command only" },
+        .{ .inject = enter },
+        voiceScreen("spoken draft", true),
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var third = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &disabled);
+    defer third.deinit(a);
+    try std.testing.expectEqual(1, third.snapshots.len);
+    for ([_][]const u8{ "Alt+M", "Alt+S", "F9" }) |stale|
+        try std.testing.expect(std.mem.indexOf(u8, third.snapshots[0].grid, stale) == null);
+}
+
 test "VOICE-PTY real keyboard starts, cancels, finishes and edits a private draft without submitting" {
     const a = std.testing.allocator;
     const opt = @import("build_options");
@@ -480,7 +591,7 @@ test "VOICE-PTY real keyboard starts, cancels, finishes and edits a private draf
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[4].grid, "spoken draft unsent") != null);
 }
 
-test "VOICE-PTY word motion into a long paste blocks F9 until the cursor leaves it" {
+test "VOICE-PTY word motion into a long paste blocks dictation until the cursor leaves it" {
     const a = std.testing.allocator;
     const opt = @import("build_options");
     var fx = try Fixture.init(a, &.{});
@@ -592,7 +703,7 @@ test "VOICE-PTY Pi TUI uses its visible stderr for microphone geometry when stdo
     try std.testing.expect(std.mem.indexOf(u8, captured, "Draft95") == null);
 }
 
-test "VOICE-PTY signed policy blocks both F9 and /voice before a helper lookup" {
+test "VOICE-PTY signed policy blocks both the voice key and /voice before a helper lookup" {
     const a = std.testing.allocator;
     var fx = try Fixture.init(a, &.{});
     defer fx.deinit();

@@ -218,7 +218,9 @@ See [docs/hub.md](docs/hub.md).
 
 Open [`/voice`](docs/voice.md) to choose and save speech recognition and playback models, install a voice or add a trusted HTTPS or local JSON registry. Select **Try selected voice** for a sample. Use `/voice speak` to read the last reply.
 
-Press **F9** or enter `/voice record` to dictate a draft. Start speaking at **Listening**. **F9** or **Enter** finishes and **Esc** cancels. Review the draft before sending. Audio stays on the device.
+Press **Alt+M** or enter `/voice record` to dictate a draft. Start speaking at **Listening**. Press the shortcut again or **Enter** to finish. **Esc** cancels. Review the draft before sending. Audio stays on the device.
+
+Enter `/voice key` to change or disable the shortcut. Use the arrow keys and **Enter**, or press a listed shortcut to save it immediately. **R** restores Alt+M. You can also press **K** in `/voice` or open `/keys`.
 
 Build with `zig build voice -Doptimize=ReleaseSafe -Dgit-hash="$(git rev-parse --short=12 HEAD)"` for offline English dictation and system speech. Use `voice-full` for the optional Chotu speech runtime. The default build remains a standalone executable.
 

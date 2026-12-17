@@ -48,6 +48,9 @@ pub const Key = union(enum) {
     alt_b: void,
     alt_v: void,
     alt_f: void,
+    alt_m: void,
+    alt_i: void,
+    alt_s: void,
     ctrl_left: void,
     ctrl_right: void,
     alt_d: void,
@@ -668,6 +671,11 @@ pub const Editor = struct {
     }
 
     pub fn apply(self: *Editor, key: Key) !Action {
+        // An unbound voice key must leave jump mode and yank state intact.
+        switch (key) {
+            .alt_m, .alt_i, .alt_s, .f9 => return .none,
+            else => {},
+        }
         if (self.searchingHistory()) return self.historyKey(key);
         // Jump-to-char mode: next printable char jumps cursor
         if (self.jump_mode) {
@@ -840,7 +848,7 @@ pub const Editor = struct {
                 // messages in front of it when it aborts a running turn.
                 break :blk .interrupt;
             },
-            .f5, .f6, .f7, .f8, .f9 => .none,
+            .f5, .f6, .f7, .f8, .f9, .alt_m, .alt_i, .alt_s => .none,
             .tab => .tab_complete,
             .page_up => .scroll_up,
             .page_down => .scroll_down,

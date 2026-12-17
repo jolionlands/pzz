@@ -800,7 +800,7 @@ pub const Overlay = struct {
 
     fn visibleStart(self: *const Overlay, rows: usize, visible: usize) usize {
         // A resize can leave fewer rows than the normal scroll window.
-        if (self.kind != .voice or visible == 0) return self.scroll;
+        if ((self.kind != .voice and self.kind != .keys) or visible == 0) return self.scroll;
         const first = self.sel + 1 -| visible;
         return @min(@max(first, self.scroll), self.sel, rows -| visible);
     }

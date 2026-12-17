@@ -11,6 +11,7 @@ actually reports.
 
 | Action | Windows | POSIX |
 |---|---|---|
+| Start or finish local dictation (configurable) | Alt+M | Alt+M |
 | Cycle to the next model | Ctrl+P | Ctrl+P |
 | Cycle to the previous model | Alt+P | Shift+Ctrl+P |
 | Open the model selector | Ctrl+L | Ctrl+L |
@@ -126,9 +127,20 @@ Three things in the editor are not plain text:
 
 ## Rebinding
 
-In `/keys`, select **Open command center** or **Stop running turn**. Press
-Enter, then choose F5 through F8. Each action needs a different shortcut.
-Press R to restore the selected action’s default (Left or Esc, respectively).
+In `/keys`, select an action and press Enter. Press R to restore the
+selected action’s default.
+
+- **Dictation shortcut** defaults to Alt+M. Open it directly with
+  `/voice key` or press K in `/voice`. Choose Alt+M, Alt+I, Alt+S, F5 through
+  F8, or Off with the arrow keys and Enter. Pressing a listed shortcut
+  saves it immediately. Off keeps `/voice record` available.
+- **Open command center** defaults to Left and **Stop running turn**
+  defaults to Esc. Press F5 through F8 to rebind either one.
+
+Each action needs a different shortcut. The subagent list uses the first
+available key in the order F6, F7, F8, F5. If your terminal or keyboard
+reserves a key, choose another. In a classic terminal, Alt plus a letter
+can look like Esc followed immediately by that letter.
 
 pz saves these choices in `~/.pz/keybindings.json` or, when using a Pi
 profile, in `pz-keybindings.json` inside the profile directory. Use
