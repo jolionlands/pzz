@@ -1,5 +1,9 @@
 # Lessons Learned
 
+## Classify audio backend errors before ending a recording
+
+cpal 0.18 sends buffer overruns (`Xrun`), reroutes and refused real-time priority through the same error callback as a lost device, and the stream keeps running after them. WASAPI raises `Xrun` for any capture packet with the discontinuity flag after the first. The helper called every callback fatal. On a laptop whose only input is a Qualcomm Aqstic three-channel microphone array, each dictation ended in 0.39 s with `ERROR device`, before `READY`, and pz showed "microphone disconnected or stopped responding" while the device worked. Read the error kind, and print the backend's reason on stderr, because the one-word protocol code hides it. Synthetic helpers cannot reproduce a driver's glitches, so check a capture change once against a real microphone with a bounded probe that closes stdin before decoding.
+
 ## Use the same saved shortcut everywhere dictation can start
 
 Load the profile's shortcut for the composer, model picker, recording meter and both help views. Leave the microphone closed when changing the shortcut. Offer an arrow-key list and an Off choice so a user can avoid keys intercepted by the laptop. Check all three assignments under the existing file lock and keep an unclaimed function key for the subagent list.
