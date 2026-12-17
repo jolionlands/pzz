@@ -53,21 +53,7 @@ pub const Pipe = struct {
     pub fn start(alloc: Allocator) StartError!Pipe {
         const s = try alloc.create(State);
         errdefer alloc.destroy(s);
-        const exe = iog.selfExePathAlloc(alloc) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.VoiceLaunchFailed,
-        };
-        defer alloc.free(exe);
-        if (!std.fs.path.isAbsolute(exe)) return error.VoiceLaunchFailed;
-        const dir = std.fs.path.dirname(exe) orelse return error.VoiceLaunchFailed;
-        const name = if (windows) "pz-voice.exe" else "pz-voice";
-        const path = try std.fs.path.join(alloc, &.{ dir, "voice", name });
-        defer alloc.free(path);
-        const proc = Process.launch(alloc, path) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.FileNotFound, error.NotDir => return error.VoicePackMissing,
-            else => return error.VoiceLaunchFailed,
-        };
+        const proc = try launchHelper(alloc, .record);
         s.* = .{ .alloc = alloc, .proc = proc };
         return .{ .state = s };
     }
@@ -114,15 +100,119 @@ pub const Pipe = struct {
     }
 };
 
+const Purpose = enum { record, manage };
+const request_limit = 3072;
+const reply_limit = 16384;
+
+fn launchHelper(alloc: Allocator, purpose: Purpose) StartError!Process {
+    const exe = iog.selfExePathAlloc(alloc) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.VoiceLaunchFailed,
+    };
+    defer alloc.free(exe);
+    if (!std.fs.path.isAbsolute(exe)) return error.VoiceLaunchFailed;
+    const dir = std.fs.path.dirname(exe) orelse return error.VoiceLaunchFailed;
+    const name = if (windows) "pz-voice.exe" else "pz-voice";
+    const path = try std.fs.path.join(alloc, &.{ dir, "voice", name });
+    defer alloc.free(path);
+    return Process.launch(alloc, path, purpose) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound, error.NotDir => return error.VoicePackMissing,
+        else => return error.VoiceLaunchFailed,
+    };
+}
+
+/// Model and playback operations never start a recorder. Keep prompts and
+/// registry paths off the command line. Only the initiating terminal can
+/// see the response, and only after the matching helper exits successfully.
+pub const Management = struct {
+    state: ?*State,
+    pub const Reply = struct { ok: bool, body: []const u8 };
+
+    const State = struct {
+        alloc: Allocator,
+        proc: Process,
+        request: [request_limit + 1]u8 = undefined,
+        reply: [reply_limit + 1]u8 = undefined,
+        size: usize = 0,
+        sent: usize = 0,
+        received: usize = 0,
+        eof: bool = false,
+
+        fn send(self: *State) TransportError!bool {
+            if (windows and !try Win.accept(&self.proc)) return false;
+            if (self.sent == self.size) return true;
+            const bytes = self.request[self.sent..self.size];
+            const written = self.proc.input.writeStreaming(iog.get(), &.{}, &.{bytes}, 1) catch return error.VoiceTransport;
+            if (written == 0 or written > bytes.len) return error.VoiceTransport;
+            self.sent += written;
+            return self.sent == self.size;
+        }
+    };
+
+    pub fn start(a: Allocator, request: []const u8) !Management {
+        if (request.len > request_limit) return error.VoiceProtocol;
+        try validateText(request);
+        const s = try a.create(State);
+        errdefer a.destroy(s);
+        s.* = .{ .alloc = a, .proc = try launchHelper(a, .manage), .size = request.len + 1 };
+        @memcpy(s.request[0..request.len], request);
+        s.request[request.len] = '\n';
+        return .{ .state = s };
+    }
+
+    pub fn deinit(self: *Management) void {
+        const s = self.state orelse return;
+        self.state = null;
+        s.proc.deinit();
+        std.crypto.secureZero(u8, s.request[0..s.size]);
+        std.crypto.secureZero(u8, s.reply[0..s.received]);
+        s.alloc.destroy(s);
+    }
+
+    pub fn poll(self: *Management) !?Reply {
+        const s = self.state orelse return error.VoiceTransport;
+        if (!try s.send()) return null;
+        if (!s.eof) {
+            const count = try s.proc.read(s.reply[s.received..]) orelse return null;
+            s.received += count;
+            if (s.received > reply_limit) return error.VoiceProtocol;
+            if (count > 0) return null;
+            s.eof = true;
+        }
+        const success = try s.proc.exited() orelse return null;
+        if (!success) return error.VoiceTransport;
+        const request = s.request[0 .. s.size - 1];
+        // On macOS the system speaker replaces the helper with /usr/bin/say.
+        if (builtin.os.tag == .macos and s.received == 0 and std.mem.startsWith(u8, request, "say "))
+            return .{ .ok = true, .body = "Finished speaking" };
+        return try parse(s.reply[0..s.received], std.mem.eql(u8, request, "list"));
+    }
+
+    fn parse(bytes: []const u8, list: bool) ProtocolError!Reply {
+        if (bytes.len < 5 or bytes.len > reply_limit or bytes[bytes.len - 1] != '\n') return error.VoiceProtocol;
+        const ok = std.mem.startsWith(u8, bytes, "OK\t");
+        if (!ok and !std.mem.startsWith(u8, bytes, "ERR\t")) return error.VoiceProtocol;
+        const body = bytes[if (ok) @as(usize, 3) else 4 .. bytes.len - 1];
+        if (ok and list) {
+            var cells = std.mem.tokenizeAny(u8, body, "\t\n");
+            while (cells.next()) |cell| try validateText(cell);
+        } else {
+            try validateText(body);
+        }
+        return .{ .ok = ok, .body = body };
+    }
+};
+
 const Process = struct {
     id: ?std.process.Child.Id,
     input: std.Io.File,
     output: std.Io.File,
     pending_pid: if (windows) ?u32 else void = if (windows) null else {},
 
-    fn launch(alloc: Allocator, path: []const u8) !Process {
+    fn launch(alloc: Allocator, path: []const u8, purpose: Purpose) !Process {
         const cwd = std.fs.path.dirname(path) orelse return error.NotDir;
-        if (windows) return Win.launch(alloc, path, cwd);
+        if (windows) return Win.launch(alloc, path, cwd, purpose);
         const io = iog.get();
         // Avoid opening a cached, inheritable null descriptor on the first
         // .ignore spawn. Only the child's duplicate should survive exec.
@@ -132,7 +222,7 @@ const Process = struct {
         core.agent.markOpenFdsCloexec() catch return error.VoiceLaunchFailed;
         const child = try std.process.spawn(io, .{
             .exe = .{ .path = .cwd() },
-            .argv = &.{ path, "--dictate-v1" },
+            .argv = &.{ path, if (purpose == .record) "--dictate-v1" else "--manage-v1" },
             .cwd = .{ .path = cwd },
             .stdin = .pipe,
             .stdout = .pipe,
@@ -272,7 +362,7 @@ const Win = struct {
         const name = try format(if (access == pipe_outbound) control else events, token);
         // Synchronous byte mode with immediate completion. No outstanding
         // overlapped requests, even if the child never opens either pipe.
-        const h = CreateNamedPipeW(&name, first_instance | access, pipe_nowait | reject_remote_clients, 1, 1, max_bytes + 1, 0, &security.sa);
+        const h = CreateNamedPipeW(&name, first_instance | access, pipe_nowait | reject_remote_clients, 1, request_limit + 1, reply_limit + 1, 0, &security.sa);
         if (h == W.INVALID_HANDLE_VALUE) return error.VoiceLaunchFailed;
         return .{ .handle = h, .flags = .{ .nonblocking = false } };
     }
@@ -304,13 +394,16 @@ const Win = struct {
         return false;
     }
 
-    fn launch(alloc: Allocator, path: []const u8, cwd: []const u8) !Process {
+    fn launch(alloc: Allocator, path: []const u8, cwd: []const u8, purpose: Purpose) !Process {
         const exe = try std.unicode.wtf8ToWtf16LeAllocZ(alloc, path);
         defer alloc.free(exe);
         const dir = try std.unicode.wtf8ToWtf16LeAllocZ(alloc, cwd);
         defer alloc.free(dir);
         const token = try newToken();
-        var args = try format("pz-voice.exe --dictate-v1 {s}", token);
+        var args = if (purpose == .record)
+            try format("pz-voice.exe --dictate-v1 {s}", token)
+        else
+            try format("pz-voice.exe --manage-v1 {s}", token);
         var security = try Security.init(alloc);
         defer security.deinit();
         const input = try server(&security, token, pipe_outbound);
@@ -428,7 +521,7 @@ const Wire = struct {
     }
 };
 
-fn validateText(text: []const u8) ProtocolError!void {
+pub fn validateText(text: []const u8) ProtocolError!void {
     if (text.len == 0 or text.len > max_text or jstext.trim(text).len != text.len)
         return error.VoiceProtocol;
     const view = std.unicode.Utf8View.init(text) catch return error.VoiceProtocol;
@@ -441,6 +534,36 @@ fn validateText(text: []const u8) ProtocolError!void {
 }
 
 const testing = std.testing;
+
+test "VOICE-MODELS manage replies are complete, typed, bounded and terminal-safe" {
+    const message = try Management.parse("OK\tstt\tsample\tactive\t27\tSmall model\tmiskal-en\n", true);
+    try testing.expect(message.ok);
+    try testing.expectEqualStrings("stt\tsample\tactive\t27\tSmall model\tmiskal-en", message.body);
+    const failed = try Management.parse("ERR\tInvalid model digest\n", true);
+    try testing.expect(!failed.ok);
+    for ([_][]const u8{ "OK\tpartial", "X\tstuff\n", "OK\tbad\x1b[31m\n", "ERR\tbad\nOK\tother\n", "OK\tfoo\u{202e}\n", "OK\t\xff\n" }) |bad| {
+        try testing.expectError(error.VoiceProtocol, Management.parse(bad, true));
+    }
+    try testing.expectError(error.VoiceProtocol, Management.parse("OK\tfirst\nsecond\n", false));
+    try testing.expectError(error.VoiceProtocol, Management.start(testing.allocator, "list\nsay unsafe"));
+    try testing.expectError(error.VoiceProtocol, Management.start(testing.allocator, &@as([3073]u8, @splat('a'))));
+}
+
+test "VOICE-MODELS send exactly one command over the private channel" {
+    var pipe, var peer = try testPair();
+    defer pipe.deinit();
+    defer peer.deinit();
+    var s: Management.State = .{ .alloc = testing.allocator, .proc = pipe.state.?.proc };
+    const pending = "say read this locally\n";
+    @memcpy(s.request[0..pending.len], pending);
+    s.size = pending.len;
+    try testing.expect(try s.send());
+    try testing.expect(try s.send());
+    var buf: [64]u8 = undefined;
+    const n = try peer.read(&buf) orelse return error.MissingCommand;
+    try testing.expectEqualStrings(pending, buf[0..n]);
+    try testing.expect(try peer.read(&buf) == null);
+}
 
 const WinTest = struct {
     const W = std.os.windows;

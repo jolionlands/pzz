@@ -4,10 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Offline voice drafts
+### Voice controls
 
-- Press F9 or enter `/voice` in the interactive composer to dictate in English with the optional offline voice pack. The microphone meter shows input, time left and how to cancel. F9 or Enter finishes the recording and leaves the words in your draft for review.
-- Build the pack alongside the application with `zig build voice`. The standard build keeps working without audio dependencies.
+- Open `/voice` to select speech recognition and playback models, confirm downloads, preview a speaker or add a trusted registry. Compatible models can be added through JSON.
+- Press F9 or enter `/voice record` to dictate an English draft. The meter shows input, time left and how to cancel. Use `/voice speak` for the last reply or `/voice say <text>` for a short passage.
+- Build dictation and system playback with `zig build voice`. Use `zig build voice-full` to include a verified CPU runtime for Chotu voices. The standard build keeps working without audio dependencies.
 
 ### P20 part C: the rest of the `pi-subagents` commands
 

@@ -87,6 +87,7 @@ const center_sessions = @import("center_sessions.zig");
 const tui_mcp = @import("tui_mcp.zig");
 const tui_keys = @import("tui_keys.zig");
 const tui_voice = @import("tui_voice.zig");
+const tui_voice_models = @import("tui_voice_models.zig");
 const StartupVcs = @import("startup_vcs.zig").Candidates;
 const blackhole_overlay = @import("../modes/tui/blackhole_overlay.zig");
 /// Row P21: the owner's `pi-advisor-flow` 0.8.3 package, native.
@@ -8760,6 +8761,8 @@ fn runTui(
         defer mcp_panel.login.deinit();
         var dictation: tui_voice.Session = .{};
         defer dictation.close(&ui);
+        var voice_models: tui_voice_models.Session = .{ .offline = run_cmd.offline };
+        defer voice_models.close(&ui);
         var drain_voice_keys = false;
         var center_cache: center_index.Cache = .{};
         defer center_cache.deinit();
@@ -8882,7 +8885,7 @@ fn runTui(
                     try ui.draw(out);
                 }
             }
-            if (!dictation.active() and foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
+            if (!dictation.active() and !voice_models.active() and foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
                 .sid = sid.*,
                 .model = model,
                 .provider_label = provider_label,
@@ -8911,7 +8914,7 @@ fn runTui(
             // P23-C: `pi-web-access` re-reads the new session's retained results on
             // `session_start` (`/resume`, `/fork`, `/new`; `index.ts:1813`).
             try web_access_cmds.syncSession(sid.*, iog.unixMilli());
-            if (!dictation.active() and foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
+            if (!dictation.active() and !voice_models.active() and foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
 
             // pi's `/resume` selector reads its rows in slices: one per pass,
             // and no wait for a key while files are left.
@@ -8919,7 +8922,7 @@ fn runTui(
                 _ = try reportLoadFailures(alloc, &ui);
                 try ui.draw(out);
             };
-            reader.wait_override_ms = if (dictation.active()) 50 else loopWaitMs(startup_anim.active, &ui);
+            reader.wait_override_ms = if (dictation.active() or voice_models.active()) 50 else loopWaitMs(startup_anim.active, &ui);
             const ev = if (builtin.is_test and tui_hooks.test_hooks != null and tui_hooks.test_hooks.?.next_event != null)
                 tui_hooks.test_hooks.?.next_event.?(tui_hooks.test_hooks.?.context, &test_view)
             else
@@ -8936,6 +8939,40 @@ fn runTui(
                 }
             }
             const voice_busy = live_turn.isBusy() or settings_turn.current != null or foreground.job != null or pending.total() != 0;
+            if (voice_models.active()) {
+                const now = core.loop.RequestClock.now();
+                const typeahead = try reader.voiceTypeahead();
+                if (reader.input_closed) return;
+                var record = false;
+                if (voice_busy or !pol.allowsCmd("voice") or ui.ov == null or ui.ov.?.kind != .voice) {
+                    try voice_models.end(&ui, "Voice cancelled because the active task changed.");
+                } else switch (ev) {
+                    .key => |k| record = try voice_models.key(&ui, k, now, typeahead),
+                    .resize => |s| if (s.w < 32 or s.h < 7) {
+                        try voice_models.end(&ui, "Voice cancelled. Widen the terminal to show voice controls.");
+                    },
+                    else => {},
+                }
+                const changed = try voice_models.tick(&ui, now, typeahead);
+                if (!voice_models.active()) {
+                    drain_voice_keys = typeahead;
+                    ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
+                    try ui.updatePreview();
+                }
+                if (record) {
+                    const display = if (tui_hooks.draw_fd) |fd| (if (isTtyFd(fd)) tui_term.size(fd) else null) else null;
+                    if (display != null and display.?.w >= 18 and display.?.h >= 2) {
+                        try dictation.start(alloc, &ui, .shortcut, pol.allowsCmd("voice"), voice_busy, now);
+                        // Let the recorder see an immediate Escape or Ctrl+C.
+                        if (dictation.active()) drain_voice_keys = false;
+                    } else try ui.tr.infoText("Voice needs a visible terminal.");
+                }
+                if (changed or !voice_models.active() or ev == .key) try ui.draw(out);
+                switch (ev) {
+                    .err, .resize, .notify => {},
+                    else => continue,
+                }
+            }
             // While the microphone owns the keyboard, a finish keystroke
             // must not also send, queue, clear or execute the resulting draft.
             if (dictation.active()) {
@@ -8989,6 +9026,15 @@ fn runTui(
                             try ui.tr.infoText("Voice needs a visible terminal. Run pz without redirecting the display.");
                         } else if (display.?.w < 18 or display.?.h < 2) {
                             try ui.tr.infoText("Voice: widen the terminal to show recording controls.");
+                        } else if (key == .enter and !std.mem.eql(u8, std.mem.trim(u8, ui.editorText(), " \t"), "/voice record")) {
+                            const typeahead = try reader.voiceTypeahead();
+                            if (reader.input_closed) return;
+                            try voice_models.start(&ui, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now(), typeahead);
+                            if (!voice_models.active()) {
+                                drain_voice_keys = reader.hasBufferedInput();
+                                ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
+                                try ui.updatePreview();
+                            }
                         } else {
                             try dictation.start(alloc, &ui, if (key == .f9) .shortcut else .command, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now());
                         }
@@ -9504,6 +9550,7 @@ fn runTui(
                                         ui.ov.?.deinit(alloc);
                                         ui.ov = null;
                                     },
+                                    .voice => voice_models.close(&ui),
                                     .preset => {
                                         // P18: the preset the picker names.
                                         const state = spark.published();
@@ -13915,7 +13962,7 @@ fn handleSlashCommandWithStore(
             const rows: usize = if (resume_view) |view| view.ui.transcriptHeight() else 0;
             try writeSlashHelp(out, width, rows);
         },
-        .voice => try out.writeAll("Use F9 or /voice in the interactive composer to dictate a draft.\n"),
+        .voice => try out.writeAll("Use /voice to manage speech models or F9 to dictate in the interactive composer.\n"),
         .quit, .exit => return .quit,
         .session => {
             const context_only = std.mem.eql(u8, cmd, "context");
@@ -16626,7 +16673,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "hotkeys", .desc = "Keyboard shortcuts" },
     // B5: both pickers offer these two; the list names them too.
     .{ .name = "keys", .desc = "Edit keyboard shortcuts" },
-    .{ .name = "voice", .desc = "Dictate a draft offline (F9)" },
+    .{ .name = "voice", .desc = "Voice models, playback and dictation (F9)" },
     .{ .name = "image", .usage = "<path>", .desc = "Preview a local image" },
     // `/exit` is `/quit` under its other name, and the list spells both.
     .{ .name = "quit", .alias = "exit", .desc = "Exit" },

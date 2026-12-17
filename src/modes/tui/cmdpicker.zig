@@ -163,7 +163,7 @@ pub const cmds = [_]Cmd{
     .{ .name = "tree", .desc = "Session tree" },
     .{ .name = "undo", .desc = "Undo the last user turn (usage: /undo [n])" },
     .{ .name = "upgrade", .desc = "Self-update" },
-    .{ .name = "voice", .desc = "Dictate a draft offline (F9)" },
+    .{ .name = "voice", .desc = "Voice models, playback and dictation (F9)" },
     // P27: the four commands of the owner's `pi-worktree` 1.3.3 package. A
     // native run always has them (a Pi-profile run has them only when its
     // profile installs the package, see `pi_cmds`).
@@ -229,7 +229,7 @@ pub const pi_cmds = [_]Cmd{
     // pz's own: the full startup help and loaded resources the summary
     // startup condenses into a few lines.
     .{ .name = "startup", .desc = startup_desc },
-    .{ .name = "voice", .desc = "Dictate a draft offline (F9)" },
+    .{ .name = "voice", .desc = "Voice models, playback and dictation (F9)" },
     // P19: the one command of the owner's `pi-files-widget-overlay` 0.6.2
     // package. Like the other extension rows it comes after pi's own and only
     // while the profile loads the package. It sits before the worktree rows so

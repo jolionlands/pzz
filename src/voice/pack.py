@@ -91,10 +91,42 @@ def checksums(directory, names):
                    for n in sorted(names))
 
 
-def install(out, binary, source, licenses):
+def prepare(out):
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.is_symlink() or out.resolve() != out.parent.resolve() / out.name:
         raise ValueError("refusing a linked voice directory")
+
+
+def publish(out, stage, tmp, files):
+    (stage / "SHA256SUMS").write_bytes(checksums(stage, files).encode("ascii"))
+    # Stage first. Never replace an unrelated directory or edited pack.
+    old = None
+    if out.exists():
+        entries = list(out.iterdir())
+        if entries and (set(p.name for p in entries) != files | {"SHA256SUMS"} or
+                        any(p.is_symlink() or not p.is_file() for p in entries) or
+                        (out / "SHA256SUMS").read_bytes() != checksums(out, files).encode("ascii")):
+            raise ValueError("voice folder has unrelated or modified files")
+        # Outside the temporary tree so even a failed rollback leaves
+        # the last known good installation available for recovery.
+        old = Path(tmp + ".previous")
+        if old.exists() or old.is_symlink():
+            raise FileExistsError(old)
+        out.rename(old)
+    try:
+        stage.rename(out)
+    except BaseException:
+        if old is not None:
+            old.rename(out)
+        raise
+    if old is not None:
+        for entry in entries:
+            (old / entry.name).unlink()
+        old.rmdir()
+
+
+def install(out, binary, source, licenses):
+    prepare(out)
     files = set(ASSETS) | {binary.name, "THIRD_PARTY_NOTICES.txt"}
     with tempfile.TemporaryDirectory(prefix=".voice-", dir=out.parent) as tmp:
         stage = Path(tmp) / "new"
@@ -103,31 +135,7 @@ def install(out, binary, source, licenses):
         for name in ASSETS:
             (stage / name).write_bytes(asset(name, source))
         (stage / "THIRD_PARTY_NOTICES.txt").write_bytes(licenses.encode("utf-8"))
-        (stage / "SHA256SUMS").write_bytes(checksums(stage, files).encode("ascii"))
-        # Stage first. Never replace an unrelated directory or edited pack.
-        old = None
-        if out.exists():
-            entries = list(out.iterdir())
-            if entries and (set(p.name for p in entries) != files | {"SHA256SUMS"} or
-                            any(p.is_symlink() or not p.is_file() for p in entries) or
-                            (out / "SHA256SUMS").read_bytes() != checksums(out, files).encode("ascii")):
-                raise ValueError("voice folder has unrelated or modified files")
-            # Outside the temporary tree so even a failed rollback leaves
-            # the last known good installation available for recovery.
-            old = Path(tmp + ".previous")
-            if old.exists() or old.is_symlink():
-                raise FileExistsError(old)
-            out.rename(old)
-        try:
-            stage.rename(out)
-        except BaseException:
-            if old is not None:
-                old.rename(out)
-            raise
-        if old is not None:
-            for entry in entries:
-                (old / entry.name).unlink()
-            old.rmdir()
+        publish(out, stage, tmp, files)
 
 
 def build(triple):

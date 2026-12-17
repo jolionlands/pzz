@@ -1,5 +1,13 @@
 # Lessons Learned
 
+## Verify the selected speech profile again when acting
+
+List local models without opening an audio device. Keep separate selections for input and output. Show the size before an explicit download and reject stale choices under the settings lock. Pass the selected bytes to the decoder only after checking their lengths and digests.
+
+Do not let a catalog supply native code or refer to additional tensors outside the checked graph. Keep the HTTPS client inside the cancellable helper. Exercise cancellation against a stalled transfer and verify both the socket and the writer lock are released.
+
+The first keyboard test timed out on the missing STT row. The completed Linux voice filter passed 58 tests with one Windows-only skip. The independent release checks covered 54 Linux helper tests, 9 decoder tests and 12 packaging tests. A custom speaker remained usable after its source file was removed. A damaged weight was rejected. All 60 synthetic English transcripts matched the previous decoder. These checks used synthetic audio and a silent output device.
+
 ## Keep a voice shortcut local and cancellable
 
 Start capture only from an explicit foreground action. Check the same policy for F9 and the literal slash command. Show microphone state and a deadline even in a small terminal. Consume the finish key and leave the transcript as one editable insertion.

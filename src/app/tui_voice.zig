@@ -74,8 +74,8 @@ fn Dictation(comptime Child: type) type {
             if (ui.frm.w < 18 or ui.frm.h < 2) return ui.tr.infoText("Voice: widen the terminal to show recording controls.");
             switch (trigger) {
                 .command => {
-                    if (!std.mem.eql(u8, std.mem.trim(u8, ui.editorText(), " \t"), "/voice"))
-                        return ui.tr.infoText("Use /voice without arguments or press F9 in a message.");
+                    if (!std.mem.eql(u8, std.mem.trim(u8, ui.editorText(), " \t"), "/voice record"))
+                        return ui.tr.infoText("Use /voice record or press F9 in a message.");
                     ui.ed.clear();
                 },
                 .shortcut => {
@@ -287,7 +287,7 @@ test "VOICE-FLOW no activity on policy denial, busy turn, sensitive editor or co
     var session: Dictation(Fake) = .{};
     defer session.close(&ui);
     for ([_]Trigger{ .command, .shortcut }) |trigger| {
-        const input = if (trigger == .command) "/voice" else "draft";
+        const input = if (trigger == .command) "/voice record" else "draft";
         try ui.ed.setText(input);
         try session.start(a, &ui, trigger, false, false, 0);
         try std.testing.expect(!session.active());
@@ -359,7 +359,7 @@ test "VOICE-FLOW local command, empty audio and speech resembling executable inp
     var session: Dictation(Fake) = .{};
     defer session.close(&ui);
     for ([_]wire.Event{ .{ .failure = .silent }, .{ .text = "/quit" }, .{ .text = "!pwd" } }) |ev| {
-        try ui.ed.setText("/voice ");
+        try ui.ed.setText("/voice record ");
         try session.start(a, &ui, .command, true, false, 0);
         try std.testing.expect(session.active());
         session.phase(&ui, .decoding, 1);

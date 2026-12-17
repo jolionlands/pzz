@@ -8,7 +8,6 @@ const builtin = @import("builtin");
 const std = @import("std");
 const iog = @import("iog");
 const core = @import("../core.zig");
-const app_config = @import("../app/config.zig");
 
 fn testPolicyKeyPair() !core.signing.KeyPair {
     const seed = try core.signing.Seed.parseHex("8052030376d47112be7f73ed7a019293dd12ad910b654455798b4667d73de166");
@@ -20,7 +19,9 @@ pub fn writePolicy(dir: std.Io.Dir, doc: core.policy.Doc) !void {
     const kp = try testPolicyKeyPair();
     const raw = try core.policy.encodeSignedDoc(std.testing.allocator, doc, kp);
     defer std.testing.allocator.free(raw);
-    try dir.writeFile(iog.get(), .{ .sub_path = app_config.policy_rel_path, .data = raw });
+    // Exercise the documented project path independently. Pulling the
+    // application config into this executable duplicates its test graph.
+    try dir.writeFile(iog.get(), .{ .sub_path = ".pz/policy.json", .data = raw });
 }
 
 const impl = if (builtin.os.tag == .windows)
