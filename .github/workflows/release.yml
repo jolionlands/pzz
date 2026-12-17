@@ -11,29 +11,30 @@ permissions:
 jobs:
   build:
     name: build (${{ matrix.target }})
+    # Every target is a Zig cross-compile (-Dtarget), so all of them build on our Linux runner.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: true
       matrix:
         include:
           - target: x86_64-linux
-            os: ubuntu-latest
+            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-x86_64-linux
             binary: pz
           - target: aarch64-linux
-            os: ubuntu-latest
+            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-aarch64-linux
             binary: pz
           - target: aarch64-macos
-            os: macos-latest
+            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-aarch64-macos
             binary: pz
           - target: x86_64-windows
-            os: windows-latest
+            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-x86_64-windows
             binary: pz.exe
           - target: aarch64-windows
-            os: windows-latest
+            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-aarch64-windows
             binary: pz.exe
     steps:
@@ -64,7 +65,7 @@ jobs:
 
   release:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, grid3]
     steps:
       - name: checkout
         uses: actions/checkout@v4
