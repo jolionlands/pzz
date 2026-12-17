@@ -27,7 +27,7 @@ env:
 jobs:
   leak-scan:
     name: leak scan
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, ram-ci]
     timeout-minutes: 180
     env:
       PZ_LEAK_TERMS: ${{ secrets.PZ_LEAK_TERMS }}
@@ -44,14 +44,19 @@ jobs:
           python3 tools/ci/leak_scan.py
 
   test-linux:
-    name: test (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: test (linux)
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, ram-ci]
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: install zig
         run: |
           set -euo pipefail
+          # Our runners keep the pinned Zig at /opt/zig-<version>, with its build cache in RAM.
+          z="/opt/zig-${ZIG_VERSION}/zig"
+          if [ -x "$z" ] && [ "$("$z" version)" = "${ZIG_VERSION}" ]; then
+            echo "/opt/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"; exit 0
+          fi
           url="https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           curl -fsSL -o zig.tar.xz "$url"
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c -
@@ -67,8 +72,10 @@ jobs:
           zig build test -Dgit-hash="$(git rev-parse --short=12 HEAD)" "${filters[@]}" --summary all
 
   test-windows-x64:
-    name: test (windows-latest)
-    runs-on: windows-latest
+    name: test (windows x64)
+    # Our own Windows x64 runner only; skipped until one is registered and PZ_WINDOWS_X64 is 'true'.
+    if: vars.PZ_WINDOWS_X64 == 'true'
+    runs-on: [self-hosted, Windows, X64, jolionlands-ci]
     timeout-minutes: 180
     steps:
       - name: keep LF line endings (fixtures are pinned by sha256)
@@ -109,8 +116,10 @@ jobs:
           retention-days: 7
 
   test-windows-arm64:
-    name: test (windows-11-arm)
-    runs-on: windows-11-arm
+    name: test (windows arm64)
+    # Our own Windows ARM64 runner only; skipped until one is registered and PZ_WINDOWS_ARM64 is 'true'.
+    if: vars.PZ_WINDOWS_ARM64 == 'true'
+    runs-on: [self-hosted, Windows, ARM64, jolionlands-ci]
     timeout-minutes: 180
     steps:
       - name: keep LF line endings (fixtures are pinned by sha256)
@@ -152,13 +161,18 @@ jobs:
 
   build-aarch64-windows:
     name: build aarch64-windows (ReleaseSafe)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, ram-ci]
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: install zig
         run: |
           set -euo pipefail
+          # Our runners keep the pinned Zig at /opt/zig-<version>, with its build cache in RAM.
+          z="/opt/zig-${ZIG_VERSION}/zig"
+          if [ -x "$z" ] && [ "$("$z" version)" = "${ZIG_VERSION}" ]; then
+            echo "/opt/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"; exit 0
+          fi
           curl -fsSL -o zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/zig"
@@ -175,13 +189,13 @@ jobs:
   # Use one synthetic clip on every architecture. No microphone or personal recording.
   voice-sample:
     name: generate speech fixture
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, ram-ci]
     timeout-minutes: 15
     steps:
       - name: synthesize a command
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y espeak-ng
+          # espeak-ng is installed on the runner (jobs on our runners run without root).
+          command -v espeak-ng >/dev/null || { echo '::error::espeak-ng is not installed on this runner'; exit 1; }
           espeak-ng -v en-us -s 155 -w example.wav 'Please open the file and run the tests.'
       - uses: actions/upload-artifact@v4
         with:
@@ -190,27 +204,37 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  voice-plan:
+    name: voice matrix
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, ram-ci]
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          WIN_X64: ${{ vars.PZ_WINDOWS_X64 }}
+          WIN_ARM64: ${{ vars.PZ_WINDOWS_ARM64 }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os
+          m = [{"runner": ["self-hosted", "Linux", "X64", "jolionlands-ci", "ram-ci"], "os": "linux", "arch": "x86_64", "target": "x86_64-unknown-linux-gnu"}]
+          if os.environ.get("WIN_X64") == "true":
+              m.append({"runner": ["self-hosted", "Windows", "X64", "jolionlands-ci"], "os": "windows", "arch": "x86_64", "target": "x86_64-pc-windows-msvc"})
+          if os.environ.get("WIN_ARM64") == "true":
+              m.append({"runner": ["self-hosted", "Windows", "ARM64", "jolionlands-ci"], "os": "windows", "arch": "aarch64", "target": "aarch64-pc-windows-msvc"})
+          print("matrix=" + json.dumps(m))
+          EOF
+
   voice:
     name: voice (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
-    needs: voice-sample
+    needs: [voice-sample, voice-plan]
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-latest
-            os: linux
-            arch: x86_64
-            target: x86_64-unknown-linux-gnu
-          - runner: windows-latest
-            os: windows
-            arch: x86_64
-            target: x86_64-pc-windows-msvc
-          - runner: windows-11-arm
-            os: windows
-            arch: aarch64
-            target: aarch64-pc-windows-msvc
+        include: ${{ fromJSON(needs.voice-plan.outputs.matrix) }}
     env:
       RUSTUP_TOOLCHAIN: "1.100.1"
       PYTHONDONTWRITEBYTECODE: "1"
@@ -221,11 +245,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: synthetic-speech
-      - name: install Linux audio headers
+      - name: use the runner's Linux audio headers and rustup
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y libasound2-dev
+          # libasound2-dev and rustup are installed on the runner (jobs on our runners run without root).
+          dpkg -s libasound2-dev >/dev/null 2>&1 || { echo '::error::libasound2-dev is not installed on this runner'; exit 1; }
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: install Rust
         run: rustup toolchain install 1.100.1 --profile minimal --target ${{ matrix.target }}
       - name: test audio capture and decoding
@@ -258,7 +283,9 @@ jobs:
   windows-voice:
     name: bundle offline voice (Windows ARM64)
     needs: [build-aarch64-windows, voice]
-    runs-on: ubuntu-latest
+    # Needs the Windows ARM64 voice build, which only our own ARM64 runner makes.
+    if: vars.PZ_WINDOWS_ARM64 == 'true'
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, ram-ci]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
