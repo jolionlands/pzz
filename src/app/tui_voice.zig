@@ -122,17 +122,13 @@ fn Dictation(comptime Child: type) type {
             }
         }
 
+        fn tick(self: *Self, ui: *Ui, now: i64) !bool {
+            return self.tickInput(ui, now, false);
+        }
+
         /// The regular TUI clock drives capture. Bound work per frame even if
         /// a broken helper produces an endless stream of level changes.
-        pub fn tickInput(self: *Self, ui: *Ui, now: i64, reader: *const Reader) !bool {
-            return self.advance(ui, now, reader.hasBufferedInput());
-        }
-
-        fn tick(self: *Self, ui: *Ui, now: i64) !bool {
-            return self.advance(ui, now, false);
-        }
-
-        fn advance(self: *Self, ui: *Ui, now: i64, pending_input: bool) !bool {
+        pub fn tickInput(self: *Self, ui: *Ui, now: i64, pending_input: bool) !bool {
             const child = if (self.child) |*c| c else return false;
             const before = ui.voice.?;
             if (now >= self.until and before.phase != .listening) {
@@ -229,7 +225,7 @@ test "VOICE-FLOW queued Enter and split escape sequences stay with the recording
         @memcpy(reader.buf[0..batch.len], batch);
         reader.len = batch.len;
         try session.key(&ui, reader.next().key, 550);
-        _ = try session.tickInput(&ui, 550, &reader);
+        _ = try session.tickInput(&ui, 550, reader.hasBufferedInput());
         try std.testing.expect(session.active());
         try std.testing.expectEqualStrings("keep", ui.editorText());
         if (batch.len == 4) {
@@ -240,7 +236,7 @@ test "VOICE-FLOW queued Enter and split escape sequences stay with the recording
         }
         const key = reader.next().key;
         try session.key(&ui, key, 650);
-        _ = try session.tickInput(&ui, 650, &reader);
+        _ = try session.tickInput(&ui, 650, reader.hasBufferedInput());
         try std.testing.expect(!session.active());
         try std.testing.expectEqualStrings(if (key == .esc) "keep" else "keep result", ui.editorText());
         try std.testing.expectEqual(0, ui.ed.hist.items.len);

@@ -78,7 +78,7 @@ Linux and macOS use the same layout without the `.exe` suffix. The optional libr
 
 ## What stays local
 
-- Each operation starts a short-lived helper. Ordinary typing keeps no speech model, microphone or speaker open.
+- Speech and model operations start a short-lived helper. Changing a shortcut requires no helper. Ordinary typing keeps no speech model, microphone or speaker open.
 - Recording, decoding and playback work offline. The helper keeps audio in memory. Only explicit imports, refreshes and installs can request model data. The picker allows 10 seconds to list models and up to 120 seconds for other operations. **Esc** stops it.
 - Voice input, registry locations and playback requests travel through a local pipe. Transcribed text becomes a normal draft. Sending the draft uses your usual provider, history and session settings.
 - Denying `runtime/cmd/voice` disables these controls. Print, RPC and startup commands cannot start the microphone.

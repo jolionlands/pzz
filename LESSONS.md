@@ -6,8 +6,10 @@ Load the profile's shortcut for the composer, model picker, recording meter and 
 
 Do not assume a function key reaches the terminal. Test that the former key leaves a draft untouched and that a replacement starts and finishes dictation after a restart. Keep the key editor in the test root so a filtered run actually discovers its tests.
 
-Before the change the terminal timed out waiting for the typed text on either side of F9, and the input, keyboard editor and help tests all failed by name. A separate failing resize test caught the last item scrolling out of sight. On Zig 0.17.0 the combined Linux filter passed 91 tests with no failures, including keyboard-only setup without the speech pack and a restart with dictation shortcuts disabled. A real terminal at 32 columns by 9 rows kept Off and its controls visible after resizing. The recording exercise used a synthetic helper.
+Before the change the terminal timed out waiting for the typed text on either side of F9, and the input, keyboard editor and help tests all failed by name. A separate failing resize test caught the last item scrolling out of sight. On Zig 0.17.0 the combined Linux filter passed 94 tests with no failures, including keyboard-only setup without the speech pack and a restart with dictation shortcuts disabled. A real terminal at 32 columns by 9 rows kept Off and its controls visible after resizing. The recording exercise used a synthetic helper.
 
+
+Keep queued input with the voice action even when recording cannot start. An Enter just beyond the 256-byte read window used to submit a preserved draft after cancellation. Check for waiting input before accepting a transcript, during cancellation and while draining subsequent reads. A terminal with a synthetic helper reproduced the failure before the fix and then preserved the draft at byte 257 and byte 1,025. The missing-pack and narrow menu tests also failed before their fixes.
 ## Verify the selected speech profile again when acting
 
 List local models without opening an audio device. Keep separate selections for input and output. Show the size before an explicit download and reject stale choices under the settings lock. Pass the selected bytes to the decoder only after checking their lengths and digests.
@@ -18,7 +20,7 @@ The first keyboard test timed out on the missing STT row. The completed Linux vo
 
 ## Keep a voice shortcut local and cancellable
 
-Start capture only from an explicit foreground action. Check the same policy for F9 and the literal slash command. Show microphone state and a deadline even in a small terminal. Consume the finish key and leave the transcript as one editable insertion.
+Start capture only from an explicit foreground action. Check the same policy for the assigned shortcut and the literal slash command. Show microphone state and a deadline even in a small terminal. Consume the finish key and leave the transcript as one editable insertion.
 
 Exercise the real keyboard with a synthetic helper in an isolated install tree. Never probe an installed microphone from a test. Drain a queued result when a stop races with helper exit, and decode the exact model bytes whose digest passed. Reopening a checked path can select different bytes.
 

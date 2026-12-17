@@ -288,7 +288,7 @@ pub const Reader = struct {
     }
 
     /// An Enter just beyond a full input window is still typeahead. Preserve
-    /// it for the current keyboard owner before presenting a confirmation.
+    /// it for the current keyboard owner before a confirmation or handoff.
     pub fn voiceTypeahead(self: *Reader) !bool {
         if (self.hasBufferedInput() or self.input_closed) return true;
         self.compact();

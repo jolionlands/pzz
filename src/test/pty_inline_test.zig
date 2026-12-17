@@ -418,6 +418,46 @@ test "VOICE-MODELS PTY lists both directions, confirms downloads, cancels refres
     }
 }
 
+test "VOICE-KEY cancellation keeps a queued Enter beyond the input window out of the draft" {
+    const a = std.testing.allocator;
+    const opt = @import("build_options");
+    var fx = try Fixture.init(a, &.{});
+    defer fx.deinit();
+    var env = try H.baseEnv(a, fx.home);
+    defer env.deinit();
+    try iog.makePath(fx.tmp.dir, "cancel kit/voice");
+    const binary = try voiceCopy(a, fx.cwd, opt.pz_bin_path, if (is_win) "cancel kit/pz.exe" else "cancel kit/pz");
+    defer a.free(binary);
+    const stub = try voiceCopy(a, fx.cwd, opt.stub_cli_path, if (is_win) "cancel kit/voice/pz-voice.exe" else "cancel kit/voice/pz-voice");
+    defer a.free(stub);
+
+    // Put Enter one byte past the 256-byte reader window. Test both a
+    // cancellation at the very end of a read and one with a buffered tail.
+    const escape = "\x1b[27u";
+    const pad: [256 - escape.len]u8 = @splat('x');
+    const steps = [_]InteractiveStep{
+        voiceScreen(ready, true),
+        .{ .inject = "Keep72" ++ voice_key },
+        voiceScreen("Listening", true),
+        .{ .inject = escape ++ pad ++ enter },
+        voiceScreen("Listening", false),
+        .{ .sleep = 400 },
+        .{ .inject = " suffix" },
+        voiceScreen("Keep72 suffix", true),
+        .{ .inject = voice_key },
+        voiceScreen("Listening", true),
+        .{ .inject = pad ++ escape ++ enter },
+        voiceScreen("Listening", false),
+        .{ .sleep = 400 },
+        .{ .inject = " safe" },
+        voiceScreen("Keep72 suffix safe", true),
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, fx.argv(), &steps);
+    defer out.deinit(a);
+}
+
 test "VOICE-KEY F9 never opens the microphone and dictation is editable in the keyboard panel" {
     const a = std.testing.allocator;
     const opt = @import("build_options");
@@ -747,8 +787,9 @@ test "VOICE-PTY missing pack is visible and ignores an executable in the current
     defer a.free(stub);
     const steps = [_]InteractiveStep{
         voiceScreen(ready, true),
-        .{ .inject = "my words" ++ voice_key },
+        .{ .inject = "my words" ++ voice_key ++ enter },
         voiceScreen("Voice pack missing", true),
+        .{ .sleep = 400 },
         .{ .inject = " survive" },
         voiceScreen("my words survive", true),
         .{ .snapshot = "unavailable" },

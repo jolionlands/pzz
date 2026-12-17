@@ -388,7 +388,7 @@ fn Picker(comptime Child: type) type {
                 try labels.append(a, "Use built-in registry only");
                 try p.items.appendSlice(a, &.{ .refresh, .defaults });
             }
-            try labels.append(a, try fmt(a, "Dictation shortcut  ({s})", .{self.shortcuts().label(.voice)}));
+            try labels.append(a, try fmt(a, "Dictation shortcut ({s})", .{self.shortcuts().label(.voice)}));
             try p.items.append(a, .shortcut);
             try labels.append(a, "Restore default voices");
             try p.items.append(a, .reset);
@@ -398,7 +398,8 @@ fn Picker(comptime Child: type) type {
         }
 
         fn menuHint(width: usize) []const u8 {
-            return if (width < 60) "K Key  Enter OK  Esc Back" else "Up/Down  Move    Enter  Choose    K  Shortcut    Esc  Close";
+            const full = "Up/Down  Move    Enter  Choose    K  Shortcut    Esc  Close";
+            return if (width < full.len + 4) "K Key  Enter OK  Esc Back" else full;
         }
 
         // Returning true transfers the keyboard to dictation. Enter on a row
@@ -795,6 +796,32 @@ test "VOICE-MODELS previews only on request and offers refresh only when a regis
         try testing.expectEqualStrings("say Hello. This is your selected voice.", s.page.?.child.?.line);
         try testing.expect(!try s.key(&ui, .ctrl_c, 60, false));
         try testing.expect(!s.active() and ui.voice == null);
+    }
+}
+
+test "VOICE-KEY the voice menu fits the shortcut and entire hint at narrow widths" {
+    const a = testing.allocator;
+    var ui = try Ui.init(a, 82, 16, "m", "p");
+    defer ui.deinit();
+    var session: Models = .{};
+    defer session.close(&ui);
+    try ui.ed.setText("/voice");
+    try session.start(&ui, true, false, 0, false);
+    session.page.?.child.?.result = .{ .ok = true, .body = fake_list };
+    try testing.expect(try session.tick(&ui, 10, false));
+    try testing.expect(!try session.key(&ui, .up, 20, false));
+    try testing.expect(!try session.key(&ui, .up, 30, false));
+    for ([_]usize{ 32, 60, 61, 62, 63 }) |width| {
+        try ui.resize(width, 16);
+        try testing.expect(try session.tick(&ui, 40, false));
+        try ui.ov.?.render(&ui.frm);
+        var screen: [63 * 16]u8 = undefined;
+        for (ui.frm.cells, 0..) |cell, i| {
+            screen[i] = if (cell.cp <= 0x7f) @intCast(cell.cp) else '?';
+        }
+        const frame = screen[0..ui.frm.cells.len];
+        try testing.expect(std.mem.indexOf(u8, frame, "> Dictation shortcut (Alt+M)") != null);
+        try testing.expect(std.mem.indexOf(u8, frame, ui.ov.?.hint.?) != null);
     }
 }
 

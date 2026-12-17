@@ -8936,7 +8936,9 @@ fn runTui(
             // Leave through the normal cancel and join defers.
             if (reader.input_closed) return;
             if (drain_voice_keys) {
-                drain_voice_keys = reader.hasBufferedInput();
+                // A cancellation can leave more than one input window queued.
+                drain_voice_keys = try reader.voiceTypeahead();
+                if (reader.input_closed) return;
                 switch (ev) {
                     .err, .notify, .resize, .none => {},
                     else => continue,
@@ -8991,9 +8993,13 @@ fn runTui(
                     },
                     else => {},
                 }
-                const changed = try dictation.tickInput(&ui, core.loop.RequestClock.now(), &reader);
+                // Check the terminal as well as the current read before accepting
+                // a transcript or giving the composer a chance to submit it.
+                const typeahead = try reader.voiceTypeahead();
+                if (reader.input_closed) return;
+                const changed = try dictation.tickInput(&ui, core.loop.RequestClock.now(), typeahead);
                 if (!dictation.active()) {
-                    drain_voice_keys = reader.hasBufferedInput();
+                    drain_voice_keys = typeahead;
                     ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                     try ui.updatePreview();
                 }
@@ -9036,12 +9042,17 @@ fn runTui(
                             if (reader.input_closed) return;
                             try voice_models.start(&ui, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now(), typeahead);
                             if (!voice_models.active()) {
-                                drain_voice_keys = reader.hasBufferedInput();
                                 ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                                 try ui.updatePreview();
                             }
                         } else {
                             try dictation.start(alloc, &ui, if (dictate) .shortcut else .command, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now());
+                        }
+                        // Even a refused start (for example, no speech pack)
+                        // must not pass an already queued Enter to the draft.
+                        if (!dictation.active() and !voice_models.active()) {
+                            drain_voice_keys = try reader.voiceTypeahead();
+                            if (reader.input_closed) return;
                         }
                         try ui.draw(out);
                         continue;
