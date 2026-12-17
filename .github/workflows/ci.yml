@@ -27,7 +27,7 @@ env:
 jobs:
   leak-scan:
     name: leak scan
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, grid3]
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, devbox]
     timeout-minutes: 180
     env:
       PZ_LEAK_TERMS: ${{ secrets.PZ_LEAK_TERMS }}
@@ -45,13 +45,18 @@ jobs:
 
   test-linux:
     name: test (linux)
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, grid3]
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, devbox]
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: install zig
         run: |
           set -euo pipefail
+          # Our runners keep the pinned Zig at /opt/zig-<version> (devbox: a wrapper that caches builds in RAM).
+          z="/opt/zig-${ZIG_VERSION}/zig"
+          if [ -x "$z" ] && [ "$("$z" version)" = "${ZIG_VERSION}" ]; then
+            echo "/opt/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"; exit 0
+          fi
           url="https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           curl -fsSL -o zig.tar.xz "$url"
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c -
@@ -156,13 +161,18 @@ jobs:
 
   build-aarch64-windows:
     name: build aarch64-windows (ReleaseSafe)
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, grid3]
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, devbox]
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: install zig
         run: |
           set -euo pipefail
+          # Our runners keep the pinned Zig at /opt/zig-<version> (devbox: a wrapper that caches builds in RAM).
+          z="/opt/zig-${ZIG_VERSION}/zig"
+          if [ -x "$z" ] && [ "$("$z" version)" = "${ZIG_VERSION}" ]; then
+            echo "/opt/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"; exit 0
+          fi
           curl -fsSL -o zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/zig"
@@ -179,7 +189,7 @@ jobs:
   # Use one synthetic clip on every architecture. No microphone or personal recording.
   voice-sample:
     name: generate speech fixture
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, grid3]
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, devbox]
     timeout-minutes: 15
     steps:
       - name: synthesize a command
@@ -196,7 +206,7 @@ jobs:
 
   voice-plan:
     name: voice matrix
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, grid3]
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, devbox]
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -208,7 +218,7 @@ jobs:
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import json, os
-          m = [{"runner": ["self-hosted", "Linux", "X64", "jolionlands-ci", "grid3"], "os": "linux", "arch": "x86_64", "target": "x86_64-unknown-linux-gnu"}]
+          m = [{"runner": ["self-hosted", "Linux", "X64", "jolionlands-ci", "devbox"], "os": "linux", "arch": "x86_64", "target": "x86_64-unknown-linux-gnu"}]
           if os.environ.get("WIN_X64") == "true":
               m.append({"runner": ["self-hosted", "Windows", "X64", "jolionlands-ci"], "os": "windows", "arch": "x86_64", "target": "x86_64-pc-windows-msvc"})
           if os.environ.get("WIN_ARM64") == "true":
@@ -275,7 +285,7 @@ jobs:
     needs: [build-aarch64-windows, voice]
     # Needs the Windows ARM64 voice build, which only our own ARM64 runner makes.
     if: vars.PZ_WINDOWS_ARM64 == 'true'
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, grid3]
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, devbox]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
