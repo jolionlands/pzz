@@ -285,11 +285,12 @@ test "VOICE-MODELS offline refuses remote registries and downloads but allows lo
     const steps = [_]InteractiveStep{
         voiceScreen(ready, true),
         .{ .inject = "/voice registry https://example.org/catalog.json" ++ enter },
-        voiceScreen("offline: voice", true),
+        voiceScreen("Choose a local file.", true),
         .{ .inject = "/voice" ++ enter },
         voiceScreen("Sample lips", true),
         .{ .inject = "\x1b[B\x1b[B\x1b[B" ++ enter },
-        voiceScreen("downloads are off", true),
+        // The earlier registry refusal also contains "downloads are off".
+        voiceScreen("Choose a saved model.", true),
         .{ .inject = "/voice say local text 87" ++ enter },
         voiceScreen("Local playback finished", true),
         .{ .snapshot = "offline" },
@@ -299,8 +300,9 @@ test "VOICE-MODELS offline refuses remote registries and downloads but allows lo
     var out = try H.runBinaryInteractive(a, fx.cwd, &env, binary, args, &steps);
     defer out.deinit(a);
     try std.testing.expectEqual(1, out.snapshots.len);
-    try std.testing.expect(std.mem.indexOf(u8, out.raw, "Registry saved locally") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out.raw, "Saved beta for playback") == null);
+    const stream_bytes = if (comptime is_win) out.output else out.raw;
+    try std.testing.expect(std.mem.indexOf(u8, stream_bytes, "Registry saved locally") == null);
+    try std.testing.expect(std.mem.indexOf(u8, stream_bytes, "Saved beta for playback") == null);
 }
 
 test "VOICE-MODELS second Enter across reader window cannot confirm a registry" {

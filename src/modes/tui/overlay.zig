@@ -2113,6 +2113,15 @@ pub const Overlay = struct {
                             }
                         }
                     }
+                } else if (self.kind == .voice) {
+                    // A registry filename may use decomposed accents. Keep each
+                    // mark with its base and away from the selection marker.
+                    const fit = clipCols(label, (x0 + box_w - 2) -| x);
+                    if (fit.len != 0) x += try frm.writeFrom(x, x, y, fit, .{
+                        .fg = row_st.fg,
+                        .bg = row_bg,
+                        .bold = row_st.bold,
+                    });
                 } else {
                     var li: usize = 0;
                     while (li < label.len) {

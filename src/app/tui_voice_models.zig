@@ -96,6 +96,8 @@ fn Panel(comptime Child: type) type {
     return struct {
         arena: std.heap.ArenaAllocator,
         mode: Mode = .menu,
+        width: usize = 0,
+        prompt: ?struct { title: []const u8, detail: []const u8, hint: []const u8 } = null,
         child: ?Child = null,
         items: std.ArrayList(Choice) = .empty,
         line: []const u8 = "",
@@ -273,10 +275,21 @@ fn Picker(comptime Child: type) type {
             const p = self.page.?;
             p.mode = .confirm;
             p.line = request;
-            const spare = ui.frm.w -| 10;
-            const width = @max(1, spare);
-            const wide_title = wc.strwidth(title) > width;
-            const content = if (wide_title) try fmt(p.a(), "{s}  {s}", .{ title, detail }) else detail;
+            p.prompt = .{ .title = title, .detail = detail, .hint = hint };
+            try self.wrapPrompt(ui);
+        }
+
+        fn wrapPrompt(self: *Self, ui: *Ui) !void {
+            const p = self.page.?;
+            const prompt = p.prompt.?;
+            p.width = ui.frm.w;
+            const width = @max(1, p.width -| 10);
+            const wide_title = wc.strwidth(prompt.title) > width;
+            // show copies the rows. Release scratch space on every resize.
+            var arena = std.heap.ArenaAllocator.init(ui.alloc);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const content = if (wide_title) try fmt(a, "{s}  {s}", .{ prompt.title, prompt.detail }) else prompt.detail;
             var lines: std.ArrayList([]const u8) = .empty;
             var left: usize = 0;
             var used: usize = 0;
@@ -286,14 +299,14 @@ fn Picker(comptime Child: type) type {
                 const size = wc.strwidth(part);
                 const offset = it.i - part.len;
                 if (used + size > width and offset > left) {
-                    try lines.append(p.a(), content[left..offset]);
+                    try lines.append(a, content[left..offset]);
                     left = offset;
                     used = 0;
                 }
                 used += size;
             }
-            try lines.append(p.a(), content[left..]);
-            try show(ui, if (wide_title) "Install model?" else title, lines.items, hint);
+            try lines.append(a, content[left..]);
+            try show(ui, if (wide_title) "Install model?" else prompt.title, lines.items, prompt.hint);
         }
 
         fn choose(self: *Self, ui: *Ui, model: Model, install: bool, now: i64) !void {
@@ -358,7 +371,12 @@ fn Picker(comptime Child: type) type {
             try labels.append(a, "Restore default voices");
             try p.items.append(a, .reset);
             p.mode = .menu;
-            try show(ui, if (self.offline) "Voice  /  Offline" else "Voice  /  Models", labels.items, if (ui.frm.w < 55) "Enter  Choose   Esc  Close" else "Up/Down  Move    Enter  Choose    Esc  Close");
+            p.width = ui.frm.w;
+            try show(ui, if (self.offline) "Voice  /  Offline" else "Voice  /  Models", labels.items, menuHint(p.width));
+        }
+
+        fn menuHint(width: usize) []const u8 {
+            return if (width < 55) "Enter  Choose   Esc  Close" else "Up/Down  Move    Enter  Choose    Esc  Close";
         }
 
         // Returning true transfers the keyboard to dictation. Enter on a row
@@ -375,6 +393,8 @@ fn Picker(comptime Child: type) type {
             }
             if (p.mode == .working) return false;
             if (p.mode == .confirm) {
+                // Wait for the full target to be drawn at the new width before approval.
+                if (p.width != ui.frm.w) return false;
                 if (k == .up or k == .ctrl_p) ui.ov.?.up();
                 if (k == .down or k == .ctrl_n) ui.ov.?.down();
                 if (k == .enter) {
@@ -412,7 +432,17 @@ fn Picker(comptime Child: type) type {
         pub fn tick(self: *Self, ui: *Ui, now: i64, buffered: bool) !bool {
             const p = self.page orelse return false;
             if (!buffered) p.discard = false;
-            if (p.mode != .working) return false;
+            if (p.mode != .working) {
+                if (p.width == ui.frm.w) return false;
+                if (p.mode == .confirm) {
+                    p.discard = buffered;
+                    try self.wrapPrompt(ui);
+                } else {
+                    p.width = ui.frm.w;
+                    ui.ov.?.hint = menuHint(p.width);
+                }
+                return true;
+            }
             if (now >= p.until) {
                 try self.end(ui, "Voice timed out. Check the registry or audio device and retry.");
                 return true;
@@ -482,6 +512,9 @@ test "VOICE-MODELS list is silent, groups downloaded voices, selects by fingerpr
     try testing.expect(ui.voice == null and session.page.?.mode == .menu);
     try testing.expect(!try session.key(&ui, .enter, 12, false));
     try testing.expect(session.active());
+    try ui.resize(36, 9);
+    try testing.expect(try session.tick(&ui, 20, false));
+    try testing.expectEqualStrings("Enter  Choose   Esc  Close", ui.ov.?.hint.?);
     for (0..4) |_| try testing.expect(!try session.key(&ui, .down, 30, true));
     try testing.expect(!try session.key(&ui, .enter, 40, true));
     try testing.expectEqualStrings("Download beta?", ui.ov.?.title);
@@ -539,6 +572,85 @@ test "VOICE-MODELS user approval precedes registry imports, controls keep drafts
     try testing.expect(!s.active() and ui.ov == null and closed == 1);
     try testing.expectEqual(0, ui.ed.hist.items.len);
     try testing.expectEqualStrings("", ui.editorText());
+}
+
+test "VOICE-MODELS a registry path wraps again after resizing before Enter can trust it" {
+    var ui = try Ui.init(testing.allocator, 96, 20, "m", "p");
+    defer ui.deinit();
+    var s: Models = .{};
+    defer s.close(&ui);
+    const source = "https://example.org/voices/日本語/folder with spaces/registry-unique.json";
+    try ui.ed.setText("/voice registry " ++ source);
+    try s.start(&ui, true, false, 0, false);
+    for ([_]usize{ 36, 42, 32, 96 }) |w| {
+        try ui.resize(w, 10);
+        // A key already waiting at the old dimensions cannot authorize the new view.
+        try testing.expect(!try s.key(&ui, .enter, 10, false));
+        try testing.expect(s.page.?.child == null);
+        try testing.expect(try s.tick(&ui, 20, true));
+        try testing.expect(!try s.key(&ui, .enter, 21, false));
+        try testing.expect(s.page.?.child == null);
+        const rows = ui.ov.?.dyn_items.?;
+        var at: usize = 0;
+        for (rows) |row| {
+            try testing.expect(std.unicode.utf8ValidateSlice(row));
+            try testing.expect(wc.strwidth(row) <= w - 10);
+            try testing.expectEqualStrings(source[at..][0..row.len], row);
+            at += row.len;
+        }
+        try testing.expectEqual(source.len, at);
+        try testing.expect(!try s.tick(&ui, 21, false));
+    }
+    try testing.expect(!try s.key(&ui, .enter, 30, false));
+    try testing.expectEqualStrings("registry " ++ source, s.page.?.child.?.line);
+}
+
+test "VOICE-MODELS registry confirmation renders the accent in a decomposed filename" {
+    var ui = try Ui.init(testing.allocator, 82, 15, "m", "p");
+    defer ui.deinit();
+    var s: Models = .{};
+    defer s.close(&ui);
+    try ui.ed.setText("/voice registry https://example.org/cafe\u{301}.json");
+    try s.start(&ui, true, false, 0, false);
+    for ([_]usize{ 82, 32 }) |w| {
+        try ui.resize(w, 15);
+        _ = try s.tick(&ui, 1, false);
+        try ui.ov.?.render(&ui.frm);
+        var found = false;
+        for (ui.frm.cells) |cell| {
+            if (cell.cp == 'e' and cell.n_marks == 1 and cell.marks[0] == 0x301) found = true;
+        }
+        try testing.expect(found);
+    }
+}
+
+test "VOICE-MODELS long install titles reflow without changing the approved model" {
+    const id = "long-english-voice-with-many-characters";
+    var ui = try Ui.init(testing.allocator, 90, 16, "m", "p");
+    defer ui.deinit();
+    var s: Models = .{};
+    defer s.close(&ui);
+    try ui.ed.setText("/voice install " ++ id);
+    try s.start(&ui, true, false, 0, false);
+    s.page.?.child.?.result = .{ .ok = true, .body = "tts\t" ++ id ++ "\tavailable\t2000000\tSmall voice\tchotu-v03\t" ++ stub_pin };
+    try testing.expect(try s.tick(&ui, 1, false));
+    try ui.resize(32, 7);
+    try testing.expect(try s.tick(&ui, 2, false));
+    try testing.expectEqualStrings("Install model?", ui.ov.?.title);
+    const target = "Download " ++ id ++ "?  2.0 MB  Small voice  chotu-v03";
+    var offset: usize = 0;
+    for (ui.ov.?.dyn_items.?) |row| {
+        try testing.expect(row.len <= 22);
+        try testing.expectEqualStrings(target[offset..][0..row.len], row);
+        offset += row.len;
+    }
+    try testing.expectEqual(target.len, offset);
+    try ui.resize(90, 16);
+    try testing.expect(try s.tick(&ui, 3, false));
+    try testing.expectEqualStrings("Download " ++ id ++ "?", ui.ov.?.title);
+    try testing.expectEqualStrings("2.0 MB  Small voice  chotu-v03", ui.ov.?.dyn_items.?[0]);
+    try testing.expect(!try s.key(&ui, .enter, 4, false));
+    try testing.expectEqualStrings("install " ++ id ++ " " ++ stub_pin, s.page.?.child.?.line);
 }
 
 test "VOICE-MODELS unknown IDs, multiline commands, malformed or duplicate rows cannot start a download" {
