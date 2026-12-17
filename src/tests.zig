@@ -25,6 +25,7 @@ comptime {
     _ = @import("app/tls.zig");
     _ = @import("app/version.zig");
     _ = @import("app/runtime.zig");
+    _ = @import("app/tui_keys.zig");
     _ = @import("app/tui_voice.zig");
     _ = @import("app/tui_voice_models.zig");
     _ = @import("app/voice_pipe.zig");

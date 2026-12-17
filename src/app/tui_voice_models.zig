@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const fmt = std.fmt.allocPrint;
 const testing = std.testing;
+const keys = @import("tui_keys.zig");
 
 pub const Session = Picker(wire.Management);
 const Mode = enum { menu, confirm, working };
@@ -20,6 +21,7 @@ const Choice = union(enum) {
     source,
     refresh,
     defaults,
+    shortcut,
     reset,
     model: Model,
 };
@@ -145,6 +147,19 @@ fn Picker(comptime Child: type) type {
         const Page = Panel(Child);
         page: ?*Page = null,
         offline: bool = false,
+        keys_panel: ?*keys.Panel = null,
+        allow_keys: bool = false,
+
+        fn shortcuts(self: *const Self) keys.Bindings {
+            return if (self.keys_panel) |panel| panel.bindings.* else .{};
+        }
+
+        fn editShortcut(self: *Self, ui: *Ui) !void {
+            self.close(ui);
+            if (!self.allow_keys) return ui.tr.infoText("blocked by policy: /settings");
+            const panel = self.keys_panel orelse return ui.tr.infoText("Open /keys to edit the dictation shortcut.");
+            panel.openVoice(ui);
+        }
 
         pub fn active(self: *const Self) bool {
             return self.page != null;
@@ -195,6 +210,7 @@ fn Picker(comptime Child: type) type {
             ui.clearPathItems();
             if (cmd.len == 0 or eql(u8, cmd, "models") or eql(u8, cmd, "list"))
                 return self.launch(ui, "list", "Loading voices", now);
+            if (eql(u8, cmd, "key")) return self.editShortcut(ui);
             if (eql(u8, cmd, "speak")) return self.readReply(ui, now);
             if (std.mem.startsWith(u8, cmd, "say ")) return self.say(ui, cmd[4..], now);
             if (eql(u8, cmd, "refresh")) return self.launch(ui, cmd, "Refreshing registry", now);
@@ -349,7 +365,11 @@ fn Picker(comptime Child: type) type {
                 return self.end(ui, "Unknown voice model. Open /voice to see the available IDs.");
             }
             var labels: std.ArrayList([]const u8) = .empty;
-            try labels.appendSlice(a, &.{ "Dictate a draft  (F9)", "Speak last reply" });
+            const dictate = if (self.shortcuts().voiceLabel()) |key_label|
+                try fmt(a, "Dictate a draft  ({s})", .{key_label})
+            else
+                "Dictate a draft";
+            try labels.appendSlice(a, &.{ dictate, "Speak last reply" });
             try p.items.appendSlice(a, &.{ .record, .reply });
             var name_width: usize = 0;
             for (models.items) |m| name_width = @max(name_width, wc.strwidth(m.name));
@@ -368,6 +388,8 @@ fn Picker(comptime Child: type) type {
                 try labels.append(a, "Use built-in registry only");
                 try p.items.appendSlice(a, &.{ .refresh, .defaults });
             }
+            try labels.append(a, try fmt(a, "Dictation shortcut ({s})", .{self.shortcuts().label(.voice)}));
+            try p.items.append(a, .shortcut);
             try labels.append(a, "Restore default voices");
             try p.items.append(a, .reset);
             p.mode = .menu;
@@ -376,7 +398,8 @@ fn Picker(comptime Child: type) type {
         }
 
         fn menuHint(width: usize) []const u8 {
-            return if (width < 55) "Enter  Choose   Esc  Close" else "Up/Down  Move    Enter  Choose    Esc  Close";
+            const full = "Up/Down  Move    Enter  Choose    K  Shortcut    Esc  Close";
+            return if (width < full.len + 4) "K Key  Enter OK  Esc Back" else full;
         }
 
         // Returning true transfers the keyboard to dictation. Enter on a row
@@ -403,14 +426,18 @@ fn Picker(comptime Child: type) type {
                 }
                 return false;
             }
+            if (self.shortcuts().matches(.voice, k)) {
+                self.close(ui);
+                return true;
+            }
             const ov = &ui.ov.?;
             switch (k) {
                 .up, .ctrl_p => ov.up(),
                 .down, .ctrl_n => ov.down(),
-                .enter, .f9 => {
+                .char => |c| if (c == 'k' or c == 'K') try self.editShortcut(ui),
+                .enter => {
                     p.discard = buffered;
-                    const action: Choice = if (k == .f9) .record else p.items.items[ov.sel];
-                    switch (action) {
+                    switch (p.items.items[ov.sel]) {
                         .record => {
                             self.close(ui);
                             return true;
@@ -418,6 +445,7 @@ fn Picker(comptime Child: type) type {
                         .reply => try self.readReply(ui, now),
                         .preview => try self.say(ui, "Hello. This is your selected voice.", now),
                         .source => try self.editSource(ui),
+                        .shortcut => try self.editShortcut(ui),
                         .refresh => try self.launch(ui, "refresh", "Refreshing registry", now),
                         .defaults => try self.launch(ui, "registry default", "Restoring built-in registry", now),
                         .reset => try self.launch(ui, "reset", "Restoring voice defaults", now),
@@ -514,7 +542,7 @@ test "VOICE-MODELS list is silent, groups downloaded voices, selects by fingerpr
     try testing.expect(session.active());
     try ui.resize(36, 9);
     try testing.expect(try session.tick(&ui, 20, false));
-    try testing.expectEqualStrings("Enter  Choose   Esc  Close", ui.ov.?.hint.?);
+    try testing.expectEqualStrings("K Key  Enter OK  Esc Back", ui.ov.?.hint.?);
     for (0..4) |_| try testing.expect(!try session.key(&ui, .down, 30, true));
     try testing.expect(!try session.key(&ui, .enter, 40, true));
     try testing.expectEqualStrings("Download beta?", ui.ov.?.title);
@@ -758,7 +786,7 @@ test "VOICE-MODELS previews only on request and offers refresh only when a regis
         const rows = if (custom) fake_list ++ "\nregistry\texample.org" else fake_list;
         s.page.?.child.?.result = .{ .ok = true, .body = rows };
         try testing.expect(try s.tick(&ui, 10, false));
-        try testing.expectEqual(if (custom) @as(usize, 10) else 8, s.page.?.items.items.len);
+        try testing.expectEqual(if (custom) @as(usize, 11) else 9, s.page.?.items.items.len);
         try testing.expect(s.page.?.child == null);
         if (custom) {
             try testing.expectEqualStrings("Refresh registry  (example.org)", ui.ov.?.dyn_items.?[7]);
@@ -769,4 +797,78 @@ test "VOICE-MODELS previews only on request and offers refresh only when a regis
         try testing.expect(!try s.key(&ui, .ctrl_c, 60, false));
         try testing.expect(!s.active() and ui.voice == null);
     }
+}
+
+test "VOICE-KEY the voice menu fits the shortcut and entire hint at narrow widths" {
+    const a = testing.allocator;
+    var ui = try Ui.init(a, 82, 16, "m", "p");
+    defer ui.deinit();
+    var session: Models = .{};
+    defer session.close(&ui);
+    try ui.ed.setText("/voice");
+    try session.start(&ui, true, false, 0, false);
+    session.page.?.child.?.result = .{ .ok = true, .body = fake_list };
+    try testing.expect(try session.tick(&ui, 10, false));
+    try testing.expect(!try session.key(&ui, .up, 20, false));
+    try testing.expect(!try session.key(&ui, .up, 30, false));
+    for ([_]usize{ 32, 60, 61, 62, 63 }) |width| {
+        try ui.resize(width, 16);
+        try testing.expect(try session.tick(&ui, 40, false));
+        try ui.ov.?.render(&ui.frm);
+        var screen: [63 * 16]u8 = undefined;
+        for (ui.frm.cells, 0..) |cell, i| {
+            screen[i] = if (cell.cp <= 0x7f) @intCast(cell.cp) else '?';
+        }
+        const frame = screen[0..ui.frm.cells.len];
+        try testing.expect(std.mem.indexOf(u8, frame, "> Dictation shortcut (Alt+M)") != null);
+        try testing.expect(std.mem.indexOf(u8, frame, ui.ov.?.hint.?) != null);
+    }
+}
+
+test "VOICE-KEY shortcut setup never launches a helper and respects voice and settings policy" {
+    const a = testing.allocator;
+    var ui = try Ui.init(a, 82, 22, "m", "p");
+    defer ui.deinit();
+    var bindings: keys.Bindings = .{ .voice = .alt_s };
+    var panel: keys.Panel = .{ .alloc = a, .path = null, .bindings = &bindings };
+    var s: Models = .{ .keys_panel = &panel };
+    defer s.close(&ui);
+    try ui.ed.setText("/voice key");
+    try s.start(&ui, false, false, 0, false);
+    try testing.expect(!s.active() and ui.ov == null);
+    try s.start(&ui, true, false, 1, false);
+    try testing.expect(!s.active() and ui.ov == null);
+    s.allow_keys = true;
+    try ui.ed.setText("/voice key");
+    try s.start(&ui, true, false, 2, false);
+    try testing.expect(!s.active() and ui.ov.?.kind == .keys);
+    try testing.expectEqualStrings("Alt+S", ui.ov.?.items[ui.ov.?.sel]);
+    try panel.key(&ui, .ctrl_c);
+    for ([_]bool{ false, true }) |press_k| {
+        try ui.ed.setText("/voice");
+        try s.start(&ui, true, false, 10, false);
+        s.page.?.child.?.result = .{ .ok = true, .body = fake_list };
+        _ = try s.tick(&ui, 20, false);
+        try testing.expectEqualStrings("Dictate a draft  (Alt+S)", ui.ov.?.dyn_items.?[0]);
+        try testing.expect(!try s.key(&ui, .f9, 22, false));
+        try testing.expect(!try s.key(&ui, .alt_m, 23, false));
+        try testing.expect(s.active());
+        if (press_k) {
+            try testing.expect(!try s.key(&ui, .{ .char = 'k' }, 25, false));
+            try testing.expect(!s.active() and ui.ov.?.kind == .keys);
+            try panel.key(&ui, .ctrl_c);
+        } else {
+            try testing.expect(try s.key(&ui, .alt_s, 25, false));
+            try testing.expect(!s.active() and ui.ov == null);
+        }
+    }
+    bindings.voice = .off;
+    try ui.ed.setText("/voice");
+    try s.start(&ui, true, false, 30, false);
+    s.page.?.child.?.result = .{ .ok = true, .body = fake_list };
+    _ = try s.tick(&ui, 40, false);
+    try testing.expectEqualStrings("Dictate a draft", ui.ov.?.dyn_items.?[0]);
+    try testing.expect(!try s.key(&ui, .alt_s, 45, false));
+    try testing.expect(try s.key(&ui, .enter, 50, false));
+    try testing.expect(!s.active() and ui.ov == null and ui.ed.hist.items.len == 0);
 }

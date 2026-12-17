@@ -17,11 +17,19 @@ The picker shows the name, total size and ID for each profile. **STT** turns spe
 
 **Active** is your current choice. **Saved** means the files are already present. Choose **download** or **update** and confirm the model before any files are fetched. The helper reuses verified files shared between profiles. An update never changes the running selection until you accept it. **Try selected voice** reads a short sample.
 
+### Change the dictation shortcut
+
+Enter `/voice key` to open the chooser directly. It works before installing a speech pack. You can also press **K** in the voice picker or select **Dictation shortcut** in `/keys`.
+
+Use **Up** and **Down** to select **Alt+M** (the default), **Alt+I**, **Alt+S**, **F5** through **F8**, or **Off**. Press **Enter** to save. Pressing a listed shortcut saves it directly. Press **R** to reset to Alt+M. Press **Esc** to go back. The selection takes effect immediately and is saved for future sessions in the same profile.
+
+If the operating system reserves your preferred key, choose another. With **Off**, use **Dictate a draft** in `/voice` or enter `/voice record`. You can always finish with **Enter**. See [keybindings](keybindings.md#rebinding) for storage and conflicts.
+
 ### Dictate
 
-1. Open the interactive composer and wait for the current turn to finish. Press **F9** at the insertion point. If your terminal reserves F9, enter `/voice record` on an empty line.
+1. Open the interactive composer and wait for the current turn to finish. Press your shortcut (normally **Alt+M**) at the insertion point, or enter `/voice record` on an empty line.
 2. Wait for **Listening** before speaking. The input meter shows microphone activity. Each recording ends after 30 seconds at most.
-3. Press **F9** again or **Enter** to finish early. During transcription the microphone is off. Press **Esc** to discard the recording or cancel transcription.
+3. Press your shortcut again or **Enter** to finish early. During transcription the microphone is off. Press **Esc** to discard the recording or cancel transcription.
 4. Check the words in the editor. Dictation inserts one undoable edit. Send with a separate **Enter** only when the draft looks right.
 
 This pack recognizes spoken English. Check filenames, code, names and punctuation carefully. It works best with short sentences. Use the keyboard for slash commands and shell commands.
@@ -70,7 +78,7 @@ Linux and macOS use the same layout without the `.exe` suffix. The optional libr
 
 ## What stays local
 
-- Each operation starts a short-lived helper. Ordinary typing keeps no speech model, microphone or speaker open.
+- Speech and model operations start a short-lived helper. Changing a shortcut requires no helper. Ordinary typing keeps no speech model, microphone or speaker open.
 - Recording, decoding and playback work offline. The helper keeps audio in memory. Only explicit imports, refreshes and installs can request model data. The picker allows 10 seconds to list models and up to 120 seconds for other operations. **Esc** stops it.
 - Voice input, registry locations and playback requests travel through a local pipe. Transcribed text becomes a normal draft. Sending the draft uses your usual provider, history and session settings.
 - Denying `runtime/cmd/voice` disables these controls. Print, RPC and startup commands cannot start the microphone.

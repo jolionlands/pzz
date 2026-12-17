@@ -8,6 +8,7 @@ pub const Phase = enum { opening, listening, stopping, decoding, slow };
 
 pub const Meter = struct {
     phase: Phase = .opening,
+    shortcut: ?[]const u8 = null,
     seconds_left: u8 = 0,
     levels: [20]u8 = @splat(0),
 
@@ -67,10 +68,17 @@ pub const Meter = struct {
             }
         }
         if (y + 1 >= f.h) return;
-        const hint = if (recording)
-            (if (w >= 36) "F9 / Enter  Finish    Esc  Cancel" else if (w >= 22) "F9  Finish  Esc Cancel" else "F9 End  Esc Cancel")
-        else
-            "Esc  Cancel";
+        var hint_buffer: [64]u8 = undefined;
+        const available = w -| 2 * pad;
+        const hint = if (!recording)
+            "Esc  Cancel"
+        else if (available < "Enter Finish Esc Cancel".len)
+            "Enter End Esc Drop"
+        else if (self.shortcut) |key| blk: {
+            if (available >= key.len + " / Enter  Finish    Esc  Cancel".len)
+                break :blk try std.fmt.bufPrint(&hint_buffer, "{s} / Enter  Finish    Esc  Cancel", .{key});
+            break :blk try std.fmt.bufPrint(&hint_buffer, "{s} Finish Esc Cancel", .{key});
+        } else "Enter Finish Esc Cancel";
         const end = pad + try f.write(pad, y + 1, hint, accent);
         const privacy = "Offline · English";
         const cols = try std.unicode.utf8CountCodepoints(privacy);

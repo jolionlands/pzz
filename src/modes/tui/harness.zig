@@ -5454,14 +5454,14 @@ test "VOICE-UI status, deadline and controls stay visible beside the unsent draf
         defer vs.deinit();
         try ui.ed.insertSlice("draft intact");
         const room = ui.transcriptHeight();
-        ui.voice = .{ .phase = .listening, .seconds_left = 4 };
+        ui.voice = .{ .phase = .listening, .seconds_left = 4, .shortcut = "Alt+I" };
         ui.voice.?.push(95);
         try std.testing.expectEqual(room - 2, ui.transcriptHeight());
         var raw: [32768]u8 = undefined;
         var out = TestBuf.init(&raw);
         try ui.draw(&out);
         vs.feed(out.view());
-        for ([_][]const u8{ "Listening", "4s left", "F9", "Finish", "Esc", "Cancel", "draft intact" }) |s| {
+        for ([_][]const u8{ "Listening", "4s left", "Alt+I", "Finish", "Esc", "Cancel", "draft intact" }) |s| {
             _ = try uxj11Find(vs, a, s);
         }
         ui.voice = .{ .phase = .decoding, .seconds_left = 17 };

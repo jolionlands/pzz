@@ -7,7 +7,9 @@ All notable changes to this project will be documented in this file.
 ### Voice controls
 
 - Open `/voice` to select speech recognition and playback models, confirm downloads, preview a speaker or add a trusted registry. Compatible models can be added through JSON.
-- Press F9 or enter `/voice record` to dictate an English draft. The meter shows input, time left and how to cancel. Use `/voice speak` for the last reply or `/voice say <text>` for a short passage.
+- Change the dictation key with `/voice key`, **K** in the voice picker or `/keys`. The default is **Alt+M**. Select **Off** to keep only the menu and command.
+- Press Alt+M or enter `/voice record` to dictate an English draft. The meter shows input, time left and how to cancel. Use `/voice speak` for the last reply or `/voice say <text>` for a short passage.
+- Cancelling dictation or starting without a speech pack keeps a queued Enter from submitting the draft.
 - Build dictation and system playback with `zig build voice`. Use `zig build voice-full` to include a verified CPU runtime for Chotu voices. The standard build keeps working without audio dependencies.
 
 ### P20 part C: the rest of the `pi-subagents` commands

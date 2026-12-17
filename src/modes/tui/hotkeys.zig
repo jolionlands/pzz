@@ -1,9 +1,8 @@
 //! The advertised key bindings.
 //!
-//! The hotkeys screen is rendered from this table, and every entry carries
-//! the exact bytes that must trigger it. A test in input.zig drives the
-//! decoder with those bytes, so the screen cannot advertise a binding that
-//! does not fire.
+//! The hotkeys screen combines this table with the active composer shortcuts.
+//! Each table entry carries the exact bytes that must trigger it. A test in
+//! input.zig drives the decoder with those bytes.
 //!
 //! The table has two kinds of entry:
 //!
@@ -88,7 +87,6 @@ pub const entries = [_]Entry{
     .{ .keys = "ESC", .action = "Clear input / Cancel", .bytes = "\x1b", .expect = .lone_esc },
     .{ .keys = "Ctrl+C", .action = "Clear input / Quit", .bytes = "\x03", .expect = .{ .key = .ctrl_c } },
     .{ .keys = "Ctrl+D", .action = "Quit (when input empty)", .bytes = "\x04", .expect = .{ .key = .ctrl_d } },
-    .{ .keys = "F9", .action = "Start or finish local dictation", .bytes = "\x1b[20~", .expect = .{ .key = .f9 } },
     .{
         .id = .editor_undo,
         .chord = keybindings.Chord{ .ctrl = true, .base = .{ .char = 'z' } },
@@ -717,10 +715,16 @@ pub fn writeText(out: *std.Io.Writer) !void {
     return writeTextFor(out, host());
 }
 
-/// Write the hotkeys screen for a host.
+/// Current shortcut labels shared by the native and Pi hotkeys documents.
 pub const ComposerKeys = struct {
     stop: []const u8 = "Escape",
     center: []const u8 = "Left",
+    voice: ?[]const u8 = "Alt+M",
+
+    fn dictationRow(self: ComposerKeys) [2][]const u8 {
+        const key = self.voice orelse return .{ "/voice record", "Start local dictation (Enter to finish)" };
+        return .{ key, "Start or finish local dictation" };
+    }
 };
 
 pub fn writeTextFor(out: *std.Io.Writer, h: keybindings.Host) !void {
@@ -748,6 +752,8 @@ pub fn writeTextWithKeys(out: *std.Io.Writer, h: keybindings.Host, shortcuts: Co
         try out.writeAll("\n");
     }
     try out.print("  {s:<15} Open command center (empty editor)\n  {s:<15} Stop running turn\n", .{ shortcuts.center, shortcuts.stop });
+    const voice = shortcuts.dictationRow();
+    try out.print("  {s:<15} {s}\n", .{ voice[0], voice[1] });
     for (mouse_bindings) |b| {
         if (!h.mouse) continue;
         try out.print("  {s:<15} {s}\n", .{ b.keys, b.action });
@@ -900,6 +906,36 @@ test "PZZ prompt history is discoverable in both hotkeys documents without Kitty
     }
 }
 
+test "VOICE-KEY both hotkeys documents follow the dictation shortcut" {
+    const h = keybindings.Host{ .os = .windows };
+    const Example = struct { keys: ComposerKeys, label: []const u8 };
+    for ([_]Example{
+        .{ .keys = .{}, .label = "Alt+M" },
+        .{ .keys = .{ .voice = "Alt+I" }, .label = "Alt+I" },
+        .{ .keys = .{ .voice = "F6", .stop = "F5" }, .label = "F6" },
+        .{ .keys = .{ .voice = null }, .label = "/voice record" },
+    }) |example| {
+        const action: []const u8 = if (example.keys.voice == null)
+            "Start local dictation (Enter to finish)"
+        else
+            "Start or finish local dictation";
+        for ([_]bool{ false, true }) |pi| {
+            var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+            defer out.deinit();
+            if (pi) try writePiTextWithKeys(&out.writer, h, 120, example.keys) else try writeTextWithKeys(&out.writer, h, example.keys);
+            const text = out.written();
+            try std.testing.expect(std.mem.indexOf(u8, text, "F9") == null);
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "local dictation"));
+            var rows = std.mem.splitScalar(u8, text, '\n');
+            while (rows.next()) |row| {
+                const pos = std.mem.indexOf(u8, row, action) orelse continue;
+                try std.testing.expectEqualStrings(example.label, std.mem.trim(u8, row[0..pos], " │"));
+                break;
+            } else return error.MissingDictationShortcut;
+        }
+    }
+}
+
 test "every advertised entry belongs to the registry" {
     // An app action that the screen shows must be the one the registry
     // picked for this host, so the screen can never drift from the table.
@@ -954,8 +990,7 @@ pub fn writePiTextWithKeys(out: *std.Io.Writer, h: keybindings.Host, width: usiz
     try out.writeAll("\n Editing\n\n");
     try writePiTable(out, w, .{ "Key", "Action" }, &pi_edit_rows);
     try out.writeAll("\n Other\n\n");
-    var other = piOtherRows(win);
-    other[8][0] = shortcuts.center;
+    var other = piOtherRows(win, shortcuts);
     if (!std.mem.eql(u8, shortcuts.stop, "Escape")) {
         other[1][1] = "Cancel autocomplete";
         const rows = other ++ [1][2][]const u8{.{ shortcuts.stop, "Stop running turn" }};
@@ -994,7 +1029,7 @@ const pi_edit_rows = [_][2][]const u8{
 /// pi's Other table (`interactive-mode.js:5734-5763`). The rows pi rebinds on
 /// Windows use the Windows chords there (`core/keybindings.js:13-65`:
 /// `ctrl+q`, `alt+q`, `alt+v`, `alt+p`, no `ctrl+z` for suspend).
-fn piOtherRows(win: bool) [20][2][]const u8 {
+fn piOtherRows(win: bool, shortcuts: ComposerKeys) [20][2][]const u8 {
     return .{
         .{ "Tab", "Path completion / accept autocomplete" },
         .{ "Escape", "Cancel autocomplete / abort streaming" },
@@ -1004,11 +1039,11 @@ fn piOtherRows(win: bool) [20][2][]const u8 {
         .{ "Shift+Tab", "Cycle thinking level" },
         .{ if (win) "Ctrl+P / Alt+P" else "Ctrl+P / Shift+Ctrl+P", "Cycle models" },
         .{ "Ctrl+L", "Open model selector" },
-        .{ "Left", "Open command center (empty editor)" },
+        .{ shortcuts.center, "Open command center (empty editor)" },
         .{ "Ctrl+O", "Toggle tool output expansion" },
         .{ "Ctrl+T", "Toggle thinking block visibility" },
         .{ "Ctrl+G", "Edit message in external editor" },
-        .{ "F9", "Start or finish local dictation" },
+        shortcuts.dictationRow(),
         .{ "Ctrl+X", "Copy selection or last assistant message" },
         .{ if (win) "Ctrl+Q" else "Alt+Enter", "Queue follow-up message" },
         .{ if (win) "Alt+Q" else "Alt+Up", "Restore queued messages" },

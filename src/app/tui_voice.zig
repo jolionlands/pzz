@@ -7,6 +7,7 @@ const Key = @import("../modes/tui/editor.zig").Key;
 const Phase = @import("../modes/tui/voice.zig").Phase;
 const wire = @import("voice_pipe.zig");
 const Reader = @import("../modes/tui/input.zig").Reader;
+const Bindings = @import("tui_keys.zig").Bindings;
 
 pub const Session = Dictation(wire.Pipe);
 pub const Trigger = enum { shortcut, command };
@@ -15,7 +16,7 @@ fn notice(err: wire.Failure) []const u8 {
     return switch (err) {
         .mic => "Voice: cannot open the default microphone. Check the input device and microphone permission.",
         .format => "Voice: unsupported microphone format. Choose a standard input device.",
-        .device => "Voice: microphone disconnected or stopped responding. Check the device and retry with F9.",
+        .device => "Voice: microphone disconnected or stopped responding. Check the device and retry with /voice record.",
         .silent => "Voice: no speech detected. Check the microphone and speak after Listening appears.",
         .model => "Voice: missing or damaged English model. Reinstall the voice pack.",
         .decode => "Voice: transcription failed. The draft is unchanged.",
@@ -25,7 +26,7 @@ fn notice(err: wire.Failure) []const u8 {
 
 fn transport(err: anyerror) []const u8 {
     return switch (err) {
-        error.VoicePackMissing => "Voice pack missing. Install the voice folder beside pz and press F9. See docs/voice.md.",
+        error.VoicePackMissing => "Voice pack missing. Install the voice folder beside pz and use /voice record. See docs/voice.md.",
         error.VoiceLaunchFailed => "Voice: helper failed to start. Check its permissions and reinstall the voice pack.",
         error.VoiceProtocol => notice(.protocol),
         else => "Voice: helper stopped unexpectedly. The draft is unchanged.",
@@ -40,6 +41,7 @@ fn isCommand(s: []const u8) bool {
 fn Dictation(comptime Child: type) type {
     return struct {
         const Self = @This();
+        bindings: *const Bindings = &.{},
         child: ?Child = null,
         until: i64 = 0,
 
@@ -49,7 +51,7 @@ fn Dictation(comptime Child: type) type {
 
         pub fn close(self: *Self, ui: *Ui) void {
             if (self.child) |*child| child.deinit();
-            self.* = .{};
+            self.* = .{ .bindings = self.bindings };
             ui.voice = null;
         }
 
@@ -64,18 +66,18 @@ fn Dictation(comptime Child: type) type {
                 .slow => 240,
             };
             self.until = now +| @as(i64, seconds) * 1000;
-            ui.voice = .{ .phase = next, .seconds_left = seconds };
+            ui.voice = .{ .phase = next, .seconds_left = seconds, .shortcut = self.bindings.voiceLabel() };
         }
 
         pub fn start(self: *Self, a: Allocator, ui: *Ui, trigger: Trigger, allowed: bool, busy: bool, now: i64) !void {
             if (self.active() or ui.ov != null or ui.ed.searchingHistory()) return;
             if (!allowed) return ui.tr.infoText("blocked by policy: /voice");
-            if (busy) return ui.tr.infoText("Voice: wait for the current turn to finish, then press F9.");
+            if (busy) return ui.tr.infoText("Voice: wait for the current turn to finish, then try again.");
             if (ui.frm.w < 18 or ui.frm.h < 2) return ui.tr.infoText("Voice: widen the terminal to show recording controls.");
             switch (trigger) {
                 .command => {
                     if (!std.mem.eql(u8, std.mem.trim(u8, ui.editorText(), " \t"), "/voice record"))
-                        return ui.tr.infoText("Use /voice record or press F9 in a message.");
+                        return ui.tr.infoText("Use /voice record or the dictation shortcut in a message.");
                     ui.ed.clear();
                 },
                 .shortcut => {
@@ -111,28 +113,22 @@ fn Dictation(comptime Child: type) type {
         }
 
         pub fn key(self: *Self, ui: *Ui, k: Key, now: i64) !void {
-            switch (k) {
-                .esc, .ctrl_c, .ctrl_d => self.close(ui),
-                .enter, .f9 => switch (ui.voice.?.phase) {
-                    .opening => self.close(ui),
-                    .listening => try self.finish(ui, now),
-                    .stopping, .decoding, .slow => {},
-                },
-                else => {},
+            if (k == .esc or k == .ctrl_c or k == .ctrl_d) return self.close(ui);
+            if (k != .enter and !self.bindings.matches(.voice, k)) return;
+            switch (ui.voice.?.phase) {
+                .opening => self.close(ui),
+                .listening => try self.finish(ui, now),
+                .stopping, .decoding, .slow => {},
             }
+        }
+
+        fn tick(self: *Self, ui: *Ui, now: i64) !bool {
+            return self.tickInput(ui, now, false);
         }
 
         /// The regular TUI clock drives capture. Bound work per frame even if
         /// a broken helper produces an endless stream of level changes.
-        pub fn tickInput(self: *Self, ui: *Ui, now: i64, reader: *const Reader) !bool {
-            return self.advance(ui, now, reader.hasBufferedInput());
-        }
-
-        fn tick(self: *Self, ui: *Ui, now: i64) !bool {
-            return self.advance(ui, now, false);
-        }
-
-        fn advance(self: *Self, ui: *Ui, now: i64, pending_input: bool) !bool {
+        pub fn tickInput(self: *Self, ui: *Ui, now: i64, pending_input: bool) !bool {
             const child = if (self.child) |*c| c else return false;
             const before = ui.voice.?;
             if (now >= self.until and before.phase != .listening) {
@@ -213,7 +209,7 @@ const Fake = struct {
     }
 };
 
-test "VOICE-FLOW queued Enter and split Escape or F9 stay with the recording" {
+test "VOICE-FLOW queued Enter and split escape sequences stay with the recording" {
     const a = std.testing.allocator;
     for ([_][]const u8{ "a\r", "a\x1b", "a\x1b[2" }) |batch| {
         var ui = try Ui.init(a, 72, 20, "m", "p");
@@ -229,7 +225,7 @@ test "VOICE-FLOW queued Enter and split Escape or F9 stay with the recording" {
         @memcpy(reader.buf[0..batch.len], batch);
         reader.len = batch.len;
         try session.key(&ui, reader.next().key, 550);
-        _ = try session.tickInput(&ui, 550, &reader);
+        _ = try session.tickInput(&ui, 550, reader.hasBufferedInput());
         try std.testing.expect(session.active());
         try std.testing.expectEqualStrings("keep", ui.editorText());
         if (batch.len == 4) {
@@ -240,7 +236,7 @@ test "VOICE-FLOW queued Enter and split Escape or F9 stay with the recording" {
         }
         const key = reader.next().key;
         try session.key(&ui, key, 650);
-        _ = try session.tickInput(&ui, 650, &reader);
+        _ = try session.tickInput(&ui, 650, reader.hasBufferedInput());
         try std.testing.expect(!session.active());
         try std.testing.expectEqualStrings(if (key == .esc) "keep" else "keep result", ui.editorText());
         try std.testing.expectEqual(0, ui.ed.hist.items.len);
@@ -266,7 +262,7 @@ test "VOICE-FLOW wait for audio, finish once, consume Enter while decoding, inse
     try std.testing.expectEqual(28, ui.voice.?.seconds_left);
     try std.testing.expectEqual(60, ui.voice.?.levels[19]);
     try session.key(&ui, .enter, 2560);
-    try session.key(&ui, .f9, 2590);
+    try session.key(&ui, .alt_m, 2590);
     try std.testing.expectEqual(1, session.child.?.stops);
     session.child.?.next = .decoding;
     try std.testing.expect(try session.tick(&ui, 2600));
@@ -368,4 +364,36 @@ test "VOICE-FLOW local command, empty audio and speech resembling executable inp
         try std.testing.expect(!session.active());
         try std.testing.expectEqualStrings("", ui.editorText());
     }
+}
+
+test "VOICE-KEY recording and hints follow the active shortcut through a cancelled session and Off" {
+    const a = std.testing.allocator;
+    var ui = try Ui.init(a, 70, 17, "m", "p");
+    defer ui.deinit();
+    var bindings: Bindings = .{ .voice = .alt_i };
+    var session: Dictation(Fake) = .{ .bindings = &bindings };
+    defer session.close(&ui);
+    try session.start(a, &ui, .shortcut, true, false, 0);
+    try session.key(&ui, .esc, 5);
+    try std.testing.expect(!session.active());
+    try session.start(a, &ui, .shortcut, true, false, 10);
+    session.child.?.next = .ready;
+    _ = try session.tick(&ui, 30);
+    try std.testing.expectEqualStrings("Alt+I", ui.voice.?.shortcut.?);
+    try session.key(&ui, .alt_m, 40);
+    try session.key(&ui, .f9, 45);
+    try std.testing.expectEqual(0, session.child.?.stops);
+    try session.key(&ui, .alt_i, 50);
+    try std.testing.expectEqual(1, session.child.?.stops);
+    try session.key(&ui, .esc, 60);
+    bindings.voice = .off;
+    try ui.ed.setText("/voice record");
+    try session.start(a, &ui, .command, true, false, 70);
+    session.child.?.next = .ready;
+    _ = try session.tick(&ui, 90);
+    try std.testing.expect(ui.voice.?.shortcut == null);
+    try session.key(&ui, .alt_i, 100);
+    try std.testing.expectEqual(0, session.child.?.stops);
+    try session.key(&ui, .enter, 110);
+    try std.testing.expectEqual(1, session.child.?.stops);
 }
