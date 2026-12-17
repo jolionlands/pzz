@@ -11,30 +11,22 @@ permissions:
 jobs:
   build:
     name: build (${{ matrix.target }})
-    # Every target is a Zig cross-compile (-Dtarget), so all of them build on our Linux runner.
-    runs-on: ${{ matrix.os }}
+    # Zig cross-compiles these targets from Linux, so they build on our own Linux runner (never GitHub-hosted).
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, devbox]
     strategy:
       fail-fast: true
       matrix:
         include:
           - target: x86_64-linux
-            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-x86_64-linux
             binary: pz
           - target: aarch64-linux
-            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-aarch64-linux
             binary: pz
-          - target: aarch64-macos
-            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
-            artifact: pz-aarch64-macos
-            binary: pz
           - target: x86_64-windows
-            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-x86_64-windows
             binary: pz.exe
           - target: aarch64-windows
-            os: [self-hosted, Linux, X64, jolionlands-ci, grid3]
             artifact: pz-aarch64-windows
             binary: pz.exe
     steps:
@@ -44,9 +36,20 @@ jobs:
           fetch-depth: 50
 
       - name: setup zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.0
+        env:
+          ZIG_VERSION: "0.17.0"
+        run: |
+          set -euo pipefail
+          # Our runners keep the pinned Zig at /opt/zig-<version> (devbox: a wrapper that caches builds in RAM).
+          z="/opt/zig-${ZIG_VERSION}/zig"
+          if [ -x "$z" ] && [ "$("$z" version)" = "${ZIG_VERSION}" ]; then
+            echo "/opt/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"; exit 0
+          fi
+          curl -fsSL -o zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf zig.tar.xz -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: build
         run: zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }} -Dgit-hash=$(git rev-parse --short=12 HEAD)
@@ -63,9 +66,43 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.tar.gz
 
+  build-macos:
+    name: build (aarch64-macos)
+    # The macOS build does not cross-compile from Linux (checked 2026-12-17), so it needs our own macOS runner.
+    # Skipped until one is registered and the repo variable PZ_MACOS_ARM64 is 'true'.
+    if: vars.PZ_MACOS_ARM64 == 'true'
+    runs-on: [self-hosted, macOS, ARM64, jolionlands-ci]
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+
+      - name: setup zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+
+      - name: build
+        run: zig build -Doptimize=ReleaseFast -Dtarget=aarch64-macos -Dgit-hash=$(git rev-parse --short=12 HEAD)
+
+      - name: package
+        run: |
+          cd zig-out/bin
+          tar czf ../../pz-aarch64-macos.tar.gz pz
+          cd ../..
+
+      - name: upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pz-aarch64-macos
+          path: pz-aarch64-macos.tar.gz
+
   release:
-    needs: build
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, grid3]
+    needs: [build, build-macos]
+    # Publish when the cross-compiled builds succeeded and the macOS build succeeded or was skipped (no macOS runner).
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') }}
+    runs-on: [self-hosted, Linux, X64, jolionlands-ci, devbox]
     steps:
       - name: checkout
         uses: actions/checkout@v4
