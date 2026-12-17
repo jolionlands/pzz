@@ -89,6 +89,7 @@ Linux and macOS use the same layout without the `.exe` suffix. The optional libr
 | --- | --- |
 | Voice pack missing | Check that the folder is next to the executable you actually launched. Avoid a second nested `voice` folder. |
 | Cannot open the microphone | Select a default recording device and allow microphone access for desktop apps or your terminal. |
+| Microphone disconnected or stopped responding | Reconnect or reselect the default recording device. To see the audio system's reason, open a terminal in the `voice` folder, run `pz-voice --dictate-v1`, wait for `READY`, then type `S` and press **Enter**. A failed capture prints `pz-voice: capture stopped:` and the reason. |
 | No signal or no speech | Check mute and input level. Try a short sentence after the meter appears. |
 | Transcribing | The time shown is a deadline. Older CPUs without AVX2 or NEON can take several minutes for a full clip. Press Esc to cancel. |
 | Damaged model or incompatible helper | Replace the complete pack from the same build. The helper checks each model file before decoding. |
