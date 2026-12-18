@@ -11,8 +11,8 @@ permissions:
 jobs:
   build:
     name: build (${{ matrix.target }})
-    # Zig cross-compiles these targets from Linux, so they build on our own Linux runner (never GitHub-hosted).
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, ram-ci]
+    # Zig cross-compiles these targets from Linux; GitHub-hosted runners are free for this public repository.
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: true
       matrix:
@@ -40,7 +40,7 @@ jobs:
           ZIG_VERSION: "0.17.0"
         run: |
           set -euo pipefail
-          # Our runners keep the pinned Zig at /opt/zig-<version>, with its build cache in RAM.
+          # A runner that keeps the pinned Zig at /opt/zig-<version> uses it; GitHub-hosted runners download it (sha256-pinned).
           z="/opt/zig-${ZIG_VERSION}/zig"
           if [ -x "$z" ] && [ "$("$z" version)" = "${ZIG_VERSION}" ]; then
             echo "/opt/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"; exit 0
@@ -68,10 +68,10 @@ jobs:
 
   build-macos:
     name: build (aarch64-macos)
-    # The macOS build does not cross-compile from Linux (checked 2026-12-17), so it needs our own macOS runner.
-    # Skipped until one is registered and the repo variable PZ_MACOS_ARM64 is 'true'.
+    # The macOS build does not cross-compile from Linux (checked 2026-12-17), so it builds on GitHub's hosted
+    # Apple-silicon runner. It runs when the repo variable PZ_MACOS_ARM64 is 'true'.
     if: vars.PZ_MACOS_ARM64 == 'true'
-    runs-on: [self-hosted, macOS, ARM64, jolionlands-ci]
+    runs-on: macos-14
     steps:
       - name: checkout
         uses: actions/checkout@v4
@@ -100,9 +100,9 @@ jobs:
 
   release:
     needs: [build, build-macos]
-    # Publish when the cross-compiled builds succeeded and the macOS build succeeded or was skipped (no macOS runner).
+    # Publish when the cross-compiled builds succeeded and the macOS build succeeded or was skipped (PZ_MACOS_ARM64 unset).
     if: ${{ !cancelled() && needs.build.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') }}
-    runs-on: [self-hosted, Linux, X64, jolionlands-ci, ram-ci]
+    runs-on: ubuntu-latest
     steps:
       - name: checkout
         uses: actions/checkout@v4
