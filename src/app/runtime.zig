@@ -10723,12 +10723,19 @@ fn runTui(
                     if (live_turn.takeCompletion(.rendered)) |done| {
                         ui.joinedTurn();
                         // Pi mode: the loop owns overflow recovery (Pi's classification, one compact-and-retry).
-                        const retry_overflow = !done.keepDrafts() and run_cmd.profile == null and shouldRetryOverflow(alloc, &live_turn, model, retried_overflow);
+                        const overflow_usage = OverflowUsage{
+                            .used_tokens = if (ui.panels.has_usage) ui.panels.cum_tok else 0,
+                            .context_window = ui.panels.ctx_limit,
+                            .requested_output = if (live_turn.last_req) |req| req.provider_opts.max_out orelse 0 else 0,
+                            .has_usage = ui.panels.has_usage,
+                        };
+                        const retry_overflow = !done.keepDrafts() and run_cmd.profile == null and shouldRetryOverflow(alloc, &live_turn, model, retried_overflow, overflow_usage);
+                        const continue_limit = !retry_overflow and !done.keepDrafts() and run_cmd.profile == null and shouldContinueOutputLimit(alloc, &live_turn, model, retried_overflow, overflow_usage);
                         // Normal terminal ownership ends after actual join and
                         // before fallible Plan/UI/automatic-compaction work.
                         // Eligible overflow ownership remains for its separate
                         // retry decision and subsequent B2 qualification.
-                        if (!retry_overflow) settings_turn.finishJoined(&live_turn);
+                        if (!retry_overflow and !continue_limit) settings_turn.finishJoined(&live_turn);
                         try finishPlanUi(&ui, &tools_rt.plan, done.err_name == null);
                         var compact_out: AutoCompactOutcome = .skipped;
                         const surface = ManualSurface{
@@ -10739,6 +10746,46 @@ fn runTui(
                             .native_route = native_rt,
                             .retry = live_tctx.pi_retry,
                         };
+
+                        // A reply cut at its output limit with context room is
+                        // continued once, without compacting or resubmitting
+                        // the original prompt.
+                        if (continue_limit) {
+                            const cont_req = (try live_turn.cloneReq(alloc)) orelse return error.TestUnexpectedResult;
+                            defer {
+                                var req = cont_req;
+                                req.deinit(alloc);
+                            }
+                            try ui.tr.infoText("[output limit reached: continuing the reply]");
+                            live_turn.start(&live_tctx, .{
+                                .sid = cont_req.sid,
+                                .prompt = output_limit_continuation,
+                                .model = cont_req.model,
+                                .provider_label = cont_req.provider_label,
+                                .provider_opts = cont_req.provider_opts,
+                                .system_prompt = cont_req.system_prompt,
+                                .image = null,
+                                .settings_operation = null,
+                                .captured_input = false,
+                            }) catch |start_err| {
+                                const detail = try report.inlineMsg(alloc, start_err);
+                                defer alloc.free(detail);
+                                const msg = try std.fmt.allocPrint(alloc, "[continuation start failed: {s}]", .{detail});
+                                defer alloc.free(msg);
+                                try ui.tr.infoText(msg);
+                                ui.panels.run_state = .idle;
+                                try flushBgDone(alloc, &ui, &bg_mgr);
+                                try syncBgFooter(alloc, &ui, &bg_mgr);
+                                try ui.draw(out);
+                                continue;
+                            };
+                            retried_overflow = true;
+                            ui.panels.run_state = .streaming;
+                            try flushBgDone(alloc, &ui, &bg_mgr);
+                            try syncBgFooter(alloc, &ui, &bg_mgr);
+                            try ui.draw(out);
+                            continue;
+                        }
 
                         // A max-output stop can have no error. Make one decision
                         // before starting any summary so an interrupted overflow
@@ -29086,16 +29133,41 @@ fn pipeToCmd(_: std.mem.Allocator, cmd: []const u8, text: []const u8, pol: *cons
 
 const compact_threshold_pct: u32 = 80;
 
+/// Facts about the stopped turn that decide whether an output-limit stop is
+/// really a context overflow.
+const OverflowUsage = struct {
+    /// Tokens in the context after the stopped response.
+    used_tokens: u64 = 0,
+    /// The model's context window, 0 when unknown.
+    context_window: u64 = 0,
+    /// The output allowance requested for the stopped response, 0 when unknown.
+    requested_output: u64 = 0,
+    /// False when the provider reported no usage for the response.
+    has_usage: bool = false,
+};
+
+/// A max-output stop is a context overflow only when the context is really
+/// near full: the usage threshold is reached, or the prompt plus the requested
+/// output no longer fits the window. A reply cut at its output limit with
+/// plenty of context room must not compact the session.
+fn maxOutputNeedsOverflow(usage: OverflowUsage) bool {
+    if (!usage.has_usage or usage.context_window == 0) return false;
+    const pct = usage.used_tokens *| 100 / usage.context_window;
+    if (pct >= compact_threshold_pct) return true;
+    return usage.used_tokens +| usage.requested_output > usage.context_window;
+}
+
 fn shouldRetryOverflow(
     alloc: std.mem.Allocator,
     live: *const LiveTurn,
     model: []const u8,
     retried: bool,
+    usage: OverflowUsage,
 ) bool {
     // Pi-profile retries stay inside core. The legacy native retry resubmits
     // a prompt; doing that for an already-durable custom start would duplicate it.
     if (live.last_req) |request| if (request.start == .custom) return false;
-    return shouldRetryOverflowState(alloc, live.last_model, live.last_stop, live.last_err, model, retried);
+    return shouldRetryOverflowState(alloc, live.last_model, live.last_stop, live.last_err, model, retried, usage);
 }
 
 fn shouldRetryOverflowState(
@@ -29105,17 +29177,54 @@ fn shouldRetryOverflowState(
     last_err: ?[]const u8,
     model: []const u8,
     retried: bool,
+    usage: OverflowUsage,
 ) bool {
     if (retried) return false;
     if (last_model) |prev_model| {
         if (!std.mem.eql(u8, prev_model, model)) return false;
     } else return false;
-    if (last_stop == .max_out) return true;
     if (last_err) |err_text| {
-        return core.providers.types.isOverflowError(alloc, err_text);
+        if (core.providers.types.isOverflowError(alloc, err_text)) return true;
     }
+    if (last_stop == .max_out) return maxOutputNeedsOverflow(usage);
     return false;
 }
+
+/// A reply cut at its output limit with context to spare continues once in a
+/// fresh turn instead of compacting the session.
+fn shouldContinueOutputLimit(
+    alloc: std.mem.Allocator,
+    live: *const LiveTurn,
+    model: []const u8,
+    retried: bool,
+    usage: OverflowUsage,
+) bool {
+    if (live.last_req) |request| if (request.start == .custom) return false;
+    return shouldContinueOutputLimitState(alloc, live.last_model, live.last_stop, live.last_err, model, retried, usage);
+}
+
+fn shouldContinueOutputLimitState(
+    alloc: std.mem.Allocator,
+    last_model: ?[]const u8,
+    last_stop: ?core.providers.StopReason,
+    last_err: ?[]const u8,
+    model: []const u8,
+    retried: bool,
+    usage: OverflowUsage,
+) bool {
+    if (retried) return false;
+    if (last_model) |prev_model| {
+        if (!std.mem.eql(u8, prev_model, model)) return false;
+    } else return false;
+    if (last_stop != .max_out) return false;
+    if (last_err) |err_text| {
+        if (core.providers.types.isOverflowError(alloc, err_text)) return false;
+    }
+    return !maxOutputNeedsOverflow(usage);
+}
+
+const output_limit_continuation =
+    "Continue from where your previous response stopped. Do not repeat what you already wrote.";
 
 const CompactRun = union(enum) {
     compacted,
@@ -29391,7 +29500,7 @@ test "PZZ native compaction interruption holds the next prompt for explicit rest
     try queue.pushSteering(a, "review draft");
     const turn = LiveTurn.Completion{};
     try std.testing.expect(turn.err_name == null);
-    try std.testing.expect(shouldRetryOverflowState(a, "m", .max_out, null, "m", false));
+    try std.testing.expect(shouldRetryOverflowState(a, "m", .max_out, null, "m", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true }));
     try std.testing.expect(queue.afterCompletion(turn.afterCompaction(.interrupted)));
     try std.testing.expect(queue.peekBatch(.{}) == null);
     var ui = try tui_harness.Ui.init(a, 80, 20, "m", "p");
@@ -38078,7 +38187,7 @@ test "runtime executes tui mode path with provided prompt" {
     }
 }
 
-test "runtime tui overflow retries once with injected live stdin" {
+test "runtime tui low-usage max_out continues without compacting" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     // Pipe-injected stdin harness uses posix.pipe2 semantics; the windows TUI
     // reads a console (term.zig bridge) instead of a pipe.
@@ -38183,12 +38292,11 @@ test "runtime tui overflow retries once with injected live stdin" {
     };
     var provider_impl = RetryProvider{ .alloc = std.testing.allocator };
 
-    // Pi's overflow path is overflow -> compact -> retry once, and it compacts
-    // only when `prepareCompaction` finds something to summarise (a session
-    // with nothing old enough is dropped silently and never retried, see
-    // "C06 overflow with nothing to compact ..."). So the session must already
-    // hold an old turn before the cut point, then a recent turn big enough to
-    // be the verbatim tail; the "ping" prompt is appended after them.
+    // A max_out stop with no reported usage (unknown window for model "m")
+    // is an output-limit hit, not a context overflow: pz must not compact
+    // or resubmit "ping"; it continues the reply once. The session seed
+    // would give a real compaction something to summarise, so summary_start
+    // staying 0 proves no compaction ran.
     {
         var seed_dir = try tmp.dir.openDir(iog.get(), "sess", .{});
         defer seed_dir.close(iog.get());
@@ -38286,7 +38394,232 @@ test "runtime tui overflow retries once with injected live stdin" {
         events: []const u8,
     };
     try oh.snap(@src(),
-        \\app.runtime.test.runtime tui overflow retries once with injected live stdin.Snap
+        \\app.runtime.test.runtime tui low-usage max_out continues without compacting.Snap
+        \\  .retry_ct: u8 = 2
+        \\  .summary_start: u8 = 0
+        \\  .saw_notice: bool = true
+        \\  .saw_retry_text: bool = true
+        \\  .events: []const u8
+        \\    "prompt:old-1
+        \\text:old-reply-1
+        \\prompt:old-2
+        \\text:<92160 bytes>
+        \\prompt:ping
+        \\prompt:Continue from where your previous response stopped. Do not repeat what you already wrote.
+        \\text:retry-ok
+        \\"
+    ).expectEqual(Snap{
+        .retry_ct = provider_impl.starts,
+        .summary_start = provider_impl.summary_start,
+        .saw_notice = std.mem.indexOf(u8, plain_out, "[output limit reached: continuing the reply]") != null,
+        .saw_retry_text = std.mem.indexOf(u8, events.items, "text:retry-ok\n") != null,
+        .events = events.items,
+    });
+}
+
+test "runtime tui near-full max_out compacts and retries once" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const OhSnap = @import("ohsnap");
+    const oh = OhSnap{};
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try iog.makePath(tmp.dir, "sess");
+    const sess_abs = try iog.realpathAlloc(std.testing.allocator, tmp.dir, "sess");
+    defer std.testing.allocator.free(sess_abs);
+
+    var root = try tmp.dir.openDir(iog.get(), ".", .{});
+    defer root.close(iog.get());
+    var guard = try path_guard.CwdGuard.enter(root);
+    defer guard.deinit();
+
+    var cfg = cli.Run{
+        .mode = .tui,
+        .prompt = null,
+        .cfg = .{
+            .mode = .tui,
+            // modelCtxWindow("gemini-2.5-m") = 1048576 via built-in table.
+            .model = try std.testing.allocator.dupe(u8, "gemini-2.5-m"),
+            .provider = try std.testing.allocator.dupe(u8, "p"),
+            .session_dir = try std.testing.allocator.dupe(u8, sess_abs),
+        },
+    };
+    defer cfg.cfg.deinit(std.testing.allocator);
+
+    var stdin_pipe: [2]std.posix.fd_t = undefined;
+    const pipe_rc = std.os.linux.pipe2(&stdin_pipe, .{ .CLOEXEC = true });
+    if (std.os.linux.errno(pipe_rc) != .SUCCESS) return error.PipeFailed;
+    defer _ = std.c.close(stdin_pipe[0]);
+    defer _ = std.c.close(stdin_pipe[1]);
+
+    const RetryStream = struct {
+        stream: core.providers.Stream = .{ .vt = &core.providers.Stream.Bind(@This(), @This().next, @This().deinit).vt },
+        alloc: std.mem.Allocator,
+        evs: []const core.providers.Event,
+        idx: usize = 0,
+
+        fn next(self: *@This()) !?core.providers.Event {
+            if (self.idx >= self.evs.len) return null;
+            const ev = self.evs[self.idx];
+            self.idx += 1;
+            return ev;
+        }
+
+        fn deinit(self: *@This()) void {
+            self.alloc.destroy(self);
+        }
+    };
+
+    const RetryProvider = struct {
+        provider: core.providers.Provider = .{ .vt = &core.providers.Provider.Bind(@This(), @This().start).vt },
+        alloc: std.mem.Allocator,
+        starts: u8 = 0,
+        /// The start that carried the summarization prompt (0 = none did).
+        summary_start: u8 = 0,
+        const first = [_]core.providers.Event{
+            // 90% of 1048576: at/above the 80% compaction threshold.
+            .{ .usage = .{ .in_tok = 943_718, .out_tok = 1024, .tot_tok = 943_718 } },
+            .{
+                .stop = .{ .reason = .max_out },
+            },
+        };
+        const second = [_]core.providers.Event{
+            .{ .text = "retry-ok" },
+            .{
+                .stop = .{ .reason = .done },
+            },
+        };
+
+        const summary = [_]core.providers.Event{
+            .{ .text = "summary-ok" },
+            .{
+                .stop = .{ .reason = .done },
+            },
+        };
+
+        fn isSummaryRequest(req: core.providers.Request) bool {
+            if (req.msgs.len != 2 or req.msgs[0].role != .system) return false;
+            for (req.msgs[0].parts) |part| switch (part) {
+                .text => |t| if (std.mem.eql(u8, t, summary_types.system_prompt)) return true,
+                else => {},
+            };
+            return false;
+        }
+
+        fn start(self: *@This(), req: core.providers.Request) !*core.providers.Stream {
+            self.starts += 1;
+            const is_summary = isSummaryRequest(req);
+            if (is_summary) self.summary_start = self.starts;
+            const s = try self.alloc.create(RetryStream);
+            s.* = .{
+                .alloc = self.alloc,
+                .evs = if (is_summary) &summary else if (self.starts == 1) &first else &second,
+            };
+            return &s.stream;
+        }
+    };
+    var provider_impl = RetryProvider{ .alloc = std.testing.allocator };
+
+    // Seed an old turn plus a recent verbatim tail so compaction has
+    // something to summarise; "ping" is appended after them.
+    {
+        var seed_dir = try tmp.dir.openDir(iog.get(), "sess", .{});
+        defer seed_dir.close(iog.get());
+        var seed = try core.session.writer.Writer.init(std.testing.allocator, seed_dir, .{});
+        defer seed.deinit();
+        const big = try std.testing.allocator.alloc(u8, 90 * 1024);
+        defer std.testing.allocator.free(big);
+        @memset(big, 'x');
+        try seed.append("s1", .{ .data = .{ .prompt = .{ .text = "old-1" } } });
+        try seed.append("s1", .{ .data = .{ .text = .{ .text = "old-reply-1" } } });
+        try seed.append("s1", .{ .data = .{ .stop = .{ .reason = .done } } });
+        try seed.append("s1", .{ .data = .{ .prompt = .{ .text = "old-2" } } });
+        try seed.append("s1", .{ .data = .{ .text = .{ .text = big } } });
+        try seed.append("s1", .{ .data = .{ .stop = .{ .reason = .done } } });
+    }
+
+    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    defer pol.deinit();
+    var resource_cmds = try discoverRunResources(std.testing.allocator, &cfg, cfg.home);
+    defer resource_cmds.deinit(std.testing.allocator);
+    var tools_rt = try initRunTools(.{
+        .alloc = std.testing.allocator,
+        .tool_mask = core.tools.builtin.mask_all,
+    }, &resource_cmds);
+    defer tools_rt.deinit();
+    const dir = try tmp.dir.openDir(iog.get(), "sess", .{ .iterate = true });
+    var fs_store = try core.session.fs_store.Store.init(.{
+        .alloc = std.testing.allocator,
+        .dir = dir,
+        .flush = .{
+            .always = {},
+        },
+        .replay = .{},
+    });
+    defer fs_store.deinit();
+    var sid = try std.testing.allocator.dupe(u8, "s1");
+    defer std.testing.allocator.free(sid);
+
+    var out_buf: [32768]u8 = undefined;
+    var w_out_fbs = std.Io.Writer.fixed(&out_buf);
+
+    try runTui(
+        std.testing.allocator,
+        cfg,
+        &sid,
+        &provider_impl.provider,
+        &fs_store.session_store,
+        &pol,
+        &tools_rt,
+        &resource_cmds,
+        eofReader(),
+        &w_out_fbs,
+        "sess",
+        false,
+        null,
+        false,
+        .{},
+        .{
+            .stdin_fd = stdin_pipe[0],
+            .live = true,
+            .raw_mode = false,
+            .stop_after_completions = 1,
+            .submit_text = "ping",
+        },
+        null,
+        null,
+        null,
+    );
+
+    var session_dir = try std.Io.Dir.openDirAbsolute(iog.get(), sess_abs, .{});
+    defer session_dir.close(iog.get());
+    var rdr = try core.session.ReplayReader.init(std.testing.allocator, session_dir, sid, .{});
+    defer rdr.deinit();
+
+    var events = std.ArrayList(u8).empty;
+    defer events.deinit(std.testing.allocator);
+    while (try rdr.next()) |ev| {
+        switch (ev.data) {
+            .prompt => |p| try events.print(std.testing.allocator, "prompt:{s}\n", .{p.text}),
+            .text => |t| if (t.text.len > 64)
+                try events.print(std.testing.allocator, "text:<{d} bytes>\n", .{t.text.len})
+            else
+                try events.print(std.testing.allocator, "text:{s}\n", .{t.text}),
+            else => {}, // test only inspects .prompt and .text events
+        }
+    }
+    const plain_out = try tui_transcript.stripAnsi(std.testing.allocator, w_out_fbs.buffered());
+    defer std.testing.allocator.free(plain_out);
+
+    const Snap = struct {
+        retry_ct: u8,
+        summary_start: u8,
+        saw_notice: bool,
+        saw_retry_text: bool,
+        events: []const u8,
+    };
+    try oh.snap(@src(),
+        \\app.runtime.test.runtime tui near-full max_out compacts and retries once.Snap
         \\  .retry_ct: u8 = 3
         \\  .summary_start: u8 = 2
         \\  .saw_notice: bool = true
@@ -46738,6 +47071,25 @@ test "the @file of the command line is read once, on the first turn" {
     try std.testing.expect(std.mem.indexOf(u8, store_impl.prompts[1], "second message") != null);
 }
 
+test "low-usage max_out continues without compacting and overflow still compacts" {
+    const alloc = std.testing.allocator;
+    const low = OverflowUsage{ .used_tokens = 52_400, .context_window = 524_000, .requested_output = 1024, .has_usage = true };
+    try std.testing.expect(!shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, low));
+    try std.testing.expect(shouldContinueOutputLimitState(alloc, "m", .max_out, null, "m", false, low));
+    try std.testing.expect(!shouldContinueOutputLimitState(alloc, "m", .max_out, null, "m", true, low));
+    // 80% usage is a real overflow: compact, never continue.
+    const full = OverflowUsage{ .used_tokens = 419_200, .context_window = 524_000, .requested_output = 1024, .has_usage = true };
+    try std.testing.expect(shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, full));
+    try std.testing.expect(!shouldContinueOutputLimitState(alloc, "m", .max_out, null, "m", false, full));
+    // A provider overflow error compacts regardless of reported usage.
+    try std.testing.expect(shouldRetryOverflowState(alloc, "m", null, "{\"error\":{\"code\":\"context_length_exceeded\"}}", "m", false, low));
+    try std.testing.expect(!shouldContinueOutputLimitState(alloc, "m", .max_out, "{\"error\":{\"code\":\"context_length_exceeded\"}}", "m", false, low));
+    // Prompt plus requested output exceeding the window is overflow too.
+    const tight = OverflowUsage{ .used_tokens = 10_000, .context_window = 16_000, .requested_output = 8_192, .has_usage = true };
+    try std.testing.expect(shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, tight));
+    try std.testing.expect(!shouldContinueOutputLimitState(alloc, "m", .max_out, null, "m", false, tight));
+}
+
 test "shouldRetryOverflow gates retry to real overflow in same model once" {
     const OhSnap = @import("ohsnap");
     const oh = OhSnap{};
@@ -46747,17 +47099,17 @@ test "shouldRetryOverflow gates retry to real overflow in same model once" {
 
     lt.last_model = try alloc.dupe(u8, "m-1");
     lt.last_stop = .max_out;
-    const a = shouldRetryOverflow(alloc, &lt, "m-1", false);
-    const b = shouldRetryOverflow(alloc, &lt, "m-2", false);
-    const c = shouldRetryOverflow(alloc, &lt, "m-1", true);
+    const a = shouldRetryOverflow(alloc, &lt, "m-1", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
+    const b = shouldRetryOverflow(alloc, &lt, "m-2", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
+    const c = shouldRetryOverflow(alloc, &lt, "m-1", true, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
 
     lt.last_stop = null;
     lt.last_err = try alloc.dupe(u8, "{\"error\":{\"code\":\"context_length_exceeded\"}}");
-    const d = shouldRetryOverflow(alloc, &lt, "m-1", false);
+    const d = shouldRetryOverflow(alloc, &lt, "m-1", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
 
     alloc.free(lt.last_err.?);
     lt.last_err = try alloc.dupe(u8, "400 Bad Request");
-    const e = shouldRetryOverflow(alloc, &lt, "m-1", false);
+    const e = shouldRetryOverflow(alloc, &lt, "m-1", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
 
     const snap = try std.fmt.allocPrint(alloc, "{any}\n{any}\n{any}\n{any}\n{any}\n", .{ a, b, c, d, e });
     defer alloc.free(snap);
@@ -46786,6 +47138,7 @@ test "shouldRetryOverflowState property: retried disables retry" {
                 args.err_text.slice(),
                 "m",
                 true,
+                .{ .used_tokens = 900, .context_window = 1000, .has_usage = true },
             );
         }
     }.prop, .{ .iterations = 300 });
@@ -46805,13 +47158,33 @@ test "shouldRetryOverflowState property: model mismatch disables retry" {
                 args.err_text.slice(),
                 "model-b",
                 false,
+                .{ .used_tokens = 900, .context_window = 1000, .has_usage = true },
             );
         }
     }.prop, .{ .iterations = 300 });
 }
 
-test "shouldRetryOverflowState property: max_out forces retry in same model" {
+test "shouldRetryOverflowState property: max_out retries only near full context" {
     const zc = @import("zcheck");
+    const alloc = std.testing.allocator;
+    const low = OverflowUsage{ .used_tokens = 52_400, .context_window = 524_000, .requested_output = 1024, .has_usage = true };
+    const full = OverflowUsage{ .used_tokens = 419_200, .context_window = 524_000, .requested_output = 1024, .has_usage = true };
+    // Low-usage max_out never retries as overflow; a provider overflow
+    // error retries regardless of usage. Near-full usage always retries.
+    try zc.check(struct {
+        fn prop(args: struct { err_text: zc.String }) bool {
+            const is_overflow = core.providers.types.isOverflowError(std.testing.allocator, args.err_text.slice());
+            return shouldRetryOverflowState(
+                std.testing.allocator,
+                "m",
+                .max_out,
+                args.err_text.slice(),
+                "m",
+                false,
+                .{ .used_tokens = 52_400, .context_window = 524_000, .requested_output = 1024, .has_usage = true },
+            ) == is_overflow;
+        }
+    }.prop, .{ .iterations = 300 });
     try zc.check(struct {
         fn prop(args: struct { err_text: zc.String }) bool {
             return shouldRetryOverflowState(
@@ -46821,9 +47194,12 @@ test "shouldRetryOverflowState property: max_out forces retry in same model" {
                 args.err_text.slice(),
                 "m",
                 false,
+                .{ .used_tokens = 419_200, .context_window = 524_000, .requested_output = 1024, .has_usage = true },
             );
         }
     }.prop, .{ .iterations = 300 });
+    try std.testing.expect(!shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, low));
+    try std.testing.expect(shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, full));
 }
 
 test "autoCompact draws compacting notice before compactor runs" {
@@ -58651,7 +59027,7 @@ test "P20-INIT legacy native overflow retry cannot duplicate a durable custom st
     live.last_model = try a.dupe(u8, "m");
     live.last_stop = .max_out;
     live.last_req = try dupeReq(a, TurnCtx.TurnOpts{ .sid = "custom-retry", .model = "m", .start = .{ .custom = .{ .custom_type = "warning", .text = "durable" } } });
-    try std.testing.expect(!shouldRetryOverflow(a, &live, "m", false));
+    try std.testing.expect(!shouldRetryOverflow(a, &live, "m", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true }));
 }
 
 const RunHookCancelFixture = struct {
