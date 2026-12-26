@@ -122,6 +122,7 @@ pub fn afterTurn(gpa: Allocator, args: Args) !loop.Outcome {
         .config = parsed.cfg,
         .entries = entries,
         .transport = adapter.transport(),
+        .session_model = .{ .provider = args.provider_label, .id = args.model },
         .sink = .{ .ctx = &sink, .append = SinkCtx.append },
         .progress = args.progress,
         .observations = folded.active_observations,

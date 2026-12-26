@@ -136,6 +136,8 @@ pub const Options = struct {
     model: ?*FakeModel = null,
     /// Production model callback (root runtime).
     transport: ?Transport = null,
+    /// The transport's session fallback identity. Its request still uses null.
+    session_model: ?bh.WorkerModel = null,
     sink: ?Sink = null,
     /// Live progress sink; null keeps notices buffered-only (tests).
     progress: ?Progress = null,
@@ -726,18 +728,36 @@ fn runStage(c: *Ctx, st: bh.Stage, w: *Work, in: *StageInput, allowed: []const [
     try stageStart(c, st);
     const user = try userText(c, st, w, in);
     const req = requestFor(st, user, &c.opts.config);
+    // A fallback, the shared model and the session can name the same route.
+    // Only an attempt failure reaches the next candidate in this stage.
+    const Attempt = struct { target: ?bh.WorkerModel, warned: bool = false };
+    var tried: [max_stage_attempts]Attempt = undefined;
     var attempts: usize = 0;
-    for (try candidates(a, &c.opts.config, st)) |mdl| {
-        var acc: Acc = .{};
-        if (mdl) |m| if (m.cooldown_hours != null and c.opts.now_epoch_s != 0) {
-            const key = try m.key(a);
-            if (state.cooldownUntil(c.st, key) > c.opts.now_epoch_s) {
+    choose: for (try candidates(a, &c.opts.config, st)) |mdl| {
+        if (attempts >= tried.len) break;
+        const target = mdl orelse c.opts.session_model;
+        if (target) |m| {
+            // cooldownHours sets the duration on failure. An existing cooldown
+            // belongs to the route even if this entry omits the duration.
+            if (c.opts.now_epoch_s != 0 and c.st.cooldowns.len != 0 and
+                state.cooldownUntil(c.st, try m.key(a)) > c.opts.now_epoch_s)
+            {
                 try addNotice(c, try bh.cooldownNotice(a, st, m));
                 continue;
             }
-        };
-        if (attempts >= max_stage_attempts) break;
+            for (tried[0..attempts]) |*prior| {
+                const prev = prior.target orelse continue;
+                if (!std.mem.eql(u8, prev.provider, m.provider) or !std.mem.eql(u8, prev.id, m.id)) continue;
+                if (!prior.warned) {
+                    try addNotice(c, try bh.failedThisCycleNotice(a, st, m));
+                    prior.warned = true;
+                }
+                continue :choose;
+            }
+        }
+        tried[attempts] = .{ .target = target };
         attempts += 1;
+        var acc: Acc = .{};
         attempt(c, st, mdl, req, &acc, allowed, in) catch |e| switch (e) {
             error.AttemptFailed => {
                 if (mdl) |m| if (m.cooldown_hours) |h| if (c.opts.now_epoch_s != 0) {

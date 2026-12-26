@@ -1,5 +1,17 @@
 # Lessons Learned
 
+## Check worker identity across the whole fallback list
+
+Keep the provider and the full model ID together. Compare the session route
+even when the transport represents it with a null request model. Do not
+spend another attempt on an alias of a failed route or bypass an existing
+cooldown when a second entry omits its duration. Test a different provider
+with the same model ID so it remains eligible.
+
+The three loop regressions and the live observer regression failed before
+the change. The combined P17 and blackhole filters passed 241 checks on
+Linux with Zig 0.17.0, up from 237. An unmatched filter ran four checks.
+
 ## Use the same saved shortcut everywhere dictation can start
 
 Load the profile's shortcut for the composer, model picker, recording meter and both help views. Leave the microphone closed when changing the shortcut. Offer an arrow-key list and an Off choice so a user can avoid keys intercepted by the laptop. Check all three assignments under the existing file lock and keep an unclaimed function key for the subagent list.

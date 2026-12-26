@@ -408,6 +408,37 @@ test "P17 live provider errors remain visible and do not commit memory" {
     try std.testing.expect(std.mem.indexOf(u8, file, original) != null);
 }
 
+test "P17 live a shared worker route cannot retry itself as the session model" {
+    const a = std.testing.allocator;
+    var rel: Rel = undefined;
+    try seed(a, &rel, "shared-route", branch_jsonl);
+    defer a.free(rel.dir);
+    defer rel.tmp.cleanup();
+    const dir = rel.tmp.dir;
+    try dir.createDirPath(iog.get(), bh.config_dir);
+    try dir.writeFile(iog.get(), .{
+        .sub_path = bh.config_dir ++ "/" ++ bh.config_file,
+        .data =
+        \\{"model":{"provider":"gateway","id":"local/worker","thinking":"off","cooldownHours":0},"sessionFallback":true}
+        ,
+    });
+    var fs = try core.session.fs_store.Store.init(.{ .alloc = a, .dir = try dir.openDir(iog.get(), ".", .{}) });
+    defer fs.deinit();
+    var script = Script{ .rounds = &.{&.{.{ .err = "offline" }}} };
+    defer script.deinit();
+    var ar = args(fs.sessionStore(), rel.dir, "shared-route", &script.provider);
+    ar.provider_label = "gateway";
+    ar.model = "local/worker";
+    ar.force = .observer;
+    var out = try live.afterTurn(a, ar);
+    defer out.deinit(a);
+    try std.testing.expectEqualStrings("gateway/local/worker", script.route);
+    try std.testing.expectEqual(@as(usize, 1), script.calls);
+    try std.testing.expect(out.retry_gated);
+    try std.testing.expect(out.cursors.observer == null);
+    try std.testing.expectEqual(@as(usize, 0), out.ledger_appends);
+}
+
 test "P17 live generation fence discards a completed provider reply before append" {
     const a = std.testing.allocator;
     var rel: Rel = undefined;

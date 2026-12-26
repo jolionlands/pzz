@@ -405,12 +405,16 @@ test "P17 loop cursor-save failure propagates, then replay skips a ledger-presen
 const Rec = struct {
     inner: *loop.FakeModel,
     seen: [8]?[]const u8 = @splat(null),
+    providers: [8]?[]const u8 = @splat(null),
     sess: [8]bool = @splat(false),
     n: usize = 0,
     fn begin(ctx: *anyopaque, req: loop.Request) anyerror!void {
         const self: *Rec = @ptrCast(@alignCast(ctx));
         if (self.n >= self.seen.len) return error.TooManyConversations;
-        if (req.model) |m| self.seen[self.n] = m.id else self.sess[self.n] = true;
+        if (req.model) |m| {
+            self.seen[self.n] = m.id;
+            self.providers[self.n] = m.provider;
+        } else self.sess[self.n] = true;
         self.n += 1;
     }
     fn next(ctx: *anyopaque, alloc: std.mem.Allocator, r: ?[]const u8) anyerror!loop.Turn {
@@ -527,6 +531,77 @@ test "P17 loop failed model with cooldownHours is skipped until the cooldown end
     var after = try loop.run(a, .{ .config = c, .entries = &entries, .model = &good, .only_stage = .observer, .state_dir = tmp.dir, .now_epoch_s = 1000 + 3601 });
     defer after.deinit(a);
     try std.testing.expectEqual(@as(usize, 1), after.ledger_appends);
+}
+
+test "P17 loop duplicate shared model respects the fallback cooldown across runs" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var fbs = [_]bh.WorkerModel{.{ .provider = "local", .id = "lane/m", .cooldown_hours = 1 }};
+    var c = cfg();
+    c.observer_fallback_models = &fbs;
+    c.model = .{ .provider = "local", .id = "lane/m" };
+    c.session_fallback = false;
+    var bad = loop.FakeModel{ .script = &.{.{ .fail = "offline" }}, .repeat_last = true };
+    var first = try loop.run(a, .{ .config = c, .entries = &msgs(9, 2000), .model = &bad, .only_stage = .observer, .state_dir = tmp.dir, .now_epoch_s = 1000 });
+    defer first.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), first.model_calls);
+    try std.testing.expect(first.retry_gated);
+
+    // The shared entry still identifies the failed model after the fallback is removed.
+    c.observer_fallback_models = &.{};
+    var good = loop.FakeModel{ .script = &.{ .{ .tool_call = one_obs }, .{ .text = "done" } } };
+    var skip = try loop.run(a, .{ .config = c, .entries = &msgs(9, 2000), .model = &good, .only_stage = .observer, .state_dir = tmp.dir, .now_epoch_s = 1031 });
+    defer skip.deinit(a);
+    try std.testing.expectEqual(@as(usize, 0), skip.model_calls);
+    try std.testing.expect(skip.notices.len == 1 and std.mem.indexOf(u8, skip.notices[0], "local/lane/m (cooldown") != null);
+    var after = try loop.run(a, .{ .config = c, .entries = &msgs(9, 2000), .model = &good, .only_stage = .observer, .state_dir = tmp.dir, .now_epoch_s = 4600 });
+    defer after.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), after.ledger_appends);
+}
+
+test "P17 loop duplicate offline models consume one attempt per provider and id without cooldown" {
+    const a = std.testing.allocator;
+    var fbs: [10]bh.WorkerModel = @splat(.{ .provider = "local", .id = "lane/m" });
+    fbs[8] = .{ .provider = "other", .id = "lane/m" };
+    var c = cfg();
+    c.observer_model = .{ .provider = "local", .id = "lane/m", .cooldown_hours = 0 };
+    c.observer_fallback_models = &fbs;
+    c.model = .{ .provider = "local", .id = "lane/n" };
+    c.session_fallback = false;
+    var fm = loop.FakeModel{ .script = &.{ .{ .fail = "offline" }, .{ .fail = "unavailable" }, .{ .tool_call = one_obs }, .{ .text = "done" } } };
+    var rec = Rec{ .inner = &fm };
+    var out = try loop.run(a, .{ .config = c, .entries = &msgs(9, 2000), .transport = rec.transport(), .only_stage = .observer });
+    defer out.deinit(a);
+    try std.testing.expectEqual(@as(usize, 3), rec.n);
+    try std.testing.expectEqualStrings("local", rec.providers[0].?);
+    try std.testing.expectEqualStrings("lane/m", rec.seen[0].?);
+    try std.testing.expectEqualStrings("other", rec.providers[1].?);
+    try std.testing.expectEqualStrings("lane/m", rec.seen[1].?);
+    try std.testing.expectEqualStrings("local", rec.providers[2].?);
+    try std.testing.expectEqualStrings("lane/n", rec.seen[2].?);
+    try std.testing.expect(out.notices.len == 3 and std.mem.indexOf(u8, out.notices[1], "failed this cycle") != null);
+    try std.testing.expectEqual(@as(usize, 1), out.ledger_appends);
+}
+
+test "P17 loop duplicate session fallback skips the failed identity but keeps other sessions eligible" {
+    const a = std.testing.allocator;
+    var c = cfg();
+    c.observer_model = .{ .provider = "local", .id = "lane/m" };
+    for ([_][]const u8{ "local", "other" }, [_]usize{ 1, 2 }) |provider, expected| {
+        var fm = loop.FakeModel{ .script = &.{.{ .fail = "offline" }}, .repeat_last = true };
+        var rec = Rec{ .inner = &fm };
+        var out = try loop.run(a, .{
+            .config = c,
+            .entries = &msgs(9, 2000),
+            .transport = rec.transport(),
+            .session_model = .{ .provider = provider, .id = "lane/m" },
+            .only_stage = .observer,
+        });
+        defer out.deinit(a);
+        try std.testing.expectEqual(expected, rec.n);
+        try std.testing.expect(rec.sess[1] == (expected == 2));
+    }
 }
 
 test "P17 loop provider adapter usage is accumulated and persisted" {

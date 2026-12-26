@@ -80,6 +80,28 @@ pi puts its resource keys at the top level of the file; pz has them in a
 
 ### Summary requests and Blackhole
 
+Blackhole chooses a model for each memory worker independently of the chat
+model. To use one route for all three workers, set `model` in the active Pi
+profile's `pi-blackhole/pi-blackhole-config.json`. For example, a gateway that
+lists the model ID `local/worker` could use these settings.
+
+```json
+{
+  "model": { "provider": "gateway", "id": "local/worker", "thinking": "off", "cooldownHours": 0 },
+  "sessionFallback": false
+}
+```
+
+Replace the example provider and ID with the values from your catalog.
+Keep any routing prefix in the ID. Check the observer, reflector and dropper
+model settings and their fallback lists when retiring a route. They take
+priority over the shared model. Project and session settings can also
+override the profile.
+
+Within a stage, pz skips a failed provider and model pair if it appears again,
+including as the session fallback. Zero cooldown allows a later attempt after
+the usual retry delay. A previously saved cooldown still lasts until it expires.
+
 Pi's manual and automatic summaries use the profile's HTTP idle limit and
 provider timeout. A cancelled or expired summary leaves the session unchanged.
 A retry starts a fresh request budget.
