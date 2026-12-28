@@ -185,6 +185,7 @@ test "RAM-28 a live reader always sees the original revision during a save" {
         defer index.deinit();
         try std.testing.expect(!try index.step(1));
         try wr.append("s", .{ .at_ms = 1, .data = .{ .text = .{ .text = "more" } } });
+        try std.testing.expect((try tmp.dir.statFile(io, "s.jsonl", .{})).size > raw.len);
         try std.testing.expect(try index.step(100));
         try std.testing.expectEqual(raw.len, index.pos);
         try std.testing.expectEqual(raw.len, try view.length(io));

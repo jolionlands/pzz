@@ -331,6 +331,7 @@ test "openConfined rejects symlinks" {
     try symlink.createFile(tmp.dir, "real.txt", "link.txt");
 
     try std.testing.expectError(error.SymLinkLoop, openConfined(tmp.dir, "link.txt", .{}));
+    try std.testing.expectError(error.SymLinkLoop, openSnapshot(tmp.dir, "link.txt"));
 }
 
 test "openConfined rejects path traversal" {
@@ -340,6 +341,9 @@ test "openConfined rejects path traversal" {
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "..", .{}));
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "a/b", .{}));
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "", .{}));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, ".."));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, "a/b"));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, ""));
 }
 
 test "createConfined rejects symlinks" {
@@ -367,6 +371,8 @@ test "openConfined rejects hardlinks" {
     }
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "hard.txt", .{}));
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "orig.txt", .{}));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, "hard.txt"));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, "orig.txt"));
 }
 
 test "atomicWriteAt creates file atomically" {

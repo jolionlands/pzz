@@ -180,7 +180,12 @@ fn openChecked(alloc: ?Allocator, dir: std.Io.Dir, name: []const u8) !File {
         const file = try secure.openSnapshot(dir, name);
         var owned = true;
         defer if (owned) file.close(io);
-        try file.lock(io, .shared);
+        if (alloc != null) {
+            try file.lock(io, .shared);
+        } else if (!try file.tryLock(io, .shared)) {
+            // The picker opens its next file on the UI thread.
+            return error.SessionBusy;
+        }
         const stat = dir.statFile(io, sentinel, .{ .follow_symlinks = false }) catch |err| switch (err) {
             error.FileNotFound => {
                 owned = false;
@@ -226,6 +231,41 @@ fn simulateCrash(dir: std.Io.Dir, written: usize) !void {
     try journal.sync(io);
     if (written > 0) try file.writePositionalAll(io, test_batch[0..written], original.len);
     try file.sync(io);
+}
+
+test "RAM-28 passive scans never wait on an active session writer" {
+    const Probe = struct {
+        done: std.Io.Event = .unset,
+        failure: ?anyerror = null,
+
+        fn scan(self: *@This(), dir: std.Io.Dir) void {
+            defer self.done.set(iog.get());
+            const view = openView(dir, "s.jsonl") catch |err| {
+                self.failure = err;
+                return;
+            };
+            view.close(iog.get());
+        }
+    };
+    const io = iog.get();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var probe: Probe = .{};
+    {
+        const file = try secure.createConfined(tmp.dir, "s.jsonl", .{ .read = true, .exclusive = true });
+        defer file.close(io);
+        try file.writeStreamingAll(io, test_header);
+        try file.lock(io, .exclusive);
+        const thread = try std.Thread.spawn(.{}, Probe.scan, .{ &probe, tmp.dir });
+        defer thread.join();
+        // A blocking regression must release the waiter even on timeout.
+        defer file.unlock(io);
+        try probe.done.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(5000), .clock = .awake } });
+    }
+    const failure = probe.failure orelse return error.ExpectedSessionBusy;
+    try std.testing.expect(failure == error.SessionBusy);
+    const view = try openView(tmp.dir, "s.jsonl");
+    defer view.close(io);
 }
 
 test "RAM-28 undo an uncommitted batch once, including a crash exactly between complete rows" {

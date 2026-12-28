@@ -362,8 +362,8 @@ in place under an exclusive file lock. It first writes and syncs the pending
 batch in a private temporary file and atomically renames it over the empty
 sentinel. It then appends and syncs the session before removing the sentinel.
 Readers of the session document share a lock while they read it. The session
-picker and offset index use the same lock. They report a pending recovery
-as busy and leave the file untouched until the document is opened.
+picker and offset index try the same lock without waiting. They report an
+active append or pending recovery as busy and leave the file untouched.
 
 After a process interruption, a document read checks the file identity, size,
 previous fingerprint, recovery record and every byte of any partial batch.
