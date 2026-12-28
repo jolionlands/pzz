@@ -62,7 +62,7 @@ const Script = struct {
 };
 
 fn args(store: *core.session.SessionStore, dir: []const u8, sid: []const u8, p: *api.Provider) live.Args {
-    return .{ .store = store, .session_dir = dir, .sid = sid, .agent_dir = dir, .cwd = dir, .session = null, .provider = p, .model = "m", .provider_label = "prov", .cancel = null, .force = null, .env = &no_env, .now_ms = 1767323045000 };
+    return .{ .store = store, .session_dir = dir, .sid = sid, .agent_dir = dir, .cwd = dir, .provider = p, .model = "m", .provider_label = "prov", .cancel = null, .force = null, .env = &no_env, .now_ms = 1767323045000 };
 }
 
 const branch_jsonl =
@@ -327,6 +327,56 @@ test "P17 live forced observer appends a ledger entry to the session" {
     ).expectEqual(final_fold.reflections[0].content);
 }
 
+test "P17 live settings: one document load per consolidation" {
+    const a = std.testing.allocator;
+    // A large, unrelated custom record costs memory to decode but is neither
+    // rendered as a message nor included in the memory ledger.
+    const payload = try a.alloc(u8, 1024 * 1024);
+    defer a.free(payload);
+    @memset(payload, 'x');
+    const body = try std.mem.concat(a, u8, &.{
+        "{\"type\":\"custom\",\"id\":\"a\",\"parentId\":null,\"customType\":\"fixture\",\"data\":\"",
+        payload,
+        "\"}\n",
+        "{\"type\":\"custom\",\"id\":\"b\",\"parentId\":\"a\",\"customType\":\"session-config-pi-blackhole\",\"data\":{\"leafId\":\"a\",\"config\":{\"memory\":false}}}\n",
+    });
+    defer a.free(body);
+    var rel: Rel = undefined;
+    try seed(a, &rel, "one", body);
+    defer a.free(rel.dir);
+    defer rel.tmp.cleanup();
+
+    var single = std.testing.FailingAllocator.init(a, .{});
+    var doc = try core.session.document.load(single.allocator(), rel.tmp.dir, "one");
+    doc.deinit();
+    try std.testing.expectEqual(single.allocated_bytes, single.freed_bytes);
+
+    var meter = std.testing.FailingAllocator.init(a, .{});
+    var ns = core.session.NullStore.init();
+    var sp = Script{ .rounds = &.{} };
+    defer sp.deinit();
+    var hooks: @import("blackhole_hooks.zig").Hooks = .{
+        .alloc = meter.allocator(),
+        .base = .{},
+        .active = true,
+        .store = &ns.session_store,
+        .session_dir = rel.dir,
+        .sid = "one",
+        .agent_dir = rel.dir,
+        .cwd = rel.dir,
+        .provider = &sp.provider,
+        .provider_label = "prov",
+        .model = "m",
+    };
+    defer hooks.deinit();
+    const agent = hooks.agentHooks();
+    try agent.agent_start.?(agent.context);
+    try std.testing.expectEqual(@as(usize, 0), sp.calls);
+    try std.testing.expectEqual(meter.allocated_bytes, meter.freed_bytes);
+    // Leave room for paths, configuration, context projection and state.
+    try std.testing.expect(meter.allocated_bytes < single.allocated_bytes + single.allocated_bytes / 2);
+}
+
 test "P17 live real session settings override environment before a forced run" {
     const a = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(a);
@@ -357,7 +407,6 @@ test "P17 live real session settings override environment before a forced run" {
     var sp = Script{ .rounds = &.{} };
     defer sp.deinit();
     var ar = args(fs.sessionStore(), rel.dir, sid, &sp.provider);
-    ar.session = source.session();
     ar.env = &env;
     ar.force = .observer;
     var out = try live.afterTurn(a, ar);
@@ -615,7 +664,6 @@ test "PZZ Blackhole resolves the provider idle budget at the actual observer bou
         var ar = args(fs.sessionStore(), rel.dir, sid, &script.provider);
         ar.force = .observer;
         ar.env = &env;
-        ar.session = source.session();
         ar.http_idle_timeout_ms = 8100;
         var out = try live.afterTurn(a, ar);
         defer out.deinit(a);

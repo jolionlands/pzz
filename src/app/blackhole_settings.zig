@@ -795,6 +795,11 @@ pub const Warning = struct {
 pub const Loaded = struct {
     config: ObjectMap,
     warnings: []const Warning,
+
+    /// Apply the selected session layer after environment overrides.
+    pub fn applySession(self: *Loaded, arena: Allocator, layer: ObjectMap, env: Env) Allocator.Error!void {
+        self.config = try validate(arena, try mergeLayer(arena, self.config, layer), env);
+    }
 };
 
 /// `loadWithWarnings` (`config-manager.ts:438-475`): the effective config.
@@ -822,9 +827,9 @@ pub fn loadWithWarnings(arena: Allocator, paths: Paths, env: Env) anyerror!Loade
             });
         }
     }
-    var effective = try applyEnvOverrides(arena, config, env);
-    if (paths.session) |session| effective = try validate(arena, try mergeLayer(arena, effective, try session.read(arena)), env);
-    return .{ .config = effective, .warnings = warnings.items };
+    var result = Loaded{ .config = try applyEnvOverrides(arena, config, env), .warnings = warnings.items };
+    if (paths.session) |session| try result.applySession(arena, try session.read(arena), env);
+    return result;
 }
 
 /// The value a field shows (`value:` of `fields(cfg)`): the optional thresholds

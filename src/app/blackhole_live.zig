@@ -20,7 +20,6 @@ pub const Args = struct {
     sid: []const u8,
     agent_dir: []const u8,
     cwd: []const u8,
-    session: ?settings.Session,
     provider: *core.providers.Provider,
     model: []const u8,
     provider_label: []const u8,
@@ -95,7 +94,10 @@ pub fn afterTurn(gpa: Allocator, args: Args) !loop.Outcome {
         own_env = try iog.environMap(gpa);
         break :blk &own_env.?;
     };
-    const loaded = try settings.loadWithWarnings(a, .{ .global_dir = global, .project_dir = project, .session = args.session }, .{ .map = env_map });
+    // Use one revision for the session overrides, source messages and ledger.
+    const env = settings.Env{ .map = env_map };
+    var loaded = try settings.loadWithWarnings(a, .{ .global_dir = global, .project_dir = project }, env);
+    try loaded.applySession(a, try sess.configForLeaf(a, &doc), env);
     const raw = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = loaded.config }, .{});
     var parsed = try bh.parseConfig(a, raw);
     defer parsed.deinit();

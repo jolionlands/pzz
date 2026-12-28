@@ -3,7 +3,6 @@ const std = @import("std");
 const iog = @import("iog");
 const core = @import("../core.zig");
 const live = @import("blackhole_live.zig");
-const settings_source = @import("blackhole_settings_session.zig");
 
 /// Where a run shows the memory pipeline's notices. A TUI run passes one, so
 /// the line is drawn by the renderer: a raw write to the terminal it is drawing
@@ -119,17 +118,6 @@ pub const Hooks = struct {
         const busy = if (self.notices) |sink| sink.busy else null;
         if (busy) |flag| flag.store(true, .release);
         defer if (busy) |flag| flag.store(false, .release);
-        // Build the settings source for this turn's actual session. Session
-        // navigation or actor routing can select another id between runs.
-        var sid = try self.alloc.dupe(u8, self.sid);
-        defer self.alloc.free(sid);
-        var source: settings_source.Source = .{
-            .alloc = self.alloc,
-            .store = self.store,
-            .dir_path = self.session_dir,
-            .sid = &sid,
-        };
-        defer source.deinit();
         var pctx: ProgressCtx = .{ .alloc = self.alloc, .notices = self.notices };
         var outcome = try live.afterTurn(self.alloc, .{
             .store = self.store,
@@ -137,7 +125,6 @@ pub const Hooks = struct {
             .sid = self.sid,
             .agent_dir = self.agent_dir orelse return error.BlackholeAgentDirectoryUnavailable,
             .cwd = self.cwd,
-            .session = source.session(),
             .provider = self.provider,
             .model = self.model,
             .provider_label = self.provider_label,
