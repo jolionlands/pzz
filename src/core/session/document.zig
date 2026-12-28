@@ -151,7 +151,7 @@ fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: 
 const PublishLock = struct {
     name: []const u8,
     file: ?std.Io.File,
-    keep: bool = false,
+    journal_managed: bool = false,
 
     fn acquire(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) !PublishLock {
         const sentinel = try std.fmt.allocPrint(alloc, "{s}.lock", .{name});
@@ -171,7 +171,7 @@ const PublishLock = struct {
     fn release(self: PublishLock, alloc: std.mem.Allocator, dir: std.Io.Dir) void {
         defer alloc.free(self.name);
         if (self.file) |file| file.close(iog.get());
-        if (self.keep) return;
+        if (self.journal_managed) return;
         dir.deleteFile(iog.get(), self.name) catch {}; // Cleanup cannot replace the publication error.
     }
 };
@@ -333,7 +333,7 @@ pub fn publishEvents(alloc: std.mem.Allocator, input: std.mem.Allocator, dir: st
             // The sentinel stays present. Windows needs its old handle closed
             // to atomically replace its empty contents with the intent.
             lock.close();
-            try append_log.commit(dir, name, file, lock.name, &lock.keep, update.size, update.revision, update.appended);
+            try append_log.commit(dir, name, file, lock.name, &lock.journal_managed, update.size, update.revision, update.appended);
             return true;
         }
         file.close(iog.get());

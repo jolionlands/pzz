@@ -1,7 +1,8 @@
 //! Small, strictly additive batches on a large Pi v3 file. The publication
 //! sentinel doubles as a durable intent record. Never patch an existing row.
-//! An incomplete batch can be finished only on the same file, after checking
-//! its entire previous revision and every byte already appended.
+//! Removing the intent after sync commits a batch. A failed or interrupted
+//! attempt can be undone only on the same file, after checking its entire
+//! prior revision and every byte appended by that attempt.
 const std = @import("std");
 const iog = @import("iog");
 const secure = @import("../fs_secure.zig");
@@ -12,7 +13,7 @@ const Allocator = std.mem.Allocator;
 
 pub const min_size = 256 * 1024;
 pub const max_delta = 1024 * 1024;
-const magic = "pzadd01\n";
+const magic = "pzundo1\n";
 const header_len = 48;
 
 fn fingerprint(file: File, size: usize) !u64 {
@@ -85,9 +86,22 @@ const Intent = struct {
         return count;
     }
 
-    fn finish(self: Intent, file: File, written: usize) !void {
-        if (written < self.delta.len) try file.writePositionalAll(iog.get(), self.delta[written..], self.size + written);
+    fn publish(self: Intent, file: File, dir: std.Io.Dir, sentinel: []const u8) !void {
+        try file.writePositionalAll(iog.get(), self.delta, self.size);
         try file.sync(iog.get());
+        // No fallible operation follows the commit point. Until then a
+        // caller may still retry a queued event or discard an immediate one.
+        try dir.deleteFile(iog.get(), sentinel);
+    }
+
+    fn rollback(self: Intent, file: File, dir: std.Io.Dir, name: []const u8, sentinel: []const u8) !void {
+        const written = try self.progress(file);
+        try sameFile(dir, name, self.inode);
+        if (written != 0) try file.setLength(iog.get(), self.size);
+        // A previous rollback may have truncated but failed to sync. Retry
+        // the sync even if the file is already back at the original size.
+        try file.sync(iog.get());
+        try dir.deleteFile(iog.get(), sentinel);
     }
 };
 
@@ -100,7 +114,7 @@ fn sameFile(dir: std.Io.Dir, name: []const u8, inode: File.INode) !void {
 }
 
 /// Caller owns the sentinel and an exclusive file lock until after cleanup.
-pub fn commit(dir: std.Io.Dir, name: []const u8, file: File, sentinel: []const u8, keep: *bool, size: usize, revision: u64, delta: []const u8) !void {
+pub fn commit(dir: std.Io.Dir, name: []const u8, file: File, sentinel: []const u8, managed: *bool, size: usize, revision: u64, delta: []const u8) !void {
     if (size < min_size or size > max_bytes or delta.len == 0 or delta.len > max_delta or delta.len > max_bytes - size)
         return error.SessionTooLarge;
     const stat = try file.stat(iog.get());
@@ -111,13 +125,11 @@ pub fn commit(dir: std.Io.Dir, name: []const u8, file: File, sentinel: []const u
     try secure.atomicWriteAtFn(dir, sentinel, intent, Intent.record);
     try sameFile(dir, name, stat.inode);
     if (try file.length(iog.get()) != size) return error.SessionChanged;
-    intent.finish(file, 0) catch |err| {
-        // A failed live save stays in the retry queue. Undo only our own
-        // verified writes. If undo itself fails, retain the recovery record.
-        keep.* = true;
-        if (try intent.progress(file) != 0) try file.setLength(iog.get(), size);
-        try file.sync(iog.get());
-        keep.* = false;
+    // From here the journal owns its own removal. An error during undo
+    // leaves a verified undo record, never a redo of a rejected operation.
+    managed.* = true;
+    intent.publish(file, dir, sentinel) catch |err| {
+        try intent.rollback(file, dir, name, sentinel);
         return err;
     };
 }
@@ -129,7 +141,7 @@ fn recover(alloc: Allocator, dir: std.Io.Dir, name: []const u8, sentinel: []cons
     try file.lock(io, .exclusive);
     // Reopen the marker under the exclusive lock. A different reader may
     // already have finished recovery while we dropped the shared lock.
-    {
+    const bytes = record: {
         const journal = secure.openConfined(dir, sentinel, .{ .mode = .read_only }) catch |err| switch (err) {
             error.FileNotFound => return,
             else => return err,
@@ -138,16 +150,14 @@ fn recover(alloc: Allocator, dir: std.Io.Dir, name: []const u8, sentinel: []cons
         const len = try journal.length(io);
         if (len == 0) return;
         if (len > header_len + max_delta) return error.SessionBusy;
-        const bytes = try alloc.alloc(u8, @intCast(len));
-        defer alloc.free(bytes);
-        if (try journal.readPositionalAll(io, bytes, 0) != bytes.len) return error.SessionChanged;
-        const intent = try Intent.decode(bytes);
-        const written = try intent.progress(file);
-        try sameFile(dir, name, intent.inode);
-        // No data reached the source before interruption. Keep the old file.
-        if (written != 0) try intent.finish(file, written);
-    }
-    try dir.deleteFile(io, sentinel);
+        const buf = try alloc.alloc(u8, @intCast(len));
+        errdefer alloc.free(buf);
+        if (try journal.readPositionalAll(io, buf, 0) != buf.len) return error.SessionChanged;
+        break :record buf;
+    };
+    defer alloc.free(bytes);
+    const intent = try Intent.decode(bytes);
+    try intent.rollback(file, dir, name, sentinel);
 }
 
 /// Ordinary read handles are shared for their lifetime. A non-empty sentinel
@@ -208,7 +218,7 @@ fn simulateCrash(dir: std.Io.Dir, written: usize) !void {
     try file.sync(io);
 }
 
-test "RAM-28 recover a partial batch once, including a crash exactly between complete rows" {
+test "RAM-28 undo an uncommitted batch once, including a crash exactly between complete rows" {
     const io = iog.get();
     const a = std.testing.allocator;
     const boundary = std.mem.indexOfScalar(u8, test_batch, '\n').? + 1;
@@ -219,14 +229,36 @@ test "RAM-28 recover a partial batch once, including a crash exactly between com
         for (0..2) |_| {
             const file = try openRead(a, tmp.dir, "s.jsonl");
             defer file.close(io);
-            const expected = if (written == 0) 0 else test_batch.len;
-            try std.testing.expectEqual(@as(u64, min_size + expected), try file.length(io));
-            var suffix: [test_batch.len]u8 = undefined;
-            if (written != 0) {
-                try std.testing.expectEqual(test_batch.len, try file.readPositionalAll(io, &suffix, min_size));
-                try std.testing.expectEqualStrings(test_batch, &suffix);
-            }
+            try std.testing.expectEqual(@as(u64, min_size), try file.length(io));
+            var header: [test_header.len]u8 = undefined;
+            try std.testing.expectEqual(test_header.len, try file.readPositionalAll(io, &header, 0));
+            try std.testing.expectEqualStrings(test_header, &header);
         }
+        try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "s.jsonl.lock", .{}));
+    }
+}
+
+test "RAM-28 a failed undo followed by a queued retry publishes one copy of the batch" {
+    const io = iog.get();
+    const a = std.testing.allocator;
+    for ([_]usize{ 1, test_batch.len }) |written| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try simulateCrash(tmp.dir, written);
+        var mem: [64]u8 = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&mem);
+        try std.testing.expectError(error.OutOfMemory, openRead(fixed.allocator(), tmp.dir, "s.jsonl"));
+        _ = try tmp.dir.statFile(io, "s.jsonl.lock", .{});
+        var writer = try @import("writer.zig").Writer.init(a, tmp.dir, .{});
+        defer writer.deinit();
+        try writer.appendBuffered("s", .{ .data = .{ .prompt = .{ .text = "test" } } });
+        try writer.append("s", .{ .data = .{ .text = .{ .text = "ok" } } });
+        try writer.flushAll();
+        var reader = try @import("reader.zig").ReplayReader.init(a, tmp.dir, "s", .{});
+        defer reader.deinit();
+        try std.testing.expectEqual(@as(usize, 2), reader.events.len);
+        try std.testing.expectEqualStrings("test", reader.events[0].data.prompt.text);
+        try std.testing.expectEqualStrings("ok", reader.events[1].data.text.text);
         try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "s.jsonl.lock", .{}));
     }
 }
