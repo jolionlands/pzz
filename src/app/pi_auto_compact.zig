@@ -72,7 +72,7 @@ pub const Runner = struct {
         const path_dir = self.session_dir orelse return none;
         var dir = try iog.cwd().openDir(iog.get(), path_dir, .{});
         defer dir.close(iog.get());
-        var session = try document.load(self.alloc, dir, sid);
+        var session = try document.loadSummary(self.alloc, dir, sid);
         defer session.deinit();
         const path = try pc.branchEntries(self.alloc, &session);
         defer self.alloc.free(path);

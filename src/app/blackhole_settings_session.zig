@@ -88,7 +88,7 @@ pub const Source = struct {
     fn document(self: *Source) !?pi.Session {
         var dir = try iog.cwd().openDir(iog.get(), self.dir_path, .{});
         defer dir.close(iog.get());
-        return core.session.document.load(self.alloc, dir, self.sid.*) catch |err| switch (err) {
+        return core.session.document.loadSummary(self.alloc, dir, self.sid.*) catch |err| switch (err) {
             error.FileNotFound => null,
             else => return err,
         };

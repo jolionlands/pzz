@@ -347,7 +347,7 @@ test "P17 live settings: one document load per consolidation" {
     defer rel.tmp.cleanup();
 
     var single = std.testing.FailingAllocator.init(a, .{});
-    var doc = try core.session.document.load(single.allocator(), rel.tmp.dir, "one");
+    var doc = try core.session.document.loadSummary(single.allocator(), rel.tmp.dir, "one");
     doc.deinit();
     try std.testing.expectEqual(single.allocated_bytes, single.freed_bytes);
 

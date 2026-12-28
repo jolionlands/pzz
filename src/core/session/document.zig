@@ -8,9 +8,29 @@ const path = @import("path.zig");
 const secure = @import("../fs_secure.zig");
 const codec = @import("pi_json.zig");
 const depth = @import("json_depth.zig");
+const FileLines = @import("file_lines.zig").Lines;
+const append_log = @import("append_log.zig");
 
 pub fn load(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !pi.Session {
     return loadWithInput(alloc, alloc, dir, sid);
+}
+
+/// Pi messages, settings and batch metadata, without nested stream deltas.
+pub fn loadSummary(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8) !pi.Session {
+    const name = try path.sidJsonlAlloc(alloc, sid);
+    defer alloc.free(name);
+    return (try readSummary(alloc, alloc, dir, name)).session;
+}
+
+const Summary = struct { session: pi.Session, size: usize };
+
+fn readSummary(alloc: std.mem.Allocator, input: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) !Summary {
+    const file = try append_log.openRead(input, dir, name);
+    defer file.close(iog.get());
+    var lines = try FileLines.init(input, file, pi.max_session_bytes);
+    defer lines.deinit();
+    var diagnostic: pi.Diagnostic = .{};
+    return .{ .session = try pi.parseFile(alloc, &lines, &diagnostic, .summary), .size = lines.size };
 }
 
 /// Parsing owns the entries and original lines. Release the source bytes
@@ -109,16 +129,8 @@ fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: 
     try pi.validate(session);
     const name = try path.sidJsonlAlloc(alloc, sid);
     defer alloc.free(name);
-    const lock_name = try std.fmt.allocPrint(alloc, "{s}.lock", .{name});
-    defer alloc.free(lock_name);
-    const lock = secure.createConfined(dir, lock_name, .{ .exclusive = true }) catch |err| switch (err) {
-        error.PathAlreadyExists => return error.SessionBusy,
-        else => return err,
-    };
-    defer {
-        lock.close(iog.get());
-        dir.deleteFile(iog.get(), lock_name) catch {}; // Cleanup cannot replace the publication error.
-    }
+    const lock = try PublishLock.acquire(alloc, dir, name);
+    defer lock.release(alloc, dir);
 
     const current: ?u64 = currentRevision(dir, name) catch |err| switch (err) {
         error.FileNotFound => null,
@@ -136,8 +148,203 @@ fn publish(alloc: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, session: 
     session.revision.hash = digest(bytes);
 }
 
+const PublishLock = struct {
+    name: []const u8,
+    file: ?std.Io.File,
+    keep: bool = false,
+
+    fn acquire(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) !PublishLock {
+        const sentinel = try std.fmt.allocPrint(alloc, "{s}.lock", .{name});
+        errdefer alloc.free(sentinel);
+        const file = secure.createConfined(dir, sentinel, .{ .exclusive = true }) catch |err| switch (err) {
+            error.PathAlreadyExists => return error.SessionBusy,
+            else => return err,
+        };
+        return .{ .name = sentinel, .file = file };
+    }
+
+    fn close(self: *PublishLock) void {
+        if (self.file) |file| file.close(iog.get());
+        self.file = null;
+    }
+
+    fn release(self: PublishLock, alloc: std.mem.Allocator, dir: std.Io.Dir) void {
+        defer alloc.free(self.name);
+        if (self.file) |file| file.close(iog.get());
+        if (self.keep) return;
+        dir.deleteFile(iog.get(), self.name) catch {}; // Cleanup cannot replace the publication error.
+    }
+};
+
+/// Only a pending assistant can change in the old graph. Keep its canonical
+/// value for comparison so even a no-op completion preserves foreign formatting.
+const Edit = struct {
+    original_count: usize,
+    index: ?usize = null,
+    before: []const u8 = "",
+
+    fn watch(self: *Edit, session: *pi.Session, id: []const u8) !void {
+        const index = session.by_id.get(id) orelse return error.MalformedSessionMetadata;
+        if (index >= self.original_count or index == self.index) return;
+        if (self.index != null) return error.MalformedSessionMetadata;
+        self.index = index;
+        self.before = try encodeLines(session.allocator(), session.entries.items[index..][0..1], pi.max_session_bytes);
+    }
+};
+
+fn encodeLines(alloc: std.mem.Allocator, entries: []const pi.Entry, limit: usize) ![]u8 {
+    var remaining = limit;
+    for (entries) |entry| {
+        if (entry.packed_events != null) return error.ReadOnlySession;
+        if (remaining == 0) return error.SessionTooLarge;
+        remaining -= 1 + try entry.jsonSize(remaining - 1);
+    }
+    const bytes = try alloc.alloc(u8, limit - remaining);
+    errdefer alloc.free(bytes);
+    var w = std.Io.Writer.fixed(bytes);
+    for (entries) |entry| {
+        try codec.write(&w, .{ .object = entry.obj }, depth.max_depth);
+        try w.writeByte('\n');
+    }
+    return bytes;
+}
+
+/// Reuse the original bytes on both sides of a changed assistant. In
+/// particular the native records after it can span many earlier flushes.
+const Update = struct {
+    dir: std.Io.Dir,
+    name: []const u8,
+    size: usize,
+    revision: u64,
+    start: usize,
+    end: usize,
+    replacement: []const u8 = "",
+    appended: []const u8 = "",
+
+    fn prepare(dir: std.Io.Dir, name: []const u8, summary: *Summary, edit: Edit) !Update {
+        const session = &summary.session;
+        const entries = session.entries.items;
+        const arena = session.allocator();
+        var update = Update{
+            .dir = dir,
+            .name = name,
+            .revision = session.revision.hash orelse return error.SessionChanged,
+            .size = summary.size,
+            .start = summary.size,
+            .end = summary.size,
+        };
+        if (edit.index) |index| {
+            const changed = try encodeLines(arena, entries[index..][0..1], pi.max_session_bytes);
+            if (!std.mem.eql(u8, edit.before, changed)) {
+                update.start = entries[index].source_start;
+                update.end = update.start + entries[index].source_len;
+                if (update.start >= update.end or update.end > update.size) return error.SessionChanged;
+                update.replacement = changed;
+            }
+        }
+        const kept = update.size - (update.end - update.start) + update.replacement.len;
+        if (kept > pi.max_session_bytes) return error.SessionTooLarge;
+        update.appended = try encodeLines(arena, entries[edit.original_count..], pi.max_session_bytes - kept);
+        return update;
+    }
+
+    fn write(self: Update, file: std.Io.File) anyerror!void {
+        const io = iog.get();
+        const source = secure.openConfined(self.dir, self.name, .{ .mode = .read_only }) catch |err| switch (err) {
+            error.FileNotFound => return error.SessionChanged,
+            else => return err,
+        };
+        defer source.close(io);
+        if (try source.length(io) != self.size) return error.SessionChanged;
+        // Recheck the entire revision under the publish lock, including the
+        // old assistant. Only the unpublished temporary file is writable here.
+        var hash = std.hash.Wyhash.init(0);
+        var buffer: [@import("listing.zig").chunk_len]u8 = undefined;
+        var pos: usize = 0;
+        while (pos < self.size) {
+            const buf = buffer[0..@min(buffer.len, self.size - pos)];
+            if (try source.readPositionalAll(io, buf, pos) != buf.len) return error.SessionChanged;
+            hash.update(buf);
+            const end = pos + buf.len;
+            if (pos < self.start) try file.writeStreamingAll(io, buf[0..@min(buf.len, self.start - pos)]);
+            if (pos <= self.start and self.start < end) try file.writeStreamingAll(io, self.replacement);
+            if (end > self.end) try file.writeStreamingAll(io, buf[self.end -| pos..]);
+            pos = end;
+        }
+        if (hash.final() != self.revision or try source.length(io) != self.size) return error.SessionChanged;
+        try file.writeStreamingAll(io, self.appended);
+    }
+};
+
+/// Return false for a new session whose first assistant is still outstanding.
+/// Only the private update plan can splice a metadata view into its exact source.
+pub fn publishEvents(alloc: std.mem.Allocator, input: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, events: []const schema.Event) !bool {
+    if (events.len == 0) return true;
+    const name = try path.sidJsonlAlloc(alloc, sid);
+    defer alloc.free(name);
+    var summary = readSummary(alloc, input, dir, name) catch |err| switch (err) {
+        error.FileNotFound => {
+            const last = events[events.len - 1];
+            if (last.steering_prompt or last.publish_existing) return error.SessionChanged;
+            var session = try init(alloc, sid);
+            defer session.deinit();
+            try appendEvents(&session, events);
+            if (!pi.hasAssistant(&session)) return false;
+            try save(alloc, dir, sid, &session);
+            return true;
+        },
+        else => return err,
+    };
+    const session = &summary.session;
+    defer session.deinit();
+    // A migration rewrites existing entries and a parent change edits the
+    // header. Both require the general editable document serializer.
+    const header_change = for (events) |event| {
+        if (event.parent != null) break true;
+    } else false;
+    if (session.migrated or header_change) {
+        var editable = try loadWithInput(alloc, input, dir, sid);
+        defer editable.deinit();
+        if (editable.revision.hash != session.revision.hash) return error.SessionChanged;
+        try appendEvents(&editable, events);
+        try save(alloc, dir, sid, &editable);
+        return true;
+    }
+    var edit = Edit{ .original_count = session.entries.items.len };
+    try appendTracked(session, events, &edit);
+    try pi.validate(session);
+    const update = try Update.prepare(dir, name, &summary, edit);
+    // The data lock must outlive the sentinel, including its removal. A
+    // concurrently open long-running view can keep the previous inode when
+    // we publish by rename. Never modify a range visible to such a reader.
+    var data: ?std.Io.File = null;
+    defer if (data) |handle| handle.close(iog.get());
+    var lock = try PublishLock.acquire(alloc, dir, name);
+    defer lock.release(alloc, dir);
+    if (update.size >= append_log.min_size and update.replacement.len == 0 and
+        update.appended.len > 0 and update.appended.len <= append_log.max_delta)
+    {
+        const file = secure.openConfined(dir, name, .{ .mode = .read_write }) catch |err| switch (err) {
+            error.FileNotFound => return error.SessionChanged,
+            else => return err,
+        };
+        data = file;
+        if (try file.tryLock(iog.get(), .exclusive)) {
+            // The sentinel stays present. Windows needs its old handle closed
+            // to atomically replace its empty contents with the intent.
+            lock.close();
+            try append_log.commit(dir, name, file, lock.name, &lock.keep, update.size, update.revision, update.appended);
+            return true;
+        }
+        file.close(iog.get());
+        data = null;
+    }
+    try secure.atomicWriteAtFn(dir, name, update, Update.write);
+    return true;
+}
+
 fn read(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) ![]u8 {
-    const file = try secure.openConfined(dir, name, .{ .mode = .read_only });
+    const file = try append_log.openRead(alloc, dir, name);
     defer file.close(iog.get());
     return iog.readFileAllocHandle(alloc, file, pi.max_session_bytes);
 }
@@ -176,6 +383,10 @@ fn digestReader(reader: *std.Io.Reader, limit: usize) !u64 {
 /// boundaries, timestamps and metadata while the ordinary Pi messages stay
 /// readable by Pi and other consumers.
 pub fn appendEvents(session: *pi.Session, events: []const schema.Event) !void {
+    return appendTracked(session, events, null);
+}
+
+fn appendTracked(session: *pi.Session, events: []const schema.Event, edit: ?*Edit) !void {
     if (events.len == 0) return;
     try pi.validateJson(session);
     var start: usize = 0;
@@ -183,24 +394,24 @@ pub fn appendEvents(session: *pi.Session, events: []const schema.Event) !void {
         // A user shell execution is one complete Pi message. Publish it
         // separately so there is only one copy of its exclusion flag.
         if (event.isBashExecution()) {
-            if (i > start) try appendBatch(session, events[start..i]);
-            try appendBatch(session, events[i .. i + 1]);
+            if (i > start) try appendBatch(session, events[start..i], edit);
+            try appendBatch(session, events[i .. i + 1], edit);
             start = i + 1;
             continue;
         }
         if (event.state != null and i > start) {
-            try appendBatch(session, events[start..i]);
+            try appendBatch(session, events[start..i], edit);
             start = i;
         }
         if (event.pi_assistant != null or event.pi_assistant_end) {
-            try appendBatch(session, events[start .. i + 1]);
+            try appendBatch(session, events[start .. i + 1], edit);
             start = i + 1;
         }
     }
-    if (start < events.len) try appendBatch(session, events[start..]);
+    if (start < events.len) try appendBatch(session, events[start..], edit);
 }
 
-fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
+fn appendBatch(session: *pi.Session, incoming: []const schema.Event, edit: ?*Edit) !void {
     // Normalize new event text once before it enters ordinary Pi fields. The
     // JSON writer otherwise serializes invalid UTF-8 byte slices as arrays.
     var clean = std.heap.ArenaAllocator.init(session.owner);
@@ -258,6 +469,7 @@ fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
             if (std.mem.eql(u8, role, "user")) open_assistant = null;
             if (std.mem.eql(u8, role, "assistant")) {
                 if (open_assistant) |existing| {
+                    if (edit) |change| try change.watch(session, existing);
                     try mergeAssistant(session, existing, &copy, complete);
                     try ids.append(.{ .string = existing });
                     assistant_id = existing;
@@ -405,6 +617,64 @@ fn stateAtLeaf(session: *const pi.Session) ?schema.Event.State {
     }
     if (provider == null or model == null) return null;
     return .{ .provider = provider.?, .model = model.?, .thinking = thinking orelse "" };
+}
+
+test "RAM-28 streamed updates match full publication across chunk boundaries and merge only the open assistant" {
+    const a = std.testing.allocator;
+    const io = iog.get();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const chunk = @import("listing.zig").chunk_len;
+    const header = " { \"type\": \"session\", \"version\":3,\"id\":\"s\",\"extension\":1.200 } \r\n";
+    const before = "{\"type\":\"unknown\",\"id\":\"a\",\"parentId\":null,\"vendor\":\"";
+    const between = "\"}\r\n \t\r\n";
+    const assistant = " {\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"";
+    const after = "\"}]},\"extra\":true} \r\n";
+    const batch = "{\"type\":\"custom\",\"id\":\"c\",\"parentId\":\"b\",\"customType\":\"pz.events\",\"data\":{\"version\":1,\"entryIds\":[\"b\"],\"openAssistantId\":\"b\",\"events\":[{\"version\":1,\"at_ms\":1,\"data\":{\"text\":{\"text\":\"old\"}}}]}}\r\n \n";
+    const pad = try a.alloc(u8, chunk * 2);
+    defer a.free(pad);
+    @memset(pad, 'x');
+    const to_edge = chunk - header.len - before.len - between.len;
+    for ([_]usize{ to_edge - 1, to_edge, to_edge + 1 }) |len| {
+        const raw = try std.mem.concat(a, u8, &.{ header, before, pad[0..len], between, assistant, pad, after, batch });
+        defer a.free(raw);
+        try tmp.dir.writeFile(io, .{ .sub_path = "s.jsonl", .data = raw });
+        const events = [_]schema.Event{.{ .at_ms = 2, .data = .{ .text = .{ .text = "continued" } } }};
+        var expected = try pi.parseSession(a, raw);
+        defer expected.deinit();
+        try appendEvents(&expected, &events);
+        const canonical = try pi.writeSessionAlloc(a, &expected);
+        defer a.free(canonical);
+        try std.testing.expect(try publishEvents(a, a, tmp.dir, "s", &events));
+        const actual = try read(a, tmp.dir, "s.jsonl");
+        defer a.free(actual);
+        try std.testing.expectEqualStrings(canonical, actual);
+    }
+}
+
+test "RAM-28 stale same-length source cannot replace the winning revision or leave partial data" {
+    const a = std.testing.allocator;
+    const io = iog.get();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const first = "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"extension\":1}\n";
+    const newer = "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"extension\":2}\n";
+    const name = "s.jsonl";
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = first });
+    var summary = try readSummary(a, a, tmp.dir, name);
+    defer summary.session.deinit();
+    const events = [_]schema.Event{.{ .at_ms = 1, .data = .{ .text = .{ .text = "loser" } } }};
+    var edit = Edit{ .original_count = 0 };
+    try appendTracked(&summary.session, &events, &edit);
+    const update = try Update.prepare(tmp.dir, name, &summary, edit);
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = newer });
+    try std.testing.expectError(error.SessionChanged, secure.atomicWriteAtFn(tmp.dir, name, update, Update.write));
+    const lock = try PublishLock.acquire(a, tmp.dir, name);
+    defer lock.release(a, tmp.dir);
+    try std.testing.expectError(error.SessionBusy, publishEvents(a, a, tmp.dir, "s", &events));
+    const actual = try read(a, tmp.dir, name);
+    defer a.free(actual);
+    try std.testing.expectEqualStrings(newer, actual);
 }
 
 test "canonical document appends without flattening unknown fields or branches" {

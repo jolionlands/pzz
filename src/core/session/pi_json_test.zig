@@ -8,6 +8,158 @@ comptime {
     _ = @import("pi_json_diag.zig");
 }
 
+// A stream of very small deltas costs considerably more to decode than the
+// equivalent single message. Keep the fixture outside the measured allocator.
+fn streamHistory() ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const w = &out.writer;
+    try w.writeAll("{\"type\":\"session\",\"id\":\"s\",\"version\":3}\r\n" ++
+        "{\"type\":\"message\",\"id\":\"u\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"old\"}}\n");
+    for (0..120) |batch| {
+        try w.writeAll("{\"type\":\"custom\",\"customType\":\"pz.events\",\"data\":{\"version\":1,\"entryIds\":[],\"events\":[");
+        for (0..128) |n| {
+            if (n != 0) try w.writeByte(',');
+            try w.writeAll("{\"version\":1,\"at_ms\":7,\"data\":{\"thinking\":{\"text\":\"fragment\"}}}");
+        }
+        try w.print("],\"openAssistantId\":null}},\"id\":\"b{d}\",\"parentId\":", .{batch});
+        if (batch == 0) try w.writeAll("\"u\"") else try w.print("\"b{d}\"", .{batch - 1});
+        try w.writeAll("}\n");
+    }
+    try w.writeAll("{\"type\":\"compaction\",\"id\":\"c\",\"parentId\":\"b119\",\"summary\":\"summary\"}\n" ++
+        "{\"type\":\"message\",\"id\":\"tail\",\"parentId\":\"c\",\"message\":{\"role\":\"user\",\"content\":\"recent\"}}\r\n \t\n");
+    return out.toOwnedSlice();
+}
+
+test "RAM-28 replay keeps compacted batches out of the decoded graph" {
+    const interop = @import("pi_interop.zig");
+    const raw = try streamHistory();
+    defer a.free(raw);
+    const mem = try a.alloc(u8, 2 * raw.len);
+    defer a.free(mem);
+    var fixed = std.heap.FixedBufferAllocator.init(mem);
+    var diag: pi.Diagnostic = .{};
+    var doc = try pi.parseReplay(fixed.allocator(), raw, &diag);
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(usize, 123), doc.entries.items.len);
+    const events = try interop.importEvents(a, &doc);
+    defer interop.freeEvents(a, events);
+    try std.testing.expectEqual(@as(usize, 2), events.len);
+    try std.testing.expectEqualStrings("recent", events[1].data.prompt.text);
+    try std.testing.expectError(error.ReadOnlySession, pi.writeSessionAlloc(a, &doc));
+}
+
+test "RAM-28 selected batches own their events and obey escaped keys and duplicate fields across chunks" {
+    const io = @import("iog").get();
+    const reader = @import("reader.zig");
+    const interop = @import("pi_interop.zig");
+    const pad = try a.alloc(u8, 70 * 1024);
+    defer a.free(pad);
+    @memset(pad, 'z');
+    const prefix =
+        \\{"type":"session","version":3,"id":"s"}
+        \\{"type":"message","id":"a","parentId":null,"message":{"role":"assistant","content":"ordinary"}}
+        \\{"type":"custom","id":"b","parentId":"a","customType":"pz.\u0065vents","data":{"version":1,"entryIds":["a"],"events":[false],"ev\u0065nts":[{"version":1,"at_ms":3,"data":{"thinking":{"text":"ignored","text":"
+    ;
+    const suffix =
+        \\"}}},{"version":1,"at_ms":4,"data":{"text":{"text":"[\"tail\"]"}}}]}}
+    ;
+    const raw = try std.mem.concat(a, u8, &.{ prefix, pad, suffix, "\r\n\t\n" });
+    defer a.free(raw);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "s.jsonl", .data = raw });
+    var diag: pi.Diagnostic = .{};
+    var replay = try pi.parseReplay(a, raw, &diag);
+    defer replay.deinit();
+    try std.testing.expect(replay.entries.items[1].packed_events != null);
+    @memset(raw, '?');
+    const owned = try interop.importEvents(a, &replay);
+    defer interop.freeEvents(a, owned);
+    var selected = try reader.ReplayReader.initForStore(a, a, tmp.dir, "s", .{});
+    defer selected.deinit();
+    try std.testing.expectEqual(@as(usize, 4), selected.line_no);
+    for ([_][]const @import("schema.zig").Event{ owned, selected.events }) |events| {
+        try std.testing.expectEqual(@as(usize, 2), events.len);
+        try std.testing.expectEqualStrings(pad, events[0].data.thinking.text);
+        try std.testing.expectEqualStrings("[\"tail\"]", events[1].data.text.text);
+        try std.testing.expectEqual(@as(i64, 4), events[1].at_ms);
+    }
+    try std.testing.expectError(error.ReplayLineTooLong, reader.ReplayReader.initDiagnostic(a, tmp.dir, "s", .{ .max_line_bytes = 65536 }, &diag));
+    try std.testing.expectEqual(@as(usize, 3), diag.line);
+}
+
+test "RAM-28 save keeps a large native prefix byte exact with bounded scratch" {
+    const io = @import("iog").get();
+    const Writer = @import("writer.zig").Writer;
+    const raw = try streamHistory();
+    defer a.free(raw);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "s.jsonl", .data = raw });
+    const mem = try a.alloc(u8, raw.len - 1);
+    defer a.free(mem);
+    var fixed = std.heap.FixedBufferAllocator.init(mem);
+    var writer = try Writer.init(a, tmp.dir, .{ .work = fixed.allocator() });
+    defer writer.deinit();
+    try writer.append("s", .{ .at_ms = 10, .data = .{ .text = .{ .text = "reply" } } });
+    const after = try tmp.dir.readFileAlloc(io, "s.jsonl", a, .limited(depth.max_bytes));
+    defer a.free(after);
+    try std.testing.expect(std.mem.startsWith(u8, after, raw));
+    try std.testing.expect(std.mem.indexOf(u8, after[raw.len..], "reply") != null);
+}
+
+test "RAM-28 pure appends keep the original file identity on large histories" {
+    const io = @import("iog").get();
+    const writer = @import("writer.zig");
+    const raw = try streamHistory();
+    defer a.free(raw);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "s.jsonl", .data = raw });
+    const before = try tmp.dir.statFile(io, "s.jsonl", .{});
+    var wr = try writer.Writer.init(a, tmp.dir, .{});
+    defer wr.deinit();
+    try wr.append("s", .{ .at_ms = 1, .data = .{ .text = .{ .text = "more" } } });
+    const after = try tmp.dir.statFile(io, "s.jsonl", .{});
+    try std.testing.expect(after.size > before.size);
+    try std.testing.expectEqual(before.inode, after.inode);
+}
+
+test "RAM-28 file views validate compacted batches with less than one file of scratch" {
+    const io = @import("iog").get();
+    const doc = @import("document.zig");
+    const reader = @import("reader.zig");
+    const raw = try streamHistory();
+    defer a.free(raw);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "s.jsonl", .data = raw });
+    const mem = try a.alloc(u8, raw.len - 1);
+    defer a.free(mem);
+    {
+        var fixed = std.heap.FixedBufferAllocator.init(mem);
+        var view = try doc.loadSummary(fixed.allocator(), tmp.dir, "s");
+        defer view.deinit();
+        try std.testing.expectEqualStrings("tail", doc.leaf(&view).?);
+        try std.testing.expectError(error.ReadOnlySession, doc.save(a, tmp.dir, "s", &view));
+    }
+    {
+        var fixed = std.heap.FixedBufferAllocator.init(mem);
+        var view = try reader.ReplayReader.initForStore(a, fixed.allocator(), tmp.dir, "s", .{});
+        defer view.deinit();
+        try std.testing.expectEqual(@as(usize, 2), view.events.len);
+        try std.testing.expectEqualStrings("recent", view.events[1].data.prompt.text);
+    }
+    const bad = std.mem.indexOf(u8, raw, "fragment").?;
+    raw[bad] = 0xff;
+    try tmp.dir.writeFile(io, .{ .sub_path = "s.jsonl", .data = raw });
+    try std.testing.expectError(error.MalformedSessionLine, doc.loadSummary(a, tmp.dir, "s"));
+    var diag: pi.Diagnostic = .{};
+    try std.testing.expectError(error.MalformedSessionLine, reader.ReplayReader.initDiagnostic(a, tmp.dir, "s", .{}, &diag));
+    try std.testing.expectEqual(@as(usize, 3), diag.line);
+}
+
 test "B6-F4 session JSON writes long text in runs with exact Pi escaping" {
     const Sink = struct {
         writer: std.Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },

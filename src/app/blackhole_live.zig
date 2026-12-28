@@ -77,7 +77,7 @@ pub fn afterTurn(gpa: Allocator, args: Args) !loop.Outcome {
         else => return e,
     };
     defer dir.close(iog.get());
-    var doc = core.session.document.load(gpa, dir, args.sid) catch |e| switch (e) {
+    var doc = core.session.document.loadSummary(gpa, dir, args.sid) catch |e| switch (e) {
         error.FileNotFound => return empty(gpa),
         else => return e,
     };
