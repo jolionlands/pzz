@@ -160,14 +160,24 @@ fn recover(alloc: Allocator, dir: std.Io.Dir, name: []const u8, sentinel: []cons
     try intent.rollback(file, dir, name, sentinel);
 }
 
-/// Ordinary read handles are shared for their lifetime. A non-empty sentinel
-/// observed under this lock cannot belong to a writer still doing an append.
 pub fn openRead(alloc: Allocator, dir: std.Io.Dir, name: []const u8) !File {
+    return openChecked(alloc, dir, name);
+}
+
+/// A picker or offset scan must not modify a session or index provisional
+/// bytes. Leave recovery to the document reader when the session is opened.
+pub fn openView(dir: std.Io.Dir, name: []const u8) !File {
+    return openChecked(null, dir, name);
+}
+
+/// Read handles are shared for their lifetime. A non-empty sentinel
+/// observed under this lock cannot belong to a writer still doing an append.
+fn openChecked(alloc: ?Allocator, dir: std.Io.Dir, name: []const u8) !File {
     const io = iog.get();
-    const sentinel = try std.fmt.allocPrint(alloc, "{s}.lock", .{name});
-    defer alloc.free(sentinel);
+    var buf: [std.Io.Dir.max_name_bytes + ".lock".len]u8 = undefined;
+    const sentinel = std.fmt.bufPrint(&buf, "{s}.lock", .{name}) catch return error.NameTooLong;
     for (0..2) |_| {
-        const file = try secure.openConfined(dir, name, .{ .mode = .read_only });
+        const file = try secure.openSnapshot(dir, name);
         var owned = true;
         defer if (owned) file.close(io);
         try file.lock(io, .shared);
@@ -184,7 +194,7 @@ pub fn openRead(alloc: Allocator, dir: std.Io.Dir, name: []const u8) !File {
         }
         file.close(io);
         owned = false;
-        try recover(alloc, dir, name, sentinel);
+        try recover(alloc orelse return error.SessionBusy, dir, name, sentinel);
     }
     return error.SessionBusy;
 }
@@ -226,6 +236,12 @@ test "RAM-28 undo an uncommitted batch once, including a crash exactly between c
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
         try simulateCrash(tmp.dir, written);
+        const scan = try a.create(@import("listing.zig").Scan);
+        defer a.destroy(scan);
+        scan.* = .{};
+        try std.testing.expectError(error.SessionBusy, scan.open(tmp.dir, "s.jsonl"));
+        try std.testing.expectError(error.SessionBusy, @import("index.zig").Builder.open(a, tmp.dir, "s.jsonl"));
+        try std.testing.expectEqual(min_size + written, (try tmp.dir.statFile(io, "s.jsonl", .{})).size);
         for (0..2) |_| {
             const file = try openRead(a, tmp.dir, "s.jsonl");
             defer file.close(io);

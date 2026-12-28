@@ -85,6 +85,14 @@ pub fn openConfined(dir: std.Io.Dir, name: []const u8, flags: std.Io.Dir.OpenFil
     return .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
 
+/// A read-only confined handle which may outlive an atomic replacement.
+/// Windows still pins the parent and checks the opened object on the walk.
+pub fn openSnapshot(dir: std.Io.Dir, name: []const u8) !std.Io.File {
+    if (builtin.os.tag != .windows) return openConfined(dir, name, .{ .mode = .read_only });
+    try validateLeaf(name);
+    return @import("tools/path_guard_win.zig").openSnapshotUnder(std.heap.smp_allocator, dir.handle, name);
+}
+
 /// Create or open a file confined to `dir` with O_NOFOLLOW, O_CREAT,
 /// hardlink check, and secure mode.
 pub fn createConfined(dir: std.Io.Dir, name: []const u8, flags: std.Io.Dir.CreateFileOptions) !std.Io.File {

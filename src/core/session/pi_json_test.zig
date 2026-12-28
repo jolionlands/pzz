@@ -89,6 +89,48 @@ test "RAM-28 selected batches own their events and obey escaped keys and duplica
     try std.testing.expectEqual(@as(usize, 3), diag.line);
 }
 
+test "RAM-28 file and display replays own the complete Pi carrier of a packed batch" {
+    const doc = @import("document.zig");
+    const interop = @import("pi_interop.zig");
+    const Reader = @import("reader.zig").ReplayReader;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try a.alloc(u8, 4096);
+    defer a.free(text);
+    @memset(text, 'x');
+    {
+        const assistant: @import("../providers/api.zig").PiAssistant = .{
+            .api = "api",
+            .provider = "provider",
+            .model = "model",
+            .content = &.{.{ .text = text }},
+            .stop_reason = .done,
+        };
+        var session = try doc.init(a, "s");
+        defer session.deinit();
+        try doc.appendEvents(&session, &.{
+            .{ .at_ms = 1, .data = .{ .text = .{ .text = text } } },
+            .{ .at_ms = 2, .data = .{ .stop = .{ .reason = .done } }, .pi_assistant = &assistant },
+        });
+        try doc.save(a, tmp.dir, "s", &session);
+    }
+    var summary = try doc.loadSummary(a, tmp.dir, "s");
+    defer summary.deinit();
+    try std.testing.expectError(error.ReadOnlySession, interop.importEvents(a, &summary));
+    for ([_]bool{ false, true }) |display| {
+        var replay = if (display)
+            try Reader.initView(a, tmp.dir, "s", .{ .pi_carriers = true })
+        else
+            try Reader.initForStore(a, a, tmp.dir, "s", .{ .pi_carriers = true });
+        defer replay.deinit();
+        try std.testing.expectEqual(@as(usize, 2), replay.events.len);
+        try std.testing.expectEqualStrings(text, replay.events[0].data.text.text);
+        const carrier = replay.events[1].pi_assistant orelse return error.MissingCarrier;
+        try std.testing.expectEqualStrings("model", carrier.model);
+        try std.testing.expectEqualStrings(text, carrier.content[0].text);
+    }
+}
+
 test "RAM-28 save keeps a large native prefix byte exact with bounded scratch" {
     const io = @import("iog").get();
     const Writer = @import("writer.zig").Writer;
@@ -124,6 +166,42 @@ test "RAM-28 pure appends keep the original file identity on large histories" {
     const after = try tmp.dir.statFile(io, "s.jsonl", .{});
     try std.testing.expect(after.size > before.size);
     try std.testing.expectEqual(before.inode, after.inode);
+}
+
+test "RAM-28 a live reader always sees the original revision during a save" {
+    const io = @import("iog").get();
+    const Writer = @import("writer.zig").Writer;
+    const raw = try streamHistory();
+    defer a.free(raw);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "s.jsonl", .data = raw });
+    var wr = try Writer.init(a, tmp.dir, .{});
+    defer wr.deinit();
+    {
+        const view = try @import("append_log.zig").openRead(a, tmp.dir, "s.jsonl");
+        defer view.close(io);
+        const index = try @import("index.zig").Builder.open(a, tmp.dir, "s.jsonl");
+        defer index.deinit();
+        try std.testing.expect(!try index.step(1));
+        try wr.append("s", .{ .at_ms = 1, .data = .{ .text = .{ .text = "more" } } });
+        try std.testing.expect(try index.step(100));
+        try std.testing.expectEqual(raw.len, index.pos);
+        try std.testing.expectEqual(raw.len, try view.length(io));
+        const old = try a.alloc(u8, raw.len);
+        defer a.free(old);
+        try std.testing.expectEqual(old.len, try view.readPositionalAll(io, old, 0));
+        try std.testing.expectEqualSlices(u8, raw, old);
+    }
+    try wr.flushAll();
+    var replay = try @import("reader.zig").ReplayReader.init(a, tmp.dir, "s", .{});
+    defer replay.deinit();
+    try std.testing.expectEqual(@as(usize, 3), replay.events.len);
+    try std.testing.expectEqualStrings("more", replay.events[2].data.text.text);
+    const after = try tmp.dir.readFileAlloc(io, "s.jsonl", a, .limited(depth.max_bytes));
+    defer a.free(after);
+    try std.testing.expect(std.mem.startsWith(u8, after, raw));
+    try std.testing.expect(std.mem.indexOf(u8, after[raw.len..], "more") != null);
 }
 
 test "RAM-28 file views validate compacted batches with less than one file of scratch" {

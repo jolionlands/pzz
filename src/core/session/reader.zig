@@ -32,8 +32,8 @@ pub const ReplayReader = struct {
         return readModel(alloc, .{ .file = alloc, .document = alloc }, dir, sid, opts, diagnostic);
     }
 
-    /// Store reads run on every turn. Release the file before projection
-    /// and the decoded document before returning the owned events.
+    /// Store reads run on every turn. Keep one handle through projection
+    /// and release it and the decoded document before returning owned events.
     pub fn initForStore(alloc: std.mem.Allocator, work: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, opts: Opts) !ReplayReader {
         var diagnostic: Diagnostic = .{};
         var arena = std.heap.ArenaAllocator.init(work);
