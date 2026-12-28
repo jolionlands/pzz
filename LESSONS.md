@@ -1905,3 +1905,11 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 - Reject invalid fields and empty fractions before calculating a timestamp. Share calendar checks across saved entries, observer dates and HTTP retry dates.
 - A deadline can win before the client connects. Wake the test listener before joining it, and exercise shutdown with no client and a bounded wait.
 - Keep probe data alive until both the worker and its waiter have finished. A test timeout can return while the worker is still writing its result.
+
+## Event-heavy sessions (2026-12-28)
+
+- Measure repeated turns with small stream fragments, a compaction and a mid-reply save. A fixture with the same byte count in a few messages misses the cost of decoding a million events.
+- Keep offsets into a validated file while selecting context. Check the selected bytes again on that handle and give returned events their own storage. Keep a metadata view read-only.
+- Count complete document loads inside a hook. Reuse the turn document and index overrides once before walking a long parent chain.
+- Test a failed save followed by a failed cleanup and a retry. A complete last row does not prove the caller accepted the save. Replaying an uncommitted batch can duplicate a queued event or resurrect a rejected one.
+- Keep a real reader open during publication on Windows. A file lock protects its bytes, and the read-only snapshot must also share DELETE for an atomic rename to leave that reader on the old file.

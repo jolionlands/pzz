@@ -143,12 +143,42 @@ suffix still causes a load error. The display copy never replaces the file.
 
 On the first prompt after a resume, pz reads and validates the entire session
 graph, including inactive branches. It sends the selected branch with any
-applicable compaction. Replay readers discard the file buffer before building
-the model history. A display excerpt is read-only and cannot be saved over
-the session. Editable documents keep original bytes for noncanonical rows.
-The save checks the file revision under lock in 8 KiB chunks.
+applicable compaction. The model reader checks the file in 64 KiB chunks
+and keeps offsets for large native event arrays. Once it knows the active
+context, it reads one selected batch at a time on the same file handle.
+Blackhole and automatic token estimation use the Pi entries and skip decoding
+the individual stream fragments. A display excerpt is read-only.
+
+An ordinary save encodes the new rows and any change to the open assistant.
+It checks the original revision under lock. Small additions to large sessions
+use a recoverable append. If an earlier reply needs editing, PZ streams
+unchanged bytes into an atomic replacement. The [publication rules](session-format.md#publication)
+describe how PZ handles interrupted saves.
 
 ### Large-session measurements
+
+To measure a long streaming history on Linux, build PZ in ReleaseSafe mode
+and run these commands from the repository root.
+
+```sh
+python3 tools/ux/session_ram.py --pz zig-out/bin/pz --steps 20
+python3 tools/ux/session_ram.py --pz zig-out/bin/pz
+```
+
+The short run checks the setup. The default run creates a temporary
+112 MiB Pi v3 session with 1.18 million events, nine compactions and a side
+branch. It sends two prompts to a local test provider, streams a reply
+across a save boundary and exercises a tool call with Blackhole enabled.
+The script checks the original bytes, the replies and the retained context.
+Compare the final turn's `peak_kib` (peak resident memory), `rss_kib`
+(resident memory at turn end) and `growth` (bytes added) on the same host.
+Linux `rchar` and `wchar` count cached and pipe traffic too.
+
+Selected events, Pi messages and the outgoing request still take memory.
+Manual editing and migration can load the complete document. File validation
+still reads the whole history, even when most events precede a compaction.
+
+#### Earlier measurements with large user messages
 
 On Linux with Zig 0.17.0 in ReleaseSafe mode, a synthetic 32 MiB session
 produced the following medians over three runs per configuration. The timer
@@ -171,10 +201,9 @@ included the summary. The full request was 33,560,953 bytes and included
 the early prompts. Neither request included the side branch. Both included
 the retained and final prompts.
 
-Memory use still grows with the complete decoded graph and the size of the
-outgoing request. These numbers cover this fixture and machine. Large tool
-outputs, different platforms and remote provider latency can change the
-result. A file-backed replay window remains open work.
+These older revisions decoded the complete graph. The numbers cover this
+fixture and machine. Large tool outputs, different platforms and remote
+provider latency can change the result.
 
 ## The session id
 
@@ -187,7 +216,7 @@ session id can never turn into a path.
 | File | What it holds |
 |---|---|
 | `<id>.jsonl` | The complete Pi v3 document, branches and checkpoints. |
-| `<id>.jsonl.lock` | Temporary publication lock held by a pz writer. |
+| `<id>.jsonl.lock` | Temporary publication lock. It can contain a pending batch for recovery. |
 
 See [Session format](session-format.md) for the format of the `.jsonl` file.
 
