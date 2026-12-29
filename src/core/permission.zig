@@ -17,6 +17,27 @@ const tools = @import("tools.zig");
 
 pub const Mode = enum { ask, accept_edits, full };
 
+/// Parse a mode named by the settings key `permissionMode`. The value is
+/// validated exactly like the `--permission-mode` flag value, with one
+/// difference: the setting names one mode, so it is either one of the three
+/// or the run stops with a named startup error. A number is never a mode
+/// (`std.json`'s enum tag check refuses it before this function is reached).
+///
+/// `null` is the `full` default: a settings file that names no
+/// `permissionMode` leaves the run's mode alone.
+pub const setting_key = "permissionMode";
+
+pub fn parseSetting(text: []const u8) error{InvalidPermissionMode}!Mode {
+    return parse(text) orelse error.InvalidPermissionMode;
+}
+
+/// The mode a run carries: the `--permission-mode` flag when the command
+/// line named one, the `permissionMode` setting next, the `full` default
+/// when neither names a mode.
+pub fn effective(flag: ?Mode, setting: ?Mode) Mode {
+    return flag orelse setting orelse .full;
+}
+
 /// The order of the modes: index 0 is the most limited. A child's mode is never
 /// above its parent's.
 const order = [_]Mode{ .ask, .accept_edits, .full };
@@ -148,6 +169,25 @@ fn insideReal(root: []const u8, path: []const u8) bool {
     return true;
 }
 
+/// The refusal result for the no-person case: a mode says "ask", the run has
+/// no approver to ask, so the call is refused and the model reads a reason.
+/// `reason` is never empty — it carries the mode and the call that was
+/// refused — and is the text the refusal tool result carries.
+pub const Refusal = struct {
+    reason: []const u8,
+
+    /// Refuse a call in `mode`: the reason says the mode was asked for, that
+    /// there is no person to ask, and which call was refused. It is never
+    /// empty.
+    pub fn build(alloc: std.mem.Allocator, mode: Mode, summary: []const u8) !Refusal {
+        const where = try std.fmt.allocPrint(alloc, "mode \"{s}\"", .{label(mode)});
+        defer alloc.free(where);
+        const reason = try refusalText(alloc, where, summary);
+        errdefer alloc.free(reason);
+        return .{ .reason = reason };
+    }
+};
+
 /// The path a tool call would open, or null when the call carries none. Only
 /// `edit` and `write` carry the path the policy judges; everything else asks.
 pub fn openPath(kind: std.meta.FieldEnum(tools.Kind), args: tools.Call.Args) ?[]const u8 {
@@ -193,6 +233,33 @@ pub fn refusalText(alloc: std.mem.Allocator, where: []const u8, summary: []const
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
+
+test "PZZ-21 default full, flag and setting parsing and validation, child clamp" {
+    // The default is full: a run that names no mode keeps pz's old behaviour.
+    try std.testing.expectEqual(Mode.full, effective(null, null));
+    try std.testing.expectEqual(Mode.full, (@as(Policy, .{})).mode);
+    // The flag wins over the setting; the setting fills in when no flag was given.
+    try std.testing.expectEqual(Mode.ask, effective(.ask, .full));
+    try std.testing.expectEqual(Mode.accept_edits, effective(null, .accept_edits));
+    // The flag and the setting parse the same three names and nothing else.
+    try std.testing.expectEqual(Mode.ask, parseSetting("ask").?);
+    try std.testing.expectEqual(Mode.accept_edits, parseSetting("accept-edits").?);
+    try std.testing.expectEqual(Mode.full, parseSetting("full").?);
+    try std.testing.expectError(error.InvalidPermissionMode, parseSetting("yes"));
+    try std.testing.expectError(error.InvalidPermissionMode, parseSetting(""));
+    try std.testing.expectError(error.InvalidPermissionMode, parseSetting("full "));
+    // A child's effective mode is never raised above its parent's.
+    try std.testing.expectEqual(Mode.ask, Policy{ .mode = .ask, .root = "/w" }.forChild(.full).mode);
+    try std.testing.expectEqual(Mode.accept_edits, Policy{ .mode = .accept_edits, .root = "/w" }.forChild(.full).mode);
+    try std.testing.expectEqual(Mode.full, Policy{ .mode = .full, .root = "/w" }.forChild(.ask).mode);
+    // The no-person refusal carries a reason the model can read; it is not empty.
+    const refusal = try Refusal.build(std.testing.allocator, .ask, "bash: ls");
+    defer std.testing.allocator.free(refusal.reason);
+    try std.testing.expect(refusal.reason.len > 0);
+    try std.testing.expect(std.mem.indexOf(u8, refusal.reason, "mode \"ask\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, refusal.reason, "no person to ask") != null);
+    try std.testing.expect(std.mem.indexOf(u8, refusal.reason, "bash: ls") != null);
+}
 
 test "PZZ-13 mode order: a child never has more rights than its parent" {
     try std.testing.expectEqual(Mode.full, forChild(.full, .accept_edits));
