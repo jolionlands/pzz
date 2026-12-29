@@ -102,6 +102,7 @@ const blackhole_settings_session = @import("blackhole_settings_session.zig");
 /// Row P17: the package's `recall` tool, its ledger and its paging.
 const blackhole_tool = @import("../core/tools/plugins/blackhole.zig");
 const session_view = @import("session_view.zig");
+const session_snapshot = @import("session_snapshot.zig");
 const package_store = @import("package.zig");
 const bg = @import("bg.zig");
 const changelog = @import("changelog.zig");
@@ -154,7 +155,7 @@ fn readBlackholeSession(alloc: std.mem.Allocator, dir_path: []const u8, sid: []c
     defer dir.close(iog.get());
     const name = try std.fmt.allocPrint(alloc, "{s}.jsonl", .{sid});
     defer alloc.free(name);
-    return try dir.readFileAlloc(iog.get(), name, alloc, .limited(core.session.pi_format.max_session_bytes));
+    return try session_snapshot.read(alloc, dir, name, core.session.pi_format.max_session_bytes);
 }
 const config = @import("config.zig");
 const models_json = @import("../core/providers/models_json.zig");
@@ -16237,17 +16238,15 @@ fn sessionStats(
     // The session dir is relative by default (`.pz/sessions`) and the rest of
     // the runtime opens it through the cwd handle, so do the same here: the
     // absolute-only API asserts on a relative path.
-    const f = iog.cwd().openFile(iog.get(), abs, .{ .mode = .read_only }) catch |err| switch (err) {
+    const bytes = session_snapshot.readPath(alloc, abs, core.session.pi_format.max_session_bytes) catch |err| switch (err) {
         error.FileNotFound => return .{ .path = abs, .path_owned = abs },
         else => return err,
     };
-    defer f.close(iog.get());
+    defer alloc.free(bytes);
 
     var stats = SessStats{ .path = abs, .path_owned = abs };
     errdefer if (stats.name) |n| alloc.free(n);
 
-    const bytes = try iog.readFileAllocHandle(alloc, f, core.session.pi_format.max_session_bytes);
-    defer alloc.free(bytes);
     stats.bytes = bytes.len;
     stats.lines = std.mem.count(u8, bytes, "\n");
 
@@ -16881,15 +16880,39 @@ fn exportSessionJsonl(
 ) !void {
     const rel = try core.session.path.sidJsonlAlloc(alloc, sid);
     defer alloc.free(rel);
-    const f = try dir.openFile(iog.get(), rel, .{ .mode = .read_only });
-    defer f.close(iog.get());
-    const data = try iog.readFileAllocHandle(alloc, f, 64 * 1024 * 1024);
+    const data = try session_snapshot.read(alloc, dir, rel, 64 * 1024 * 1024);
     defer alloc.free(data);
     // Validate these exact bytes before replacing the destination; do not
     // reload the source between validation and the raw, lossless copy.
     var doc = try core.session.pi_format.parseSession(alloc, data);
     defer doc.deinit();
     try writeExportFile(alloc, dir, sid, dest, data);
+}
+
+test "IO-29 recall, statistics and raw export refuse an uncommitted session" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    const dest = try std.fs.path.join(a, &.{ dir, "out.jsonl" });
+    try iog.writeFile(tmp.dir, "s.jsonl", "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\n");
+    try iog.writeFile(tmp.dir, "out.jsonl", "unchanged");
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "s.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionBusy, readBlackholeSession(a, dir, "s"));
+        try std.testing.expectError(error.SessionBusy, sessionStats(a, dir, "s", false, .{}));
+        try std.testing.expectError(error.SessionBusy, exportSessionJsonl(a, tmp.dir, "s", dest));
+    }
+    try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
+    try std.testing.expectError(error.SessionBusy, readBlackholeSession(a, dir, "s"));
+    try std.testing.expectError(error.SessionBusy, sessionStats(a, dir, "s", false, .{}));
+    try std.testing.expectError(error.SessionBusy, exportSessionJsonl(a, tmp.dir, "s", dest));
+    try std.testing.expectEqualStrings("unchanged", try tmp.dir.readFileAlloc(iog.get(), "out.jsonl", a, .limited(64)));
+    try std.testing.expectEqualStrings("pending", try tmp.dir.readFileAlloc(iog.get(), "s.jsonl.lock", a, .limited(64)));
 }
 
 test "session depth: runtime JSONL and HTML exports refuse deep disk JSON" {
@@ -17415,6 +17438,35 @@ const ResumeView = struct {
 
 /// Prepare all replay, editor and selection allocations before publishing the ID.
 const local_import = @import("session_import.zig");
+
+test "IO-29 local import must not recover or publish provisional bytes" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.writeFile(tmp.dir, "source.jsonl", "torn");
+    const source = try iog.realpathAlloc(a, tmp.dir, "source.jsonl");
+    defer a.free(source);
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "source.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionBusy, local_import.read(a, source, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    }
+    try iog.writeFile(tmp.dir, "source.jsonl.lock", "pending");
+    try std.testing.expectError(error.SessionBusy, local_import.read(a, source, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    const marker = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl.lock", a, .limited(64));
+    defer a.free(marker);
+    try std.testing.expectEqualStrings("pending", marker);
+    const lock_path = try iog.realpathAlloc(a, tmp.dir, "source.jsonl.lock");
+    defer a.free(lock_path);
+    try std.testing.expectError(error.SessionBusy, local_import.read(a, lock_path, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    for ([_][]const u8{ "pzundo1\n", "pzundo2\n" }) |signature| {
+        try iog.writeFile(tmp.dir, "copied.loc", signature);
+        const copy = try iog.realpathAlloc(a, tmp.dir, "copied.loc");
+        defer a.free(copy);
+        try std.testing.expectError(error.SessionBusy, local_import.read(a, copy, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    }
+}
 
 fn confirmImport(a: std.mem.Allocator, hook: *core.tools.builtin.AskHook, path: []const u8, private: bool) !bool {
     const safe = try files_widget.sanitizeTerminalLabel(a, path);

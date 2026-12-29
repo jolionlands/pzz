@@ -3,7 +3,7 @@ const std = @import("std");
 const iog = @import("iog");
 const schema = @import("schema.zig");
 const path = @import("path.zig");
-const secure = @import("../fs_secure.zig");
+const append_log = @import("append_log.zig");
 const pi = @import("pi_format.zig");
 const interop = @import("pi_interop.zig");
 const display = @import("display.zig");
@@ -32,8 +32,8 @@ pub const ReplayReader = struct {
         return readModel(alloc, .{ .file = alloc, .document = alloc }, dir, sid, opts, diagnostic);
     }
 
-    /// Store reads run on every turn. Release the file before projection
-    /// and the decoded document before returning the owned events.
+    /// Store reads run on every turn. Keep one handle through projection
+    /// and release it and the decoded document before returning owned events.
     pub fn initForStore(alloc: std.mem.Allocator, work: std.mem.Allocator, dir: std.Io.Dir, sid: []const u8, opts: Opts) !ReplayReader {
         var diagnostic: Diagnostic = .{};
         var arena = std.heap.ArenaAllocator.init(work);
@@ -48,27 +48,18 @@ pub const ReplayReader = struct {
         if (opts.max_line_bytes == 0) return error.InvalidMaxLineBytes;
         const name = try path.sidJsonlAlloc(alloc, sid);
         defer alloc.free(name);
-        const file = try secure.openConfined(dir, name, .{ .mode = .read_only });
+        const file = try append_log.openRead(scratch.file, dir, name);
         defer file.close(iog.get());
-        var line_no: usize = 0;
-        var doc = read: {
-            const bytes = try iog.readFileAllocHandle(scratch.file, file, pi.max_session_bytes);
-            defer scratch.file.free(bytes);
-            var lines = std.mem.splitScalar(u8, bytes, '\n');
-            while (lines.next()) |raw| {
-                line_no += 1;
-                if (raw.len > opts.max_line_bytes) {
-                    diagnostic.line = line_no;
-                    return error.ReplayLineTooLong;
-                }
-            }
-            // A valid document ends in LF. The last split is the empty tail.
-            line_no -= 1;
-            break :read try pi.parseReplay(scratch.document, bytes, diagnostic);
-        };
+        var lines = try @import("file_lines.zig").Lines.init(scratch.file, file, opts.max_line_bytes);
+        defer lines.deinit();
+        var doc = try pi.parseFile(scratch.document, &lines, diagnostic, .selected);
         defer doc.deinit();
-        const events = try interop.importEventsDiagnosticOpts(alloc, &doc, diagnostic, .{ .pi_carriers = opts.pi_carriers });
-        return .{ .alloc = alloc, .events = events, .line_no = line_no };
+        const events = try interop.importEventsDiagnosticOpts(alloc, &doc, diagnostic, .{
+            .pi_carriers = opts.pi_carriers,
+            .work = scratch.file,
+            .file = file,
+        });
+        return .{ .alloc = alloc, .events = events, .line_no = lines.count };
     }
 
     /// The replay for a view: the document comes from `display.load`, so a

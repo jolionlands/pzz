@@ -1,8 +1,10 @@
 //! Windows secure open for path_guard.
 //!
 //! Each component is opened relative to a retained parent with
-//! FILE_OPEN_REPARSE_POINT and without FILE_SHARE_DELETE. Native mode refuses
-//! reparses and confines the walk; Pi mode inspects known link targets instead.
+//! FILE_OPEN_REPARSE_POINT. Only a read-only session snapshot shares DELETE
+//! on its leaf so an atomic replacement can leave the old handle valid.
+//! Native mode refuses reparses and confines the walk. Pi mode inspects
+//! known link targets.
 //! The operation retains every spelling/target frame through locking, the
 //! after-open hook, rechecking and any truncation. Reparse bytes are rechecked
 //! too: denying DELETE sharing does not prevent reparse-data mutation.
@@ -65,7 +67,7 @@ const Spec = struct {
     is_dir: bool,
     check_link: bool = true,
     no_sharing: bool = false,
-    share: enum { read_write, read } = .read_write,
+    share: enum { read_write, read, snapshot } = .read_write,
     /// Native refuses links; Pi follows inspected links without a cwd wall.
     /// Only mutation transitions must stay on their source volume/device.
     cwd_wall: bool = true,
@@ -234,6 +236,19 @@ pub fn relUnderRoot(root: []const u8, path: []const u8) error{AccessDenied}![]co
 /// std.Io.Dir.openFile takes.
 pub fn openFileUnder(alloc: std.mem.Allocator, root: HANDLE, rel: []const u8, flags: std.Io.Dir.OpenFileOptions) !std.Io.File {
     return openFileUnderMode(alloc, root, rel, flags, true, false);
+}
+
+/// Only the returned object is read. No mutation or subsequent lookup may
+/// depend on its name still referring to the same file.
+pub fn openSnapshotUnder(alloc: std.mem.Allocator, root: HANDLE, rel: []const u8) !std.Io.File {
+    var walk = try RetainedWalk.init(alloc, root, rel, .{
+        .access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        .disposition = .OPEN,
+        .is_dir = false,
+        .share = .snapshot,
+    });
+    defer walk.deinit();
+    return walk.finishFile(.none, false);
 }
 
 /// A mutator owns the entire walk until publication completes, not just open.
@@ -1312,7 +1327,7 @@ fn openChild(parent: HANDLE, name: []const u8, spec: Spec) !HANDLE {
         &iosb,
         null,
         .{ .NORMAL = true },
-        if (spec.no_sharing) .{} else .{ .READ = true, .WRITE = spec.share == .read_write },
+        if (spec.no_sharing) .{} else .{ .READ = true, .WRITE = spec.share != .read, .DELETE = spec.share == .snapshot },
         spec.disposition,
         .{
             .DIRECTORY_FILE = spec.is_dir,

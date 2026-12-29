@@ -101,3 +101,88 @@ test "P17 session settings: nearest config shadows ancestors and reset clears in
     defer doc.deinit();
     try std.testing.expectEqualStrings(core.session.document.leaf(&doc).?, source_mod.Source.leaf(&doc).?);
 }
+
+test "P17 session settings: long chain without overrides needs no lookup allocation" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(iog.get(), ".", a);
+    defer a.free(dir);
+    var raw = std.Io.Writer.Allocating.init(a);
+    defer raw.deinit();
+    try raw.writer.writeAll(
+        \\{"type":"session","version":3,"id":"chain","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/test"}
+        \\{"type":"custom","id":"0","parentId":null,"customType":"fixture"}
+        \\
+    );
+    for (1..2048) |i| {
+        try raw.writer.print("{{\"type\":\"custom\",\"id\":\"{d}\",\"parentId\":\"{d}\",\"customType\":\"fixture\"}}\n", .{ i, i - 1 });
+    }
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "chain.jsonl", .data = raw.written() });
+    var ns = core.session.NullStore.init();
+    var sid = try a.dupe(u8, "chain");
+    defer a.free(sid);
+    var source: source_mod.Source = .{ .alloc = a, .store = &ns.session_store, .dir_path = dir, .sid = &sid };
+    defer source.deinit();
+    var no_scratch = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    const config = try source.read(no_scratch.allocator());
+    try std.testing.expectEqual(@as(usize, 0), config.count());
+    // Deny allocations from the document's owner as well as the result arena.
+    var backing = std.testing.FailingAllocator.init(a, .{});
+    var doc = try core.session.pi_format.parseSession(backing.allocator(), raw.written());
+    defer doc.deinit();
+    backing.fail_index = backing.alloc_index;
+    const direct = try source_mod.configForLeaf(no_scratch.allocator(), &doc);
+    try std.testing.expectEqual(@as(usize, 0), direct.count());
+    try std.testing.expect(!backing.has_induced_failure);
+    try std.testing.expect(!no_scratch.has_induced_failure);
+}
+
+test "P17 session settings: latest value at the closest target with strict validation" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(iog.get(), ".", arena.allocator());
+    var ns = core.session.NullStore.init();
+    var sid = try a.dupe(u8, "config");
+    defer a.free(sid);
+    var source: source_mod.Source = .{ .alloc = a, .store = &ns.session_store, .dir_path = dir, .sid = &sid };
+    defer source.deinit();
+    const head =
+        \\{"type":"session","version":3,"id":"config","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/test"}
+        \\{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"root"}}
+        \\{"type":"message","id":"b","parentId":"a","message":{"role":"user","content":"selected"}}
+        \\{"type":"message","id":"c","parentId":"a","message":{"role":"user","content":"sibling"}}
+        \\{"type":"custom","id":"d","parentId":"b","customType":"session-config-pi-blackhole","data":{"leafId":"b","config":{"compaction":"old"}}}
+        \\
+    ;
+    const tail =
+        \\{"type":"custom","id":"f","parentId":"b","customType":"session-config-pi-blackhole","data":{"leafId":"b","config":{"compaction":"manual","providerIdleTimeoutMs":4500}}}
+        \\{"type":"custom","id":"g","parentId":"c","customType":"session-config-pi-blackhole","data":{"leafId":"c","config":{"compaction":"other"}}}
+        \\{"type":"custom","id":"h","parentId":"a","customType":"session-config-pi-blackhole","data":{"leafId":"a","config":{"compaction":"parent"}}}
+        \\{"type":"custom","id":"i","parentId":"b","customType":"pz.cursor","data":{"targetId":"b"}}
+        \\
+    ;
+    const missing =
+        \\{"type":"custom","id":"e","parentId":"b","customType":"session-config-pi-blackhole","data":{}}
+        \\
+    ;
+    const broken =
+        \\{"type":"custom","id":"e","parentId":"b","customType":"session-config-pi-blackhole","data":{"leafId":"b","config":null}}
+        \\
+    ;
+    const shadowed =
+        \\{"type":"custom","id":"e","parentId":"a","customType":"session-config-pi-blackhole","data":{"leafId":"a","config":null}}
+        \\
+    ;
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "config.jsonl", .data = head ++ shadowed ++ tail });
+    const selected = try source.read(arena.allocator());
+    try std.testing.expectEqualStrings("manual", selected.get("compaction").?.string);
+    try std.testing.expectEqual(@as(i64, 4500), selected.get("providerIdleTimeoutMs").?.integer);
+    for ([_][]const u8{ head ++ missing ++ tail, head ++ broken ++ tail }) |raw| {
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "config.jsonl", .data = raw });
+        try std.testing.expectError(error.InvalidSessionConfig, source.read(arena.allocator()));
+    }
+}

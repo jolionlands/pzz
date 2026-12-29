@@ -18,6 +18,8 @@ const iog = @import("iog");
 const fs_secure = @import("../fs_secure.zig");
 const json_depth = @import("json_depth.zig");
 const pi_json = @import("pi_json.zig");
+const spans = @import("json_spans.zig");
+const FileLines = @import("file_lines.zig").Lines;
 const api = @import("../providers/api.zig");
 
 /// The version pz writes. pi reads 1, 2 and 3.
@@ -101,12 +103,49 @@ pub fn excludesBashContext(message: std.json.ObjectMap) bool {
 pub const Entry = struct {
     /// The entry type.
     kind: Kind,
-    /// The whole entry object, exactly as pi wrote it. Owned by the
-    /// session's arena.
+    /// Editable documents own every value. Read-only views can keep a native
+    /// event array separately until the selected branch is known.
     obj: std.json.ObjectMap,
     /// Physical source line for diagnostics; not part of serialized JSON.
     source_line: usize = 0,
+    /// Physical range, including the newline, for a streamed writer update.
+    source_start: u32 = 0,
+    source_len: u32 = 0,
     original: ?OriginalLine = null,
+    packed_events: ?PackedEvents = null,
+
+    pub const PackedEvents = struct {
+        /// A metadata-only or unselected batch cannot be replayed as empty.
+        raw: ?[]const u8,
+        len: usize,
+        offset: ?usize = null,
+        hash: u64 = 0,
+
+        /// Re-read at most one selected batch on the same open file, after
+        /// branch selection, compaction and the complete-batch check.
+        pub fn read(self: PackedEvents, alloc: std.mem.Allocator, file: std.Io.File) ![]u8 {
+            const offset = self.offset orelse return error.ReadOnlySession;
+            const bytes = try alloc.alloc(u8, self.len);
+            errdefer alloc.free(bytes);
+            if (try file.readPositionalAll(iog.get(), bytes, offset) != self.len or
+                std.hash.Wyhash.hash(0, bytes) != self.hash) return error.SessionChanged;
+            // Only feed validated bytes to the cursor, even when the
+            // optimistic revision fingerprint agrees.
+            try json_depth.checkPiRaw(bytes, 2);
+            if (bytes.len < 2 or bytes[0] != '[' or bytes[bytes.len - 1] != ']') return error.MalformedSessionLine;
+            return bytes;
+        }
+    };
+
+    pub fn jsonSize(self: *const Entry, limit: usize) json_depth.Error!usize {
+        const size = try json_depth.valueSize(.{ .object = self.obj }, 0, limit);
+        const batch = self.packed_events orelse return size;
+        // The object includes the two array delimiters. Charge all validated
+        // bytes between them, including any noncanonical whitespace.
+        const extra = batch.len - 2;
+        if (extra > limit - size) return error.SessionTooLarge;
+        return size + extra;
+    }
 
     /// A field of the entry object.
     pub fn field(self: *const Entry, key: []const u8) ?std.json.Value {
@@ -642,7 +681,20 @@ pub fn parseReplay(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Dia
     return parseDocument(alloc, bytes, diagnostic, .replay);
 }
 
-fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagnostic, comptime mode: enum { editable, replay }) ReadError!Session {
+const ParseMode = enum { editable, replay, summary, selected };
+
+/// File-backed reads validate every row before selecting the active context.
+/// Only selected native batches need to survive a model read. General replay
+/// views can select any branch, so those retain all batches.
+pub fn parseFile(alloc: std.mem.Allocator, lines: *FileLines, diagnostic: *Diagnostic, comptime mode: ParseMode) !Session {
+    if (mode == .editable) @compileError("editable reads require lossless line snapshots");
+    diagnostic.* = .{};
+    const session = try parseRows(alloc, "", lines, diagnostic, mode);
+    session.revision.hash = lines.hash.final();
+    return session;
+}
+
+fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagnostic, comptime mode: ParseMode) ReadError!Session {
     diagnostic.* = .{};
     if (bytes.len > max_session_bytes) return error.SessionTooLarge;
     if (bytes.len == 0) return error.EmptySessionFile;
@@ -650,7 +702,12 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
         diagnostic.line = std.mem.count(u8, bytes, "\n") + 1;
         return error.TornSessionLine;
     }
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    return parseRows(alloc, bytes, &lines, diagnostic, mode);
+}
 
+fn parseRows(alloc: std.mem.Allocator, bytes: []const u8, lines: anytype, diagnostic: *Diagnostic, comptime mode: ParseMode) !Session {
+    const streamed = @TypeOf(lines) == *FileLines;
     const stable_arena = try alloc.create(StableArena);
     stable_arena.* = StableArena.init(alloc);
     var session = Session{
@@ -661,7 +718,7 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
         .entries = .empty,
         .source_version = current_version,
         .migrated = false,
-        .replay_only = mode == .replay,
+        .replay_only = mode != .editable,
     };
     errdefer session.deinit();
 
@@ -672,9 +729,10 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
     var first = true;
 
     var previous_end: usize = 0;
-    var lines = std.mem.splitScalar(u8, bytes, '\n');
-    while (lines.next()) |line| {
+    while (true) {
         diagnostic.line += 1;
+        const next = if (streamed) try lines.next() else lines.next();
+        const line = next orelse break;
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (trimmed.len == 0) continue;
         // The numbers are kept as the text pi wrote them, so a rewrite
@@ -684,7 +742,29 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
             error.InvalidSessionJson => return error.MalformedSessionLine,
             else => return err,
         };
-        const value = pi_json.parseLeaky(arena, trimmed, json_depth.piLimits(trimmed.len, 0)) catch |err| switch (err) {
+        // A million tiny deltas can expand into millions of hash maps. Keep
+        // their syntax and depth checks above, but decode only the envelope
+        // until projection has discarded compacted and off-branch batches.
+        var packed_events: ?Entry.PackedEvents = null;
+        var envelope: [4096]u8 = undefined;
+        const input = input: {
+            if (mode == .editable or first or trimmed.len < 1024) break :input trimmed;
+            const batch = spans.nativeEvents(trimmed) orelse break :input trimmed;
+            if (batch.len < 1024) break :input trimmed;
+            const offset = @intFromPtr(batch.ptr) - @intFromPtr(trimmed.ptr);
+            const len = trimmed.len - batch.len + 2;
+            const buf = if (len <= envelope.len) envelope[0..len] else try arena.alloc(u8, len);
+            @memcpy(buf[0 .. offset + 1], trimmed[0 .. offset + 1]);
+            @memcpy(buf[offset + 1 ..], trimmed[offset + batch.len - 1 ..]);
+            packed_events = .{
+                .raw = if (mode == .replay) try arena.dupe(u8, batch) else null,
+                .len = batch.len,
+                .offset = if (mode == .selected) lines.start + (@intFromPtr(batch.ptr) - @intFromPtr(line.ptr)) else null,
+                .hash = if (mode == .selected) std.hash.Wyhash.hash(0, batch) else 0,
+            };
+            break :input buf;
+        };
+        const value = pi_json.parseLeaky(arena, input, json_depth.piLimits(input.len, 0)) catch |err| switch (err) {
             error.InvalidUtf8, error.Syntax, error.UnexpectedEndOfInput => return error.MalformedSessionLine,
             else => |resource| return resource,
         };
@@ -741,7 +821,10 @@ fn parseDocument(alloc: std.mem.Allocator, bytes: []const u8, diagnostic: *Diagn
             .kind = Kind.ofType(kind),
             .obj = obj,
             .source_line = diagnostic.line,
+            .source_start = if (streamed) @intCast(lines.start) else 0,
+            .source_len = if (streamed) @intCast(line.len + 1) else 0,
             .original = original,
+            .packed_events = packed_events,
         });
     }
 
@@ -792,7 +875,7 @@ fn validateJsonLimit(session: *const Session, header: std.json.ObjectMap, diagno
     remaining -= try json_depth.valueSize(.{ .object = header }, 0, remaining);
     for (session.entries.items) |entry| {
         diagnostic.line = entry.source_line;
-        remaining -= try json_depth.valueSize(.{ .object = entry.obj }, 0, remaining);
+        remaining -= try entry.jsonSize(remaining);
     }
 }
 
@@ -806,7 +889,7 @@ fn validateDiagnostic(session: *const Session, diagnostic: *Diagnostic) ReadErro
     defer index.deinit(session.owner);
     for (session.entries.items, 0..) |*entry, i| {
         diagnostic.line = entry.source_line;
-        remaining -= try json_depth.valueSize(.{ .object = entry.obj }, 0, remaining);
+        remaining -= try entry.jsonSize(remaining);
         const id = entry.id() orelse return error.MissingEntryId;
         if (id.len == 0) return error.MissingEntryId;
         const item = try index.getOrPut(session.owner, id);
@@ -851,7 +934,7 @@ pub const max_session_bytes: usize = json_depth.max_bytes;
 
 /// Read and parse a pi session file from `dir`.
 pub fn readSessionFile(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) !Session {
-    var file = fs_secure.openConfined(dir, name, .{ .mode = .read_only }) catch |err| switch (err) {
+    var file = @import("append_log.zig").openRead(alloc, dir, name) catch |err| switch (err) {
         error.FileNotFound => return error.FileNotFound,
         else => return err,
     };

@@ -21,6 +21,7 @@
 //! The corpus keeps the package's order: files by name, entries by line.
 const std = @import("std");
 const iog = @import("iog");
+const session_snapshot = @import("session_snapshot.zig");
 const ex = @import("../core/tools/plugins/blackhole_export.zig");
 
 const Allocator = std.mem.Allocator;
@@ -257,7 +258,12 @@ fn readAll(arena: Allocator, dir_path: []const u8, name: []const u8) !?[]u8 {
         else => return err,
     };
     defer dir.close(iog.get());
-    return dir.readFileAlloc(iog.get(), name, arena, .limited(256 * 1024 * 1024)) catch |err| switch (err) {
+    const limit = 256 * 1024 * 1024;
+    const raw = if (std.mem.endsWith(u8, name, ".jsonl"))
+        session_snapshot.read(arena, dir, name, limit)
+    else
+        dir.readFileAlloc(iog.get(), name, arena, .limited(limit));
+    return raw catch |err| switch (err) {
         error.FileNotFound => null,
         else => return err,
     };
