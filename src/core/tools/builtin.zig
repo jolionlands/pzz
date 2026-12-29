@@ -227,7 +227,8 @@ pub const PiMode = struct {
     /// `deferred` (`_isActivatedOnRegistration`, `agent-session.js:2958-2961`): callable, and
     /// declared to the model only after `tool_search` loads them. None of them is in `order`.
     deferred: []const []const u8 = &.{},
-    /// The keyboard TUI owns a question handler.
+    /// The run has a question handler: the keyboard TUI, or the client of an
+    /// rpc run.
     interactive_ask: bool = false,
     /// `--tools` / `--no-tools`: MCP tools outside this list are not published.
     allow: ?[]const []const u8 = null,

@@ -23,6 +23,9 @@ pub const RpcInput = struct {
     turn: u64 = 0,
     first_byte_turn: u64 = 0,
     closed: bool = false,
+    /// Stdin is closed and the turn's loop has taken its last line: nothing
+    /// that turn still asks can be answered.
+    ended: std.atomic.Value(bool) = .init(false),
     err: ?anyerror = null,
     reading: bool = false,
     thr: ?std.Io.Future(void) = null,
@@ -115,6 +118,7 @@ pub const RpcInput = struct {
         while (self.looking and !done.load(.acquire)) {
             if (self.pop()) |line| return line;
             if (self.err) |err| return err;
+            if (self.closed) self.ended.store(true, .release);
             if (builtin.is_test) self.test_turn_wait.set(io);
             try self.cv.wait(io, &self.mu);
         }

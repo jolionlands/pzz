@@ -218,6 +218,9 @@ pub const Config = struct {
     /// cache; `eager` starts every server at launch. A value that is neither
     /// stops the run (`error.InvalidEnumTag`), like any value pz cannot use.
     mcp_start: core.mcp.manager.StartPolicy = .lazy,
+    /// pz's own `rpcUiTimeoutMs` (`docs/settings.md`): how long a question to
+    /// the client of a `--mode rpc` run waits for its answer. 0 is for ever.
+    rpc_ui_timeout_ms: u32 = 10 * std.time.ms_per_min,
     /// pi's `quietStartup`: hide the startup header.
     quiet_startup: ?bool = null,
     /// pi's `showHardwareCursor` (`core/settings-manager.js:1089-1091`): show the
@@ -497,6 +500,8 @@ const SettingsCfg = struct {
     patchMode: ?core.tools.builtin.PatchMode = null,
     /// When the MCP servers start: `"lazy"` (the default) or `"eager"`.
     mcpStart: ?core.mcp.manager.StartPolicy = null,
+    /// Milliseconds; 0 waits for ever.
+    rpcUiTimeoutMs: ?u32 = null,
     defaultModel: ?[]const u8 = null,
     model: ?[]const u8 = null,
     defaultProvider: ?[]const u8 = null,
@@ -1042,6 +1047,29 @@ test "MCP-LAZY-CFG mcpStart is lazy by default, set by the user and project file
     try std.testing.expectError(error.InvalidEnumTag, discover(alloc, project, try args.parse(&.{}), .{ .home = home }));
 }
 
+test "RPC-UI-CFG rpcUiTimeoutMs is ten minutes by default and the project file wins" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "home/.pz");
+    try iog.makePath(tmp.dir, "project");
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    var project = try tmp.dir.openDir(iog.get(), "project", .{});
+    defer project.close(iog.get());
+    for ([_]struct { []const u8, []const u8, u32 }{
+        .{ "{}", "{}", 600_000 },
+        .{ "{\"rpcUiTimeoutMs\":5000}", "{}", 5000 },
+        .{ "{\"rpcUiTimeoutMs\":5000}", "{\"rpcUiTimeoutMs\":0}", 0 },
+    }) |case| {
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "home/.pz/settings.json", .data = case[0] });
+        try writeAutoCfg(project, case[1]);
+        var cfg = try discover(alloc, project, try args.parse(&.{}), .{ .home = home });
+        defer cfg.deinit(alloc);
+        try std.testing.expectEqual(case[2], cfg.rpc_ui_timeout_ms);
+    }
+}
+
 test "MCP-LAZY-CFG2 mcpStart refuses a number in the user and the project file" {
     // std.json takes an enum's number as readily as its name; `0` is not a way to say "eager".
     const alloc = std.testing.allocator;
@@ -1206,6 +1234,7 @@ pub fn discoverWithBaseline(
             try applyPiKeys(alloc, &out, file_cfg.keys.value);
             if (file_cfg.keys.value.patchMode) |mode| out.patch_mode = mode;
             if (file_cfg.keys.value.mcpStart) |policy| out.mcp_start = policy;
+            if (file_cfg.keys.value.rpcUiTimeoutMs) |ms| out.rpc_ui_timeout_ms = ms;
             try applyResourcePaths(alloc, &out, file_cfg.keys.value);
         }
     }
@@ -1563,6 +1592,7 @@ test "no models.json is not an error" {
 fn applySettingsCfg(alloc: std.mem.Allocator, cfg: *Config, pi: SettingsCfg, comptime invalid_mode: anytype) !void {
     if (pi.patchMode) |mode| cfg.patch_mode = mode;
     if (pi.mcpStart) |policy| cfg.mcp_start = policy;
+    if (pi.rpcUiTimeoutMs) |ms| cfg.rpc_ui_timeout_ms = ms;
     try applyRawCfg(
         alloc,
         cfg,
