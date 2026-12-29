@@ -363,6 +363,32 @@ test "P17 /blackhole-recall searches the session and pages five at a time" {
     );
 }
 
+test "IO-29 cleanup cannot classify a busy session as an orphan" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "sessions/project");
+    try iog.makePath(tmp.dir, "pi-blackhole");
+    try iog.writeFile(tmp.dir, "pi-blackhole/s1-pending.json", "{}");
+    try iog.writeFile(tmp.dir, "pi-blackhole/gone-pending.json", "{}");
+    const session = "sessions/project/timestamp_s1.jsonl";
+    try iog.writeFile(tmp.dir, session, "partial");
+    const marker = "sessions/project/timestamp_s1.jsonl.lock";
+    try iog.writeFile(tmp.dir, marker, "pending");
+    const env: bh.Env = .{ .alloc = a, .agent_dir = try iog.realpathAlloc(a, tmp.dir, ".") };
+    try std.testing.expectError(error.SessionBusy, bh.run(env, "blackhole", "cleanup"));
+    try std.testing.expectEqualStrings("pending", try tmp.dir.readFileAlloc(iog.get(), marker, a, .limited(64)));
+    try iog.writeFile(tmp.dir, session, session_header ++ "ignored\n");
+    try tmp.dir.deleteFile(iog.get(), marker);
+    const report = try bh.run(env, "blackhole", "cleanup");
+    try std.testing.expect(std.mem.startsWith(u8, report, "Orphaned pending files: 1 "));
+    try std.testing.expect(std.mem.indexOf(u8, report, "gone") != null);
+    try std.testing.expect(std.mem.indexOf(u8, report, "s1") == null);
+    try std.testing.expectEqualStrings("{}", try tmp.dir.readFileAlloc(iog.get(), "pi-blackhole/s1-pending.json", a, .limited(64)));
+}
+
 test "P17 /blackhole-export distills the project's ledger to markdown" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

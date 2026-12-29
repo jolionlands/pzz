@@ -7,6 +7,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const iog = @import("iog");
 const secure = @import("../core/fs_secure.zig");
+const session_snapshot = @import("session_snapshot.zig");
 const pi = @import("../core/session/pi_format.zig");
 const interop = @import("../core/session/pi_interop.zig");
 const export_html = @import("../core/session/export_html.zig");
@@ -61,10 +62,16 @@ pub fn exportSession(alloc: std.mem.Allocator, req: Request) Error![]u8 {
 
 pub fn exportSessionDiagnostic(alloc: std.mem.Allocator, req: Request, diagnostic: *Diagnostic) Error![]u8 {
     diagnostic.* = .{};
-    const raw = readSessionFile(alloc, req.session_path) catch |err| switch (err) {
+    const raw = session_snapshot.readPath(alloc, req.session_path, max_session_bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             diagnostic.cause = err;
+            if (err == error.AccessDenied) {
+                if (req.out_path) |path| {
+                    const aliased = hardlinkAlias(req.session_path, path) catch return error.SessionUnreadable;
+                    if (aliased) return error.OutputUnwritable;
+                }
+            }
             return error.SessionUnreadable;
         },
     };
@@ -104,19 +111,6 @@ fn resolveOutPath(alloc: std.mem.Allocator, req: Request) ![]u8 {
         return try std.fmt.allocPrint(alloc, "{s}.html", .{req.session_path[0 .. req.session_path.len - ".jsonl".len]});
     }
     return try std.fmt.allocPrint(alloc, "{s}.html", .{req.session_path});
-}
-
-/// Read the whole session file.
-fn readSessionFile(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
-    const file = if (std.fs.path.isAbsolute(path))
-        try std.Io.Dir.openFileAbsolute(iog.get(), path, .{})
-    else
-        try std.Io.Dir.cwd().openFile(iog.get(), path, .{});
-    defer file.close(iog.get());
-
-    var read_buf: [8192]u8 = undefined;
-    var reader = file.reader(iog.get(), &read_buf);
-    return reader.interface.allocRemaining(alloc, .limited(max_session_bytes));
 }
 
 /// Turn the lines of a session file into the messages the renderer takes.
@@ -182,6 +176,16 @@ fn messagesFromSession(alloc: std.mem.Allocator, raw: []u8, diagnostic: *Diagnos
     return try messages.toOwnedSlice(alloc);
 }
 
+/// A hardlinked output prevents even the confined input open. Attribute the
+/// refusal to the output only when the two names identify the same file.
+/// This is diagnostic only. No path is allowed to proceed on a failed open.
+fn hardlinkAlias(source: []const u8, path: []const u8) !bool {
+    const src = try iog.cwd().statFile(iog.get(), source, .{ .follow_symlinks = false });
+    if (src.kind != .file or src.nlink < 2) return false;
+    const dst = try iog.cwd().statFile(iog.get(), path, .{ .follow_symlinks = false });
+    return dst.kind == .file and dst.nlink == src.nlink and dst.inode == src.inode;
+}
+
 /// Atomically publish HTML after checking both names the writer can replace.
 fn writeFile(alloc: std.mem.Allocator, source: []const u8, path: []const u8, data: []const u8) !void {
     const real_source = try iog.realpathAlloc(alloc, iog.cwd(), source);
@@ -233,6 +237,20 @@ test "session depth: HTML export preserves argument text and diagnoses deep disk
         defer alloc.free(after);
         try std.testing.expect(std.mem.eql(u8, html, after));
     }
+}
+
+test "IO-29 standalone HTML export reports a pending source as busy" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.writeFile(tmp.dir, "s.jsonl", "torn");
+    try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
+    const source = try iog.realpathAlloc(a, tmp.dir, "s.jsonl");
+    defer a.free(source);
+    var diagnostic: Diagnostic = .{};
+    try std.testing.expectError(error.SessionUnreadable, exportSessionDiagnostic(a, .{ .session_path = source }, &diagnostic));
+    try std.testing.expectEqual(error.SessionBusy, diagnostic.cause.?);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(iog.get(), "s.html", .{}));
 }
 
 test "export renders a session file to html" {
@@ -355,6 +373,11 @@ test "session-undo: HTML export refuses source and hardlink output aliases" {
     var diagnostic: Diagnostic = .{};
     try std.testing.expectError(error.OutputUnwritable, exportSessionDiagnostic(alloc, .{ .session_path = source, .out_path = hardlink }, &diagnostic));
     try std.testing.expectEqual(error.AccessDenied, diagnostic.cause.?);
+    const other = try std.fs.path.join(alloc, &.{ base, "other.html" });
+    defer alloc.free(other);
+    try std.testing.expectError(error.SessionUnreadable, exportSessionDiagnostic(alloc, .{ .session_path = source, .out_path = other }, &diagnostic));
+    try std.testing.expectEqual(error.AccessDenied, diagnostic.cause.?);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(iog.get(), "other.html", .{}));
     for ([_][]const u8{ "source.jsonl", "alias.html" }) |name| {
         const unchanged = try tmp.dir.readFileAlloc(iog.get(), name, alloc, .limited(4096));
         defer alloc.free(unchanged);
