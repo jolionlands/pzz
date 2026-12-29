@@ -28,7 +28,7 @@ pub const SessionPersist = enum {
     pub fn forMode(mode: anytype) SessionPersist {
         return switch (mode) {
             .print, .json => .off,
-            .tui, .rpc => .on,
+            .tui, .rpc, .acp => .on,
         };
     }
 

@@ -11,6 +11,7 @@ pub const Mode = enum {
     print,
     json,
     rpc,
+    acp,
 };
 
 pub const ConfigSelection = union(enum) {
@@ -529,6 +530,7 @@ pub const mode_map = std.StaticStringMap(Mode).initComptime(.{
     .{ "print", .print },
     .{ "json", .json },
     .{ "rpc", .rpc },
+    .{ "acp", .acp },
 });
 
 /// Pi v1.4.0 `cli/args.js:7` `VALID_THINKING_LEVELS`, in Pi's order: the levels
@@ -561,6 +563,7 @@ const mode_flag_map = std.StaticStringMap(Mode).initComptime(.{
     .{ "text", .print },
     .{ "json", .json },
     .{ "rpc", .rpc },
+    .{ "acp", .acp },
 });
 
 /// The `--tui-mode` values.
@@ -1438,7 +1441,7 @@ fn recordMode(out: *Parsed, mode: Mode) ParseError!void {
     switch (mode) {
         .tui => try setMode(out, .tui),
         .print => out.print = true,
-        .json, .rpc => out.mode_flag = mode,
+        .json, .rpc, .acp => out.mode_flag = mode,
     }
 }
 
