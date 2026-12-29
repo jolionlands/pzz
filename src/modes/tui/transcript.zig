@@ -105,6 +105,8 @@ const PiTool = struct {
     partial: bool = false,
     /// The row follows a job of this session (`followAgent`).
     agent: AgentRow = .none,
+    /// The job the row belongs to, once its call returned or was followed.
+    job: JobId = .{},
     started_ms: ?i64 = null,
     now_ms: i64 = 0,
     expanded: bool = false,
@@ -119,6 +121,8 @@ const PiTool = struct {
         alloc.destroy(self);
     }
 };
+
+const JobId = @import("../../core/short_text.zig").Short(32);
 
 /// How a `subagent` row stands to the job its call started.
 pub const AgentRow = enum { none, working, done, failed };
@@ -1527,24 +1531,39 @@ pub const Transcript = struct {
         tool.* = next;
     }
 
-    /// How the row of a `subagent` call stands to its job; null without a row.
-    pub fn agentRow(self: *const Transcript, call_id: []const u8) ?AgentRow {
+    /// The row of a `subagent` call: the one that names this job, or, for the
+    /// newest job of the call id, the one whose call has not returned yet.
+    pub fn agentRow(self: *const Transcript, call_id: []const u8, job_id: []const u8, newest: bool) ?usize {
         const gid = toolGroup(call_id);
         if (gid == 0) return null;
-        const idx = self.findPiTool(gid) orelse return null;
-        return self.blocks.items[idx].pi_tool.?.agent;
+        var i = self.blocks.items.len;
+        while (i > 0) {
+            i -= 1;
+            const b = &self.blocks.items[i];
+            if (b.tool_gid != gid) continue;
+            const tool = b.pi_tool orelse continue;
+            if (!agent_view.isAgent(tool.name)) continue;
+            if (tool.job.len == 0) {
+                if (newest and !tool.has_result) return i;
+            } else if (std.mem.eql(u8, tool.job.text(), job_id)) return i;
+        }
+        return null;
+    }
+
+    pub fn agentState(self: *const Transcript, at: usize) AgentRow {
+        return self.blocks.items[at].pi_tool.?.agent;
     }
 
     /// Redraws the row of a `subagent` call from its job: once when the job
     /// starts and once when it ends, which for a background call is long after
     /// the call returned. Rows above the screen are history in the regular
     /// layout, so the clock and the counters run in the live strip instead.
-    pub fn followAgent(self: *Transcript, call_id: []const u8, now: AgentRow, details_json: []const u8) AppendError!void {
-        const idx = self.findPiTool(toolGroup(call_id)) orelse return;
-        const b = &self.blocks.items[idx];
+    pub fn followAgent(self: *Transcript, at: usize, job_id: []const u8, now: AgentRow, details_json: []const u8) AppendError!void {
+        const b = &self.blocks.items[at];
         const tool = b.pi_tool.?;
         var next = tool.*;
         next.agent = now;
+        next.job = .from(job_id);
         next.details = try self.alloc.dupe(u8, details_json);
         errdefer self.alloc.free(next.details.?);
         try self.renderPiToolAs(b, &next);
@@ -2277,6 +2296,9 @@ pub const Transcript = struct {
         errdefer self.alloc.free(next.out);
         next.details = if (tr.details_json) |json| try self.alloc.dupe(u8, json) else null;
         errdefer if (next.details) |d| self.alloc.free(d);
+        if (agent_view.isAgent(tool.name)) if (try agent_view.jobId(self.alloc, tr.details_json)) |id| {
+            next.job = id;
+        };
         next.diff = try diffFromDetails(self.alloc, tr.details_json);
         errdefer if (next.diff) |d| self.alloc.free(d);
         try self.renderPiToolAs(b, &next);
@@ -3387,17 +3409,18 @@ test "PZZ agent rows form one list and follow their jobs after the call returned
         try tr.append(.{ .tool_result = .{ .id = id, .output = started, .details_json = working } });
     }
     try std.testing.expect(!needsGap(&tr.blocks.items[0], &tr.blocks.items[1]));
-    try std.testing.expectEqual(AgentRow.none, tr.agentRow("c1").?);
+    const at = tr.agentRow("c1", "subagent-1", true).?;
+    try std.testing.expectEqual(AgentRow.none, tr.agentState(at));
     try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[0].text(), "Started in the background"));
-    try tr.followAgent("c1", .working, working);
+    try tr.followAgent(at, "subagent-1", .working, working);
     try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[0].text(), "Working in the background"));
-    try tr.followAgent("c1", .done, done);
-    try std.testing.expectEqual(AgentRow.done, tr.agentRow("c1").?);
+    try tr.followAgent(at, "subagent-1", .done, done);
+    try std.testing.expectEqual(AgentRow.done, tr.agentState(at));
     try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[0].text(), "Done \u{b7} 2 tools \u{b7} 4s"));
     try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[1].text(), "Started in the background"));
-    // A row that is gone, as after `/new`, is no error.
-    try tr.followAgent("c3", .done, done);
-    try std.testing.expect(tr.agentRow("c3") == null and tr.agentRow("") == null);
+    // Another job, a call that is gone and no call at all have no row.
+    try std.testing.expect(tr.agentRow("c1", "subagent-9", true) == null);
+    try std.testing.expect(tr.agentRow("c3", "subagent-1", true) == null and tr.agentRow("", "subagent-1", true) == null);
 }
 
 test "transcript appends provider events and renders fixed-height tail" {

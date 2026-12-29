@@ -4530,6 +4530,9 @@ test "P20-A PTY: /subagents-fleet lists a run the model started" {
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
         .{ .inject = "go\r" },
         .{ .wait_for = .{ .text = "started it", .timeout_ms = 30000 } },
+        // The chat names the agent and its task, not the call's JSON.
+        .{ .wait_for = .{ .text = "worker #1  say hi", .visible = true } },
+        .{ .snapshot = "chat" },
         .{ .sleep = 600 },
         .{ .inject = "/subagents-fleet\n" },
         .{ .wait_for = .{ .text = "Subagent fleet inspector", .timeout_ms = 8000 } },
@@ -4547,8 +4550,11 @@ test "P20-A PTY: /subagents-fleet lists a run the model started" {
         provider_cmd,
     }, &steps);
     defer out.deinit(alloc);
-    try std.testing.expect(out.snapshots.len >= 1);
-    const grid = out.snapshots[0].grid;
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    const chat = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, chat, "async=true") == null);
+    try std.testing.expect(std.mem.indexOf(u8, chat, "Async: worker") == null);
+    const grid = out.snapshots[1].grid;
     try std.testing.expect(std.mem.indexOf(u8, grid, "Subagent fleet inspector") != null);
     // The run the model started is the one row, and its detail is the
     // package's layout for a background run.
@@ -5129,7 +5135,11 @@ test "PZZ fleet PTY resize protects a hidden draft and shows the stop target" {
     try pzzLiveFleet(.resize);
 }
 
-fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stale, stream, scroll, resize }) !void {
+test "PZZ workflow PTY the steps run live beside a draft and the last answer closes it" {
+    try pzzLiveFleet(.workflow);
+}
+
+fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stale, stream, scroll, resize, workflow }) !void {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5148,7 +5158,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
     @memset(&detail, "working through the list\\n");
     var stub = SlowSse{
         .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
-        .serves = if (mode == .scroll) 2 else 1,
+        .serves = if (mode == .scroll or mode == .workflow) 2 else 1,
         .raw = if (mode == .scroll) &detail else &.{},
         .thinking = if (mode == .stream) &.{"NEVERREVEAL"} else &.{},
         .words = if (mode == .stream) &.{ "visible-prefix", "worker-finished" } else &.{"worker-finished"},
@@ -5156,6 +5166,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         .header_delay_ms = switch (mode) {
             .stream => 200,
             .scroll => 0,
+            .workflow => 1500,
             .resize => 5000,
             else => 3200,
         },
@@ -5220,6 +5231,33 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
             try std.testing.expect(std.mem.indexOf(u8, shot.grid, "1/2  Esc close") != null);
             try std.testing.expectEqual(i == 0 or i == 3, std.mem.indexOf(u8, shot.grid, "worker-finished1") != null);
         }
+        return;
+    }
+    if (mode == .workflow) {
+        try tmp.dir.createDirPath(iog.get(), "profile/prompts");
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/prompts/first.md", .data = "---\ndescription: Look around\nsubagent: worker\n---\nLook around.\n" });
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/prompts/second.md", .data = "---\ndescription: Check it\nsubagent: worker\n---\nCheck {previous}\n" });
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/prompts/both.md", .data = "---\nchain: first -> second\n---\nunused\n" });
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/prompt-workflow both\r" },
+            .{ .wait_for = .{ .text = "worker #1  1/2 first: Look around", .timeout_ms = 8000, .visible = true } },
+            // The screen takes keys while a step works.
+            .{ .inject = "keepdraft" },
+            .{ .wait_for = .{ .text = "keepdraft", .timeout_ms = 1000, .visible = true } },
+            .{ .wait_for = .{ .text = "Step 1 of 2 done: first", .timeout_ms = 12000, .visible = true } },
+            .{ .wait_for = .{ .text = "worker #2  2/2 second: Check it", .timeout_ms = 8000, .visible = true } },
+            .{ .snapshot = "second" },
+            .{ .wait_for = .{ .text = "worker-finished1", .timeout_ms = 12000, .visible = true } },
+            .{ .snapshot = "end" },
+            .{ .inject = "\x03\x03\x03" },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+        defer result.deinit(alloc);
+        try std.testing.expect(result.term == .exited and result.term.exited == 0);
+        try std.testing.expectEqual(@as(usize, 2), result.snapshots.len);
+        try std.testing.expect(std.mem.indexOf(u8, result.snapshots[0].grid, "Esc stop") != null);
+        for (result.snapshots) |shot| try std.testing.expect(std.mem.indexOf(u8, shot.grid, "keepdraft") != null);
         return;
     }
     if (mode == .resize) {

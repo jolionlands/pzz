@@ -123,6 +123,7 @@ comptime {
     // P23 part B: the `pi-web-access` package's four commands, two shortcuts,
     // its `web-search.json` settings and its session/cache retention.
     _ = @import("app/web_access_cmds.zig");
+    _ = @import("core/tools/plugins/web_access.zig");
     _ = @import("core/tools/plugins/web_access_activity.zig");
     _ = @import("core/tools/plugins/curator_page.zig");
     _ = @import("core/tools/plugins/curator_server_test.zig");

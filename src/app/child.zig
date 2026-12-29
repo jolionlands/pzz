@@ -578,7 +578,8 @@ const EventWriter = struct {
     report: bool = false,
     doing: Doing = .{},
 
-    /// The strings an `agent.Activity` record borrows, kept between records.
+    /// The strings an `agent.Activity` record borrows, kept between records
+    /// and handed from the task's turn to the turns of its steer messages.
     const Doing = struct {
         tool: short_text.Short(48) = .{},
         detail: short_text.Short(200) = .{},
@@ -708,7 +709,7 @@ fn appendSteer(alloc: std.mem.Allocator, answer: *std.ArrayListUnmanaged(u8), te
 /// runs the operations of one handle one at a time, so a terminal probe of
 /// that handle would wait for the watcher's read and the turn would never
 /// start (`cli.selectModeForRun`).
-fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: Args, channel: *Channel) !Turn {
+fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: Args, channel: *Channel, doing: *EventWriter.Doing) !Turn {
     var argv: std.ArrayListUnmanaged([]const u8) = .empty;
     defer argv.deinit(alloc);
     // `--mode json` names the mode as `-p` does, and prints the records that
@@ -745,6 +746,8 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
             var out = EventWriter.init(alloc, channel, req.id);
             defer out.deinit();
             out.report = req.activity;
+            out.doing = doing.*;
+            defer doing.* = out.doing;
             var hooks_state: LiveHooks = .{
                 .alloc = alloc,
                 .gate = if (limits.tool_budget) |b| .{ .budget = b } else null,
@@ -889,7 +892,8 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
 
     while (inbox.nextRun() catch |e| dieOn("take the next run", e)) |req| {
         defer inbox.finishRun();
-        const turn = runTurn(turn_alloc, req.prompt, req, limitsForRun(args, req), &channel) catch |err| {
+        var doing: EventWriter.Doing = .{};
+        const turn = runTurn(turn_alloc, req.prompt, req, limitsForRun(args, req), &channel, &doing) catch |err| {
             channel.sendError(req.id, "child_failed", @errorName(err)) catch |e| dieOn("report a failed run", e);
             continue;
         };
@@ -905,7 +909,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
         while (inbox.takeSteer()) |steer| {
             defer steer.deinit();
             const message = steer.value.msg.steer.text;
-            const steered = runTurn(turn_alloc, message, req, limitsForRun(args, req), &channel) catch |err| {
+            const steered = runTurn(turn_alloc, message, req, limitsForRun(args, req), &channel, &doing) catch |err| {
                 channel.sendError(req.id, "child_failed", @errorName(err)) catch |e| dieOn("report a failed steer", e);
                 break;
             };

@@ -149,6 +149,14 @@ fn details(a: Allocator, raw: ?[]const u8) Allocator.Error!?agent_stat.Details {
     return if (parsed.agents.len == 0) null else parsed;
 }
 
+/// The id of the job a `subagent` result is about.
+pub fn jobId(alloc: Allocator, raw: ?[]const u8) Allocator.Error!?short_text.Short(32) {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const known = (try details(arena.allocator(), raw)) orelse return null;
+    return .from(known.agents[0].id);
+}
+
 fn agentRow(r: *Row, a: Args, root: ?Value) !void {
     const known = try details(r.a, a.details_json);
     const stat: Stat = if (known) |d| d.agents[0] else .{
@@ -370,8 +378,9 @@ fn progress(r: *Row, found: ?Value) !bool {
     for (counters) |counter| {
         const n = number(found, counter.key) orelse continue;
         if (n == 0) continue;
-        total += n;
-        groups[@backingInt(counter.group)] += n;
+        // The hub is another program: its numbers are not trusted to add up.
+        total +|= n;
+        groups[@backingInt(counter.group)] +|= n;
         if (parts.items.len != 0) try parts.appendSlice(r.a, " \u{b7} ");
         try parts.print(r.a, "{d} {s}", .{ n, counter.said });
     }
@@ -402,7 +411,7 @@ fn bar(r: *Row, groups: []const u64, total: u64) !void {
         const n = groups[@backingInt(part.group)];
         if (n == 0) continue;
         // A lone task of many still gets a cell.
-        const cells = @min(left, @max(1, n * bar_cells / total));
+        const cells: u64 = @min(left, @max(1, @as(u128, n) * bar_cells / total));
         for (0..cells) |_| try r.put("\u{2501}", part.role);
         left -= cells;
     }
@@ -799,6 +808,22 @@ test "a workflow row reads as its tasks, not as JSON" {
         \\✗ Start hub agents
         \\    no lane
     );
+}
+
+test "a workflow row survives counters no run could have" {
+    const biggest = "18446744073709551615";
+    for ([_][]const u8{
+        "{\"run_id\":\"r\",\"accepted\":1200000000000000000}",
+        "{\"run_id\":\"r\",\"done\":" ++ biggest ++ ",\"running\":1,\"failed\":" ++ biggest ++ "}",
+        "{\"run_id\":\"r\",\"total\":1,\"done\":5,\"running\":-3,\"failed\":1e300}",
+        "{\"run_id\":\"r\",\"total\":" ++ biggest ++ ",\"running\":1,\"tasks\":[{\"id\":\"a\",\"turns\":" ++ biggest ++ ",\"tokens_in\":" ++ biggest ++ ",\"tokens_out\":9}]}",
+        "{\"tasks\":[null,7,[],{\"id\":5,\"state\":{}},{\"state\":\"\"}]}",
+    }) |answer_json| {
+        for ([_]usize{ 0, 24, 80 }) |w| {
+            var made = try tool_view.render(testing.allocator, .{ .name = "hub_supervisor_status", .args_json = "{\"tasks\":3}", .result = .{ .output = answer_json }, .width = w });
+            made.deinit(testing.allocator);
+        }
+    }
 }
 
 test "what an agent does reads as one short sentence at any length" {

@@ -24,11 +24,12 @@ pub fn Short(comptime cap: usize) type {
             self.* = .{};
             var i: usize = 0;
             while (i < value.len) {
-                const n = std.unicode.utf8ByteSequenceLength(value[i]) catch 1;
-                const end = @min(i + n, value.len);
-                const cp: u21 = std.unicode.utf8Decode(value[i..end]) catch ' ';
-                const bytes = if (cp == ' ') " " else value[i..end];
-                i = if (cp == ' ') i + 1 else end;
+                // The unchecked decoder needs a lead byte and all of its tail.
+                const n = std.unicode.utf8ByteSequenceLength(value[i]) catch 0;
+                const whole = n != 0 and n <= value.len - i;
+                const cp: u21 = if (whole) std.unicode.utf8Decode(value[i..][0..n]) catch ' ' else ' ';
+                const bytes = if (cp == ' ') " " else value[i..][0..n];
+                i += if (cp == ' ') 1 else n;
                 if (cp == '\n' or cp == '\r') {
                     if (self.len == 0) continue;
                     break;
@@ -73,6 +74,15 @@ test "a short text is one clean line cut at a character" {
     try std.testing.expectEqualStrings("\u{6d77}\u{6d77}", T.from("\u{6d77}\u{6d77}\u{6d77}").text());
     // A broken sequence is one space; the bytes after its first are read again.
     try std.testing.expectEqualStrings("x (y", T.from("x\xe2\x28y").text());
+    // Windows-1252 text and a sequence that the end cuts off.
+    try std.testing.expectEqualStrings("sch n", T.from("sch\xf6n").text());
+    try std.testing.expectEqualStrings("canci n", T.from("canci\xf3n").text());
+    for (0..256) |lead| for (0..5) |tail| {
+        var bytes: [5]u8 = @splat(0x80);
+        bytes[0] = @intCast(lead);
+        const kept = T.from(bytes[0..tail]);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(kept.text()));
+    };
     try std.testing.expectEqualStrings("", T.from("").text());
     try std.testing.expect(std.meta.eql(T.from("longer text"), T.from("longer t")));
 }

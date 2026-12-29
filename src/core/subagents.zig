@@ -423,12 +423,10 @@ pub const Live = struct {
     /// The tool it started last, and the argument that says on what.
     tool: short_text.Short(48) = .{},
     detail: short_text.Short(200) = .{},
-    /// Tools started so far, over every turn of the child.
+    /// Tools started so far.
     tools: u32 = 0,
     /// Tokens of its latest provider request.
     tokens: u64 = 0,
-    /// The child counts per turn, and a steer message starts a new turn.
-    turn_tools: u32 = 0,
 };
 
 /// One child agent: its task, what it said and how it ended.
@@ -575,12 +573,10 @@ pub const Job = struct {
     pub fn updateLive(self: *Job, now: rpc.Activity) void {
         self.output_mu.lockUncancelable(iog.get());
         defer self.output_mu.unlock(iog.get());
-        const before = if (now.tools < self.live.turn_tools) 0 else self.live.turn_tools;
-        if (now.tools > before) {
-            self.live.tools +|= now.tools - before;
+        if (now.tools > self.live.tools) {
+            self.live.tools = now.tools;
             self.replying.store(false, .release);
         }
-        self.live.turn_tools = now.tools;
         if (now.tool.len != 0) {
             self.live.tool.set(now.tool);
             self.live.detail.set(now.detail);

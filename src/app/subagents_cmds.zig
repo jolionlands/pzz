@@ -543,6 +543,8 @@ pub const Ctx = struct {
     /// The run's child agents; null when the run has no `subagent` tool.
     run: ?*subagents.Run = null,
     foreground: ?*Foreground = null,
+    /// A turn runs or messages wait: work in the foreground has to wait too.
+    busy: bool = false,
     fleet_controls: FleetControls = .{},
     /// True when a TUI is attached, which decides the branches the package
     /// answers with a picker.
@@ -1914,7 +1916,9 @@ pub const Foreground = struct {
             return reply;
         }
         defer a.free(reply.text);
-        if (state != .done) {
+        // The child may have answered while the stop was on its way. The person
+        // stopped the workflow, not the answer.
+        if (state != .done or chain.stopped) {
             defer self.deinit();
             if (total == 1) return .{ .text = try a.dupe(u8, reply.text), .is_error = true };
             return .{
@@ -1927,6 +1931,7 @@ pub const Foreground = struct {
 
     /// Stops the child, and with it the workflow it is a step of.
     pub fn stop(self: *Foreground) void {
+        if (self.chain) |chain| chain.stopped = true;
         if (self.job) |job| {
             if (job.isLiveForeground()) job.stop_requested.store(true, .release);
         }
@@ -1971,6 +1976,8 @@ const Chain = struct {
     ctx: Ctx,
     plan: Plan,
     at: usize = 0,
+    /// The person pressed stop: no further step starts.
+    stopped: bool = false,
 
     fn create(gpa: Allocator, ctx: Ctx, plan: Plan) Error!*Chain {
         const chain = try gpa.create(Chain);
@@ -2034,14 +2041,6 @@ const Chain = struct {
         return .{ .text = text_out, .is_error = launched.reply.is_error };
     }
 };
-
-/// Whether a `/prompt-workflow` line starts children, rather than listing the
-/// workflows.
-pub fn startsWorkflow(arg: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, arg, " \t\r\n");
-    const first = it.next() orelse return false;
-    return !std.mem.eql(u8, first, "list");
-}
 
 fn launchRun(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!Launch {
     const a = ctx.alloc;
@@ -2901,6 +2900,7 @@ fn promptWorkflow(ctx: Ctx, arg: []const u8) Error!Reply {
     // run can carry in the background.
     const background = bg and steps.items.len == 1;
     if (ctx.foreground) |slot| if (!background) {
+        if (ctx.busy) return text(a, "Finish the active turn and queued messages before starting a workflow.", true);
         if (slot.job != null) return text(a, "A foreground child is already running.", true);
         const chain = try Chain.create(run.alloc, ctx, plan);
         errdefer chain.destroy();
@@ -3695,6 +3695,11 @@ pub const Fixture = struct {
         );
     }
 };
+
+fn expectReplyError(reply: Reply, want: []const u8) !void {
+    try std.testing.expect(reply.is_error);
+    try std.testing.expectEqualStrings(want, reply.text);
+}
 
 pub fn expectReply(reply: Reply, want: []const u8) !void {
     try std.testing.expectEqualStrings(want, reply.text);
@@ -4860,7 +4865,26 @@ test "PZZ workflow steps run one after the other while the screen polls, and a s
     try std.testing.expect(std.mem.startsWith(u8, stopped.text, "The workflow stopped at step 1 of 2 (first).\n"));
     try std.testing.expect(fg.job == null and fg.chain == null);
     try std.testing.expectEqual(@as(u64, 3), run.spawnCount());
-    try std.testing.expect(startsWorkflow(" both") and !startsWorkflow("list") and !startsWorkflow(" "));
+    // An answer that is there before the stop arrives does not start the next step.
+    harness.mode = .echo;
+    _ = try execute(ctx, .prompt_workflow, "both late");
+    const job = fg.job.?;
+    const deadline = iog.unixMilli() + 20_000;
+    while (!job.getState().terminal() and iog.unixMilli() < deadline) try iog.sleepNs(5 * std.time.ns_per_ms);
+    try std.testing.expectEqual(subagents.JobState.done, job.getState());
+    fg.stop();
+    const late = try Wait.reply(&fg, ctx.alloc);
+    try expectReplyError(late, "The workflow stopped at step 1 of 2 (first).\necho:First late.");
+    try std.testing.expectEqual(@as(u64, 4), run.spawnCount());
+    try std.testing.expect(fg.job == null and fg.chain == null);
+
+    // Beside a turn the list still answers and a background run still starts.
+    ctx.busy = true;
+    const refused = try execute(ctx, .prompt_workflow, "both");
+    try std.testing.expect(refused.is_error and std.mem.startsWith(u8, refused.text, "Finish the active turn"));
+    try std.testing.expect(!(try execute(ctx, .prompt_workflow, "list")).is_error);
+    try std.testing.expect(!(try execute(ctx, .prompt_workflow, "first now --bg")).is_error);
+    try std.testing.expectEqual(@as(u64, 5), run.spawnCount());
 }
 
 test "PZZ fleet foreground slot hands a detached worker to the run without consuming its result" {

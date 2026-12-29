@@ -109,6 +109,8 @@ pub const Record = struct {
     urls: []UrlContent = &.{},
     /// The `source_check` artifact, serialized.
     artifact: ?[]u8 = null,
+    /// The store's list of records that left it while a call could read them.
+    retired: ?*Record = null,
 
     pub fn deinit(self: Record, alloc: Allocator) void {
         alloc.free(self.id);
@@ -129,9 +131,15 @@ pub const Record = struct {
 /// The tools of one batch run in parallel, so `mu` guards the list, and `retain`
 /// holds it until the run's mirror of the record is written: two fetches that
 /// end together are kept, and saved, one after the other.
+///
+/// A call works with pointers to records long after the lock is gone. It says
+/// so with `enter` and `leave`: a record that another call pushes out of the
+/// list in between is freed when the last reader has left.
 pub const Store = struct {
     alloc: Allocator,
     mu: std.Io.Mutex = .init,
+    readers: u32 = 0,
+    retired: ?*Record = null,
     github_cache: @import("web_access_github.zig").Cache = .{},
     records: std.ArrayList(*Record) = .empty,
     /// The provider endpoints `setBaseOwned` copied: they belong to the store
@@ -158,6 +166,7 @@ pub const Store = struct {
 
     pub fn deinit(self: *Store) void {
         self.github_cache.deinit(self.alloc);
+        self.freeRetired();
         for (self.records.items) |record| {
             record.deinit(self.alloc);
             self.alloc.destroy(record);
@@ -205,6 +214,37 @@ pub const Store = struct {
         @constCast(&self.mu).unlock(iog.get());
     }
 
+    /// Opens a stretch in which records, and the ids `retain` returned, stay
+    /// readable whatever other calls do. Stretches may nest.
+    pub fn enter(self: *const Store) void {
+        self.hold();
+        defer self.release();
+        @constCast(self).readers += 1;
+    }
+
+    pub fn leave(self: *const Store) void {
+        self.hold();
+        defer self.release();
+        const store = @constCast(self);
+        store.readers -= 1;
+        if (store.readers == 0) store.freeRetired();
+    }
+
+    /// Takes a record that left the list. The caller holds the lock.
+    fn retire(self: *Store, record: *Record) void {
+        record.retired = self.retired;
+        self.retired = record;
+        if (self.readers == 0) self.freeRetired();
+    }
+
+    fn freeRetired(self: *Store) void {
+        while (self.retired) |record| {
+            self.retired = record.retired;
+            record.deinit(self.alloc);
+            self.alloc.destroy(record);
+        }
+    }
+
     /// Keeps `record` without telling the session: `storedResults.set(id, data)`
     /// of `restoreFromSession` (`storage.ts:489-491`), whose records are already
     /// in the session. A record with an id the store holds replaces it, as a
@@ -230,15 +270,12 @@ pub const Store = struct {
         // On failure the record stays the caller's: nothing is freed here.
         for (self.records.items, 0..) |held, index| {
             if (!std.mem.eql(u8, held.id, owned.id)) continue;
-            held.deinit(self.alloc);
-            self.alloc.destroy(held);
             self.records.items[index] = owned;
+            self.retire(held);
             return owned;
         }
         if (self.records.items.len >= max_records) {
-            const oldest = self.records.orderedRemove(0);
-            oldest.deinit(self.alloc);
-            self.alloc.destroy(oldest);
+            self.retire(self.records.orderedRemove(0));
         }
         try self.records.append(self.alloc, owned);
         return owned;
@@ -248,10 +285,7 @@ pub const Store = struct {
     pub fn clear(self: *Store) void {
         self.hold();
         defer self.release();
-        for (self.records.items) |record| {
-            record.deinit(self.alloc);
-            self.alloc.destroy(record);
-        }
+        for (self.records.items) |record| self.retire(record);
         self.records.clearRetainingCapacity();
     }
 
@@ -262,14 +296,13 @@ pub const Store = struct {
         defer self.release();
         for (self.records.items, 0..) |record, index| {
             if (!std.mem.eql(u8, record.id, id)) continue;
-            const removed = self.records.orderedRemove(index);
-            removed.deinit(self.alloc);
-            self.alloc.destroy(removed);
+            self.retire(self.records.orderedRemove(index));
             return true;
         }
         return false;
     }
 
+    /// Between `enter` and `leave` only, when other calls may run.
     pub fn find(self: *const Store, id: []const u8) ?*const Record {
         self.hold();
         defer self.release();
@@ -745,6 +778,8 @@ fn allTargets(ctx: *const plugin.Ctx, config: *const providers.Config, alloc: Al
 
 fn runSearch(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
     const store = ctx.web_access orelse return notConfigured(ctx, "web_search");
+    store.enter();
+    defer store.leave();
     const queries = try collectQueries(ctx.alloc, args);
     defer freeQueries(ctx.alloc, queries);
     if (queries.len == 0) {
@@ -759,14 +794,15 @@ fn runSearch(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
     };
     defer if (opts.domains.len != 0) ctx.alloc.free(opts.domains);
 
-    const results = try searchEach(ctx, store, args, queries, opts);
+    const searched = try searchEach(ctx, store, args, queries, opts);
+    const results = searched.queries;
 
     // `buildSearchReturn` (`index.ts:1423-1439`): before the search record is
     // published, `includeContent` starts the background fetch of every result
     // page, and the answer carries that record's id as `fetchId`. pz runs the
     // fetch inline (the package's `Promise` cannot outlive the run here) and
     // reports the id once the content is ready.
-    const search_id = store.records.items[store.records.items.len - 1].id;
+    const search_id = searched.id;
     var fetch_id: ?[]const u8 = null;
     var fetch_count: usize = 0;
     // `workflow !== "none"` (`index.ts:1884-1902`, `:2122-2135`).
@@ -934,7 +970,7 @@ fn countResults(results: []const QueryResult) usize {
 /// Runs every query against the selected providers and keeps one record. The
 /// package searches up to three queries at a time (`p-limit(3)`,
 /// `index.ts:2050`); pz runs them in order, which touches the same endpoints.
-fn searchEach(ctx: *const plugin.Ctx, store: *Store, args: Value, queries: []const []const u8, opts: providers.Options) ![]QueryResult {
+fn searchEach(ctx: *const plugin.Ctx, store: *Store, args: Value, queries: []const []const u8, opts: providers.Options) !struct { id: []const u8, queries: []QueryResult } {
     const alloc = store.alloc;
     var stored_ctx = ctx.*;
     stored_ctx.alloc = alloc;
@@ -975,8 +1011,8 @@ fn searchEach(ctx: *const plugin.Ctx, store: *Store, args: Value, queries: []con
     const owned = try results.toOwnedSlice(alloc);
     record.queries = owned;
     // Every retained field uses store.alloc; the request may end immediately.
-    _ = try store.retain(record);
-    return owned;
+    // The newest record of the store can be another call's by now.
+    return .{ .id = try store.retain(record), .queries = owned };
 }
 
 /// `search()` for the curator window (P23-C): one query over the providers a
@@ -1291,6 +1327,8 @@ const FetchedImages = struct {
 
 fn runFetchContent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
     const store = ctx.web_access orelse return notConfigured(ctx, "fetch_content");
+    store.enter();
+    defer store.leave();
     var urls: std.ArrayList([]const u8) = .empty;
     defer urls.deinit(ctx.alloc);
     if (argString(args, "url")) |url| try urls.append(ctx.alloc, url);
@@ -1633,6 +1671,8 @@ const Source = struct {
 
 fn runSourceCheck(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
     const store = ctx.web_access orelse return notConfigured(ctx, "source_check");
+    store.enter();
+    defer store.leave();
     const claim = argString(args, "claim") orelse {
         return errorOutcome(ctx, try ctx.alloc.dupe(u8, "Error: 'claim' is required."), ErrorDetails{ .@"error" = "Missing claim" });
     };
@@ -2082,6 +2122,8 @@ fn runGetSearchContent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
 
 fn getSearchContent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcome {
     const store = ctx.web_access orelse return notConfigured(ctx, "get_search_content");
+    store.enter();
+    defer store.leave();
     const response_id = argString(args, "responseId") orelse return invalidArgs(ctx, "get_search_content");
     // `normalizeFindMode` runs first (`index.ts:704-706`): a bad mode throws
     // before any record lookup or index check.
@@ -2641,6 +2683,71 @@ const FetchContentDetails = struct {
 // ---------------------------------------------------------------------------
 // ENV-WIN: an endpoint read from the environment, kept by the store.
 // ---------------------------------------------------------------------------
+
+test "PZZ parallel searches each answer with their own id" {
+    const alloc = std.testing.allocator;
+    const Search = struct {
+        fn run(store: *Store, n: usize, err: *?anyerror) void {
+            for (0..12) |i| once(store, n, i) catch |e| {
+                err.* = e;
+                return;
+            };
+        }
+        fn once(store: *Store, n: usize, i: usize) !void {
+            var buf: [96]u8 = undefined;
+            // A provider pz does not have fails at once, and is kept all the same.
+            const raw = try std.fmt.bufPrint(&buf, "{{\"query\":\"q{d}-{d}\",\"provider\":\"nobody\"}}", .{ n, i });
+            const args = try std.json.parseFromSlice(Value, alloc, raw, .{});
+            defer args.deinit();
+            const ctx = plugin.Ctx{ .alloc = alloc, .web_access = store, .now_ms = 1 };
+            const out = try runSearch(&ctx, args.value);
+            defer out.deinit(alloc);
+            const details = try std.json.parseFromSlice(Value, alloc, out.details_json.?, .{});
+            defer details.deinit();
+            store.enter();
+            defer store.leave();
+            const record = store.find(details.value.object.get("searchId").?.string) orelse return error.LostRecord;
+            try std.testing.expectEqualStrings(args.value.object.get("query").?.string, record.queries[0].query);
+        }
+        // The run's mirror is slow, which is when another search can end.
+        fn mirror(_: ?*const anyopaque, _: *const Record) void {
+            iog.sleepNs(100 * std.time.ns_per_us) catch {};
+        }
+    };
+    var store = Store.init(alloc);
+    defer store.deinit();
+    store.on_retain = .{ .func = Search.mirror };
+    var threads: [4]std.Thread = undefined;
+    var errs: [4]?anyerror = @splat(null);
+    for (&threads, &errs, 0..) |*thread, *err, n| thread.* = try std.Thread.spawn(.{}, Search.run, .{ &store, n, err });
+    for (threads) |thread| thread.join();
+    for (errs) |err| if (err) |e| return e;
+}
+
+test "PZZ a page stays readable while a call uses it, and is freed after" {
+    const alloc = std.testing.allocator;
+    var store = Store.init(alloc);
+    defer store.deinit();
+    const old = try store.retain(.{ .id = try alloc.dupe(u8, "old"), .kind = .fetched, .at_ms = 1 });
+    store.enter();
+    store.enter();
+    const read = store.find("old").?;
+    for (0..Store.max_records) |i| {
+        _ = try store.retain(.{ .id = try std.fmt.allocPrint(alloc, "n{d}", .{i}), .kind = .fetched, .at_ms = 2 });
+    }
+    // Pushed out by age, replaced by id, deleted by the person, cleared.
+    try std.testing.expect(store.find("old") == null);
+    const again = store.find("n7").?;
+    _ = try store.retain(.{ .id = try alloc.dupe(u8, "n7"), .kind = .search, .at_ms = 3 });
+    try std.testing.expect(store.delete("n8"));
+    store.clear();
+    store.leave();
+    try std.testing.expectEqualStrings("old", read.id);
+    try std.testing.expectEqualStrings("old", old);
+    try std.testing.expectEqual(Kind.fetched, again.kind);
+    store.leave();
+    try std.testing.expect(store.retired == null);
+}
 
 test "PZZ parallel fetches keep every page and mirror each one once" {
     const alloc = std.testing.allocator;

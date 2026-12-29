@@ -193,14 +193,16 @@ pub const Run = struct {
     activity: bool = false,
 };
 
-/// What a child is doing now, for the live UI only. It travels as the text of
-/// an `activity` output, never in a result, a session or the model's context.
+/// What a child is doing now, for the UI. It travels as the text of an
+/// `activity` output and never enters the answer, the usage or the model's
+/// context. The two counters end up in the details of the parent's tool result,
+/// which only the UI reads. A field added later is skipped by an older parent.
 pub const Activity = struct {
     /// The tool the child started last. Empty until the first one.
     tool: []const u8 = "",
     /// The argument that says what the tool works on: a path, a command, a URL.
     detail: []const u8 = "",
-    /// Tools started so far.
+    /// Tools started so far, over the whole run.
     tools: u32 = 0,
     /// Tokens of the child's latest provider request, answer included.
     tokens: u64 = 0,
@@ -1684,7 +1686,7 @@ pub const ChildProc = struct {
                     if (out.kind.transient()) {
                         if (previews) |stream| switch (out.kind) {
                             .activity => if (stream.activity_fn) |push| {
-                                const record = try std.json.parseFromSlice(Activity, scratch.allocator(), out.text, .{});
+                                const record = try std.json.parseFromSlice(Activity, scratch.allocator(), out.text, .{ .ignore_unknown_fields = true });
                                 try push(stream.cb, record.value);
                             },
                             else => if (stream.preview_fn) |push| try push(stream.cb, out.text),
@@ -4509,7 +4511,7 @@ test "PZZ activity reaches its own callback and never the result" {
             self.tools = now.tools;
         }
     };
-    const said = "{\"tool\":\"read\",\"detail\":\"src/a.zig\",\"tools\":3,\"tokens\":9}";
+    const said = "{\"tool\":\"read\",\"detail\":\"src/a.zig\",\"tools\":3,\"tokens\":9,\"later\":true}";
     for ([_]bool{ true, false }) |listening| {
         var child: ChildProc = undefined;
         try FleetRpcPipe.init(&child);

@@ -814,7 +814,7 @@ test "P20 a child's request names the parent's pi profile, or that the parent is
     try std.testing.expect(!plain.native);
 }
 
-test "PZZ activity counts tools over every turn and a new tool ends the text before it" {
+test "PZZ activity a new tool ends the text before it" {
     var job = subagents.Job{ .id = "", .agent_id = "", .prompt = "", .request_id = "" };
     job.updateLive(.{ .tool = "read", .detail = "a.zig", .tools = 1 });
     job.updateLive(.{ .tool = "grep", .detail = "needle", .tools = 2, .tokens = 900 });
@@ -824,8 +824,7 @@ test "PZZ activity counts tools over every turn and a new tool ends the text bef
     try std.testing.expect(job.replying.load(.acquire));
     job.updateLive(.{ .tool = "bash", .detail = "ls", .tools = 3, .tokens = 950 });
     try std.testing.expect(!job.replying.load(.acquire));
-    // A steer message starts another turn, which counts from one again.
-    job.updateLive(.{ .tool = "write", .detail = "b.zig", .tools = 1 });
+    job.updateLive(.{ .tool = "write", .detail = "b.zig", .tools = 4 });
     const now = job.liveCopy();
     try std.testing.expectEqual(@as(u32, 4), now.tools);
     try std.testing.expectEqual(@as(u64, 950), now.tokens);
