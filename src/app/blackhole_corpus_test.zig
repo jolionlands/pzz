@@ -135,6 +135,12 @@ test "IO-29 corpus checks session locks but leaves pending buffer JSON alone" {
     const opts: corpus_mod.Options = .{ .cwd = "/work", .session_dir = root, .agent_dir = root };
     const corpus = try corpus_mod.build(a, opts, .{});
     try std.testing.expectEqual(@as(usize, 1), corpus.observations.len);
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "s.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionBusy, corpus_mod.build(a, opts, .{}));
+    }
     try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
     try std.testing.expectError(error.SessionBusy, corpus_mod.build(a, opts, .{}));
 }

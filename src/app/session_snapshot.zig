@@ -12,7 +12,12 @@ pub fn open(dir: std.Io.Dir, name: []const u8) !std.Io.File {
 pub fn read(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8, max: usize) ![]u8 {
     const file = try open(dir, name);
     defer file.close(iog.get());
-    return iog.readFileAllocHandle(alloc, file, max);
+    const bytes = try iog.readFileAllocHandle(alloc, file, max);
+    errdefer alloc.free(bytes);
+    // An import or export may name a copy or a Windows short name. A
+    // binary undo record must never reach the session parser under an alias.
+    if (std.mem.startsWith(u8, bytes, "pzundo")) return error.SessionBusy;
+    return bytes;
 }
 
 pub fn readPath(alloc: std.mem.Allocator, path: []const u8, max: usize) ![]u8 {

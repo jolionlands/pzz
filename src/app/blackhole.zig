@@ -1842,17 +1842,19 @@ fn scanPendingFiles(arena: Allocator, agent_dir: []const u8) ![]PendingFile {
 
 /// `scanSessionDir` (`src/om/cleanup.ts:109-150`): recursive walk; a `.jsonl`
 /// whose first line is a `session` header with a non-empty id contributes it.
-/// As in the package, skip unreadable directories and corrupt files. A busy
-/// session stops the scan so its pending data cannot be reported as orphaned.
+/// Missing session directories and corrupt headers carry no IDs. A failed
+/// scan or a refused snapshot cannot establish that a pending file is orphaned.
 fn scanSessionDir(arena: Allocator, root: []const u8, ids: *std.StringHashMapUnmanaged(void)) !void {
     var stack: std.ArrayList([]const u8) = .empty;
     try stack.append(arena, root);
     while (stack.pop()) |current| {
-        var dir = std.Io.Dir.cwd().openDir(iog.get(), current, .{ .iterate = true }) catch continue;
+        var dir = std.Io.Dir.cwd().openDir(iog.get(), current, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
         defer dir.close(iog.get());
         var it = dir.iterate();
-        while (true) {
-            const entry = (it.next(iog.get()) catch break) orelse break;
+        while (try it.next(iog.get())) |entry| {
             switch (entry.kind) {
                 .directory => try stack.append(arena, try std.fs.path.join(arena, &.{ current, entry.name })),
                 .file => if (std.mem.endsWith(u8, entry.name, ".jsonl")) {
@@ -1865,10 +1867,7 @@ fn scanSessionDir(arena: Allocator, root: []const u8, ids: *std.StringHashMapUnm
 }
 
 fn sessionHeaderId(arena: Allocator, dir: std.Io.Dir, name: []const u8) !?[]const u8 {
-    const file = session_snapshot.open(dir, name) catch |err| switch (err) {
-        error.SessionBusy, error.OutOfMemory => return err,
-        else => return null,
-    };
+    const file = try session_snapshot.open(dir, name);
     defer iog.close(file);
     // Leave the rest of the session on disk and release the snapshot promptly.
     var buffer: [8192]u8 = undefined;
@@ -1876,7 +1875,7 @@ fn sessionHeaderId(arena: Allocator, dir: std.Io.Dir, name: []const u8) !?[]cons
     var first: std.Io.Writer.Allocating = .init(arena);
     _ = reader.interface.streamDelimiterEnding(&first.writer, '\n') catch |err| switch (err) {
         error.WriteFailed => return error.OutOfMemory,
-        error.ReadFailed => return null,
+        error.ReadFailed => return err,
     };
     const header = std.json.parseFromSliceLeaky(Value, arena, first.written(), .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

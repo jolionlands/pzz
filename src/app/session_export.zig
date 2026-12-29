@@ -244,10 +244,17 @@ test "IO-29 standalone HTML export reports a pending source as busy" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try iog.writeFile(tmp.dir, "s.jsonl", "torn");
-    try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
     const source = try iog.realpathAlloc(a, tmp.dir, "s.jsonl");
     defer a.free(source);
     var diagnostic: Diagnostic = .{};
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "s.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionUnreadable, exportSessionDiagnostic(a, .{ .session_path = source }, &diagnostic));
+        try std.testing.expectEqual(error.SessionBusy, diagnostic.cause.?);
+    }
+    try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
     try std.testing.expectError(error.SessionUnreadable, exportSessionDiagnostic(a, .{ .session_path = source }, &diagnostic));
     try std.testing.expectEqual(error.SessionBusy, diagnostic.cause.?);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(iog.get(), "s.html", .{}));

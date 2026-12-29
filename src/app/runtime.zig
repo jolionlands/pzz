@@ -16912,8 +16912,16 @@ test "IO-29 recall, statistics and raw export refuse an uncommitted session" {
     const dir = try iog.realpathAlloc(a, tmp.dir, ".");
     const dest = try std.fs.path.join(a, &.{ dir, "out.jsonl" });
     try iog.writeFile(tmp.dir, "s.jsonl", "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\n");
-    try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
     try iog.writeFile(tmp.dir, "out.jsonl", "unchanged");
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "s.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionBusy, readBlackholeSession(a, dir, "s"));
+        try std.testing.expectError(error.SessionBusy, sessionStats(a, dir, "s", false, .{}));
+        try std.testing.expectError(error.SessionBusy, exportSessionJsonl(a, tmp.dir, "s", dest));
+    }
+    try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
     try std.testing.expectError(error.SessionBusy, readBlackholeSession(a, dir, "s"));
     try std.testing.expectError(error.SessionBusy, sessionStats(a, dir, "s", false, .{}));
     try std.testing.expectError(error.SessionBusy, exportSessionJsonl(a, tmp.dir, "s", dest));
@@ -17450,9 +17458,15 @@ test "IO-29 local import must not recover or publish provisional bytes" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try iog.writeFile(tmp.dir, "source.jsonl", "torn");
-    try iog.writeFile(tmp.dir, "source.jsonl.lock", "pending");
     const source = try iog.realpathAlloc(a, tmp.dir, "source.jsonl");
     defer a.free(source);
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "source.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionBusy, local_import.read(a, source, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    }
+    try iog.writeFile(tmp.dir, "source.jsonl.lock", "pending");
     try std.testing.expectError(error.SessionBusy, local_import.read(a, source, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
     const marker = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl.lock", a, .limited(64));
     defer a.free(marker);
@@ -17460,6 +17474,12 @@ test "IO-29 local import must not recover or publish provisional bytes" {
     const lock_path = try iog.realpathAlloc(a, tmp.dir, "source.jsonl.lock");
     defer a.free(lock_path);
     try std.testing.expectError(error.SessionBusy, local_import.read(a, lock_path, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    for ([_][]const u8{ "pzundo1\n", "pzundo2\n" }) |signature| {
+        try iog.writeFile(tmp.dir, "copied.loc", signature);
+        const copy = try iog.realpathAlloc(a, tmp.dir, "copied.loc");
+        defer a.free(copy);
+        try std.testing.expectError(error.SessionBusy, local_import.read(a, copy, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    }
 }
 
 fn confirmImport(a: std.mem.Allocator, hook: *core.tools.builtin.AskHook, path: []const u8, private: bool) !bool {
