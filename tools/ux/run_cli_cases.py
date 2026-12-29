@@ -26,9 +26,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 
-PI_BIN = "/home/user/.npm-global/bin/pi"
+PI_BIN = os.environ.get("PI_BIN") or "pi"
 PZ_BIN = os.path.join(ROOT, "zig-out", "bin", "pz")
-NODE_BIN_DIR = "/home/user/tools/node-v24.14.1-linux-x64/bin"
 
 STUB = os.path.join(HERE, "cli_stub.py")
 
@@ -108,7 +107,6 @@ def build_env(home, agent_dir):
     env = dict(os.environ)
     env["HOME"] = home
     env["PI_CODING_AGENT_DIR"] = agent_dir
-    env["PATH"] = NODE_BIN_DIR + os.pathsep + env.get("PATH", "")
     env["TERM"] = "dumb"
     env["NO_COLOR"] = "1"
     env["CI"] = "1"
@@ -173,8 +171,13 @@ def run_process(binary, argv, env, cwd, out_dir, stdin_text, timeout, sigint_aft
 
     out_chunks = []
     err_chunks = []
-    out_thread = threading.Thread(target=lambda: out_chunks.append(proc.stdout.read()))
-    err_thread = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()))
+
+    def drain(stream, chunks):
+        with stream:
+            chunks.append(stream.read())
+
+    out_thread = threading.Thread(target=drain, args=(proc.stdout, out_chunks))
+    err_thread = threading.Thread(target=drain, args=(proc.stderr, err_chunks))
     out_thread.start()
     err_thread.start()
 

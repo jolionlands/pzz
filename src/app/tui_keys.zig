@@ -7,16 +7,14 @@ const settings = @import("pi_settings.zig");
 pub const Action = enum {
     command_center,
     stop_turn,
+    voice,
 
     fn title(self: Action) []const u8 {
         return switch (self) {
             .command_center => "Open command center",
             .stop_turn => "Stop running turn",
+            .voice => "Dictation shortcut",
         };
-    }
-
-    fn other(self: Action) Action {
-        return if (self == .command_center) .stop_turn else .command_center;
     }
 };
 
@@ -27,6 +25,10 @@ pub const Shortcut = enum {
     f6,
     f7,
     f8,
+    alt_m,
+    alt_i,
+    alt_s,
+    off,
 
     fn fromKey(key: tui.editor.Key) ?Shortcut {
         return switch (key) {
@@ -36,6 +38,9 @@ pub const Shortcut = enum {
             .f6 => .f6,
             .f7 => .f7,
             .f8 => .f8,
+            .alt_m => .alt_m,
+            .alt_i => .alt_i,
+            .alt_s => .alt_s,
             else => null,
         };
     }
@@ -48,6 +53,10 @@ pub const Shortcut = enum {
             .f6 => "F6",
             .f7 => "F7",
             .f8 => "F8",
+            .alt_m => "Alt+M",
+            .alt_i => "Alt+I",
+            .alt_s => "Alt+S",
+            .off => "Off",
         };
     }
 
@@ -56,6 +65,7 @@ pub const Shortcut = enum {
             .left => action == .command_center,
             .escape => action == .stop_turn,
             .f5, .f6, .f7, .f8 => true,
+            .alt_m, .alt_i, .alt_s, .off => action == .voice,
         };
     }
 };
@@ -69,20 +79,33 @@ pub fn pathAlloc(a: std.mem.Allocator, profile: ?[]const u8, home: ?[]const u8) 
 pub const Bindings = struct {
     command_center: Shortcut = .left,
     stop_turn: Shortcut = .escape,
+    voice: Shortcut = .alt_m,
 
     fn get(self: Bindings, action: Action) Shortcut {
         return switch (action) {
             .command_center => self.command_center,
             .stop_turn => self.stop_turn,
+            .voice => self.voice,
         };
     }
 
-    // Honor user overrides for the two configurable commands.
-    fn fleet(self: Bindings) Shortcut {
-        for ([_]Shortcut{ .f6, .f7 }) |candidate| {
-            if (self.command_center != candidate and self.stop_turn != candidate) return candidate;
+    fn owner(self: Bindings, shortcut: Shortcut, except: ?Action) ?Action {
+        for (action_list) |action| {
+            if (except != action and self.get(action) == shortcut) return action;
         }
-        return .f8;
+        return null;
+    }
+
+    // Three actions can occupy at most three of the four function keys.
+    fn fleet(self: Bindings) Shortcut {
+        for ([_]Shortcut{ .f6, .f7, .f8 }) |candidate| {
+            if (self.owner(candidate, null) == null) return candidate;
+        }
+        return .f5;
+    }
+
+    pub fn voiceLabel(self: Bindings) ?[]const u8 {
+        return if (self.voice == .off) null else self.voice.label();
     }
 
     pub fn fleetLabel(self: Bindings) []const u8 {
@@ -116,7 +139,9 @@ pub const Bindings = struct {
                 @field(keys, @tagName(action)) = shortcut;
             }
         }
-        if (keys.command_center == keys.stop_turn) return error.ShortcutInUse;
+        for (action_list) |action| {
+            if (keys.owner(keys.get(action), action) != null) return error.ShortcutInUse;
+        }
         return keys;
     }
 
@@ -138,10 +163,11 @@ pub const Bindings = struct {
             pub fn apply(edit: @This(), arena: std.mem.Allocator, root: *std.json.Value) !void {
                 var latest = try fromJson(root.*);
                 if (!edit.shortcut.allowed(edit.action)) return error.InvalidKeybindings;
-                if (latest.get(edit.action.other()) == edit.shortcut) return error.ShortcutInUse;
+                if (latest.owner(edit.shortcut, edit.action) != null) return error.ShortcutInUse;
                 switch (edit.action) {
                     .command_center => latest.command_center = edit.shortcut,
                     .stop_turn => latest.stop_turn = edit.shortcut,
+                    .voice => latest.voice = edit.shortcut,
                 }
                 try root.object.put(arena, @tagName(edit.action), .{ .string = @tagName(edit.shortcut) });
                 edit.result.* = latest;
@@ -153,9 +179,15 @@ pub const Bindings = struct {
     }
 };
 
-const action_list = [_]Action{ .command_center, .stop_turn };
-const normal_hint = "Enter: rebind   R: reset selected   Esc: back";
-const capture_hint = "Press F5-F8   R: restore default   Esc: back";
+const action_list = std.enums.values(Action);
+const voice_choices = [_]Shortcut{ .alt_m, .alt_i, .alt_s, .f5, .f6, .f7, .f8, .off };
+const voice_rows = blk: {
+    var labels: [voice_choices.len][]const u8 = undefined;
+    for (voice_choices, &labels) |shortcut, *label| label.* = shortcut.label();
+    break :blk labels;
+};
+const normal_hint = "Enter edit  R reset  Esc";
+const capture_hint = "F5-F8  R reset  Esc back";
 
 pub const Panel = struct {
     alloc: std.mem.Allocator,
@@ -180,7 +212,7 @@ pub const Panel = struct {
             self.alloc.free(rows);
         }
         for (action_list, rows) |action, *row| {
-            row.* = try std.fmt.allocPrint(self.alloc, "{s}    {s}", .{ action.title(), self.bindings.label(action) });
+            row.* = try std.fmt.allocPrint(self.alloc, "{s}  {s}", .{ action.title(), self.bindings.label(action) });
             filled += 1;
         }
         var overlay = Overlay.initDyn(rows, "Keyboard shortcuts", .keys);
@@ -190,11 +222,18 @@ pub const Panel = struct {
         self.capture = null;
     }
 
+    pub fn openVoice(self: *Panel, ui: *tui.Ui) void {
+        self.beginCapture(ui, .voice);
+    }
+
     fn beginCapture(self: *Panel, ui: *tui.Ui, action: Action) void {
-        var overlay = Overlay.init(&.{"Choose a shortcut"}, 0);
+        var overlay = if (action == .voice)
+            Overlay.init(&voice_rows, std.mem.indexOfScalar(Shortcut, &voice_choices, self.bindings.voice) orelse 0)
+        else
+            Overlay.init(&.{"Choose a shortcut"}, 0);
         overlay.kind = .keys;
         overlay.title = action.title();
-        overlay.hint = capture_hint;
+        overlay.hint = if (action == .voice) "Enter save  R reset  Esc" else capture_hint;
         self.replace(ui, overlay);
         self.capture = action;
     }
@@ -207,18 +246,29 @@ pub const Panel = struct {
         self.bindings.assign(self.alloc, path, action, shortcut) catch |err| {
             if (err == error.OutOfMemory) return err;
             ui.ov.?.hint = switch (err) {
-                error.ShortcutInUse => if (action == .stop_turn) "Already assigned to Open command center. Choose another key." else "Already assigned to Stop running turn. Choose another key.",
+                error.ShortcutInUse => "Already assigned. Try again.",
                 error.WouldBlock => "Another PZ is saving shortcuts. Try again.",
                 else => "Save failed. Check the keybindings file and its permissions.",
             };
             return;
         };
         try self.menu(ui, action);
-        ui.ov.?.hint = "Saved   Enter: rebind   R: reset selected   Esc: back";
+        ui.ov.?.hint = "Saved  Enter edit  Esc back";
     }
 
     pub fn key(self: *Panel, ui: *tui.Ui, input: tui.editor.Key) !void {
+        if (input == .ctrl_c) {
+            self.capture = null;
+            self.replace(ui, null);
+            return;
+        }
         if (self.capture) |action| {
+            if (action == .voice) switch (input) {
+                .up, .ctrl_p => return ui.ov.?.up(),
+                .down, .ctrl_n => return ui.ov.?.down(),
+                .enter => return self.save(ui, action, voice_choices[ui.ov.?.sel]),
+                else => {},
+            };
             switch (input) {
                 .esc => return self.menu(ui, action),
                 .char => |cp| if (cp == 'r' or cp == 'R') return self.save(ui, action, (Bindings{}).get(action)),
@@ -227,7 +277,10 @@ pub const Panel = struct {
             if (Shortcut.fromKey(input)) |shortcut| {
                 if (shortcut.allowed(action)) return self.save(ui, action, shortcut);
             }
-            ui.ov.?.hint = "Choose F5-F8. R: restore default   Esc: back";
+            ui.ov.?.hint = if (action == .voice)
+                "Choose a listed key or Off"
+            else
+                "Choose F5-F8. R: restore default   Esc: back";
             return;
         }
         const action = action_list[ui.ov.?.sel];
@@ -314,4 +367,120 @@ test "PZZ fleet reserves a free key without changing stop or command center" {
     try std.testing.expect(bindings.opensFleet(.f8));
     try std.testing.expect(bindings.matches(.command_center, .f7));
     try std.testing.expect(bindings.matches(.stop_turn, .f6));
+}
+
+test "VOICE-KEY keyboard editor exposes dictation and offers a choice without pressing a function key" {
+    const a = std.testing.allocator;
+    var ui = try tui.Ui.init(a, 72, 20, "m", "p");
+    defer ui.deinit();
+    var bindings: Bindings = .{};
+    var panel: Panel = .{ .alloc = a, .bindings = &bindings, .path = null };
+    try panel.open(&ui);
+    try std.testing.expectEqual(3, ui.ov.?.dyn_items.?.len);
+    try panel.key(&ui, .down);
+    try panel.key(&ui, .down);
+    try std.testing.expectEqualStrings("Dictation shortcut  Alt+M", ui.ov.?.dyn_items.?[2]);
+    try panel.key(&ui, .enter);
+    try std.testing.expectEqualStrings("Dictation shortcut", ui.ov.?.title);
+    try std.testing.expectEqualStrings("Alt+I", ui.ov.?.items[1]);
+    try panel.key(&ui, .esc);
+    try panel.key(&ui, .esc);
+    try std.testing.expect(ui.ov == null);
+}
+
+test "VOICE-KEY rebind on disk respects other sessions and never hides the fleet" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const path = (try pathAlloc(a, dir, null)).?;
+    defer a.free(path);
+    try tmp.dir.writeFile(iog.get(), .{
+        .sub_path = "pz-keybindings.json",
+        .data = "{\"stop_turn\":\"f6\",\"other\":\"preserve-me\"}",
+    });
+    var first = try Bindings.load(a, path);
+    try std.testing.expect(first.matches(.voice, .alt_m));
+    try std.testing.expect(!first.matches(.voice, .f9));
+    var second = first;
+    try first.assign(a, path, .command_center, .f7);
+    try std.testing.expectError(error.ShortcutInUse, second.assign(a, path, .voice, .f7));
+    try std.testing.expect(second.matches(.voice, .alt_m));
+    try second.assign(a, path, .voice, .f8);
+    try std.testing.expect(second.matches(.command_center, .f7));
+    try std.testing.expect(second.matches(.stop_turn, .f6));
+    try std.testing.expect(second.matches(.voice, .f8));
+    try std.testing.expect(second.opensFleet(.f5));
+    try std.testing.expect(!second.opensFleet(.f8));
+    try std.testing.expectError(error.ShortcutInUse, first.assign(a, path, .stop_turn, .f8));
+    try std.testing.expectError(error.InvalidKeybindings, first.assign(a, path, .voice, .escape));
+    const saved = try Bindings.load(a, path);
+    try std.testing.expectEqualStrings("F8", saved.voiceLabel().?);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(iog.get(), path, a, .limited(512));
+    defer a.free(bytes);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, "preserve-me") != null);
+}
+
+test "VOICE-KEY arrows can disable and reset dictation without an assigned chord" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(dir);
+    const path = (try pathAlloc(a, null, dir)).?;
+    defer a.free(path);
+    var ui = try tui.Ui.init(a, 52, 18, "m", "p");
+    defer ui.deinit();
+    var bindings: Bindings = .{};
+    var panel: Panel = .{ .alloc = a, .bindings = &bindings, .path = path };
+    panel.openVoice(&ui);
+    try panel.key(&ui, .f9);
+    try std.testing.expect(panel.capture == .voice);
+    try std.testing.expect(bindings.matches(.voice, .alt_m));
+    try panel.key(&ui, .up);
+    try std.testing.expectEqualStrings("Off", ui.ov.?.items[ui.ov.?.sel]);
+    try panel.key(&ui, .enter);
+    try std.testing.expect(bindings.voiceLabel() == null);
+    try std.testing.expect((try Bindings.load(a, path)).voiceLabel() == null);
+    try panel.key(&ui, .enter);
+    try panel.key(&ui, .down);
+    try panel.key(&ui, .esc);
+    try std.testing.expect(bindings.voiceLabel() == null);
+    try panel.key(&ui, .{ .char = 'R' });
+    try std.testing.expect(bindings.matches(.voice, .alt_m));
+    try std.testing.expect((try Bindings.load(a, path)).matches(.voice, .alt_m));
+    try panel.key(&ui, .enter);
+    try panel.key(&ui, .alt_s);
+    try std.testing.expectEqualStrings("Alt+S", (try Bindings.load(a, path)).voiceLabel().?);
+    try panel.key(&ui, .ctrl_c);
+    try std.testing.expect(ui.ov == null);
+}
+
+test "VOICE-KEY a short or resized chooser keeps Off selected and its controls visible" {
+    const a = std.testing.allocator;
+    const Frame = @import("../modes/tui/frame.zig").Frame;
+    var ui = try tui.Ui.init(a, 80, 20, "m", "p");
+    defer ui.deinit();
+    var bindings: Bindings = .{ .voice = .off };
+    var panel: Panel = .{ .alloc = a, .bindings = &bindings, .path = null };
+    panel.openVoice(&ui);
+    for ([_]usize{ 20, 7, 9 }) |height| {
+        var frm = try Frame.init(a, 32, height);
+        defer frm.deinit(a);
+        try ui.ov.?.render(&frm);
+        var choice = false;
+        var controls = false;
+        for (0..height) |y| {
+            var row: [32]u8 = undefined;
+            for (&row, 0..) |*c, x| {
+                const cp = (try frm.cell(x, y)).cp;
+                c.* = if (cp <= 0x7f) @intCast(cp) else '?';
+            }
+            if (std.mem.indexOf(u8, &row, "> Off") != null) choice = true;
+            if (std.mem.indexOf(u8, &row, "Enter") != null and std.mem.indexOf(u8, &row, "Esc") != null) controls = true;
+        }
+        try std.testing.expect(choice);
+        try std.testing.expect(controls);
+    }
 }

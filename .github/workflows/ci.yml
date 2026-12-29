@@ -44,7 +44,7 @@ jobs:
           python3 tools/ci/leak_scan.py
 
   test-linux:
-    name: test (ubuntu-latest)
+    name: test (linux)
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -52,6 +52,11 @@ jobs:
       - name: install zig
         run: |
           set -euo pipefail
+          # A runner that keeps the pinned Zig at /opt/zig-<version> uses it; GitHub-hosted runners download it (sha256-pinned).
+          z="/opt/zig-${ZIG_VERSION}/zig"
+          if [ -x "$z" ] && [ "$("$z" version)" = "${ZIG_VERSION}" ]; then
+            echo "/opt/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"; exit 0
+          fi
           url="https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           curl -fsSL -o zig.tar.xz "$url"
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c -
@@ -67,7 +72,9 @@ jobs:
           zig build test -Dgit-hash="$(git rev-parse --short=12 HEAD)" "${filters[@]}" --summary all
 
   test-windows-x64:
-    name: test (windows-latest)
+    name: test (windows x64)
+    # GitHub-hosted Windows x64 runner (free for this public repository); runs when the repo variable PZ_WINDOWS_X64 is 'true'.
+    if: vars.PZ_WINDOWS_X64 == 'true'
     runs-on: windows-latest
     timeout-minutes: 180
     steps:
@@ -109,7 +116,9 @@ jobs:
           retention-days: 7
 
   test-windows-arm64:
-    name: test (windows-11-arm)
+    name: test (windows arm64)
+    # GitHub-hosted Windows ARM64 runner (free for this public repository); runs when the repo variable PZ_WINDOWS_ARM64 is 'true'.
+    if: vars.PZ_WINDOWS_ARM64 == 'true'
     runs-on: windows-11-arm
     timeout-minutes: 180
     steps:
@@ -159,6 +168,11 @@ jobs:
       - name: install zig
         run: |
           set -euo pipefail
+          # A runner that keeps the pinned Zig at /opt/zig-<version> uses it; GitHub-hosted runners download it (sha256-pinned).
+          z="/opt/zig-${ZIG_VERSION}/zig"
+          if [ -x "$z" ] && [ "$("$z" version)" = "${ZIG_VERSION}" ]; then
+            echo "/opt/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"; exit 0
+          fi
           curl -fsSL -o zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/zig"
@@ -171,3 +185,144 @@ jobs:
           name: pz-aarch64-windows-releasesafe
           path: zig-out/bin/pz.exe
           if-no-files-found: error
+
+  # Use one synthetic clip on every architecture. No microphone or personal recording.
+  voice-sample:
+    name: generate speech fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: synthesize a command
+        run: |
+          # GitHub-hosted Ubuntu does not ship espeak-ng; install it when the image lacks it.
+          command -v espeak-ng >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng; }
+          espeak-ng -v en-us -s 155 -w example.wav 'Please open the file and run the tests.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-speech
+          path: example.wav
+          if-no-files-found: error
+          retention-days: 1
+
+  voice-plan:
+    name: voice matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          WIN_X64: ${{ vars.PZ_WINDOWS_X64 }}
+          WIN_ARM64: ${{ vars.PZ_WINDOWS_ARM64 }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os
+          m = [{"runner": "ubuntu-latest", "os": "linux", "arch": "x86_64", "target": "x86_64-unknown-linux-gnu"}]
+          if os.environ.get("WIN_X64") == "true":
+              m.append({"runner": "windows-latest", "os": "windows", "arch": "x86_64", "target": "x86_64-pc-windows-msvc"})
+          if os.environ.get("WIN_ARM64") == "true":
+              m.append({"runner": "windows-11-arm", "os": "windows", "arch": "aarch64", "target": "aarch64-pc-windows-msvc"})
+          print("matrix=" + json.dumps(m))
+          EOF
+
+  voice:
+    name: voice (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    needs: [voice-sample, voice-plan]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.voice-plan.outputs.matrix) }}
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-speech
+      - name: Linux audio headers and rustup
+        if: runner.os == 'Linux'
+        run: |
+          # GitHub-hosted Ubuntu ships rustup but not the ALSA headers; install them when the image lacks them.
+          dpkg -s libasound2-dev >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev; }
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: install Rust
+        run: rustup toolchain install 1.100.1 --profile minimal --target ${{ matrix.target }}
+      - name: test audio capture and decoding
+        run: cargo test --release --locked --manifest-path src/voice/Cargo.toml -p pz-voice -p lct-engine --target ${{ matrix.target }} -- --show-output
+      - name: test pack integrity and replacement
+        run: python src/voice/test_pack.py
+      - name: bundle the pinned offline model
+        run: python src/voice/pack.py --os ${{ matrix.os }} --arch ${{ matrix.arch }} --out kit/voice
+      - name: transcribe the speech fixture and reject a damaged model
+        run: python src/voice/check_pack.py kit/voice example.wav
+      - name: stage the pinned CPU speech runtime
+        run: python src/voice/runtime_pack.py --os ${{ matrix.os }} --arch ${{ matrix.arch }} --out kit/voice-runtime
+      - name: check model installation, offline selection and silent speech rendering
+        run: python src/voice/check_models.py kit/voice example.wav
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: voice-runtime-${{ matrix.arch }}-windows
+          path: kit/voice-runtime/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: voice-${{ matrix.arch }}-windows
+          path: kit/voice/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-voice:
+    name: bundle offline voice (Windows ARM64)
+    needs: [build-aarch64-windows, voice]
+    # Needs the Windows ARM64 voice build, which runs when PZ_WINDOWS_ARM64 is 'true'.
+    if: vars.PZ_WINDOWS_ARM64 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pz-aarch64-windows-releasesafe
+          path: kit/
+      - uses: actions/download-artifact@v4
+        with:
+          name: voice-aarch64-windows
+          path: kit/voice/
+      - name: verify the assembled files
+        run: |
+          test -s kit/pz.exe && test -s kit/voice/pz-voice.exe
+          cp LICENSE kit/
+          cp docs/voice.md kit/VOICE.md
+          (cd kit/voice && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pz-aarch64-windows-voice
+          path: kit/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/download-artifact@v4
+        with:
+          name: voice-runtime-aarch64-windows
+          path: kit/voice-runtime/
+      - name: verify the optional speech runtime
+        run: |
+          test -s kit/voice-runtime/onnxruntime.dll
+          (cd kit/voice-runtime && sha256sum -c SHA256SUMS)
+          cp src/voice/REGISTRY.md kit/REGISTRY.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pz-aarch64-windows-voice-full
+          path: kit/
+          if-no-files-found: error
+          retention-days: 7

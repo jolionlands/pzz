@@ -86,6 +86,8 @@ const center_presence = @import("center_presence.zig");
 const center_sessions = @import("center_sessions.zig");
 const tui_mcp = @import("tui_mcp.zig");
 const tui_keys = @import("tui_keys.zig");
+const tui_voice = @import("tui_voice.zig");
+const tui_voice_models = @import("tui_voice_models.zig");
 const StartupVcs = @import("startup_vcs.zig").Candidates;
 const blackhole_overlay = @import("../modes/tui/blackhole_overlay.zig");
 /// Row P21: the owner's `pi-advisor-flow` 0.8.3 package, native.
@@ -1503,6 +1505,10 @@ const RuntimePolicy = struct {
     }
 };
 
+fn mcpPolicyPath(buf: *[256]u8, server: []const u8, tool: []const u8) ![]const u8 {
+    return std.fmt.bufPrint(buf, "runtime/mcp/{s}/{s}", .{ server, tool });
+}
+
 fn toolPolicyPath(alloc: std.mem.Allocator, buf: *[256]u8, name: []const u8, call: core.tools.Call) ![]const u8 {
     return switch (call.authorityArgs()) {
         .read => |args| args.path,
@@ -1517,7 +1523,7 @@ fn toolPolicyPath(alloc: std.mem.Allocator, buf: *[256]u8, name: []const u8, cal
         .ask => try std.fmt.bufPrint(buf, "runtime/tool/{s}", .{name}),
         .skill => |args| try std.fmt.bufPrint(buf, "runtime/skill/{s}", .{args.name}),
         .todo_read, .todo_write, .apply_patch => try std.fmt.bufPrint(buf, "runtime/tool/{s}", .{name}),
-        .mcp => |args| try std.fmt.bufPrint(buf, "runtime/mcp/{s}/{s}", .{ args.server, args.tool }),
+        .mcp => |args| try mcpPolicyPath(buf, args.server, args.tool),
         // A plugin tool that runs a program on another host shows the remote
         // effect, the way a bash call shows its command: P14's `ssh_run` is
         // `ssh <host> `<command>``, an extension that opens a URL keeps its name.
@@ -4656,6 +4662,7 @@ fn stdoutFd() std.posix.fd_t {
 const TuiHooks = struct {
     memory: ?*core.session.MemoryStore = null,
     stdin_fd: std.posix.fd_t = default_stdin_fd,
+    draw_fd: ?std.posix.fd_t = null,
     live: ?bool = null,
     raw_mode: bool = true,
     exit_on_idle: bool = false,
@@ -6701,6 +6708,10 @@ fn execWithIoTuiHooksOwned(
         defer alloc.free(startup_warnings);
         var tui_launch = tui_hooks;
         tui_launch.startup_warnings = startup_warnings;
+        // Only a real output terminal can show microphone state privately.
+        // A Pi profile can route the TUI to stderr when stdout is a pipe.
+        if (out == null and run_cmd.mode == .tui)
+            tui_launch.draw_fd = if (tui_writer == &stderr_bw.interface) iog.stderr().handle else stdoutFd();
         if (in_memory) tui_launch.memory = &memory_store;
 
         if (run_cmd.profile != null and tools_rt.pi != null) {
@@ -7938,7 +7949,7 @@ fn runTui(
     const safe_branch = try ensureUtf8OrSanitize(alloc, branch);
     defer if (safe_branch.owned) |o| alloc.free(o);
 
-    const tsz = tui_term.size(stdoutFd()) orelse tui_term.Size{ .w = 80, .h = 24 };
+    const tsz = tui_term.size(tui_hooks.draw_fd orelse stdoutFd()) orelse tui_term.Size{ .w = 80, .h = 24 };
     // A Pi-profile run that named no theme draws in pi's own palette (UX-37):
     // pi's default `system` theme is generated from the terminal, so pz uses
     // its indexed tier instead of a fixed rgb palette. The choice is made
@@ -8197,6 +8208,7 @@ fn runTui(
     // Keep input read ahead during a startup prompt for the live editor.
     var reader = tui_input.Reader.init(stdin_fd);
     defer reader.deinit();
+    reader.draw_fd = tui_hooks.draw_fd;
     var prompt_ask_ctx = PromptAskCtx{
         .ask_ui = &ask_ui_ctx,
         .reader = &reader,
@@ -8747,6 +8759,15 @@ fn runTui(
             .show_url = @import("mcp_cmd.zig").openInBrowser,
         } };
         defer mcp_panel.login.deinit();
+        var dictation: tui_voice.Session = .{ .bindings = &bindings };
+        defer dictation.close(&ui);
+        var voice_models: tui_voice_models.Session = .{
+            .offline = run_cmd.offline,
+            .keys_panel = &keys_panel,
+            .allow_keys = pol.allowsCmd("settings"),
+        };
+        defer voice_models.close(&ui);
+        var drain_voice_keys = false;
         var center_cache: center_index.Cache = .{};
         defer center_cache.deinit();
         var center_job: ?*center_index.Job = null;
@@ -8868,7 +8889,7 @@ fn runTui(
                     try ui.draw(out);
                 }
             }
-            if (foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
+            if (!dictation.active() and !voice_models.active() and foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
                 .sid = sid.*,
                 .model = model,
                 .provider_label = provider_label,
@@ -8897,7 +8918,7 @@ fn runTui(
             // P23-C: `pi-web-access` re-reads the new session's retained results on
             // `session_start` (`/resume`, `/fork`, `/new`; `index.ts:1813`).
             try web_access_cmds.syncSession(sid.*, iog.unixMilli());
-            if (foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
+            if (!dictation.active() and !voice_models.active() and foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
 
             // pi's `/resume` selector reads its rows in slices: one per pass,
             // and no wait for a key while files are left.
@@ -8905,7 +8926,7 @@ fn runTui(
                 _ = try reportLoadFailures(alloc, &ui);
                 try ui.draw(out);
             };
-            reader.wait_override_ms = loopWaitMs(startup_anim.active, &ui);
+            reader.wait_override_ms = if (dictation.active() or voice_models.active()) 50 else loopWaitMs(startup_anim.active, &ui);
             const ev = if (builtin.is_test and tui_hooks.test_hooks != null and tui_hooks.test_hooks.?.next_event != null)
                 tui_hooks.test_hooks.?.next_event.?(tui_hooks.test_hooks.?.context, &test_view)
             else
@@ -8914,6 +8935,80 @@ fn runTui(
             // EOF can finish a partial paste. Do not redraw or submit it.
             // Leave through the normal cancel and join defers.
             if (reader.input_closed) return;
+            if (drain_voice_keys) {
+                // A cancellation can leave more than one input window queued.
+                drain_voice_keys = try reader.voiceTypeahead();
+                if (reader.input_closed) return;
+                switch (ev) {
+                    .err, .notify, .resize, .none => {},
+                    else => continue,
+                }
+            }
+            const voice_busy = live_turn.isBusy() or settings_turn.current != null or foreground.job != null or pending.total() != 0;
+            if (voice_models.active()) {
+                const now = core.loop.RequestClock.now();
+                const typeahead = try reader.voiceTypeahead();
+                if (reader.input_closed) return;
+                var record = false;
+                if (voice_busy or !pol.allowsCmd("voice") or ui.ov == null or ui.ov.?.kind != .voice) {
+                    try voice_models.end(&ui, "Voice cancelled because the active task changed.");
+                } else switch (ev) {
+                    .key => |k| record = try voice_models.key(&ui, k, now, typeahead),
+                    .resize => |s| if (s.w < 32 or s.h < 7) {
+                        try voice_models.end(&ui, "Voice cancelled. Widen the terminal to show voice controls.");
+                    },
+                    else => {},
+                }
+                const changed = try voice_models.tick(&ui, now, typeahead);
+                if (!voice_models.active()) {
+                    drain_voice_keys = typeahead;
+                    ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
+                    try ui.updatePreview();
+                }
+                if (record) {
+                    const display = if (tui_hooks.draw_fd) |fd| (if (isTtyFd(fd)) tui_term.size(fd) else null) else null;
+                    if (display != null and display.?.w >= 18 and display.?.h >= 2) {
+                        try dictation.start(alloc, &ui, .shortcut, pol.allowsCmd("voice"), voice_busy, now);
+                        // Let the recorder see an immediate Escape or Ctrl+C.
+                        if (dictation.active()) drain_voice_keys = false;
+                    } else try ui.tr.infoText("Voice needs a visible terminal.");
+                }
+                if (changed or !voice_models.active() or ev == .key) try ui.draw(out);
+                switch (ev) {
+                    .err, .resize, .notify => {},
+                    else => continue,
+                }
+            }
+            // While the microphone owns the keyboard, a finish keystroke
+            // must not also send, queue, clear or execute the resulting draft.
+            if (dictation.active()) {
+                if (voice_busy or ui.ov != null) {
+                    dictation.close(&ui);
+                    try ui.tr.infoText("Voice cancelled because the active task changed.");
+                } else switch (ev) {
+                    .key => |k| try dictation.key(&ui, k, core.loop.RequestClock.now()),
+                    .resize => |s| if (s.w < 18 or s.h < 2) {
+                        dictation.close(&ui);
+                        try ui.tr.infoText("Voice cancelled. Widen the terminal to show recording controls.");
+                    },
+                    else => {},
+                }
+                // Check the terminal as well as the current read before accepting
+                // a transcript or giving the composer a chance to submit it.
+                const typeahead = try reader.voiceTypeahead();
+                if (reader.input_closed) return;
+                const changed = try dictation.tickInput(&ui, core.loop.RequestClock.now(), typeahead);
+                if (!dictation.active()) {
+                    drain_voice_keys = typeahead;
+                    ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
+                    try ui.updatePreview();
+                }
+                if (changed or !dictation.active() or ev == .key) try ui.draw(out);
+                switch (ev) {
+                    .err, .resize, .notify => {},
+                    else => continue,
+                }
+            }
             switch (ev) {
                 .key => |key| {
                     // Any key snaps the crest's intro to its settled frame;
@@ -8926,6 +9021,38 @@ fn runTui(
                         if (!ui.ed.searchingHistory() and foreground.job == null) {
                             ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                             try ui.updatePreview();
+                        }
+                        try ui.draw(out);
+                        continue;
+                    }
+                    // Only the direct key or a literal local command can
+                    // open a microphone. Prompts, RPC and startup cannot.
+                    const dictate = bindings.matches(.voice, key);
+                    if (ui.ov == null and (dictate or
+                        (key == .enter and std.mem.eql(u8, localDraftCommand(ui.editorText()) orelse "", "voice"))))
+                    {
+                        last_cancel_ms = 0;
+                        const display = if (tui_hooks.draw_fd) |fd| (if (isTtyFd(fd)) tui_term.size(fd) else null) else null;
+                        if (display == null) {
+                            try ui.tr.infoText("Voice needs a visible terminal. Run pz without redirecting the display.");
+                        } else if (display.?.w < 18 or display.?.h < 2) {
+                            try ui.tr.infoText("Voice: widen the terminal to show recording controls.");
+                        } else if (key == .enter and !std.mem.eql(u8, std.mem.trim(u8, ui.editorText(), " \t"), "/voice record")) {
+                            const typeahead = try reader.voiceTypeahead();
+                            if (reader.input_closed) return;
+                            try voice_models.start(&ui, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now(), typeahead);
+                            if (!voice_models.active()) {
+                                ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
+                                try ui.updatePreview();
+                            }
+                        } else {
+                            try dictation.start(alloc, &ui, if (dictate) .shortcut else .command, pol.allowsCmd("voice"), voice_busy, core.loop.RequestClock.now());
+                        }
+                        // Even a refused start (for example, no speech pack)
+                        // must not pass an already queued Enter to the draft.
+                        if (!dictation.active() and !voice_models.active()) {
+                            drain_voice_keys = try reader.voiceTypeahead();
+                            if (reader.input_closed) return;
                         }
                         try ui.draw(out);
                         continue;
@@ -9439,6 +9566,7 @@ fn runTui(
                                         ui.ov.?.deinit(alloc);
                                         ui.ov = null;
                                     },
+                                    .voice => voice_models.close(&ui),
                                     .preset => {
                                         // P18: the preset the picker names.
                                         const state = spark.published();
@@ -13897,6 +14025,7 @@ fn handleSlashCommandWithStore(
             const rows: usize = if (resume_view) |view| view.ui.transcriptHeight() else 0;
             try writeSlashHelp(out, width, rows);
         },
+        .voice => try out.writeAll("Use /voice for models, /voice record to dictate or /voice key to change the shortcut in the interactive composer.\n"),
         .quit, .exit => return .quit,
         .session => {
             const context_only = std.mem.eql(u8, cmd, "context");
@@ -14670,6 +14799,7 @@ fn handleSlashCommandWithStore(
             var shortcuts: tui_hotkeys.ComposerKeys = .{};
             if (resume_view) |view| if (view.keys_panel) |panel| {
                 shortcuts.center = panel.bindings.label(.command_center);
+                shortcuts.voice = panel.bindings.voiceLabel();
                 if (panel.bindings.stop_turn != .escape) shortcuts.stop = panel.bindings.label(.stop_turn);
             };
             if (pi_layout) {
@@ -15423,7 +15553,7 @@ fn buildPiSettingsOverlay(alloc: std.mem.Allocator, run_cmd: *const cli.Run) !tu
     rows[initialized] = .{
         .id = "pz-keys",
         .label = "Keys",
-        .description = "Change keyboard shortcuts for the command center and stopping a turn.",
+        .description = "Change shortcuts for dictation, the command center and stopping a turn.",
         .value = try alloc.dupe(u8, "Edit shortcuts"),
         .values = &.{},
     };
@@ -16607,6 +16737,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "hotkeys", .desc = "Keyboard shortcuts" },
     // B5: both pickers offer these two; the list names them too.
     .{ .name = "keys", .desc = "Edit keyboard shortcuts" },
+    .{ .name = "voice", .desc = "Voice models, playback and dictation (/voice key)" },
     .{ .name = "image", .usage = "<path>", .desc = "Preview a local image" },
     // `/exit` is `/quit` under its other name, and the list spells both.
     .{ .name = "quit", .alias = "exit", .desc = "Exit" },
@@ -19195,7 +19326,7 @@ fn reservedLocalAction(text: []const u8) bool {
     const name = localDraftCommand(text) orelse return false;
     const cmd = resources.slash_cmd_map.get(name) orelse return false;
     return switch (cmd) {
-        .clone, .import, .trust, .llama => true,
+        .clone, .import, .trust, .llama, .voice => true,
         else => false,
     };
 }
@@ -31970,17 +32101,18 @@ const HubTurn = struct {
         // workflow set is the only name test. Plan and policy below are the pz-side checks.
         const known = wf.fromRemote(remote) orelse return error.HubUnsupportedAuthority;
         var public_buf: [64]u8 = undefined;
-        const public_name = std.fmt.bufPrint(&public_buf, "{s}{s}", .{ hubnames.real("hub_"), wf.remoteName(known) }) catch return error.HubUnsupportedAuthority;
+        const server = hubnames.current().hub;
+        const public_name = std.fmt.bufPrint(&public_buf, "{s}_{s}", .{ server, wf.remoteName(known) }) catch return error.HubUnsupportedAuthority;
         const runtime = self.runtime orelse return error.HubAdmissionRequired;
         const pol = self.pol orelse return error.HubAdmissionRequired;
         try @import("../core/plan_guard.zig").check(runtime.plan.mode(), .{
-            .mcp = .{ .server = hubnames.real("hub"), .tool = remote, .args_json = "" },
+            .mcp = .{ .server = server, .tool = remote, .args_json = "" },
         });
         if (pol.enforced()) {
             // This exact MCP namespace is the same path used by the app wrapper.
             // No file samples, model fields, headers or remote principal are grants.
             var buf: [256]u8 = undefined;
-            const path = try std.fmt.bufPrint(&buf, "runtime/mcp/hub/{s}", .{remote});
+            const path = try mcpPolicyPath(&buf, server, remote);
             if (core.policy.evaluateKind(pol.resolved.doc.rules, path, public_name, "mcp") != .allow)
                 return error.PolicyDenied;
             // A pz policy bounds this session's own tools. A daemon worker runs its own tools,
@@ -33066,6 +33198,41 @@ test "P09 Pi pre-check and validation failures return the exact text with zero w
     }
 }
 
+test "HUBNAMES admission uses the configured server for allow and deny rules" {
+    try hubnames.configure(.{ .hub = "portal" });
+    defer {
+        hubnames.reset();
+        config.applyHubNames();
+    }
+    config.applyHubNames();
+    const alloc = std.testing.allocator;
+    var rt = core.tools.builtin.Runtime.init(.{ .alloc = alloc });
+    defer rt.deinit();
+    var pol = noopPolicy();
+    pol.resolved.has_files = true;
+    var owner = try HubTurn.capture(alloc, "named-policy");
+    defer owner.deinit();
+    try owner.install(&rt, &pol);
+    const native = rt.hub_admission.?;
+    const empty: std.json.Value = .{ .object = .empty };
+
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/mcp/portal/subagent_status", .tool = "portal_subagent_status", .kind = "mcp", .effect = .allow },
+    };
+    _ = try native.admit(native.context, alloc, "subagent_status", empty);
+    try std.testing.expectError(error.PolicyDenied, native.admit(native.context, alloc, "subagent_results", empty));
+
+    pol.resolved.doc.rules = &.{
+        .{ .pattern = "runtime/mcp/portal/subagent_status", .effect = .deny },
+        .{ .pattern = "**", .effect = .allow },
+    };
+    try std.testing.expectError(error.PolicyDenied, native.admit(native.context, alloc, "subagent_status", empty));
+    try std.testing.expectError(error.HubUnrepresentableDelegation, native.admit(native.context, alloc, "subagent_spawn", empty));
+
+    pol.resolved.doc.rules = &.{.{ .pattern = "runtime/mcp/hub/*", .effect = .allow }};
+    try std.testing.expectError(error.PolicyDenied, native.admit(native.context, alloc, "subagent_status", empty));
+}
+
 test "P09 Plan and policy denial cover all twenty names before any daemon work" {
     var fixture = try Mw03c.Fixture.init();
     defer fixture.deinit();
@@ -33304,6 +33471,18 @@ test "MW03C LiveTurn retains owned context through actual thread completion and 
 fn commandPickerSubmits(text: []const u8, selected: []const u8) bool {
     return std.mem.indexOfScalar(u8, text, ' ') != null or
         (std.mem.startsWith(u8, text, "/") and std.mem.eql(u8, text[1..], selected));
+}
+
+test "VOICE-FLOW local only, reserved ahead of templates and never queued" {
+    try std.testing.expect(resources.templateReserved("voice"));
+    try std.testing.expect(reservedLocalAction("/voice"));
+    try std.testing.expect(reservedLocalAction("  /voice some words"));
+    try std.testing.expect(!reservedLocalAction("review /voice"));
+    try std.testing.expect(!reservedLocalAction("/voiceover"));
+    const picker = tui_cmdpicker.Picker.update("voice") orelse return error.TestUnexpectedResult;
+    const pi = tui_cmdpicker.Picker.updatePi("voice") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("voice", picker.selected().name);
+    try std.testing.expectEqualStrings("voice", pi.selected().name);
 }
 
 test "/model typed in full is the picker's selection and Enter submits it" {

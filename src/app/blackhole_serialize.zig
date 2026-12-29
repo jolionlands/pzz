@@ -30,7 +30,15 @@ const SysTime = extern struct { year: u16, month: u16, wday: u16, day: u16, hour
 
 fn calendar(buf: *[16]u8, year: i64, month: i64, day: i64, hour: i64, minute: i64) []const u8 {
     if (year < 0 or year > 9999 or month < 1 or month > 12 or day < 1 or day > 31 or hour < 0 or hour > 23 or minute < 0 or minute > 59) return unknown;
-    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ year, month, day, hour, minute }) catch unknown;
+    // Zig 0.17 includes a sign for positive signed values. The local date
+    // needs all 16 bytes for digits and separators.
+    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{
+        @as(u16, @intCast(year)),
+        @as(u8, @intCast(month)),
+        @as(u8, @intCast(day)),
+        @as(u8, @intCast(hour)),
+        @as(u8, @intCast(minute)),
+    }) catch unknown;
 }
 
 fn winLocal(buf: *[16]u8, secs: i64) []const u8 {
@@ -71,55 +79,20 @@ fn digits(s: []const u8) ?i64 {
 /// Pi ISO instant with Z or a numeric zone. Fractional seconds are truncated to
 /// milliseconds like Date; invalid syntax returns null rather than implying UTC.
 pub fn isoMs(iso: []const u8) ?i64 {
-    if (iso.len < 20 or iso[4] != '-' or iso[7] != '-' or iso[10] != 'T' or iso[13] != ':' or iso[16] != ':') return null;
-    const y = digits(iso[0..4]) orelse return null;
-    const mo = digits(iso[5..7]) orelse return null;
-    const d = digits(iso[8..10]) orelse return null;
-    const h = digits(iso[11..13]) orelse return null;
-    const mi = digits(iso[14..16]) orelse return null;
-    const sec = digits(iso[17..19]) orelse return null;
-    if (mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or sec > 59) return null;
-    var at: usize = 19;
-    var frac: i64 = 0;
-    if (iso[at] == '.') {
-        at += 1;
-        const first = at;
-        var scale: i64 = 100;
-        while (at < iso.len and std.ascii.isDigit(iso[at])) : (at += 1) {
-            if (scale != 0) {
-                frac += (iso[at] - '0') * scale;
-                scale = @divTrunc(scale, 10);
-            }
-        }
-        if (at == first) return null;
-    }
-    if (at >= iso.len) return null;
+    if (iso.len < 20 or iso[10] != 'T') return null;
+    const at = 19 + (std.mem.indexOfAny(u8, iso[19..], "Z+-") orelse return null);
+    const utc = pi.isoToUnixMs(iso[0..at]) orelse return null;
     const zone = iso[at..];
-    var offset: i64 = 0;
-    if (std.mem.eql(u8, zone, "Z")) {
-        // UTC.
-    } else {
-        if ((zone.len != 6 and zone.len != 5) or (zone[0] != '+' and zone[0] != '-')) return null;
-        const zh = digits(zone[1..3]) orelse return null;
-        const zm = if (zone.len == 6) blk: {
-            if (zone[3] != ':') return null;
-            break :blk digits(zone[4..6]) orelse return null;
-        } else digits(zone[3..5]) orelse return null;
-        if (zh > 23 or zm > 59) return null;
-        offset = (zh * 60 + zm) * 60 * (if (zone[0] == '+') @as(i64, 1) else -1);
-    }
-    return (civilSecs(y, mo, d, h, mi, sec) - offset) * 1000 + frac;
-}
-
-fn civilSecs(y: i64, mo: i64, d: i64, h: i64, mi: i64, sec: i64) i64 {
-    const yy = if (mo <= 2) y - 1 else y;
-    const era = @divFloor(yy, 400);
-    const yoe = yy - era * 400;
-    const mp = @mod(mo + 9, 12);
-    const doy = @divFloor(153 * mp + 2, 5) + d - 1;
-    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-    const days = era * 146097 + doe - 719468;
-    return ((days * 24 + h) * 60 + mi) * 60 + sec;
+    if (std.mem.eql(u8, zone, "Z")) return utc;
+    if ((zone.len != 6 and zone.len != 5) or (zone[0] != '+' and zone[0] != '-')) return null;
+    const zh = digits(zone[1..3]) orelse return null;
+    const zm = if (zone.len == 6) blk: {
+        if (zone[3] != ':') return null;
+        break :blk digits(zone[4..6]) orelse return null;
+    } else digits(zone[3..5]) orelse return null;
+    if (zh > 23 or zm > 59) return null;
+    const offset = (zh * 60 + zm) * 60_000;
+    return if (zone[0] == '+') utc - offset else utc + offset;
 }
 
 pub fn fmtLocalIso(buf: *[16]u8, iso: []const u8) []const u8 {
@@ -203,11 +176,15 @@ fn make(id: []const u8, kind: loop.Kind, toks: u64, text: []const u8, t: []const
 
 fn timestampMs(value: ?Value) ?i64 {
     const v = value orelse return null;
-    return switch (v) {
-        .integer => v.integer,
-        .float => |f| if (std.math.isFinite(f) and f >= -8_640_000_000_000_000 and f <= 8_640_000_000_000_000) @intFromFloat(f) else null,
-        else => null,
+    const ms: f64 = switch (v) {
+        .integer => return v.integer,
+        .float => v.float,
+        // The session reader preserves numeric spelling, including exponents.
+        .number_string => |raw| std.fmt.parseFloat(f64, raw) catch return null,
+        else => return null,
     };
+    if (!std.math.isFinite(ms) or @abs(ms) > 8_640_000_000_000_000) return null;
+    return @intFromFloat(ms);
 }
 
 fn messageEntry(a: Allocator, e: *const pi.Entry, id: []const u8) !?loop.Entry {

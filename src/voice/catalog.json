@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "miskal-en",
+      "kind": "stt",
+      "name": "Miskal English",
+      "engine": "miskal-en",
+      "assets": [
+        {
+          "role": "acoustic",
+          "bytes": 5854208,
+          "sha256": "4e33219daf775b16fc2ea7decd5d8c689e833d67d9ad525382e9876e75b1030e",
+          "url": "https://huggingface.co/freyavoice/miskal-en/resolve/271217b2bbaed53051548071d0fa56e4de30f47c/miskal-en.lct2"
+        },
+        {
+          "role": "tokens",
+          "bytes": 15934,
+          "sha256": "277660be595c3c99abecbcc7b5375507920cf76a6a6d7f765389cd3331f74d4f",
+          "url": "https://huggingface.co/freyavoice/miskal-en/resolve/271217b2bbaed53051548071d0fa56e4de30f47c/spm-en-1024-v1.model"
+        },
+        {
+          "role": "lm",
+          "bytes": 1881486,
+          "sha256": "f1fb40d83faffa30197b8da262674967e274bce09cd88d2cea32729e2ae0053f",
+          "url": "https://huggingface.co/freyavoice/miskal-en/resolve/271217b2bbaed53051548071d0fa56e4de30f47c/miskal-en-lm.tlm"
+        }
+      ]
+    },
+    {
+      "id": "miskal-fast",
+      "kind": "stt",
+      "name": "Miskal English (no language model)",
+      "engine": "miskal-en",
+      "assets": [
+        {
+          "role": "acoustic",
+          "bytes": 5854208,
+          "sha256": "4e33219daf775b16fc2ea7decd5d8c689e833d67d9ad525382e9876e75b1030e",
+          "url": "https://huggingface.co/freyavoice/miskal-en/resolve/271217b2bbaed53051548071d0fa56e4de30f47c/miskal-en.lct2"
+        },
+        {
+          "role": "tokens",
+          "bytes": 15934,
+          "sha256": "277660be595c3c99abecbcc7b5375507920cf76a6a6d7f765389cd3331f74d4f",
+          "url": "https://huggingface.co/freyavoice/miskal-en/resolve/271217b2bbaed53051548071d0fa56e4de30f47c/spm-en-1024-v1.model"
+        }
+      ]
+    },
+    {
+      "id": "system",
+      "kind": "tts",
+      "name": "System voice",
+      "engine": "system",
+      "assets": []
+    },
+    {
+      "id": "chotu-heart",
+      "kind": "tts",
+      "name": "Chotu Heart",
+      "engine": "chotu-v03",
+      "assets": [
+        {
+          "role": "model",
+          "bytes": 1246743,
+          "sha256": "77ce2894585d9bf7b53cf64314e48957fcd03536ef4614fd1fe9fb14c3f58874",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/chotu_tts_v0_3_int8_mm.onnx"
+        },
+        {
+          "role": "voice",
+          "bytes": 896,
+          "sha256": "6452ae6529f835d0331f427150f55c84f8e3f643959ae864bafb1134aeac33fb",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/voices/af_heart.bin"
+        },
+        {
+          "role": "vocab",
+          "bytes": 1144,
+          "sha256": "5a648d3e7d4e2a961671c5e01b1a183341fd73859d160ad5b4d6efb9e4624835",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/vocab.json"
+        },
+        {
+          "role": "lexicon",
+          "bytes": 3000469,
+          "sha256": "dc414872a49a28ae6c141463d502fd945f3b2fde040484fdc47d00cc4612686f",
+          "url": "https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/us_gold.json"
+        }
+      ]
+    },
+    {
+      "id": "chotu-michael",
+      "kind": "tts",
+      "name": "Chotu Michael",
+      "engine": "chotu-v03",
+      "assets": [
+        {
+          "role": "model",
+          "bytes": 1246743,
+          "sha256": "77ce2894585d9bf7b53cf64314e48957fcd03536ef4614fd1fe9fb14c3f58874",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/chotu_tts_v0_3_int8_mm.onnx"
+        },
+        {
+          "role": "voice",
+          "bytes": 896,
+          "sha256": "c1a4ede452168785d34c320407cdc4ab71b7f958b8626a01e094dc90b07965b6",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/voices/am_michael.bin"
+        },
+        {
+          "role": "vocab",
+          "bytes": 1144,
+          "sha256": "5a648d3e7d4e2a961671c5e01b1a183341fd73859d160ad5b4d6efb9e4624835",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/vocab.json"
+        },
+        {
+          "role": "lexicon",
+          "bytes": 3000469,
+          "sha256": "dc414872a49a28ae6c141463d502fd945f3b2fde040484fdc47d00cc4612686f",
+          "url": "https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/us_gold.json"
+        }
+      ]
+    },
+    {
+      "id": "chotu-small",
+      "kind": "tts",
+      "name": "Chotu Heart (small)",
+      "engine": "chotu-v03",
+      "assets": [
+        {
+          "role": "model",
+          "bytes": 991390,
+          "sha256": "6683ac199bbf523ef74e01fb4ec79880e7cb7ec1f8dadcd0650b940988db8ac4",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/chotu_tts_v0_3_int8_all.onnx"
+        },
+        {
+          "role": "voice",
+          "bytes": 896,
+          "sha256": "6452ae6529f835d0331f427150f55c84f8e3f643959ae864bafb1134aeac33fb",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/voices/af_heart.bin"
+        },
+        {
+          "role": "vocab",
+          "bytes": 1144,
+          "sha256": "5a648d3e7d4e2a961671c5e01b1a183341fd73859d160ad5b4d6efb9e4624835",
+          "url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/1af3810a58e16ab40b0585a3601f8b1fe97d27fd/vocab.json"
+        },
+        {
+          "role": "lexicon",
+          "bytes": 3000469,
+          "sha256": "dc414872a49a28ae6c141463d502fd945f3b2fde040484fdc47d00cc4612686f",
+          "url": "https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/us_gold.json"
+        }
+      ]
+    }
+  ]
+}

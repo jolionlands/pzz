@@ -5,6 +5,24 @@
 //! keystrokes and parse the ANSI stream with the same vscreen, so a UX row
 //! can be proven with the same test on both platforms.
 const builtin = @import("builtin");
+const std = @import("std");
+const iog = @import("iog");
+const core = @import("../core.zig");
+
+fn testPolicyKeyPair() !core.signing.KeyPair {
+    const seed = try core.signing.Seed.parseHex("8052030376d47112be7f73ed7a019293dd12ad910b654455798b4667d73de166");
+    return core.signing.KeyPair.fromSeed(seed);
+}
+
+pub fn writePolicy(dir: std.Io.Dir, doc: core.policy.Doc) !void {
+    try dir.createDirPath(iog.get(), ".pz");
+    const kp = try testPolicyKeyPair();
+    const raw = try core.policy.encodeSignedDoc(std.testing.allocator, doc, kp);
+    defer std.testing.allocator.free(raw);
+    // Exercise the documented project path independently. Pulling the
+    // application config into this executable duplicates its test graph.
+    try dir.writeFile(iog.get(), .{ .sub_path = ".pz/policy.json", .data = raw });
+}
 
 const impl = if (builtin.os.tag == .windows)
     @import("pty_win.zig")

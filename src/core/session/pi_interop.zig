@@ -116,12 +116,22 @@ fn missingTitle(entries: []const pi.Entry, context: []const pi.Entry) ?*const pi
     return null;
 }
 
+fn entryTime(entry: *const pi.Entry) ?i64 {
+    return pi.isoToUnixMs(entry.timestamp() orelse return null);
+}
+
+fn setEntryTime(event: *schema.Event, instant: ?i64) void {
+    if (event.at_ms != 0) return;
+    event.at_ms = instant orelse return;
+    event.pi_entry_epoch = event.at_ms == 0;
+}
+
 fn titleEvent(alloc: std.mem.Allocator, entry: *const pi.Entry) !schema.Event {
     // A missing or blank name clears the title. A null event.name would
     // instead be a plain noop and resurrect the previous name on export.
     const name = std.mem.trim(u8, entry.sessionName() orelse "", " \t\r\n");
     var event = schema.nameEvent(try alloc.dupe(u8, name));
-    if (entry.timestamp()) |ts| event.at_ms = pi.isoToUnixMs(ts) orelse 0;
+    setEntryTime(&event, entryTime(entry));
     return event;
 }
 
@@ -474,11 +484,13 @@ fn importEntry(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Eve
     // Pi 1.4.0 removed the legacy `retainedTail` compaction field: an entry
     // that still carries one is an ordinary compaction, and the field is
     // ignored. The entries a session contributes are its own tree.
-    const own_time = if (entry.timestamp()) |timestamp| pi.isoToUnixMs(timestamp) orelse 0 else 0;
+    const own_time = entryTime(entry);
     const start = out.items.len;
     try importEntryOne(alloc, out, entry, carriers, proj);
+    const message_ms = if (entry.messageObject()) |m| getInt(m, "timestamp") else null;
     for (out.items[start..]) |*event| {
-        if (event.at_ms == 0) event.at_ms = own_time;
+        setEntryTime(event, own_time);
+        event.pi_message_time = if (message_ms) |ms| .{ .ms = ms } else .absent;
     }
 }
 
@@ -628,7 +640,9 @@ fn importMessage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.E
         return;
     }
     if (std.mem.eql(u8, role, "assistant")) {
+        const start = out.items.len;
         try importAssistant(alloc, out, message, carriers);
+        if (out.items.len > start) out.items[out.items.len - 1].pi_assistant_end = true;
         return;
     }
     if (std.mem.eql(u8, role, "toolResult")) {
@@ -1023,20 +1037,21 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                 var message: std.json.ObjectMap = try pi.newObjectMap(arena);
                 try message.put(arena, "role", .{ .string = "user" });
                 try message.put(arena, "content", try promptContent(arena, text));
+                try putMessageTime(arena, &message, messageTime(&ev));
                 try pi.appendEntry(&session, try pi.newMessage(arena, id, parent, try timestampOf(arena, ev, options), message));
                 parent = id;
             },
             .text => |text| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 try addBlock(arena, pending.?.message, "text", "text", text.text);
             },
             .thinking => |text| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 try addBlock(arena, pending.?.message, "thinking", "thinking", text.text);
             },
             .tool_call => |call| {
                 try tool_names.put(arena, call.id, call.name);
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 var block: std.json.ObjectMap = try pi.newObjectMap(arena);
                 try block.put(arena, "type", .{ .string = "toolCall" });
                 try block.put(arena, "id", .{ .string = try arena.dupe(u8, call.id) });
@@ -1060,7 +1075,6 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                     try message.put(arena, "truncated", .{ .bool = b.truncated });
                     if (b.full_output_path) |path| try message.put(arena, "fullOutputPath", .{ .string = try arena.dupe(u8, path) });
                     try message.put(arena, "excludeFromContext", .{ .bool = b.exclude_from_context });
-                    try message.put(arena, "timestamp", .{ .integer = ev.at_ms });
                 } else {
                     try message.put(arena, "role", .{ .string = "toolResult" });
                     try message.put(arena, "toolCallId", .{ .string = try arena.dupe(u8, result.id) });
@@ -1072,11 +1086,12 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                         try message.put(arena, "details", value);
                     }
                 }
+                try putMessageTime(arena, &message, messageTime(&ev));
                 try pi.appendEntry(&session, try pi.newMessage(arena, id, parent, try timestampOf(arena, ev, options), message));
                 parent = id;
             },
             .usage => |usage| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 var obj: std.json.ObjectMap = try pi.newObjectMap(arena);
                 try obj.put(arena, "input", try usageNumber(arena, usage.in_tok));
                 try obj.put(arena, "output", try usageNumber(arena, usage.out_tok));
@@ -1127,11 +1142,11 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
                 parent = id;
             },
             .stop => |stop| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 try pending.?.message.put(arena, "stopReason", .{ .string = stopReasonToPi(stop.reason) });
             },
             .err => |text| {
-                try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+                try ensureAssistant(arena, &pending, ev, options);
                 try pending.?.message.put(arena, "stopReason", .{ .string = "error" });
                 try pending.?.message.put(arena, "errorMessage", .{ .string = try arena.dupe(u8, text.text) });
             },
@@ -1153,9 +1168,10 @@ pub fn exportSession(alloc: std.mem.Allocator, events: []const schema.Event, opt
             },
         }
         if (ev.pi_assistant) |assistant| {
-            try ensureAssistant(arena, &pending, try timestampOf(arena, ev, options), options);
+            try ensureAssistant(arena, &pending, ev, options);
             pending.?.message.* = try assistantMessage(arena, assistant.*);
         }
+        if (ev.pi_assistant_end) try flushAssistant(&session, &pending, &parent, &counter);
     }
     try flushAssistant(&session, &pending, &parent, &counter);
     return session;
@@ -1190,6 +1206,19 @@ pub fn importFile(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) !
 // helpers
 // ---------------------------------------------------------------------------
 
+/// Zero is the native event sentinel, but a valid time on a Pi message.
+fn messageTime(event: *const schema.Event) ?i64 {
+    return switch (event.pi_message_time) {
+        .native => if (event.at_ms == 0) null else event.at_ms,
+        .absent => null,
+        .ms => |ms| ms,
+    };
+}
+
+fn putMessageTime(arena: std.mem.Allocator, message: *std.json.ObjectMap, time: ?i64) !void {
+    if (time) |ms| try message.put(arena, "timestamp", .{ .integer = ms });
+}
+
 /// The assistant message being built, and the time it happened.
 ///
 /// The message is held by pointer: the map grows as the turn does, and a
@@ -1197,9 +1226,10 @@ pub fn importFile(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) !
 const Pending = struct {
     message: *std.json.ObjectMap,
     timestamp: []const u8,
+    message_ms: ?i64,
 };
 
-fn ensureAssistant(arena: std.mem.Allocator, pending: *?Pending, timestamp: []const u8, options: ExportOptions) !void {
+fn ensureAssistant(arena: std.mem.Allocator, pending: *?Pending, ev: schema.Event, options: ExportOptions) !void {
     if (pending.* != null) return;
     const holder = try arena.create(std.json.ObjectMap);
     holder.* = try pi.newObjectMap(arena);
@@ -1208,7 +1238,11 @@ fn ensureAssistant(arena: std.mem.Allocator, pending: *?Pending, timestamp: []co
     try holder.put(arena, "provider", .{ .string = try arena.dupe(u8, options.provider) });
     try holder.put(arena, "model", .{ .string = try arena.dupe(u8, options.model) });
     try holder.put(arena, "content", .{ .array = .init(arena) });
-    pending.* = .{ .message = holder, .timestamp = timestamp };
+    pending.* = .{
+        .message = holder,
+        .timestamp = try timestampOf(arena, ev, options),
+        .message_ms = messageTime(&ev),
+    };
 }
 
 fn addBlock(arena: std.mem.Allocator, message: *std.json.ObjectMap, kind: []const u8, field: []const u8, text: []const u8) !void {
@@ -1237,6 +1271,8 @@ fn flushAssistant(
     const arena = session.allocator();
     const id = try pi.entryIdAlloc(arena, counter.*);
     counter.* += 1;
+    // A complete provider response can replace the accumulated message map.
+    try putMessageTime(arena, held.message, held.message_ms);
     try pi.appendEntry(session, try pi.newMessage(arena, id, parent.*, held.timestamp, held.message.*));
     parent.* = id;
 }
@@ -1498,7 +1534,7 @@ fn argsValue(arena: std.mem.Allocator, args: []const u8) !Arguments {
 /// The timestamp pi writes for an event: the time of the event, or the
 /// session's creation time when the event carries none.
 fn timestampOf(arena: std.mem.Allocator, ev: schema.Event, options: ExportOptions) ![]const u8 {
-    if (ev.at_ms == 0) return arena.dupe(u8, options.timestamp);
+    if (ev.at_ms == 0 and !ev.pi_entry_epoch) return arena.dupe(u8, options.timestamp);
     const buf = pi.isoFromUnixMs(ev.at_ms);
     return arena.dupe(u8, &buf);
 }
@@ -1949,7 +1985,7 @@ test "session title clears and rename times survive Pi event round trips" {
     const raw =
         \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w"}
         \\{"type":"session_info","id":"a","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","name":"  earlier  "}
-        \\{"type":"session_info","id":"b","parentId":"a","timestamp":"2026-01-01T00:00:02.000Z"}
+        \\{"type":"session_info","id":"b","parentId":"a","timestamp":"1970-01-01T00:00:00.000Z"}
         \\
     ;
     var session = try pi.parseSession(alloc, raw);
@@ -1957,14 +1993,16 @@ test "session title clears and rename times survive Pi event round trips" {
     const events = try importEvents(alloc, &session);
     defer freeEvents(alloc, events);
     try std.testing.expectEqual(@as(usize, 2), events.len);
-    var saved = try exportSession(alloc, events, .{ .session_id = "copy", .cwd = "/w", .timestamp = "2026-01-01T00:00:00.000Z" });
+    const cleared = try events[1].dupe(alloc);
+    defer cleared.free(alloc);
+    var saved = try exportSession(alloc, &.{ events[0], cleared }, .{ .session_id = "copy", .cwd = "/w", .timestamp = "2026-01-01T00:00:00.000Z" });
     defer saved.deinit();
     const entries = saved.entries.items;
     try std.testing.expectEqual(@as(usize, 2), entries.len);
     try std.testing.expectEqualStrings("earlier", entries[0].sessionName().?);
     try std.testing.expectEqualStrings("", entries[1].sessionName().?);
     try std.testing.expectEqualStrings("2026-01-01T00:00:01.000Z", entries[0].timestamp().?);
-    try std.testing.expectEqualStrings("2026-01-01T00:00:02.000Z", entries[1].timestamp().?);
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00.000Z", entries[1].timestamp().?);
 }
 
 test "session title follows the document across branch changes and compaction" {
@@ -2256,6 +2294,76 @@ test "plan records survive canonical publication and detached replay without mod
     try std.testing.expectEqualStrings("pi-plan", custom.object.get("custom_type").?.string);
     try std.testing.expectEqualStrings("{\"mode\":\"plan\",\"steps\":[]}", custom.object.get("data_json").?.string);
     try std.testing.expect(imported[0].data == .noop);
+}
+
+test "P17 Pi import preserves absent and explicit message times independently of entry dates" {
+    const alloc = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/work"}
+        \\{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hello","timestamp":1}}
+        \\{"type":"message","id":"a1","parentId":"a","timestamp":"1970-01-01T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"first"}],"timestamp":2}}
+        \\{"type":"message","id":"b","parentId":"a1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{}}],"stopReason":"toolUse","timestamp":0}}
+        \\{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"toolResult","toolName":"read","toolCallId":"call","content":[{"type":"text","text":"done"}],"timestamp":-1}}
+        \\{"type":"message","id":"c1","parentId":"c","timestamp":"2026-01-01T00:00:03.500Z","message":{"role":"assistant","content":[{"type":"text","text":"interrupted"}],"stopReason":"aborted","timestamp":3}}
+        \\{"type":"message","id":"d","parentId":"c1","timestamp":"2026-01-01T00:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}
+        \\{"type":"message","id":"e","parentId":"d","timestamp":"1970-01-01T00:00:00.000Z","message":{"role":"user","content":"thanks"}}
+        \\{"type":"message","id":"f","parentId":"e","timestamp":"2026-01-01T00:00:06.000Z","message":{"role":"bashExecution","command":"echo ok","output":"ok","exitCode":0}}
+        \\
+    ;
+    var source = try pi.parseSession(alloc, raw);
+    defer source.deinit();
+    for ([_]bool{ false, true }) |carriers| {
+        const events = try importEventsOpts(alloc, &source, .{ .pi_carriers = carriers });
+        defer freeEvents(alloc, events);
+        var saved = try exportSession(alloc, events, .{
+            .session_id = "copy",
+            .cwd = "/work",
+            .timestamp = source.header.timestamp,
+        });
+        defer saved.deinit();
+        const times = [_]?i64{ 1, 2, 0, -1, 3, null, null, null };
+        const document = @import("document.zig");
+        var appended = try document.init(alloc, "appended");
+        defer appended.deinit();
+        try document.appendEvents(&appended, events);
+        for ([_]*const pi.Session{ &saved, &appended }) |output| {
+            var i: usize = 0;
+            for (output.entries.items) |out| {
+                const message = out.messageObject() orelse continue;
+                try std.testing.expect(i < times.len);
+                const original = source.entries.items[i];
+                try std.testing.expectEqualStrings(original.timestamp().?, out.timestamp().?);
+                try std.testing.expectEqualStrings(original.messageRole().?, out.messageRole().?);
+                try std.testing.expectEqual(times[i] != null, message.contains("timestamp"));
+                try std.testing.expectEqual(times[i], getInt(message, "timestamp"));
+                i += 1;
+            }
+            try std.testing.expectEqual(times.len, i);
+        }
+    }
+}
+
+test "P17 Pi import leaves missing and invalid entry times at the session date" {
+    const alloc = std.testing.allocator;
+    const raw =
+        \\{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/work"}
+        \\{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"hello","timestamp":0}}
+        \\{"type":"message","id":"b","parentId":"a","timestamp":"invalid","message":{"role":"user","content":"again","timestamp":2}}
+        \\{"type":"message","id":"c","parentId":"b","timestamp":"1970-01-01T00:00:00.Z","message":{"role":"user","content":"third","timestamp":3}}
+        \\{"type":"message","id":"d","parentId":"c","timestamp":"1970-01-00T24:00:00.000Z","message":{"role":"user","content":"fourth","timestamp":4}}
+        \\
+    ;
+    var source = try pi.parseSession(alloc, raw);
+    defer source.deinit();
+    const events = try importEvents(alloc, &source);
+    defer freeEvents(alloc, events);
+    var saved = try exportSession(alloc, events, .{ .session_id = "copy", .cwd = "/work", .timestamp = source.header.timestamp });
+    defer saved.deinit();
+    try std.testing.expectEqual(@as(usize, 4), saved.entries.items.len);
+    for (saved.entries.items, [_]i64{ 0, 2, 3, 4 }) |entry, ms| {
+        try std.testing.expectEqualStrings(source.header.timestamp, entry.timestamp().?);
+        try std.testing.expectEqual(@as(?i64, ms), getInt(entry.messageObject().?, "timestamp"));
+    }
 }
 
 test "a pi session survives the round trip through pz" {

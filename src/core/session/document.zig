@@ -192,7 +192,7 @@ pub fn appendEvents(session: *pi.Session, events: []const schema.Event) !void {
             try appendBatch(session, events[start..i]);
             start = i;
         }
-        if (event.pi_assistant != null) {
+        if (event.pi_assistant != null or event.pi_assistant_end) {
             try appendBatch(session, events[start .. i + 1]);
             start = i + 1;
         }
@@ -211,6 +211,9 @@ fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
         normalized.* = try std.json.parseFromSliceLeaky(schema.Event, clean.allocator(), raw, .{ .allocate = .alloc_always });
         normalized.pi_assistant = event.pi_assistant;
         normalized.pi_response_pending = event.pi_response_pending;
+        normalized.pi_message_time = event.pi_message_time;
+        normalized.pi_entry_epoch = event.pi_entry_epoch;
+        normalized.pi_assistant_end = event.pi_assistant_end;
     }
     const arena = session.allocator();
     var current_state = stateAtLeaf(session);
@@ -287,6 +290,7 @@ fn appendBatch(session: *pi.Session, incoming: []const schema.Event) !void {
         defer session.owner.free(raw);
         try values.append(try std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{ .parse_numbers = false }));
     }
+    if (events[events.len - 1].pi_assistant_end) open_assistant = null;
     var payload = try pi.newObjectMap(arena);
     try payload.put(arena, "version", .{ .integer = 1 });
     try payload.put(arena, "entryIds", .{ .array = ids });
@@ -337,6 +341,7 @@ fn mergeAssistant(session: *pi.Session, id: []const u8, extra: *const pi.Entry, 
     const target = entry.obj.getPtr("message") orelse return error.MalformedSessionMetadata;
     if (target.* != .object) return error.MalformedSessionMetadata;
     const added = extra.messageObject() orelse return error.MalformedSessionMetadata;
+    // Later batches update the response, preserving its original role and time.
     var fields = added.iterator();
     while (fields.next()) |kv| {
         const key = kv.key_ptr.*;
@@ -349,7 +354,7 @@ fn mergeAssistant(session: *pi.Session, id: []const u8, extra: *const pi.Entry, 
             // the allocator context of the original parse stack frame.
             content.array.allocator = arena;
             if (complete) content.* = value else try content.array.appendSlice(value.array.items);
-        } else if (!std.mem.eql(u8, key, "role")) {
+        } else if (!std.mem.eql(u8, key, "role") and !std.mem.eql(u8, key, "timestamp")) {
             if (!complete and value == .string and value.string.len == 0 and target.object.contains(key)) continue;
             try target.object.put(arena, key, value);
         }
@@ -489,6 +494,77 @@ test "canonical new file is withheld and exclusive lock prevents publication" {
     try std.testing.expectError(error.FileNotFound, load(alloc, tmp.dir, "s"));
 }
 
+test "P17 native message times survive streaming and completion" {
+    const alloc = std.testing.allocator;
+    var session = try init(alloc, "clock");
+    defer session.deinit();
+    const first: i64 = 1767323045123;
+    try appendEvents(&session, &.{
+        .{ .at_ms = first, .data = .{ .prompt = .{ .text = "check" } } },
+        .{ .at_ms = first + 1, .data = .{ .text = .{ .text = "looking" } }, .pi_response_pending = true },
+    });
+    try appendEvents(&session, &.{
+        .{ .at_ms = first + 2, .data = .{ .tool_call = .{ .id = "c", .name = "read", .args = "{}" } } },
+        .{ .at_ms = first + 3, .data = .{ .stop = .{ .reason = .tool } } },
+        .{ .at_ms = first + 4, .data = .{ .tool_result = .{ .id = "c", .output = "ok" } } },
+    });
+    try appendEvents(&session, &.{
+        .{ .at_ms = first + 5, .data = .{ .text = .{ .text = "part" } }, .pi_response_pending = true },
+    });
+    const final: @import("../providers/api.zig").PiAssistant = .{
+        .api = "api",
+        .provider = "provider",
+        .model = "model",
+        .content = &.{.{ .text = "complete" }},
+        .stop_reason = .done,
+    };
+    try appendEvents(&session, &.{
+        .{ .at_ms = first + 6, .data = .{ .stop = .{ .reason = .done } }, .pi_assistant = &final },
+    });
+
+    try appendEvents(&session, &.{
+        .{ .at_ms = first + 7, .data = .{ .prompt = .{ .text = "again" } } },
+        .{ .at_ms = first + 8, .data = .{ .stop = .{ .reason = .done } }, .pi_assistant = &final },
+    });
+    const bytes = try pi.writeSessionAlloc(alloc, &session);
+    defer alloc.free(bytes);
+    var saved = try pi.parseSession(alloc, bytes);
+    defer saved.deinit();
+    const roles = [_][]const u8{ "user", "assistant", "toolResult", "assistant", "user", "assistant" };
+    const times = [_]i64{ first, first + 1, first + 4, first + 5, first + 7, first + 8 };
+    var i: usize = 0;
+    for (saved.entries.items) |entry| {
+        const msg = entry.messageObject() orelse continue;
+        try std.testing.expect(i < roles.len);
+        try std.testing.expectEqualStrings(roles[i], entry.messageRole().?);
+        try std.testing.expectEqual(times[i], pi.isoToUnixMs(entry.timestamp().?).?);
+        const stamp = msg.get("timestamp") orelse return error.MissingMessageTimestamp;
+        const ms = switch (stamp) {
+            .integer => |n| n,
+            .number_string => |s| try std.fmt.parseInt(i64, s, 10),
+            else => return error.InvalidMessageTimestamp,
+        };
+        try std.testing.expectEqual(times[i], ms);
+        i += 1;
+    }
+    try std.testing.expectEqual(roles.len, i);
+}
+
+test "P17 native message times leave undated events undated" {
+    var session = try init(std.testing.allocator, "undated");
+    defer session.deinit();
+    try appendEvents(&session, &.{
+        .{ .data = .{ .prompt = .{ .text = "check" } } },
+        .{ .data = .{ .text = .{ .text = "done" } }, .pi_response_pending = true },
+    });
+    try appendEvents(&session, &.{
+        .{ .at_ms = 42, .data = .{ .stop = .{ .reason = .done } } },
+    });
+    for (session.entries.items[0..2]) |entry| {
+        try std.testing.expect(!entry.messageObject().?.contains("timestamp"));
+    }
+}
+
 test "canonical native state images and usage remain readable as Pi messages" {
     const alloc = std.testing.allocator;
     var session = try init(alloc, "state");
@@ -613,6 +689,7 @@ test "PZZ Pi shell history stores a single canonical command with owned metadata
     try std.testing.expectEqual(@as(usize, 1), doc.entries.items.len);
     const message = doc.entries.items[0].messageObject().?;
     try std.testing.expectEqualStrings("bashExecution", message.get("role").?.string);
+    try std.testing.expectEqualStrings("243", message.get("timestamp").?.number_string);
     try std.testing.expectEqualStrings("printed", message.get("output").?.string);
     try std.testing.expect(message.get("excludeFromContext").?.bool);
     try std.testing.expect(message.get("toolCallId") == null);

@@ -1786,21 +1786,36 @@ pub fn isoFromUnixMs(ms: i64) [24]u8 {
 
 const CivilDate = struct { year: i64, month: u32, day: u32 };
 
+fn isoField(raw: []const u8) ?u16 {
+    var value: u16 = 0;
+    for (raw) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+        value = value * 10 + (c - '0');
+    }
+    return value;
+}
+
 /// The Unix time an ISO-8601 UTC timestamp names, or null when the
 /// timestamp is not one pz wrote.
 pub fn isoToUnixMs(iso: []const u8) ?i64 {
     if (iso.len < 19) return null;
-    const year = std.fmt.parseInt(i64, iso[0..4], 10) catch return null;
+    const year = isoField(iso[0..4]) orelse return null;
     if (iso[4] != '-') return null;
-    const month = std.fmt.parseInt(i64, iso[5..7], 10) catch return null;
+    const month = isoField(iso[5..7]) orelse return null;
     if (iso[7] != '-') return null;
-    const day = std.fmt.parseInt(i64, iso[8..10], 10) catch return null;
+    const day = isoField(iso[8..10]) orelse return null;
     if (iso[10] != 'T' and iso[10] != ' ') return null;
-    const hour = std.fmt.parseInt(i64, iso[11..13], 10) catch return null;
+    const hour = isoField(iso[11..13]) orelse return null;
     if (iso[13] != ':') return null;
-    const minute = std.fmt.parseInt(i64, iso[14..16], 10) catch return null;
+    const minute = isoField(iso[14..16]) orelse return null;
     if (iso[16] != ':') return null;
-    const second = std.fmt.parseInt(i64, iso[17..19], 10) catch return null;
+    const second = isoField(iso[17..19]) orelse return null;
+
+    // Reject impossible dates before converting them to a day count. A
+    // normalized value of zero would otherwise look like an explicit epoch.
+    if (month < 1 or month > 12 or day < 1) return null;
+    if (day > std.time.epoch.getDaysInMonth(year, @fromBackingInt(@intCast(month)))) return null;
+    if (hour > 23 or minute > 59 or second > 59) return null;
 
     var millis: i64 = 0;
     var rest = iso[19..];
@@ -1812,6 +1827,7 @@ pub fn isoToUnixMs(iso: []const u8) ?i64 {
             if (digits < 3) value = value * 10 + (rest[i] - '0');
             digits += 1;
         }
+        if (digits == 0) return null;
         while (digits < 3) : (digits += 1) value *= 10;
         millis = value;
         rest = rest[i..];
@@ -1820,7 +1836,8 @@ pub fn isoToUnixMs(iso: []const u8) ?i64 {
     if (rest.len != 0) return null;
 
     const days = daysFromCivil(year, month, day);
-    return days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1000 + millis;
+    const seconds = (@as(i64, hour) * 60 + minute) * 60 + second;
+    return days * 86_400_000 + seconds * 1000 + millis;
 }
 
 /// The number of days since the Unix epoch of a proleptic Gregorian date.
@@ -1939,6 +1956,15 @@ test "the pi timestamp is UTC with milliseconds" {
     try std.testing.expectEqualStrings("2026-08-16T00:04:12.696Z", &isoFromUnixMs(ms));
     try std.testing.expect(isoToUnixMs("2026-08-16T00:04:12Z") != null);
     try std.testing.expect(isoToUnixMs("not a timestamp") == null);
+    try std.testing.expectEqual(@as(?i64, 0), isoToUnixMs("1970-01-01T00:00:00.000Z"));
+    try std.testing.expectEqual(@as(?i64, -1), isoToUnixMs("1969-12-31T23:59:59.9999Z"));
+    try std.testing.expectEqual(@as(?i64, 100), isoToUnixMs("1970-01-01 00:00:00.1"));
+    try std.testing.expect(isoToUnixMs("2000-02-29T23:59:59Z") != null);
+    for ([_][]const u8{
+        "1970-01-01T00:00:00.Z", "1970-01-00T24:00:00Z", "1970-01-01T+0:00:00Z",
+        "1970-01-01T00:60:00Z",  "1970-01-01T00:00:60Z", "1970-01-01T24:00:00Z",
+        "1900-02-29T00:00:00Z",  "2026-04-31T00:00:00Z", "9999-13-01T00:00:00Z",
+    }) |invalid| try std.testing.expect(isoToUnixMs(invalid) == null);
 }
 
 test "a pi session file opens and yields the nine entry types" {

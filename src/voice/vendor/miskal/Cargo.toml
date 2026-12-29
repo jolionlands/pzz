@@ -1,0 +1,13 @@
+# Modified for PZ. Build only the vendored Rust library. See ORIGIN.md.
+[package]
+name = "lct-engine"
+version = "0.2.1"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Standalone CPU inference engine for loopctc v2 (.lct2) models"
+
+[dependencies]
+constriction = "0.5.0"
+ruzstd = "0.9"
+serde_json = "1"

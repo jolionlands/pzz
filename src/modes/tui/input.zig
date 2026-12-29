@@ -66,6 +66,8 @@ pub const Reader = struct {
     /// Optional shorter poll interval (e.g. 33 ms during the ~850 ms startup
     /// animation) that reverts to `default_wait_ms` when null.
     wait_override_ms: ?u32 = null,
+    /// A Pi-profile TUI may be drawing on stderr while stdout is a pipe.
+    draw_fd: ?std.posix.fd_t = null,
     viewport: ?term.Size = null,
     last_size_check_ms: ?u64 = null,
     resize_pending: bool = false,
@@ -275,6 +277,30 @@ pub const Reader = struct {
         return false;
     }
 
+    /// Includes an undecided Escape, a split CSI sequence and the tail
+    /// of a console input batch. Deliver these to the current keyboard owner.
+    pub fn hasBufferedInput(self: *const Reader) bool {
+        if (self.pos < self.len or self.in_paste or self.discard_csi) return true;
+        if (builtin.os.tag == .windows) {
+            return self.console_text.pos < self.console_text.len or self.console_text.high != null;
+        }
+        return false;
+    }
+
+    /// An Enter just beyond a full input window is still typeahead. Preserve
+    /// it for the current keyboard owner before a confirmation or handoff.
+    pub fn voiceTypeahead(self: *Reader) !bool {
+        if (self.hasBufferedInput() or self.input_closed) return true;
+        self.compact();
+        const count = try self.readCancelReady(0, self.buf.len);
+        if (count == read_eof) {
+            self.input_closed = true;
+            return true;
+        }
+        self.len += count;
+        return self.hasBufferedInput();
+    }
+
     /// Read next input event. May block up to VTIME (100ms).
     pub fn next(self: *Reader) Event {
         return self.nextWithRead(readReady);
@@ -300,7 +326,7 @@ pub const Reader = struct {
             self.last_size_check_ms = now;
             self.resize_pending = false;
         } else if (!term.pollResize()) return null;
-        const actual = term.size(std.Io.File.stdout().handle) orelse return null;
+        const actual = term.size(self.draw_fd orelse std.Io.File.stdout().handle) orelse return null;
         return if (actual.w != frame.w or actual.h != frame.h) actual else null;
     }
 
@@ -1205,6 +1231,14 @@ pub const Reader = struct {
                 // also introduce another key or a bracketed paste.
                 if (data.len > 2 and (data[1] == '[' or data[1] == 'O') and interruptsKey(data[2]))
                     break :sw self.abandon(2);
+                // Windows VT and classic terminals encode Alt as an ESC prefix.
+                // Uppercase here can mean Alt+Shift and must not start capture.
+                if (std.ascii.isLower(data[1])) {
+                    if (voiceAltKey(data[1])) |key| {
+                        self.pos += 2;
+                        break :sw .{ .key = key };
+                    }
+                }
                 switch (data[1]) {
                     '[' => break :sw parseCsi(self, data[0..@min(data.len, key_window)]),
                     'O' => break :sw parseSS3(self, data),
@@ -2474,10 +2508,20 @@ fn mapModelCycleSeq(seq: []const u8) ?Event {
     return null;
 }
 
+fn voiceAltKey(cp: u21) ?editor.Key {
+    return switch (cp) {
+        'm', 'M' => .alt_m,
+        'i', 'I' => .alt_i,
+        's', 'S' => .alt_s,
+        else => null,
+    };
+}
+
 fn mapCsiParam(seq: []const u8) Event {
     // Model cycling first: "16;5u"/"16;6u" would otherwise fall through to the
     // kitty branch below, which only knows letter codepoints and would drop them.
     if (mapModelCycleSeq(seq)) |ev| return ev;
+    if (std.mem.eql(u8, seq, "20~")) return .{ .key = .f9 };
     if (seq.len == 3 and seq[0] == '1' and seq[2] == '~') {
         return switch (seq[1]) {
             '5' => .{ .key = .f5 },
@@ -2510,7 +2554,14 @@ fn mapCsiParam(seq: []const u8) Event {
     }
     if (std.mem.eql(u8, seq, "3;3~")) return .{ .key = .alt_d };
     // xterm modifyOtherKeys.
-    if (std.mem.eql(u8, seq, "27;3;127~")) return .{ .key = .ctrl_w };
+    if (std.mem.startsWith(u8, seq, "27;3;") and seq[seq.len - 1] == '~') {
+        const digits = seq[5 .. seq.len - 1];
+        for (digits) |ch| if (!std.ascii.isDigit(ch)) return .none;
+        const cp = std.fmt.parseInt(u21, digits, 10) catch return .none;
+        if (cp == 127) return .{ .key = .ctrl_w };
+        if (voiceAltKey(cp)) |key| return .{ .key = key };
+        return .none;
+    }
     if (std.mem.eql(u8, seq, "27;5;45~")) return .{ .key = .ctrl_z };
     // "1;3P" = Alt+P. The classic xterm form of the reverse model
     // cycle; Windows Terminal sends it neither, so ESC "p" above is the
@@ -2651,6 +2702,10 @@ fn parseKittyKey(params: []const u8) ?editor.Key {
 
     // Alt combos
     if (alt and !shift and !ctrl) {
+        // Allow Caps Lock and Num Lock, but no other modifier with Alt.
+        if (actual & 0x3f == 2) {
+            if (voiceAltKey(cp)) |key| return key;
+        }
         return switch (cp) {
             'b', 'B' => .alt_b,
             'd', 'D' => .alt_d,
@@ -3009,6 +3064,67 @@ test "parse ctrl-z" {
     r.buf[0] = 0x1a;
     r.len = 1;
     try expectKey(r.parseOne().?, .ctrl_z);
+}
+
+test "VOICE-KEY split Alt shortcuts decode once and leave the draft intact" {
+    var ed = editor.Editor.initComposer(std.testing.allocator);
+    defer ed.deinit();
+    try ed.setText("draft");
+    ed.cur = 2;
+    ed.jump_mode = true;
+    for ([_]struct { []const u8, editor.Key }{
+        .{ "\x1bm", .alt_m },
+        .{ "\x1bi", .alt_i },
+        .{ "\x1bs", .alt_s },
+        .{ "\x1b[109;3u", .alt_m },
+        .{ "\x1b[105;3u", .alt_i },
+        .{ "\x1b[115;3u", .alt_s },
+        .{ "\x1b[77;3:1u", .alt_m },
+        .{ "\x1b[73;3:1u", .alt_i },
+        .{ "\x1b[83;3:1u", .alt_s },
+        .{ "\x1b[109;195u", .alt_m },
+        .{ "\x1b[27;3;109~", .alt_m },
+        .{ "\x1b[27;3;105~", .alt_i },
+        .{ "\x1b[27;3;115~", .alt_s },
+        .{ "\x1b[20~", .f9 },
+    }) |case| {
+        const bytes = case[0];
+        for (1..bytes.len) |split| {
+            var reader = Reader.init(invalid_test_fd);
+            defer reader.deinit();
+            reader.inject(bytes[0..split]);
+            try std.testing.expect(reader.parseOne() == null);
+            try std.testing.expect(!reader.cancelBuffered(false));
+            reader.inject(bytes[split..]);
+            reader.inject("x");
+            try std.testing.expect(!reader.cancelBuffered(true));
+            const event = reader.parseOne() orelse return error.TestUnexpectedResult;
+            try expectKey(event, case[1]);
+            try std.testing.expect((try ed.apply(event.key)) == .none);
+            try std.testing.expectEqualStrings("draft", ed.text());
+            try std.testing.expect(ed.cur == 2 and ed.jump_mode);
+            try expectKey(reader.parseOne().?, .{ .char = 'x' });
+            try std.testing.expect(reader.parseOne() == null);
+        }
+    }
+}
+
+test "VOICE-KEY other modifiers, releases, physical Escape and pasted chords stay distinct" {
+    for ([_][]const u8{ "109;4u", "105;7u", "115;11u", "109;3:2u", "109;3:3u", "27;7;109~", "27;3;+109~" }) |seq| {
+        try std.testing.expect(mapCsiParam(seq) == .none);
+    }
+    try expectKey(mapCsiParam("115;5u"), .ctrl_s);
+    try expectKey(mapCsiParam("114;3u"), .alt_r);
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    const pasted = "\x1bm\x1bi\x1bs\x1b[109;3u";
+    reader.inject("\x1b[27umis\x1b[200~" ++ pasted ++ "\x1b[201~");
+    try expectKey(reader.parseOne().?, .esc);
+    for ("mis") |ch| try expectKey(reader.parseOne().?, .{ .char = ch });
+    const event = reader.parseOne().?;
+    try std.testing.expect(event == .paste);
+    try std.testing.expectEqualStrings(pasted, event.paste);
+    try std.testing.expect(reader.parseOne() == null);
 }
 
 test "parse alt-enter" {
@@ -4067,7 +4183,7 @@ test "the kitty flags report is swallowed and notes the protocol" {
 }
 
 test "shortcut editor reads unmodified function keys from VT and Windows function key records" {
-    inline for (.{ "15~", "17~", "18~", "19~" }, .{ .f5, .f6, .f7, .f8 }, 0..) |seq, key, i| {
+    inline for (.{ "15~", "17~", "18~", "19~", "20~" }, .{ .f5, .f6, .f7, .f8, .f9 }, 0..) |seq, key, i| {
         try expectKey(mapCsiParam(seq), key);
         if (builtin.os.tag == .windows) {
             const record = Reader.ConsoleInputRecord{ .event_type = 1, .event = .{ .key = .{ .key_down = 1, .repeat_count = 1, .virtual_key_code = 0x74 + i } } };

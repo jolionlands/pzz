@@ -47,6 +47,60 @@ const Conf = struct {
 /// One `key=value` line of the sidecar.
 const Pair = struct { key: []const u8, value: []const u8 };
 
+const is_win = @import("builtin").os.tag == .windows;
+
+const Win = struct {
+    const H = std.os.windows.HANDLE;
+    extern "kernel32" fn CreateFileW([*:0]const u16, u32, u32, ?*anyopaque, u32, u32, ?H) callconv(.winapi) H;
+    extern "kernel32" fn FlushFileBuffers(H) callconv(.winapi) i32;
+
+    fn open(a: std.mem.Allocator, token: []const u8, read: bool) !std.Io.File {
+        if (token.len != 32) return error.BadPipeName;
+        for (token) |b| if (!std.ascii.isHex(b) or std.ascii.isUpper(b)) return error.BadPipeName;
+        const name = try std.fmt.allocPrint(a, "\\\\.\\pipe\\pz-voice-{s}-{s}", .{ token, if (read) "in" else "out" });
+        const path = try std.unicode.wtf8ToWtf16LeAllocZ(a, name);
+        const h = CreateFileW(path, if (read) 0x80000000 else 0x40000000, 0, null, 3, 0x00100000, null);
+        if (h == std.os.windows.INVALID_HANDLE_VALUE) return error.PipeOpenFailed;
+        return .{ .handle = h, .flags = .{ .nonblocking = false } };
+    }
+};
+
+fn manageVoice(reader: std.Io.File, writer: std.Io.File) !void {
+    var buf: [3073]u8 = undefined;
+    var n: usize = 0;
+    while (n < buf.len) {
+        const count = try iog.fileRead(reader, buf[n..]);
+        if (count == 0) return error.ShortRead;
+        n += count;
+        if (buf[n - 1] == '\n') break;
+    }
+    const req = buf[0..n];
+    const msg = if (std.mem.eql(u8, req, "list\n"))
+        "OK\tstt\talpha\tactive\t1024\tSample ears\tmiskal-en\tabababababababababababababababababababababababababababababababab\ntts\tbeta\tavailable\t2048\tSample lips\tchotu-v03\tabababababababababababababababababababababababababababababababab\ntts\tsystem\tactive\t0\tSystem speech\tsystem\tabababababababababababababababababababababababababababababababab\n"
+    else if (std.mem.eql(u8, req, "install beta abababababababababababababababababababababababababababababababab\n"))
+        "OK\tSaved beta for playback\n"
+    else if (std.mem.eql(u8, req, "say local text 87\n"))
+        "OK\tLocal playback finished\n"
+    else if (std.mem.eql(u8, req, "registry https://example.org/catalog.json\n"))
+        "OK\tRegistry saved locally\n"
+    else if (std.mem.eql(u8, req, "refresh\n")) blk: {
+        try iog.sleepNs(6 * std.time.ns_per_s);
+        break :blk "OK\tRefreshed\n";
+    } else "ERR\tUnknown voice model\n";
+    try iog.fileWriteAll(writer, msg);
+    if (is_win and Win.FlushFileBuffers(writer.handle) == 0) return error.PipeClosed;
+}
+
+fn syntheticVoice(reader: std.Io.File, writer: std.Io.File) !void {
+    try iog.fileWriteAll(writer, "READY\nLEVEL 80\n");
+    var buf: [1]u8 = undefined;
+    if (try iog.fileRead(reader, &buf) != 1 or buf[0] != 'S') return error.NotStopped;
+    try iog.fileWriteAll(writer, "DECODING\n");
+    try iog.sleepNs(700 * std.time.ns_per_ms);
+    try iog.fileWriteAll(writer, "TEXT spoken draft\n");
+    if (is_win and Win.FlushFileBuffers(writer.handle) == 0) return error.PipeClosed;
+}
+
 pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
@@ -55,6 +109,21 @@ pub fn main(init: std.process.Init) !void {
 
     const argv = try init.minimal.args.toSlice(alloc);
     const self_path = try iog.selfExePathAlloc(alloc);
+    // One synthetic utterance. No microphone or test input hook in pz.
+    if (argv.len == (if (is_win) @as(usize, 3) else 2) and (std.mem.eql(u8, argv[1], "--dictate-v1") or std.mem.eql(u8, argv[1], "--manage-v1")) and
+        std.mem.eql(u8, std.fs.path.stem(std.fs.path.basename(self_path)), "pz-voice"))
+    {
+        if (is_win) {
+            const reader = try Win.open(alloc, argv[2], true);
+            defer reader.close(iog.get());
+            const writer = try Win.open(alloc, argv[2], false);
+            defer writer.close(iog.get());
+            if (std.mem.eql(u8, argv[1], "--manage-v1")) return manageVoice(reader, writer);
+            return syntheticVoice(reader, writer);
+        }
+        if (std.mem.eql(u8, argv[1], "--manage-v1")) return manageVoice(iog.stdin(), iog.stdout());
+        return syntheticVoice(iog.stdin(), iog.stdout());
+    }
     const conf = try loadConf(alloc, self_path);
 
     if (conf.log) |path| try record(alloc, path, conf.format, argv);

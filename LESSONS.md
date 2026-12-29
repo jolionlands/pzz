@@ -1,5 +1,48 @@
 # Lessons Learned
 
+## Use the same saved shortcut everywhere dictation can start
+
+Load the profile's shortcut for the composer, model picker, recording meter and both help views. Leave the microphone closed when changing the shortcut. Offer an arrow-key list and an Off choice so a user can avoid keys intercepted by the laptop. Check all three assignments under the existing file lock and keep an unclaimed function key for the subagent list.
+
+Do not assume a function key reaches the terminal. Test that the former key leaves a draft untouched and that a replacement starts and finishes dictation after a restart. Keep the key editor in the test root so a filtered run actually discovers its tests.
+
+Before the change the terminal timed out waiting for the typed text on either side of F9, and the input, keyboard editor and help tests all failed by name. A separate failing resize test caught the last item scrolling out of sight. On Zig 0.17.0 the combined Linux filter passed 94 tests with no failures, including keyboard-only setup without the speech pack and a restart with dictation shortcuts disabled. A real terminal at 32 columns by 9 rows kept Off and its controls visible after resizing. The recording exercise used a synthetic helper.
+
+
+Keep queued input with the voice action even when recording cannot start. An Enter just beyond the 256-byte read window used to submit a preserved draft after cancellation. Check for waiting input before accepting a transcript, during cancellation and while draining subsequent reads. A terminal with a synthetic helper reproduced the failure before the fix and then preserved the draft at byte 257 and byte 1,025. The missing-pack and narrow menu tests also failed before their fixes.
+## Verify the selected speech profile again when acting
+
+List local models without opening an audio device. Keep separate selections for input and output. Show the size before an explicit download and reject stale choices under the settings lock. Pass the selected bytes to the decoder only after checking their lengths and digests.
+
+Do not let a catalog supply native code or refer to additional tensors outside the checked graph. Keep the HTTPS client inside the cancellable helper. Exercise cancellation against a stalled transfer and verify both the socket and the writer lock are released.
+
+The first keyboard test timed out on the missing STT row. The completed Linux voice filter passed 58 tests with one Windows-only skip. The independent release checks covered 54 Linux helper tests, 9 decoder tests and 12 packaging tests. A custom speaker remained usable after its source file was removed. A damaged weight was rejected. All 60 synthetic English transcripts matched the previous decoder. These checks used synthetic audio and a silent output device.
+
+## Keep a voice shortcut local and cancellable
+
+Start capture only from an explicit foreground action. Check the same policy for the assigned shortcut and the literal slash command. Show microphone state and a deadline even in a small terminal. Consume the finish key and leave the transcript as one editable insertion.
+
+Exercise the real keyboard with a synthetic helper in an isolated install tree. Never probe an installed microphone from a test. Drain a queued result when a stop races with helper exit, and decode the exact model bytes whose digest passed. Reopening a checked path can select different bytes.
+
+## Use the configured server in both tool admission paths
+
+Build the policy path from the effective server and remote tool name in
+both the registry and direct hub admission. A literal default server can
+reject the configured allow rule or miss a narrow deny ahead of a broad
+allow. Exercise both directions and keep the delegation limit in place.
+
+## Check the same build inputs on every host
+
+A checkout can have the expected Git object IDs and still give Zig a
+different fixture on Windows. Pin shared text to LF and keep byte-pinned
+fixtures outside text conversion. Preserve executable modes on scripts
+that other launchers invoke directly.
+
+Use the caller's PATH, ZIG and PI_BIN for the UX tools. Resolve programs
+independently of the isolated profile HOME. Keep the selected Zig cache.
+Exercise both paths with spaces and close both command output streams
+after draining them.
+
 ## Release the session input before writing its replacement
 
 A flush can own its document in an arena without keeping the entire raw
@@ -1854,3 +1897,17 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 
 - The std HTTP client reports a failed socket as a bare `ReadFailed` or `WriteFailed` and keeps the cause on the connection (`connection.stream_reader.err`, `stream_writer.err`; `std/http/Client.zig` `receiveHead` says so). `http_client.retryLoopWithPolicy` passed the bare name on, and `pi_http_error.transportText` keeps a bare request `ReadFailed` fatal on purpose (decoders and TLS records raise it too). So a reset while the head was awaited (the owner switching to a VPN mid-turn) ended the run as `runtime:provider_start:ReadFailed` with no retry. Take the cause off the connection where the std call fails (`readCause`/`writeCause`); keep the bare name only when no socket error is behind it.
 - A FIN and a RST are different tests. A peer that closes cleanly gives `HttpConnectionClosing`; only an abortive close (`SO_LINGER` 0, or the AFD abortive disconnect on Windows) reaches the socket-error path.
+
+## Local dates in Blackhole (2026-12-16)
+
+- Validate the calendar fields before converting them to unsigned integers for a fixed-width display. Zig 0.17 prints a sign on positive signed values.
+- Check the digits in a known date. Length and punctuation alone also match the unknown date marker.
+- Record the event time in milliseconds on a new Pi message. Keep the first timestamp across later chunks. Blackhole reads this field independently of the entry date.
+- Exercise time readers on a saved document. Its parser preserves JSON number text, which an in-memory integer fixture misses.
+- Keep an imported message timestamp separate from the entry date. Check missing, zero and nonzero values through an import and export.
+- Test adjacent assistant entries, including interrupted replies. A native stream stop can precede usage, so only an imported entry boundary should close the projected message.
+- Record whether a real entry date parsed to zero. Missing and malformed dates use the session date even when the message has its own timestamp.
+- Synchronize keyboard tests on a joined turn or the current setting row. A streamed prefix and a fixed delay can both arrive before the action is available.
+- Reject invalid fields and empty fractions before calculating a timestamp. Share calendar checks across saved entries, observer dates and HTTP retry dates.
+- A deadline can win before the client connects. Wake the test listener before joining it, and exercise shutdown with no client and a bounded wait.
+- Keep probe data alive until both the worker and its waiter have finished. A test timeout can return while the worker is still writing its result.

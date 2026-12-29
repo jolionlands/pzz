@@ -127,6 +127,34 @@ pub fn build(b: *std.Build) void {
     exe.root_module.linkLibrary(stb_lib);
     exe.root_module.linkLibrary(webp_lib);
     b.installArtifact(exe);
+
+    // Only the explicit voice targets need Cargo, Python or speech assets.
+    const pack = b.addSystemCommand(&.{if (builtin.os.tag == .windows) "python" else "python3"});
+    pack.addFileArg(b.path("src/voice/pack.py"));
+    pack.addArg("--out");
+    pack.addDirectoryArg2(b.graph.path(.install_bin, "voice"), .{});
+    pack.has_side_effects = true;
+    pack.addArgs(&.{
+        "--os",   @tagName(target.result.os.tag),
+        "--arch", @tagName(target.result.cpu.arch),
+    });
+    const voice = b.step("voice", "Install pz with offline English dictation and system playback");
+    voice.dependOn(b.getInstallStep());
+    voice.dependOn(&pack.step);
+
+    const runtime_pack = b.addSystemCommand(&.{if (builtin.os.tag == .windows) "python" else "python3"});
+    runtime_pack.addFileArg(b.path("src/voice/runtime_pack.py"));
+    runtime_pack.addArg("--out");
+    runtime_pack.addDirectoryArg2(b.graph.path(.install_bin, "voice-runtime"), .{});
+    runtime_pack.has_side_effects = true;
+    runtime_pack.addArgs(&.{
+        "--os",   @tagName(target.result.os.tag),
+        "--arch", @tagName(target.result.cpu.arch),
+    });
+    const full_voice = b.step("voice-full", "Install pz with English dictation and the Chotu speech runtime");
+    full_voice.dependOn(voice);
+    full_voice.dependOn(&runtime_pack.step);
+
     test_options.addOptionPath("pz_bin_path", exe.getEmittedBin());
 
     const build_step = b.step("build", "Build the executable");

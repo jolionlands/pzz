@@ -2,7 +2,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
-const app_config = @import("../app/config.zig");
+const writePolicy = @import("pty_harness.zig").writePolicy;
 const core = @import("../core.zig");
 const vscreen = @import("../modes/tui/vscreen.zig");
 const ansi_ast = @import("ansi_ast.zig");
@@ -29,19 +29,6 @@ const RunOut = struct {
 
 fn pzBinAlloc(alloc: std.mem.Allocator) ![]u8 {
     return try iog.realpathAlloc(alloc, iog.cwd(), build_options.pz_bin_path);
-}
-
-fn testPolicyKeyPair() !core.signing.KeyPair {
-    const seed = try core.signing.Seed.parseHex("8052030376d47112be7f73ed7a019293dd12ad910b654455798b4667d73de166");
-    return core.signing.KeyPair.fromSeed(seed);
-}
-
-fn writePolicy(dir: std.Io.Dir, doc: core.policy.Doc) !void {
-    try dir.createDirPath(iog.get(), ".pz");
-    const kp = try testPolicyKeyPair();
-    const raw = try core.policy.encodeSignedDoc(std.testing.allocator, doc, kp);
-    defer std.testing.allocator.free(raw);
-    try dir.writeFile(iog.get(), .{ .sub_path = app_config.policy_rel_path, .data = raw });
 }
 
 /// 0.17: posix.read removed; libc read returns isize, errno on -1.
@@ -2009,19 +1996,19 @@ test "UX11 PTY compact with active session shows compaction result" {
 
     const provider_cmd =
         "cat >/dev/null; " ++
-        "printf 'text:ack\\nstop:done\\n'";
+        "printf 'text:compact-reply\\nstop:done\\n'";
 
     const steps = [_]InteractiveStep{
         .{ .wait_for = .{ .text = "@path", .timeout_ms = 8000 } },
         .{ .inject = "ping\n" },
-        .{ .wait_for = .{ .text = "ack", .timeout_ms = 15000 } },
+        .{ .wait_for = .{ .text = "compact-reply", .visible = true, .timeout_ms = 15000 } },
         // The response's text reaches the screen before pz stores the turn,
         // and `/compact` loads the stored session: without the file it fails
         // with FileNotFound (seen on CI). Wait for the write, as the
         // `/sessions` row does.
         .{ .wait_for_session_file = .{ .dir = sess_abs, .timeout_ms = 8000 } },
         // The session file may appear while the worker is still finishing.
-        .{ .wait_for = .{ .text = "1 turn", .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "1 turn", .visible = true, .timeout_ms = 8000 } },
         .{ .inject = "/compact\n\n" },
         .{ .wait_for = .{ .text = "compacted in=", .timeout_ms = 5000 } },
         .{ .inject = "\x03\x03" },
@@ -2502,17 +2489,43 @@ pub fn runDetachedHangup(
     return runPty(alloc, cwd, env, pz_args, steps, .hangup);
 }
 
+const Mode = enum { interactive, hangup, real_env };
+
 fn runPty(
     alloc: std.mem.Allocator,
     cwd: []const u8,
     env: *const std.process.Environ.Map,
     pz_args: []const []const u8,
     steps: []const InteractiveStep,
-    mode: enum { interactive, hangup, real_env },
+    mode: Mode,
 ) !InteractiveOut {
-    const hangup = mode == .hangup;
     const pz_bin = try pzBinAlloc(alloc);
     defer alloc.free(pz_bin);
+    return runExecutable(alloc, cwd, env, pz_bin, pz_args, steps, mode);
+}
+
+/// Same contract as the ConPTY harness for an isolated installation.
+pub fn runBinaryInteractive(
+    alloc: std.mem.Allocator,
+    cwd: []const u8,
+    env: *const std.process.Environ.Map,
+    binary: []const u8,
+    argv: []const []const u8,
+    steps: []const InteractiveStep,
+) !InteractiveOut {
+    return runExecutable(alloc, cwd, env, binary, argv, steps, .interactive);
+}
+
+fn runExecutable(
+    alloc: std.mem.Allocator,
+    cwd: []const u8,
+    env: *const std.process.Environ.Map,
+    pz_bin: []const u8,
+    pz_args: []const []const u8,
+    steps: []const InteractiveStep,
+    mode: Mode,
+) !InteractiveOut {
+    const hangup = mode == .hangup;
 
     // Build argv as null-terminated C strings.
     var cargv = CStringList.init(alloc);
@@ -3472,7 +3485,10 @@ test "PTY walkthrough: compaction after response" {
         .{ .wait_for = .{ .text = "@path", .timeout_ms = 8000 } },
         .{ .inject = "ping\n" },
         .{ .wait_for = .{ .text = "Hello from fake provider", .timeout_ms = 10000 } },
-        .{ .sleep = 300 },
+        // The first text arrives before the stop. Both the stored entry
+        // and the joined turn are required before /compact can run.
+        .{ .wait_for_session_file = .{ .dir = sess, .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "1 turn", .visible = true, .timeout_ms = 8000 } },
         .{ .inject = "/compact\n\n" },
         .{ .wait_for = .{ .text = "compacted in=", .timeout_ms = 10000 } },
         .{ .inject = "\x03\x03" },
@@ -4735,19 +4751,19 @@ test "PZZ Blackhole idle picker saves and reopens disabled from the keyboard" {
         .{ .inject = "2" },
         .{ .wait_for = .{ .text = "Compaction mode", .timeout_ms = 5000 } },
         .{ .inject = "provideridletimeoutms" },
-        .{ .wait_for = .{ .text = "Inherit", .timeout_ms = 5000 } },
+        .{ .wait_for = .{ .text = "Provider idle timeout", .row_value = "Inherit" } },
         .{ .inject = "\r\x150\r" },
-        .{ .wait_for = .{ .text = "Disabled", .timeout_ms = 5000 } },
+        .{ .wait_for = .{ .text = "Provider idle timeout", .row_value = "Disabled" } },
         .{ .inject = "\t\r" },
-        .{ .wait_for = .{ .text = "Really save to Global?", .timeout_ms = 5000 } },
+        .{ .wait_for = .{ .text = "Really save to Global?", .visible = true, .timeout_ms = 5000 } },
         .{ .inject = "\r" },
-        .{ .sleep = 300 },
+        .{ .wait_for = .{ .text = "Really save to Global?", .visible = false } },
         .{ .inject = "/blackhole settings\r" },
-        .{ .sleep = 300 },
+        .{ .wait_for = .{ .text = "Configure Global settings", .visible = true } },
         .{ .inject = "2" },
-        .{ .sleep = 300 },
+        .{ .wait_for = .{ .text = "Compaction mode", .visible = true } },
         .{ .inject = "provideridletimeoutms" },
-        .{ .sleep = 300 },
+        .{ .wait_for = .{ .text = "Provider idle timeout", .row_value = "Disabled" } },
         .{ .snapshot = "reopened" },
         .{ .inject = "\x1b" },
         .{ .sleep = 150 },

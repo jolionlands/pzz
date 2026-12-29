@@ -61,12 +61,24 @@ pub const Event = struct {
     /// A Pi provider delta may report an error before EOF closes the response.
     /// Document metadata uses this only to keep that same assistant extensible.
     pi_response_pending: bool = false,
+    /// A projected Pi message may have its own time, including epoch zero,
+    /// or none. Its enclosing entry still determines replay order and at_ms.
+    /// Kept in memory only, like the complete provider response above.
+    pi_message_time: MessageTime = .native,
+    /// An imported entry can explicitly name the epoch. Native at_ms == 0
+    /// means there is no time, so preserve this distinction in memory.
+    pi_entry_epoch: bool = false,
+    /// Last projected event of one Pi assistant entry. Native stream stops
+    /// can precede usage and do not mark an imported message boundary.
+    pi_assistant_end: bool = false,
     /// A live steering prompt belongs to an already active conversation.
     /// Publish it before the next request. This hint stays off the wire.
     steering_prompt: bool = false,
     /// A synchronous edit (title or selection) must commit against the
     /// existing file before acknowledgment. Never create a lost session.
     publish_existing: bool = false,
+
+    pub const MessageTime = union(enum) { native, absent, ms: i64 };
 
     const Public = struct {
         version: u16 = version_current,
@@ -288,6 +300,9 @@ pub const Event = struct {
             .pi_owner = owner,
             .pi_assistant = if (owner) |p| &p.value else null,
             .pi_response_pending = self.pi_response_pending,
+            .pi_message_time = self.pi_message_time,
+            .pi_entry_epoch = self.pi_entry_epoch,
+            .pi_assistant_end = self.pi_assistant_end,
             .steering_prompt = self.steering_prompt,
             .publish_existing = self.publish_existing,
         };
@@ -777,6 +792,10 @@ test "session event json roundtrip" {
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\    null
         \\  .pi_response_pending: bool = false
+        \\  .pi_message_time: core.session.schema.Event.MessageTime
+        \\    .native: void = void
+        \\  .pi_entry_epoch: bool = false
+        \\  .pi_assistant_end: bool = false
         \\  .steering_prompt: bool = false
         \\  .publish_existing: bool = false
     ).expectEqual(parsed.value);
@@ -890,6 +909,10 @@ test "Event.dupe deep-copies tool_call strings" {
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\    null
         \\  .pi_response_pending: bool = false
+        \\  .pi_message_time: core.session.schema.Event.MessageTime
+        \\    .native: void = void
+        \\  .pi_entry_epoch: bool = false
+        \\  .pi_assistant_end: bool = false
         \\  .steering_prompt: bool = false
         \\  .publish_existing: bool = false
     ).expectEqual(d);
@@ -948,6 +971,10 @@ test "Event.dupe deep-copies tool_result strings" {
         \\  .pi_owner: ?*core.providers.api.OwnedPiAssistant
         \\    null
         \\  .pi_response_pending: bool = false
+        \\  .pi_message_time: core.session.schema.Event.MessageTime
+        \\    .native: void = void
+        \\  .pi_entry_epoch: bool = false
+        \\  .pi_assistant_end: bool = false
         \\  .steering_prompt: bool = false
         \\  .publish_existing: bool = false
     ).expectEqual(d);
