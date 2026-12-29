@@ -2,6 +2,7 @@
 const std = @import("std");
 const iog = @import("iog");
 const core = @import("../core.zig");
+const session_snapshot = @import("session_snapshot.zig");
 const pi = core.session.pi_format;
 const document = core.session.document;
 const Allocator = std.mem.Allocator;
@@ -43,9 +44,7 @@ pub fn read(a: Allocator, path: []const u8, next: []const u8, selected: Selectio
     const stat = try dir.statFile(iog.get(), name, .{ .follow_symlinks = false });
     if (stat.kind != .file) return error.NotRegularFile;
     if (stat.size > max_bytes) return error.ImportTooLarge;
-    const file = try core.fs_secure.openConfined(dir, name, .{ .mode = .read_only });
-    defer file.close(iog.get());
-    const bytes = try iog.readFileAllocHandle(a, file, max_bytes);
+    const bytes = try session_snapshot.read(a, dir, name, max_bytes);
     defer a.free(bytes);
     var doc = try pi.parseSession(a, bytes);
     errdefer doc.deinit();

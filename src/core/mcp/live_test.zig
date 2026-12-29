@@ -42,7 +42,7 @@ const AllowGate = struct {
 
     const Bind = manager.Gate.Bind(AllowGate, decide);
 
-    fn decide(self: *AllowGate, _: []const u8, _: []const u8) anyerror!manager.Decision {
+    fn decide(self: *AllowGate, _: manager.Request) anyerror!manager.Decision {
         self.calls += 1;
         return .allow_once;
     }
@@ -54,7 +54,7 @@ const DenyGate = struct {
 
     const Bind = manager.Gate.Bind(DenyGate, decide);
 
-    fn decide(self: *DenyGate, _: []const u8, _: []const u8) anyerror!manager.Decision {
+    fn decide(self: *DenyGate, _: manager.Request) anyerror!manager.Decision {
         self.calls += 1;
         return .deny;
     }
@@ -67,7 +67,7 @@ const PersistGate = struct {
 
     const Bind = manager.Gate.Bind(PersistGate, decide);
 
-    fn decide(self: *PersistGate, _: []const u8, _: []const u8) anyerror!manager.Decision {
+    fn decide(self: *PersistGate, _: manager.Request) anyerror!manager.Decision {
         self.calls += 1;
         return .allow_always;
     }

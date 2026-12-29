@@ -1287,8 +1287,9 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
     if (out.list_models) return out;
     // A message after `--` is the prompt too, so the print-mode check counts
     // it. An `@file` argument is the prompt as well: its content goes into
-    // the message, so a run with only `@file` arguments has one.
-    if (out.mode_set and out.mode == .print and out.prompt == null and out.post_arg_count == 0 and out.file_arg_count == 0) {
+    // the message, so a run with only `@file` arguments has one. In a Pi
+    // profile `-p` alone reads the prompt from a piped stdin, as Pi does.
+    if (out.pi_profile == null and out.mode_set and out.mode == .print and out.prompt == null and out.post_arg_count == 0 and out.file_arg_count == 0) {
         return error.MissingPrintPrompt;
     }
     return out;
@@ -2506,6 +2507,12 @@ test "tui mode accepts prompt" {
     const out = try parse(&.{ "--tui", "--prompt", "hello" });
     try std.testing.expectEqualStrings("hello", out.prompt.?);
     try std.testing.expect(out.mode == .tui);
+}
+
+test "JSON-STDIN -p without a prompt is a Pi profile run that can read stdin" {
+    const out = try parse(&.{ "--pi-profile", "/tmp/profile", "-p" });
+    try std.testing.expectEqual(Mode.print, out.mode);
+    try std.testing.expect(out.prompt == null);
 }
 
 test "errors when print mode has no prompt" {

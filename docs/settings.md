@@ -165,6 +165,7 @@ Every key of pz's own settings file, and what it means:
 | `syslog_transport` | `udp` or `tcp`. Defaults to `udp`. |
 | `syslog_buf_cap` | The forwarding buffer capacity. Defaults to 64. |
 | `mcpStart` | When the MCP servers start: `"lazy"` (the default) or `"eager"`. See below. |
+| `rpcUiTimeoutMs` | How long a question to the client of a `--mode rpc` run waits for its answer, in milliseconds. Defaults to 600000. `0` waits until the turn is aborted. See [RPC mode](rpc-mode.md#answering-the-questions-of-a-pi-session). |
 
 `enabledModels` wins over `models` when both are present.
 

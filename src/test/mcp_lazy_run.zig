@@ -357,6 +357,35 @@ test "MCP-LAZY-RUN-1 a print run declares cached tools, starts no server, and a 
     try testing.expectEqualStrings(cache_before_eager, cache_after_eager);
 }
 
+test "MCP-ASK-RUN a print run has nobody to ask, so an unapproved tool is refused and nothing starts" {
+    const alloc = testing.allocator;
+    var fx = try Fixture.init(alloc);
+    defer fx.deinit();
+    try fx.writeMcp(&.{"docs"}, "direct", false);
+    {
+        var requests: std.ArrayList([]u8) = .empty;
+        defer freeRequests(alloc, &requests);
+        var run = try fx.runWith(&.{sseResponse(text_sse)}, &.{ "-p", "warm up" }, &requests);
+        defer run.deinit(alloc);
+        if (run.code != 0) run.show("fill");
+        try testing.expectEqual(@as(u8, 0), run.code);
+    }
+    try fx.clearStarts();
+    const call_sse = try toolCallSse(alloc, "mcp__docs__echo", "{\"text\":\"hi\"}");
+    defer alloc.free(call_sse);
+    for ([_][]const []const u8{ &.{ "-p", "call docs" }, &.{ "--mode", "json", "call docs" } }) |argv| {
+        var requests: std.ArrayList([]u8) = .empty;
+        defer freeRequests(alloc, &requests);
+        var run = try fx.runWith(&.{ sseResponse(call_sse), sseResponse(text_sse) }, argv, &requests);
+        defer run.deinit(alloc);
+        if (run.code != 0) run.show("refused");
+        try testing.expectEqual(@as(u8, 0), run.code);
+        try testing.expectEqual(@as(usize, 2), requests.items.len);
+        try expectIn(requests.items[1], "mcp: tool not approved", run, "the second request");
+        try testing.expectEqual(@as(usize, 0), try fx.starts());
+    }
+}
+
 test "MCP-LAZY-RUN-2 a server that cannot start answers the model's call with an error that names it" {
     const alloc = testing.allocator;
     var fx = try Fixture.init(alloc);

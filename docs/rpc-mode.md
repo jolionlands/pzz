@@ -92,6 +92,7 @@ or appear in a queue response.
 | `commands` | - | RPC controls available under the command policy. |
 | `get_commands` | - | With Pi, list callable prompt templates and skills. |
 | `export_html` | - | With Pi, export the active file-backed transcript to HTML. |
+| `extension_ui_response` | - | With Pi, answer [a question](#answering-the-questions-of-a-pi-session) of the running turn. |
 | `quit` | `exit` | Leave. |
 
 `commands` answers with the array. `help` answers with the same list as one
@@ -224,6 +225,51 @@ Other commands wait for the worker. Switching sessions requires an empty
 queue. Abort leaves queued messages available for delivery. Send
 `clear_queue` before `abort` to discard them. A request to quit also waits
 for the worker, so abort first to interrupt an outstanding request.
+
+## Answering the questions of a Pi session
+
+What a terminal would ask the person, a Pi run asks the client, with Pi's
+extension UI records. A question is one line on stdout:
+
+```json
+{"type":"extension_ui_request","id":"01a2c0c2-bf10-7616-820b-c565fdac720d","method":"select","title":"Which color?","options":["red","blue"],"timeout":600000}
+```
+
+Answer it with one line on stdin that carries the same `id`:
+
+```json
+{"type":"extension_ui_response","id":"01a2c0c2-bf10-7616-820b-c565fdac720d","value":"blue"}
+```
+
+| `method` | Fields | The answer | When pz sends it |
+|---|---|---|---|
+| `select` | `title`, `options`, `timeout` | `value`: one of the options, unchanged | The model calls the `ask` tool with options. |
+| `input` | `title`, `placeholder`, `timeout` | `value`: a line of text | The person picked "Type something else" in that list. |
+| `editor` | `title` | `value`: text of any length | The model asks without options. |
+| `confirm` | `title`, `message`, `timeout` | `confirmed`: `true` or `false` | A tool asks before an effect. |
+| `notify` | `message`, `notifyType` | None | pz has something to show. |
+
+`"cancelled": true` in place of the answer dismisses any question. The model is
+told that the person cancelled, and a `confirm` counts as no.
+
+The turn waits for the answer, and other requests are served meanwhile. Several
+tools can ask at the same time: go by the `id`. A question also ends, as
+cancelled, after `timeout` milliseconds and when stdin closes. `abort` ends it
+together with the turn. The limit is ten minutes; `rpcUiTimeoutMs` in
+[the settings](settings.md) changes it, and an `editor` question has the same
+limit although Pi's record has no field for it.
+
+A response that fits gets no record of its own. One that does not is refused, and
+the question stays open:
+
+```json
+{"id":"01a2c0c2-bf10-7616-820b-c565fdac720d","type":"response","command":"extension_ui_response","success":false,"error":"Expected value to be one of the options."}
+```
+
+An `id` that no question waits for, because it is unknown, already answered or
+timed out, is refused the same way.
+
+The native protocol has no questions: the `ask` tool fails there.
 
 ## Running a shell command with a Pi profile
 
