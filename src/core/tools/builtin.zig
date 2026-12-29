@@ -439,6 +439,9 @@ pub const Runtime = struct {
     file_policy: ?*const policy_mod.Resolved,
     agent_hook: ?*agent_tool.Hook,
     ask_hook: ?*AskHook,
+    /// Where an approval is asked. Null asks with `ask_hook`; both null is a
+    /// run with nobody to ask.
+    approval_ask: ?*AskHook = null,
     policy_hash: ?[]const u8,
     skill_cache: skill.Cache,
     entries: [14]tools.Entry = undefined,

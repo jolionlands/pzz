@@ -351,7 +351,7 @@ test "MCP-LAZY-3 tool_search loading a tool starts only its server" {
 const Always = struct {
     gate: manager.Gate = .{ .vt = &manager.Gate.Bind(@This(), decide).vt },
     calls: usize = 0,
-    fn decide(self: *@This(), _: []const u8, _: []const u8) !manager.Decision {
+    fn decide(self: *@This(), _: manager.Request) !manager.Decision {
         self.calls += 1;
         return .allow_always;
     }
@@ -983,7 +983,7 @@ const Answer = struct {
     gate: manager.Gate = .{ .vt = &manager.Gate.Bind(@This(), decide).vt },
     calls: usize = 0,
     answer: manager.Decision = .deny,
-    fn decide(self: *@This(), _: []const u8, _: []const u8) !manager.Decision {
+    fn decide(self: *@This(), _: manager.Request) !manager.Decision {
         self.calls += 1;
         return self.answer;
     }

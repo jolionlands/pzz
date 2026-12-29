@@ -34,7 +34,7 @@ const Reader = struct {
 const Approval = struct {
     gate: manager.Gate = .{ .vt = &manager.Gate.Bind(@This(), decide).vt },
     calls: usize = 0,
-    fn decide(self: *@This(), _: []const u8, _: []const u8) !manager.Decision {
+    fn decide(self: *@This(), _: manager.Request) !manager.Decision {
         self.calls += 1;
         return .allow_once;
     }

@@ -465,6 +465,7 @@ comptime {
     _ = @import("core/mcp/trust.zig");
     _ = @import("core/mcp/manager.zig");
     _ = @import("core/mcp/loader.zig");
+    _ = @import("app/mcp_gate.zig");
     _ = @import("core/tools/mcp_tool.zig");
     _ = @import("core/mcp/live_test.zig");
     _ = @import("test/utf8_e2e.zig");

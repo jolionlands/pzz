@@ -184,22 +184,35 @@ silently ignored.
 ## The approval
 
 An MCP tool is not trusted because it is there. pz asks you before it runs
-one, the first time:
+one, with the arguments the model sent:
 
 ```text
-Run mcp <server> <tool>? This action was derived from untrusted input.
+Allow this MCP tool?
+Run mcp <server> <tool> with <arguments>?
+
+Allow once
+Allow always in this project
+Refuse
 ```
 
-Your answer is stored in `~/.pz/mcp-trust.json`, keyed by the server
-identity and the tool name, so the same tool is not asked twice. The server
-identity is the server's name plus the SHA-256 of its command (for a stdio
-server) or its URL (for an HTTP server). A server whose command or URL
-changes loses every approval it had.
+"Allow once" holds for this call. "Allow always in this project" is stored in
+`~/.pz/mcp-trust.json` under the project's root directory (the nearest one with
+a `.git` or a `.jj`, else the working directory; a linked worktree is a project
+of its own), and that tool is not asked about there again. Esc refuses. A
+refused call does not start the server.
+
+An approval belongs to the server's identity and the tool name. The identity is
+the server's name plus the SHA-256 of its command (for a stdio server) or its
+URL (for an HTTP server). A server whose command or URL changes loses every
+approval it had.
 
 A server that comes from the working directory is **never** taken on trust
-from the store. It asks every time, and its answer is not written down: the
-store holds your own decisions, not the ones of a directory that happens to
-be checked out here.
+from the store. It asks every time, without the "always" answer: the store
+holds your own decisions, not the ones of a directory that happens to be
+checked out here.
+
+The question needs somebody to answer it. A run without a terminal (`-p`,
+`--mode json`, a pipe) refuses a tool that is not approved yet.
 
 One server needs no approval at all: one that stands in for a local Pi
 extension. When the profile loads `datetime.ts`, `gh.ts`, `hn.ts`,
@@ -211,7 +224,7 @@ belongs to the server the route starts, never to `mcp.json`: a server a
 document configures keeps the rule above, and the profile's own server of the
 same name wins the row before the route creates one.
 
-Approve a tool without running it:
+Approve a tool for every project, without running it:
 
 ```powershell
 pz mcp approve <server> <tool>
