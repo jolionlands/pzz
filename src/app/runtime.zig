@@ -7301,10 +7301,12 @@ fn runJson(
         .stdin_text = run_cmd.stdin_text,
     };
 
-    if (run_cmd.prompt) |prompt| {
+    if (run_cmd.prompt != null or run_cmd.stdin_text != null or (run_cmd.one_message and run_cmd.file_arg_count > 0)) {
+        // One message: the turn puts the piped stdin and the `@file` arguments
+        // in front of the prompt, as the print mode does.
         try tctx.run(.{
             .sid = sid,
-            .prompt = prompt,
+            .prompt = run_cmd.prompt orelse "",
             .model = resolveDefault(run_cmd.cfg.model),
             .provider_label = resolveDefaultProvider(run_cmd.cfg.provider),
             .provider_opts = popts,
@@ -7316,12 +7318,12 @@ fn runJson(
     }
 
     var turn_ct: usize = 0;
-    while (try readLineAlloc(in, alloc, '\n', 64 * 1024)) |raw_line| {
+    while (!run_cmd.one_message) {
+        const raw_line = try readLineAlloc(in, alloc, '\n', 64 * 1024) orelse break;
         defer alloc.free(raw_line);
 
-        var line = raw_line;
-        if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
-        const trimmed = std.mem.trim(u8, line, " \t");
+        // The line comes with its LF or CRLF, which is not part of the prompt.
+        const trimmed = std.mem.trim(u8, raw_line, " \t\r\n");
         if (trimmed.len == 0) continue;
 
         try tctx.run(.{
@@ -7339,26 +7341,10 @@ fn runJson(
     if (turn_ct == 0) {
         // Pi v1.4.0 `modes/print-mode.js`: the json mode writes the session
         // header and prompts nothing when there is nothing to prompt. A Pi
-        // profile run follows that; a native run refuses the empty prompt.
-        if (run_cmd.profile != null) {
-            try emitJsonSessionHeader(alloc, &sink_impl, sid);
-            return;
-        }
-        return error.EmptyPrompt;
+        // profile run follows that (`begin` wrote the header); a native run
+        // refuses the empty prompt.
+        if (run_cmd.profile == null) return error.EmptyPrompt;
     }
-}
-
-/// The json mode's session header: the first record of the stream, the way
-/// pi writes it (`core/session-manager.js:697-703`, `modes/print-mode.js`).
-fn emitJsonSessionHeader(alloc: std.mem.Allocator, sink: *JsonSink, sid: []const u8) !void {
-    const cwd_z = try iog.cwdAlloc(alloc);
-    defer alloc.free(cwd_z);
-    const cwd: []const u8 = cwd_z;
-    try sink.emit("session", .{
-        .id = sid,
-        .cwd = cwd,
-        .version = core.session.pi_format.current_version,
-    });
 }
 
 // Keep the diagnostic in the transcript (not only a transient terminal write).
@@ -39236,6 +39222,57 @@ test "runtime json mode uses configured model and stdin prompts" {
 
     const written = w_out_fbs.buffered();
     try std.testing.expect(std.mem.indexOf(u8, written, "model=cfg-json-model provider=cfg-json-provider") != null);
+}
+
+test "JSON-STDIN runtime json mode reads one prompt per line until the run has one message" {
+    const alloc = std.testing.allocator;
+    const Case = struct { one_message: bool, stdin_text: ?[]const u8, want: []const []const u8 };
+    for ([_]Case{
+        .{ .one_message = false, .stdin_text = null, .want = &.{ "first", "second" } },
+        // The command line already read the pipe: the lines on `in` are not prompts.
+        .{ .one_message = true, .stdin_text = "one\n\nmessage", .want = &.{"one\n\nmessage"} },
+    }) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try iog.makePath(tmp.dir, "sess");
+        const sess_abs = try iog.realpathAlloc(alloc, tmp.dir, "sess");
+        defer alloc.free(sess_abs);
+        var run = cli.Run{
+            .mode = .json,
+            .prompt = null,
+            .session_id = "lines",
+            .one_message = case.one_message,
+            .stdin_text = case.stdin_text,
+            .cfg = .{
+                .mode = .json,
+                .model = try alloc.dupe(u8, "m"),
+                .provider = try alloc.dupe(u8, "p"),
+                .session_dir = try alloc.dupe(u8, sess_abs),
+                .provider_cmd = try alloc.dupe(u8, "cat >/dev/null; printf 'text:ok\\nstop:done\\n'"),
+            },
+        };
+        defer run.cfg.deinit(alloc);
+        var in = std.Io.Reader.fixed("first\n\nsecond\n");
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        const sid = try execWithIo(alloc, run, &in, &out.writer);
+        defer alloc.free(sid);
+
+        var dir = try std.Io.Dir.openDirAbsolute(iog.get(), sess_abs, .{});
+        defer dir.close(iog.get());
+        var replay = try core.session.ReplayReader.init(alloc, dir, sid, .{});
+        defer replay.deinit();
+        var at: usize = 0;
+        while (try replay.next()) |ev| switch (ev.data) {
+            .prompt => |prompt| {
+                try std.testing.expect(at < case.want.len);
+                try std.testing.expectEqualStrings(case.want[at], prompt.text);
+                at += 1;
+            },
+            else => {}, // only the prompts say how stdin was read
+        };
+        try std.testing.expectEqual(case.want.len, at);
+    }
 }
 
 test "runtime json mode errors on empty stdin when no prompt is supplied" {

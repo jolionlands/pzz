@@ -258,7 +258,7 @@ pz                                   # interactive TUI
 pz --provider anthropic --model <id> # pick a provider and model
 pz --list-models                     # list the models pz can reach
 pz --print "explain this codebase"   # one answer to stdout
-echo '{"prompt":"hello"}' | pz --json
+pz --mode json -p < task.md          # one turn as JSON lines, the prompt from a file
 ```
 
 `/help` in the TUI lists the slash commands. `pz --changelog` or `/changelog` shows what changed in each release.
