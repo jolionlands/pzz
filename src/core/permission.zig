@@ -249,9 +249,9 @@ test "PZZ-21 default full, flag and setting parsing and validation, child clamp"
     try std.testing.expectError(error.InvalidPermissionMode, parseSetting(""));
     try std.testing.expectError(error.InvalidPermissionMode, parseSetting("full "));
     // A child's effective mode is never raised above its parent's.
-    try std.testing.expectEqual(Mode.ask, Policy{ .mode = .ask, .root = "/w" }.forChild(.full).mode);
-    try std.testing.expectEqual(Mode.accept_edits, Policy{ .mode = .accept_edits, .root = "/w" }.forChild(.full).mode);
-    try std.testing.expectEqual(Mode.full, Policy{ .mode = .full, .root = "/w" }.forChild(.ask).mode);
+    try std.testing.expectEqual(Mode.ask, (Policy{ .mode = .ask, .root = "/w" }).forChild(.full).mode);
+    try std.testing.expectEqual(Mode.accept_edits, (Policy{ .mode = .accept_edits, .root = "/w" }).forChild(.full).mode);
+    try std.testing.expectEqual(Mode.full, (Policy{ .mode = .full, .root = "/w" }).forChild(.ask).mode);
     // The no-person refusal carries a reason the model can read; it is not empty.
     const refusal = try Refusal.build(std.testing.allocator, .ask, "bash: ls");
     defer std.testing.allocator.free(refusal.reason);
@@ -269,9 +269,9 @@ test "PZZ-13 mode order: a child never has more rights than its parent" {
     // A child that would raise the mode is lowered to the parent's.
     try std.testing.expectEqual(Mode.ask, forChild(.ask, .accept_edits));
     try std.testing.expectEqual(Mode.ask, forChild(.ask, .full));
-    const child = Policy{ .mode = .accept_edits, .root = "/w" }.forChild(.full);
+    const child = (Policy{ .mode = .accept_edits, .root = "/w" }).forChild(.full);
     try std.testing.expectEqual(Mode.accept_edits, child.mode);
-    const raised = Policy{ .mode = .ask, .root = "/w" }.forChild(.full);
+    const raised = (Policy{ .mode = .ask, .root = "/w" }).forChild(.full);
     try std.testing.expectEqual(Mode.ask, raised.mode);
 }
 
@@ -284,7 +284,7 @@ test "PZZ-13 a resolved path through a link out of the folder is not inside" {
     // A sibling of the root that only shares its name prefix is outside.
     try std.testing.expect(!p.insideRoot("/workx/y"));
     // No known root: nothing is accepted.
-    try std.testing.expect(!Policy{ .mode = .accept_edits, .root = null }.insideRoot("/work/a"));
+    try std.testing.expect(!(Policy{ .mode = .accept_edits, .root = null }).insideRoot("/work/a"));
     const Kind = std.meta.FieldEnum(tools.Kind);
     try std.testing.expect(!allows(.accept_edits, .write, false));
     try std.testing.expect(allows(.accept_edits, .edit, true));
@@ -299,7 +299,7 @@ test "PZZ-13 a resolved path through a link out of the folder is not inside" {
     try std.testing.expectEqual(Mode.accept_edits, cycle(.ask));
     try std.testing.expectEqual(Mode.full, cycle(.accept_edits));
     try std.testing.expectEqual(Mode.ask, cycle(.full));
-    const where = try Policy{ .mode = .ask, .root = "/w" }.describe(std.testing.allocator);
+    const where = try (Policy{ .mode = .ask, .root = "/w" }).describe(std.testing.allocator);
     defer std.testing.allocator.free(where);
     try std.testing.expectEqualStrings("mode \"ask\" over /w", where);
     const text = try refusalText(std.testing.allocator, where, "bash: ls");
@@ -307,7 +307,8 @@ test "PZZ-13 a resolved path through a link out of the folder is not inside" {
     try std.testing.expectEqualStrings("approval required: pz runs in mode \"ask\" over /w and there is no person to ask. bash: ls was refused; the model may continue without it or ask the operator to switch the mode.", text);
 }
 
-/// The realpath probe of the tests: it answers for a fixed table and fails
+// A gate asks for a call it cannot settle on the path alone; the probes below
+// answer for a fixed table and refuse the paths they do not know.
 test "PZZ-13 a gate asks for a call it cannot settle on the path alone" {
     const a = std.testing.allocator;
     // A realpath that answers the folder and a link out of it.

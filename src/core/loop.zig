@@ -3007,6 +3007,25 @@ pub const LoopCtx = struct {
     }
 };
 
+/// PZZ-13: the working folder of a run, taken from the location its approvals
+/// are keyed by: the repository root when the location names one, the working
+/// directory otherwise. Null when the run has no location yet, which leaves an
+/// `edit`/`write` to ask for.
+pub fn permissionRoot(loc: ?CmdCache.Loc) ?[]const u8 {
+    const l = loc orelse return null;
+    return switch (l) {
+        .cwd => |cwd| permission.rootOf(.{ .cwd = cwd, .repo_root = null }),
+        .repo_root => |repo_root| permission.rootOf(.{ .cwd = null, .repo_root = repo_root }),
+    };
+}
+
+/// PZZ-13: the policy a run carries. The mode is the `--permission-mode` flag
+/// when the command line named one, the `permissionMode` setting next and the
+/// `full` default when neither names a mode; the folder is `permissionRoot`.
+pub fn permissionPolicy(flag: ?permission.Mode, setting: ?permission.Mode, loc: ?CmdCache.Loc) permission.Policy {
+    return .{ .mode = permission.effective(flag, setting), .root = permissionRoot(loc) };
+}
+
 pub fn run(opts: Opts) (Err || anyerror)!RunOut {
     var ctx = try LoopCtx.init(opts);
     defer ctx.deinit();

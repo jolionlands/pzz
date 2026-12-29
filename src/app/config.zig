@@ -226,6 +226,10 @@ pub const Config = struct {
     /// so a run that names no mode keeps pz's old behaviour. A value pz
     /// cannot use stops the run (`error.InvalidPermissionMode`).
     permission_mode: ?permission.Mode = null,
+    /// `--permission-mode` (PZZ-21): the mode the command line named, null
+    /// when it named none. The setting stays in `permission_mode` and
+    /// `core.permission.effective` takes this one first.
+    permission_flag: ?permission.Mode = null,
     /// pi's `quietStartup`: hide the startup header.
     quiet_startup: ?bool = null,
     /// pi's `showHardwareCursor` (`core/settings-manager.js:1089-1091`): show the
@@ -1030,7 +1034,15 @@ test "PZZ-21 permissionMode setting defaults to full, parses, and refuses bad va
     var overridden = try discover(alloc, tmp.dir, try args.parse(&.{ "--permission-mode", "ask" }), .{});
     defer overridden.deinit(alloc);
     try std.testing.expectEqual(permission.Mode.full, overridden.permission_mode.?);
-    try std.testing.expectEqual(permission.Mode.ask, permission.effective(overridden.permission_mode, cfg.permission_mode));
+    // The flag is carried beside the setting and wins over it: `effective`
+    // takes the flag first, so `--permission-mode ask` over a `permissionMode`
+    // of `full` runs as `ask`.
+    try std.testing.expectEqual(permission.Mode.ask, overridden.permission_flag.?);
+    try std.testing.expectEqual(permission.Mode.ask, permission.effective(overridden.permission_flag, overridden.permission_mode));
+    // No flag and no setting: the effective mode is the `full` default, so the
+    // run keeps pz's old behaviour.
+    try std.testing.expect(cfg.permission_flag == null);
+    try std.testing.expectEqual(permission.Mode.full, permission.effective(cfg.permission_flag, cfg.permission_mode));
     // The table names the key pz honours.
     const row = piSettingsKey(permission.setting_key) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(KeyStatus.honoured, row.status);
@@ -1304,6 +1316,10 @@ pub fn discoverWithBaseline(
     } else {
         if (parsed.patch_mode) |mode| out.patch_mode = mode;
         if (parsed.mode_set) out.mode = parsed.mode;
+        // PZZ-21 `--permission-mode`: the mode the command line named, kept
+        // beside the setting so `core.permission.effective` can pick the flag
+        // over the setting and fall back to `full` when neither names one.
+        out.permission_flag = parsed.permission_mode;
         if (parsed.api_key) |key| try replaceOptStr(alloc, &out.api_key, key);
         try applyRawCfg(
             alloc,

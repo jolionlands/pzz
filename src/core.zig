@@ -9,6 +9,8 @@ pub const tools = @import("core/tools.zig");
 pub const codemode_session = @import("core/tools/codemode_session.zig");
 pub const providers = @import("core/providers.zig");
 pub const loop = @import("core/loop.zig");
+/// PZZ-13: the permission modes of a run (ask, accept edits, full).
+pub const permission = @import("core/permission.zig");
 pub const plan = @import("core/plan.zig");
 pub const plan_control = @import("core/plan_control.zig");
 pub const context = @import("core/context.zig");
