@@ -33,7 +33,7 @@ const Fixture = struct {
         return iog.realpathAlloc(self.arena, self.tmp.dir, sub);
     }
 
-    fn init(arena: std.mem.Allocator, port: u16) !Fixture {
+    fn init(arena: std.mem.Allocator) !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         for ([_][]const u8{ "home/.pz", "profile", "starts", "site/.git", "site/src", "other" }) |dir| try iog.makePath(tmp.dir, dir);
@@ -41,8 +41,6 @@ const Fixture = struct {
         const mcp = try std.fs.path.join(arena, &.{ profile, "mcp.json" });
         for ([_][2][]const u8{
             .{ "profile/settings.json", "{}" },
-            .{ "profile/models.json", try std.fmt.allocPrint(arena, "{{\"providers\":{{\"acme\":{{\"baseUrl\":\"http://127.0.0.1:{d}/v1\",\"api\":\"openai-completions\",\"apiKey\":\"sk-x\"," ++
-                "\"models\":[{{\"id\":\"m\",\"contextWindow\":32000,\"maxTokens\":4096}}]}}}}}}", .{port}) },
             .{ "profile/mcp.json", try std.fmt.allocPrint(arena, "{{\"mcpServers\":{{\"docs\":{{\"command\":{f},\"args\":[\"--starts\",{f}],\"exposure\":\"direct\",\"timeout\":20}}}}}}", .{
                 std.json.fmt(try iog.realpathAlloc(arena, iog.cwd(), build_options.mcp_mock_server_path), .{}),
                 std.json.fmt(try iog.realpathAlloc(arena, tmp.dir, "starts"), .{}),
@@ -69,8 +67,27 @@ const Fixture = struct {
     }
 
     /// One session in `cwd`: every step list is one prompt, sent when the one
-    /// before is through. The last screen comes back.
+    /// before is through, and the model calls the tool for each. The last
+    /// screen comes back.
     fn session(self: *Fixture, cwd: []const u8, prompts: []const []const Step) ![]const u8 {
+        // A model of its own: a session that closes its connection hard ends
+        // the stub it talked to.
+        var turns: std.ArrayList([]const u8) = .empty;
+        for (0..prompts.len) |at| try turns.appendSlice(self.arena, &.{
+            try kit.toolCallTurn(self.arena, "mcp__docs__echo", "{\"text\":\"from the terminal\"}", "call_1"),
+            try kit.textTurn(self.arena, &.{try std.fmt.allocPrint(self.arena, "Answer {d}.", .{at + 1})}),
+        });
+        var stub = kit.Stub{
+            .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+            .turns = turns.items,
+        };
+        defer stub.deinit();
+        const models = try std.fmt.allocPrint(self.arena, "{{\"providers\":{{\"acme\":{{\"baseUrl\":\"http://127.0.0.1:{d}/v1\",\"api\":\"openai-completions\",\"apiKey\":\"sk-x\"," ++
+            "\"models\":[{{\"id\":\"m\",\"contextWindow\":32000,\"maxTokens\":4096}}]}}}}}}", .{stub.port()});
+        try self.tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+        const thread = try std.Thread.spawn(.{}, kit.Stub.serve, .{&stub});
+        defer stub.pokeJoin(thread);
+
         var steps: std.ArrayList(Step) = .empty;
         try steps.append(self.arena, .{ .wait_for = .{ .text = ready, .timeout_ms = 30000 } });
         for (prompts) |prompt| {
@@ -99,21 +116,8 @@ test "MCP-ASK-PTY an unapproved tool asks, always holds in its project, and refu
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const call = try kit.toolCallTurn(arena, "mcp__docs__echo", "{\"text\":\"from the terminal\"}", "call_1");
-    var stub = kit.Stub{
-        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
-        .turns = &.{
-            call, try kit.textTurn(arena, &.{"Answer one."}),
-            call, try kit.textTurn(arena, &.{"Answer two."}),
-            call, try kit.textTurn(arena, &.{"Answer three."}),
-            call, try kit.textTurn(arena, &.{"Answer four."}),
-        },
-    };
-    defer stub.deinit();
-    var fx = try Fixture.init(arena, stub.port());
+    var fx = try Fixture.init(arena);
     defer fx.deinit();
-    const thread = try std.Thread.spawn(.{}, kit.Stub.serve, .{&stub});
-    defer stub.pokeJoin(thread);
 
     // The question names the tool, its arguments and the three answers. "Always"
     // covers the second call of the same session.
@@ -128,9 +132,9 @@ test "MCP-ASK-PTY an unapproved tool asks, always holds in its project, and refu
             .{ .inject = to_submit },
             .{ .sleep = 200 },
             .{ .inject = enter },
-            .{ .wait_for = .{ .text = "Answer one.", .timeout_ms = 30000 } },
+            .{ .wait_for = .{ .text = "Answer 1.", .timeout_ms = 30000 } },
         },
-        &.{.{ .wait_for = .{ .text = "Answer two.", .timeout_ms = 30000 } }},
+        &.{.{ .wait_for = .{ .text = "Answer 2.", .timeout_ms = 30000 } }},
     });
     try std.testing.expect(std.mem.indexOf(u8, first, "tool not approved") == null);
     try std.testing.expect(try fx.starts() > 0);
@@ -146,7 +150,7 @@ test "MCP-ASK-PTY an unapproved tool asks, always holds in its project, and refu
     try std.testing.expectEqualStrings("echo", tools[0].string);
 
     // A new session of the project does not ask.
-    _ = try fx.session("site", &.{&.{.{ .wait_for = .{ .text = "Answer three.", .timeout_ms = 30000 } }}});
+    _ = try fx.session("site", &.{&.{.{ .wait_for = .{ .text = "Answer 1.", .timeout_ms = 30000 } }}});
     try std.testing.expectEqual(@as(usize, 1), try fx.starts());
 
     // Another directory asks again. Refused, the server is not even started.
@@ -157,7 +161,7 @@ test "MCP-ASK-PTY an unapproved tool asks, always holds in its project, and refu
         .{ .inject = to_submit },
         .{ .sleep = 200 },
         .{ .inject = enter },
-        .{ .wait_for = .{ .text = "Answer four.", .timeout_ms = 30000 } },
+        .{ .wait_for = .{ .text = "Answer 1.", .timeout_ms = 30000 } },
     }});
     try std.testing.expect(std.mem.indexOf(u8, refused, "mcp: tool not approved") != null);
     try std.testing.expectEqual(@as(usize, 0), try fx.starts());
