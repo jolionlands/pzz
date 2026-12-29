@@ -39,11 +39,11 @@ const Harness = struct {
         return self.pid.load(.acquire) != 0;
     }
 
-    fn spawn(context: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8) !rpc.ChildProc {
+    fn spawn(context: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8, cwd: ?[]const u8) !rpc.ChildProc {
         const raw: *const anyopaque = context.?;
         const self: *@This() = @constCast(@ptrCast(@alignCast(raw)));
         const build_options = @import("build_options");
-        const child = try rpc.ChildProc.spawnHarness(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash);
+        const child = try rpc.ChildProc.spawnHarnessIn(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash, cwd);
         if (builtin.os.tag == .windows) {
             // The child tree is owned by a job object there; the run's own
             // cleanup is what the test checks.

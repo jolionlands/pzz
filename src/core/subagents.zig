@@ -2032,9 +2032,7 @@ pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
     defer if (outcome.output_error) |message| run.alloc.free(message);
     const job = run.findJob(outcome.job_id) orelse null;
     const report: []u8 = if (job) |j| try worktreeReport(ctx.alloc, j) else try ctx.alloc.dupe(u8, "");
-    if (report.len != 0) {
-        errdefer ctx.alloc.free(report);
-    }
+    defer ctx.alloc.free(report);
     switch (outcome.state) {
         .done => {
             const base = try answerText(ctx.alloc, outcome.text);

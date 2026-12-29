@@ -1246,11 +1246,11 @@ test "P20-A the definition edit changes one line and keeps the rest of the file"
 const Spawn = struct {
     mode: rpc.ChildMode = .silent,
 
-    fn spawn(context: ?*const anyopaque, alloc: Allocator, agent_id: []const u8, hash: []const u8) !rpc.ChildProc {
+    fn spawn(context: ?*const anyopaque, alloc: Allocator, agent_id: []const u8, hash: []const u8, cwd: ?[]const u8) !rpc.ChildProc {
         const raw: *const anyopaque = context.?;
         const self: *@This() = @ptrCast(@alignCast(@constCast(raw)));
         const build_options = @import("build_options");
-        return rpc.ChildProc.spawnHarness(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash);
+        return rpc.ChildProc.spawnHarnessIn(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash, cwd);
     }
 
     fn spawner(self: *@This()) subagents.Spawner {
