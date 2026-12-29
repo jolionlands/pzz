@@ -248,6 +248,30 @@ const Update = struct {
         return update;
     }
 
+    fn fitsJournal(self: Update) bool {
+        const tail = self.size - self.end;
+        const delta = self.replacement.len + tail + self.appended.len;
+        return append_log.fits(self.size, self.size - self.start, delta);
+    }
+
+    /// Rebuild the changed row and preserve every byte between it and EOF,
+    /// including earlier native batches and foreign formatting. The data
+    /// lock protects the capture and the complete revision check in commit.
+    fn journal(self: Update, alloc: std.mem.Allocator, file: std.Io.File, lock: *PublishLock) !void {
+        const original = try alloc.alloc(u8, self.size - self.start);
+        defer alloc.free(original);
+        if (original.len != 0 and try file.readPositionalAll(iog.get(), original, self.start) != original.len)
+            return error.SessionChanged;
+        const delta = if (original.len == 0) self.appended else try std.mem.concat(alloc, u8, &.{
+            self.replacement, original[self.end - self.start ..], self.appended,
+        });
+        defer if (original.len != 0) alloc.free(delta);
+        // Keep the empty sentinel in place while closing its old handle so
+        // Windows can atomically replace it with the synced undo record.
+        lock.close();
+        try append_log.commit(self.dir, self.name, file, lock.name, &lock.journal_managed, self.size, self.revision, original, delta);
+    }
+
     fn write(self: Update, file: std.Io.File) anyerror!void {
         const io = iog.get();
         const source = secure.openConfined(self.dir, self.name, .{ .mode = .read_only }) catch |err| switch (err) {
@@ -321,19 +345,14 @@ pub fn publishEvents(alloc: std.mem.Allocator, input: std.mem.Allocator, dir: st
     defer if (data) |handle| handle.close(iog.get());
     var lock = try PublishLock.acquire(alloc, dir, name);
     defer lock.release(alloc, dir);
-    if (update.size >= append_log.min_size and update.replacement.len == 0 and
-        update.appended.len > 0 and update.appended.len <= append_log.max_delta)
-    {
+    if (update.fitsJournal()) {
         const file = secure.openConfined(dir, name, .{ .mode = .read_write }) catch |err| switch (err) {
             error.FileNotFound => return error.SessionChanged,
             else => return err,
         };
         data = file;
         if (try file.tryLock(iog.get(), .exclusive)) {
-            // The sentinel stays present. Windows needs its old handle closed
-            // to atomically replace its empty contents with the intent.
-            lock.close();
-            try append_log.commit(dir, name, file, lock.name, &lock.journal_managed, update.size, update.revision, update.appended);
+            try update.journal(input, file, &lock);
             return true;
         }
         file.close(iog.get());
@@ -649,6 +668,58 @@ test "RAM-28 streamed updates match full publication across chunk boundaries and
         const actual = try read(a, tmp.dir, "s.jsonl");
         defer a.free(actual);
         try std.testing.expectEqualStrings(canonical, actual);
+    }
+}
+
+test "IO-29 update an open assistant repeatedly without copying the large history" {
+    const io = iog.get();
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const name = "s.jsonl";
+    const header = " {\"type\":\"session\",\"version\":3,\"id\":\"s\",\"extra\":1.00} \r\n";
+    const pad = try a.alloc(u8, append_log.min_size + 11);
+    defer a.free(pad);
+    @memset(pad, 'x');
+    const raw = try std.mem.concat(a, u8, &.{
+        header,
+        "{\"type\":\"unknown\",\"id\":\"a\",\"parentId\":null,\"note\":\"",
+        pad,
+        "\"}\r\n",
+        "{\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"start\"}]},\"keep\":42}\r\n",
+        " {\"type\":\"custom\",\"id\":\"c\",\"parentId\":\"b\",\"customType\":\"pz.events\",\"data\":{\"version\":1,\"entryIds\":[\"b\"],\"openAssistantId\":\"b\",\"events\":[{\"version\":1,\"at_ms\":1,\"data\":{\"text\":{\"text\":\"start\"}}}]}} \r\n \n",
+    });
+    defer a.free(raw);
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = raw });
+    var expected = try pi.parseSession(a, raw);
+    defer expected.deinit();
+    for ([_][]const u8{ " part two", " part three", " shared", pad }, 0..) |text, i| {
+        const initial = try tmp.dir.statFile(io, name, .{});
+        const events = [_]schema.Event{.{ .at_ms = 2, .data = .{ .text = .{ .text = text } }, .pi_assistant_end = i == 3 }};
+        const old = try pi.writeSessionAlloc(a, &expected);
+        defer a.free(old);
+        try appendEvents(&expected, &events);
+        const canonical = try pi.writeSessionAlloc(a, &expected);
+        defer a.free(canonical);
+
+        // Keep an open snapshot on the third update. On the last, the
+        // journal would cost more than a new file even without a reader.
+        const reader = if (i == 2) try append_log.openView(tmp.dir, name) else null;
+        defer if (reader) |held| held.close(io);
+        try std.testing.expect(try publishEvents(a, a, tmp.dir, "s", &events));
+        try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, name ++ ".lock", .{}));
+        const actual = try read(a, tmp.dir, name);
+        defer a.free(actual);
+        try std.testing.expectEqualStrings(canonical, actual);
+        const stat = try tmp.dir.statFile(io, name, .{});
+        if (reader) |held| {
+            try std.testing.expect(stat.inode != initial.inode);
+            const snapshot = try iog.readFileAllocHandle(a, held, pi.max_session_bytes);
+            defer a.free(snapshot);
+            try std.testing.expectEqualStrings(old, snapshot);
+        } else if (i == 3) {
+            try std.testing.expect(stat.inode != initial.inode);
+        } else try std.testing.expectEqual(initial.inode, stat.inode);
     }
 }
 
