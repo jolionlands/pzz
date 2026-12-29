@@ -10,6 +10,7 @@ const schema = @import("schema.zig");
 const pi = @import("pi_format.zig");
 const json_depth = @import("json_depth.zig");
 const codec = @import("pi_json.zig");
+const spans = @import("json_spans.zig");
 const pj = @import("../pi_stream_json.zig");
 const pc = @import("pi_compaction.zig");
 const projection = @import("../om/context_projection.zig");
@@ -55,6 +56,11 @@ pub const ImportOptions = struct {
     /// Attach the complete private Pi assistant (strict parse, synthetic noop
     /// for thinking-only/empty responses, strict usage). Pi profile only.
     pi_carriers: bool,
+    /// The store keeps returned events in a turn arena. Its projection and
+    /// decoding scratch must be released before the next history read.
+    work: ?std.mem.Allocator = null,
+    /// Same open handle used for the indexed model read, valid until return.
+    file: ?std.Io.File = null,
 };
 
 /// Native-shaped events unless `opts.pi_carriers` is set.
@@ -70,9 +76,10 @@ pub fn importEventsDiagnostic(alloc: std.mem.Allocator, session: *const pi.Sessi
 pub fn importEventsDiagnosticOpts(alloc: std.mem.Allocator, session: *const pi.Session, diagnostic: ?*pi.Diagnostic, opts: ImportOptions) ![]schema.Event {
     var local: pi.Diagnostic = .{};
     try pi.validateJsonDiagnostic(session, diagnostic orelse &local);
-    const context = try pi.buildContextEntries(alloc, session, null);
-    defer alloc.free(context);
-    var edit_arena = std.heap.ArenaAllocator.init(alloc);
+    const work = opts.work orelse alloc;
+    const context = try pi.buildContextEntries(work, session, null);
+    defer work.free(context);
+    var edit_arena = std.heap.ArenaAllocator.init(work);
     defer edit_arena.deinit();
     const projected = try pi.applyContextEdits(edit_arena.allocator(), context);
     var events = try importContextDiagnostic(alloc, projected, diagnostic, opts, session);
@@ -154,15 +161,18 @@ fn importContextDiagnostic(alloc: std.mem.Allocator, context: []const pi.Entry, 
         // Charge before traversal, including a JSONL separator. Repeated DAG
         // children and entries share the same session-wide work/output bound.
         if (remaining == 0) return error.SessionTooLarge;
-        const size = try json_depth.valueSize(.{ .object = entry.obj }, 0, remaining - 1);
+        const size = try entry.jsonSize(remaining - 1);
         remaining -= size + 1; // valueSize proved size + 1 <= remaining
     }
     // Projection helpers build a temporary view in one owned arena. A failure
     // between nested JSON/string construction and list insertion cannot leak
     // partially built events. Only detached, fully owned events escape.
-    var arena = std.heap.ArenaAllocator.init(alloc);
+    const work = opts.work orelse alloc;
+    var arena = std.heap.ArenaAllocator.init(work);
     defer arena.deinit();
-    const view = try importView(arena.allocator(), alloc, context, diagnostic, opts.pi_carriers, source);
+    var list = try importView(arena.allocator(), work, context, diagnostic, opts, source);
+    defer list.deinit(work);
+    const view = list.items;
     const events = try alloc.alloc(schema.Event, view.len);
     var count: usize = 0;
     errdefer {
@@ -176,12 +186,14 @@ fn importContextDiagnostic(alloc: std.mem.Allocator, context: []const pi.Entry, 
     return events;
 }
 
-fn importView(alloc: std.mem.Allocator, work: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?*pi.Diagnostic, carriers: bool, source: ?*const pi.Session) ![]schema.Event {
+fn importView(alloc: std.mem.Allocator, work: std.mem.Allocator, context: []const pi.Entry, diagnostic: ?*pi.Diagnostic, opts: ImportOptions, source: ?*const pi.Session) !std.ArrayListUnmanaged(schema.Event) {
+    const carriers = opts.pi_carriers;
+    // The row scratch and nested values belong to the projection arena.
+    // Keep the long, growing vector on a releasing allocator so old capacities
+    // do not accumulate in the arena alongside the final owned results.
+    var row: std.ArrayListUnmanaged(schema.Event) = .empty;
     var out: std.ArrayListUnmanaged(schema.Event) = .empty;
-    errdefer {
-        for (out.items) |ev| ev.free(alloc);
-        out.deinit(alloc);
-    }
+    errdefer out.deinit(work);
 
     // Exact native event records are an optional derived-view aid. They only
     // replace their ordinary Pi messages when the complete batch is retained
@@ -228,7 +240,10 @@ fn importView(alloc: std.mem.Allocator, work: std.mem.Allocator, context: []cons
 
     try proj.resolve(alloc, work, source);
 
+    var scratch = std.heap.ArenaAllocator.init(work);
+    defer scratch.deinit();
     for (context) |*entry| {
+        row.clearRetainingCapacity();
         if (diagnostic) |value| value.line = entry.source_line;
         if (entry.id()) |id| {
             if (covered.contains(id)) continue;
@@ -247,13 +262,24 @@ fn importView(alloc: std.mem.Allocator, work: std.mem.Allocator, context: []cons
                     if (!member) return error.MalformedSessionMetadata;
                     assistant = target.messageObject().?;
                 }
-                try importNativeRecord(alloc, &out, entry, assistant, &proj);
+                var selected = entry.*;
+                var owned: ?[]u8 = null;
+                defer if (owned) |bytes| work.free(bytes);
+                if (selected.packed_events) |*batch| {
+                    if (batch.raw == null) {
+                        owned = try batch.read(work, opts.file orelse return error.ReadOnlySession);
+                        batch.raw = owned;
+                    }
+                }
+                try importNativeRecord(alloc, &row, &selected, assistant, &proj, &scratch);
+                try out.appendSlice(work, row.items);
                 continue;
             }
         }
-        try importEntry(alloc, &out, entry, carriers, &proj);
+        try importEntry(alloc, &row, entry, carriers, &proj);
+        try out.appendSlice(work, row.items);
     }
-    return out.toOwnedSlice(alloc);
+    return out;
 }
 
 fn isNativeRecord(entry: *const pi.Entry) bool {
@@ -270,7 +296,7 @@ fn nativeRecordData(entry: *const pi.Entry) !std.json.ObjectMap {
     return data;
 }
 
-fn importNativeRecord(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Event), entry: *const pi.Entry, assistant: ?std.json.ObjectMap, proj: *const ImportProjection) !void {
+fn importNativeRecord(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(schema.Event), entry: *const pi.Entry, assistant: ?std.json.ObjectMap, proj: *const ImportProjection, scratch: *std.heap.ArenaAllocator) !void {
     const data = try nativeRecordData(entry);
     const value = data.get("events") orelse return error.MalformedSessionMetadata;
     const events = switch (value) {
@@ -280,10 +306,26 @@ fn importNativeRecord(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(sch
     var tools = try proj.nativeTools(alloc, data.get("entryIds").?.array.items);
     defer tools.deinit(alloc);
     const start = out.items.len;
-    for (events.items) |event| {
-        const raw = try std.json.Stringify.valueAlloc(alloc, event, .{});
-        defer alloc.free(raw);
-        var parsed = try schema.decodeSlice(alloc, raw);
+    var rest: []const u8 = if (entry.packed_events) |batch| blk: {
+        const bytes = batch.raw orelse return error.ReadOnlySession;
+        break :blk bytes[1 .. bytes.len - 1];
+    } else "";
+    var index: usize = 0;
+    while (true) {
+        const temp = scratch.allocator();
+        // Normalize each selected native event through the same Pi decoder
+        // (including duplicate keys and numeric lexemes) as an editable read.
+        const event = if (entry.packed_events != null) blk: {
+            const token = spans.takeValue(&rest) orelse break;
+            break :blk try codec.parseLeaky(temp, token, json_depth.piLimits(token.len, 3));
+        } else blk: {
+            if (index == events.items.len) break;
+            index += 1;
+            break :blk events.items[index - 1];
+        };
+        defer _ = scratch.reset(.retain_capacity);
+        const raw = try std.json.Stringify.valueAlloc(temp, event, .{});
+        var parsed = try schema.decodeSlice(temp, raw);
         defer parsed.deinit();
         try validateEventJson(parsed.value);
         var projected = parsed.value;

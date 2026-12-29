@@ -28,8 +28,10 @@ the command line `pz text` is a prompt, not a mode: only the five names above
 select a mode there.
 
 `--print` (`-p`) is a shorthand for the print mode, and `--prompt <TEXT>` is
-the prompt text. The print mode requires a prompt; the json mode takes one as
-an optional seed and otherwise reads prompts from stdin, one per line.
+the prompt text. When the command line has no prompt, a piped stdin is the
+prompt, all of it as one message: `pz -p < task.md` in a Pi profile, and
+`pz --mode json -p < task.md` in any run. Without `-p` the json mode can also
+read one prompt per line. See [JSON mode](json.md#one-prompt-per-line).
 
 ## Options
 

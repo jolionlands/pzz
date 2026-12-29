@@ -12,9 +12,9 @@ const interop = @import("pi_interop.zig");
 
 pub const Event = schema.Event;
 
-/// Canonical publications always fsync before atomic rename. Buffered stores
-/// use every_n as their delta batch limit; always uses the normal 256-event
-/// batch. Tool/message boundaries publish immediately under either policy.
+/// A publication syncs its append or its replacement file before returning.
+/// Buffered stores use every_n as their delta batch limit. The normal limit
+/// is 256 events. Tool/message boundaries publish immediately under either policy.
 pub const FlushPolicy = union(enum) {
     always: void,
     every_n: u32,
@@ -22,8 +22,7 @@ pub const FlushPolicy = union(enum) {
 
 pub const Opts = struct {
     flush: FlushPolicy = .{ .always = {} },
-    /// The allocator for the working set of a flush: the file's bytes, the
-    /// parsed document and the re-serialized copy.
+    /// The allocator for input chunks, the Pi graph and new event batches.
     ///
     /// It has to give memory back. A caller's arena never does, and a flush
     /// that took its working set from one kept a whole session's worth of
@@ -157,9 +156,8 @@ pub const Writer = struct {
     pub fn flushSid(self: *Writer, sid: []const u8) !void {
         const item = self.sessions.getPtr(sid) orelse return;
         if (item.events.items.len == 0) return;
-        // The working set of a flush is the size of one session, and it is
-        // released when the flush ends: a session that is published many
-        // times costs one session's worth of memory, not one per publish.
+        // Ordinary flushes retain only the Pi graph, the current batch and
+        // bounded input buffers. Release them together on success or failure.
         var work = std.heap.ArenaAllocator.init(self.work);
         defer work.deinit();
         self.publish(sid, item, work.allocator()) catch |err| {
@@ -170,22 +168,7 @@ pub const Writer = struct {
     }
 
     fn publish(self: *Writer, sid: []const u8, item: *Pending, work: std.mem.Allocator) !void {
-        // Keep the raw input out of the arena that survives through save.
-        var session = document.loadWithInput(work, self.work, self.dir, sid) catch |err| switch (err) {
-            error.FileNotFound => blk: {
-                // Renames and steering require a previously published session.
-                // Do not replace a missing file with only the new entry.
-                const events = item.events.items;
-                const last = events[events.len - 1];
-                if (last.steering_prompt or last.publish_existing) return error.SessionChanged;
-                break :blk try document.init(work, sid);
-            },
-            else => return err,
-        };
-        defer session.deinit();
-        try document.appendEvents(&session, item.events.items);
-        if (session.revision.hash == null and !pi.hasAssistant(&session)) return;
-        try document.save(work, self.dir, sid, &session);
+        if (!try document.publishEvents(work, self.work, self.dir, sid, item.events.items)) return;
         item.deinit(self.alloc);
         item.* = .{};
     }
