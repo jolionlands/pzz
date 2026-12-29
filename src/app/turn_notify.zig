@@ -3,13 +3,10 @@
 //!
 //! One change of state says one thing:
 //!
-//! 1. one sequence, by the terminal pz runs in. Only two of them carry text:
-//!    `OSC 9;4;<state>;<title>` of Windows Terminal, whose `<state>` is `0`
-//!    when the turn is done and `2` when a question waits, and `OSC
-//!    777;notify;<title>;<body>` of kitty, wezterm, konsole and foot. Every
-//!    other terminal gets the bell, which carries no text: the words of the
-//!    change travel by the settings command, never by a sequence the terminal
-//!    would show as a line.
+//! 1. one sequence, by the terminal pz runs in: `OSC 9;4` of Windows Terminal
+//!    (`0` done, `2` needs you, with the session title), `OSC 777;notify` of
+//!    kitty, wezterm, konsole and foot, or the bell. Every byte written into a
+//!    sequence is stripped of the control characters that could end it early.
 //! 2. an optional command from the settings, spawned without a shell, with the
 //!    session's title and the word as its last two arguments, killed after
 //!    `spawn_grace_ms` so it cannot hold the session up.
@@ -17,12 +14,10 @@
 //! Nothing is written while the terminal holds the focus and reports it to us
 //! (`CSI ? 1004 h` enabled, so `CSI I` / `CSI O` arrive), and nothing is
 //! written for a turn that finished inside `threshold_ms`. A question or an
-//! approval waits whatever the clock says.
-//!
-//! The text is the session's title and `done` or `needs you`. The conversation
-//! is never part of it, and every byte written into a sequence is stripped of
-//! the control characters that could end it early.
+//! approval waits whatever the clock says. Only the TUI installs the notifier:
+//! print, json and rpc runs never write a terminal notification.
 const std = @import("std");
+const builtin = @import("builtin");
 const iog = @import("iog");
 const env = @import("../env.zig");
 
@@ -38,18 +33,15 @@ pub const words = struct {
 
 /// The terminal pz runs in.
 pub const Kind = enum {
-    /// Windows Terminal: `OSC 9`, BEL terminated. It carries no text of its
-    /// own, so the title is written into the same sequence after the state.
+    /// Windows Terminal: `OSC 9;4;<state>;<title>`, BEL terminated.
     windows_terminal,
-    /// kitty, wezterm, konsole, foot: `OSC 777;notify;<title>;<body>`, ST
+    /// kitty, wezterm, konsole, foot: `OSC 777;notify;<title>;<word>`, ST
     /// terminated.
     kitty,
     /// Every other terminal: the bell.
     bell,
 
     pub const seq = struct {
-        /// Windows Terminal's progress sequence. It carries a state, not text:
-        /// `;0;` is done, `;2;` is a wait. The title is what follows it.
         pub const windows_terminal_done: []const u8 = "\x1b]9;4;0;";
         pub const windows_terminal_needs: []const u8 = "\x1b]9;4;2;";
         pub const kitty: []const u8 = "\x1b]777;notify;{s};{s}\x1b\\";
@@ -168,66 +160,88 @@ pub fn argvOf(
 }
 
 /// Where a notification goes. The run writes to its terminal and spawns the
-/// command; a test writes into a buffer and records the arguments, so the
-/// bytes and the argv are checked where they are made.
+/// command; a test writes into a buffer and records the arguments.
 pub const Sink = struct {
-    write: *const fn (*Sink, []const u8) anyerror!void = writeIo,
-    run: *const fn (*Sink, []const []const u8) void = runIo,
+    ctx: *anyopaque = undefined,
+    writeFn: *const fn (*anyopaque, []const u8) anyerror!void = writeIo,
+    spawnFn: *const fn (*anyopaque, []const []const u8) void = runIo,
 
     pub fn writeAll(self: *Sink, bytes: []const u8) !void {
-        return self.write(self, bytes);
+        return self.writeFn(self.ctx, bytes);
     }
 
     pub fn spawn(self: *Sink, argv: []const []const u8) void {
-        return self.run(self, argv);
+        return self.spawnFn(self.ctx, argv);
     }
 };
 
-fn writeIo(sink: *Sink, bytes: []const u8) anyerror!void {
-    _ = sink;
+fn writeIo(ctx: *anyopaque, bytes: []const u8) anyerror!void {
+    _ = ctx;
     try iog.stdoutWrite(bytes);
 }
 
-fn runIo(sink: *Sink, argv: []const []const u8) void {
-    spawnDetached(sink, argv, spawn_grace_ms);
+fn runIo(ctx: *anyopaque, argv: []const []const u8) void {
+    _ = ctx;
+    spawnDetached(argv, spawn_grace_ms);
 }
 
 /// How long a notification command is given before it is killed: it never
 /// holds the session up past the change that started it.
 pub const spawn_grace_ms: u64 = 250;
 
-/// Spawn the command without a shell and wait for it at most `grace_ms`. A
-/// command that never ends is killed and left to the OS.
-pub fn spawnDetached(sink: *Sink, argv: []const []const u8, grace_ms: u64) void {
-    _ = sink;
+/// Spawn the command without a shell and reap it on a detached thread, so the
+/// caller returns at once. After `grace_ms` a command still running is killed.
+pub fn spawnDetached(argv: []const []const u8, grace_ms: u64) void {
     if (argv.len == 0 or argv[0].len == 0) return;
-    var child = std.process.spawn(iog.get(), .{
+    const child = std.process.spawn(iog.get(), .{
         .argv = argv,
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
         .create_no_window = true,
     }) catch return;
+    const thr = std.Thread.spawn(.{}, reapChild, .{ child, grace_ms }) catch {
+        var c = child;
+        c.kill(iog.get());
+        return;
+    };
+    thr.detach();
+}
+
+fn reapChild(child: std.process.Child, grace_ms: u64) void {
     const io = iog.get();
-    const deadline = iog.unixMilli() +| @as(i64, @intCast(grace_ms));
-    while (true) {
-        const left = deadline - iog.unixMilli();
-        if (left <= 0) {
-            child.kill(io);
-            _ = child.wait(io) catch {};
+    if (builtin.os.tag == .windows) {
+        var c = child;
+        const rc = std.os.windows.WaitForSingleObject(c.id.?, @intCast(grace_ms));
+        if (rc != 0) {
+            c.kill(io);
             return;
         }
-        const poll_ms: i32 = @intCast(@min(left, 20));
-        var fds = [_]std.posix.pollfd{.{ .fd = child.id.?, .events = 0, .revents = 0 }};
-        const ready = std.posix.poll(&fds, poll_ms) catch 0;
-        if (ready != 0) break;
+        _ = c.wait(io) catch {};
+        return;
     }
-    _ = child.wait(io) catch {};
+    if (builtin.os.tag != .linux) {
+        var c = child;
+        _ = c.wait(io) catch {};
+        return;
+    }
+    const pid = child.id orelse return;
+    const start = iog.unixMilli();
+    while (true) {
+        var wstatus: i32 = 0;
+        const res = std.os.linux.waitpid(pid, &wstatus, @intCast(std.c.W.NOHANG));
+        if (res != 0) return;
+        if (iog.unixMilli() - start >= @as(i64, @intCast(grace_ms))) break;
+        std.Thread.sleep(5 * std.time.ns_per_ms);
+    }
+    std.posix.kill(pid, std.posix.SIG.KILL) catch {};
+    var wstatus_dead: i32 = 0;
+    _ = std.os.linux.waitpid(pid, &wstatus_dead, 0);
 }
 
 /// The state a change moves to. `needs_you` is a question or an approval;
-/// `idle` is a turn that finished.
-pub const State = enum { idle, needs_you };
+/// `idle` is a turn that finished; `working` is a turn that started.
+pub const State = enum { working, idle, needs_you };
 
 /// What the notifier keeps, and the one decision it makes per change.
 pub const Notifier = struct {
@@ -272,8 +286,8 @@ pub const Notifier = struct {
 
     /// One change of state. Returns the bytes written, or null when the change
     /// is not reported: the setting is off, the terminal holds the focus and
-    /// reports it, the state did not change, or the turn was shorter than the
-    /// limit and nothing waits.
+    /// reports it, the state did not change, the turn started, or the turn was
+    /// shorter than the limit and nothing waits.
     pub fn note(self: *Notifier, state: State, title: []const u8, span_ms: u64) !?[]const u8 {
         if (self.written) |old| {
             self.alloc.free(old);
@@ -287,9 +301,11 @@ pub const Notifier = struct {
         if (!self.enabled) return null;
         if (self.last != null and self.last.? == state) return null;
         self.last = state;
+        if (state == .working) return null;
         if (state == .idle and span_ms < self.threshold_ms) return null;
         if (self.focus_reports and self.focused) return null;
         const word = switch (state) {
+            .working => unreachable,
             .idle => words.done,
             .needs_you => words.needs_you,
         };
@@ -313,34 +329,28 @@ const Rec = struct {
     calls: usize = 0,
     spawns: usize = 0,
     last_argv: [][]const u8 = &.{},
-
-    fn write(rec: *Rec, sink: *Sink, data: []const u8) anyerror!void {
-        _ = sink;
-        try rec.buf.appendSlice(std.testing.allocator, data);
-        rec.calls += 1;
-    }
-
-    fn run(rec: *Rec, sink: *Sink, argv: []const []const u8) void {
-        _ = sink;
-        rec.calls += 1;
-        rec.spawns += 1;
-        rec.last_argv = argv;
-    }
-
-    /// The sink of this recorder. The two functions take the recorder through
-    /// the `self` pointer of the method, which is this one.
-    fn sinkOf(rec: *Rec) Sink {
-        return .{ .write = @ptrCast(&write), .run = @ptrCast(&run) };
-    }
 };
 
+fn writeRec(ctx: *anyopaque, data: []const u8) anyerror!void {
+    const rec: *Rec = @ptrCast(@alignCast(ctx));
+    try rec.buf.appendSlice(std.testing.allocator, data);
+    rec.calls += 1;
+}
+
+fn runRec(ctx: *anyopaque, argv: []const []const u8) void {
+    const rec: *Rec = @ptrCast(@alignCast(ctx));
+    rec.calls += 1;
+    rec.spawns += 1;
+    rec.last_argv = @constCast(argv);
+}
+
 fn sinkOf(rec: *Rec) Sink {
-    return Rec.sinkOf(rec);
+    return .{ .ctx = rec, .writeFn = writeRec, .spawnFn = runRec };
 }
 
 test "PZZ-14: exactly one sequence per change, exact bytes per terminal kind" {
     const a = std.testing.allocator;
-    // Windows Terminal: OSC 9, BEL terminated, the title inside it.
+    // Windows Terminal: OSC 9;4, BEL terminated, the title inside it.
     var wt = Notifier.init(a);
     defer wt.deinit();
     wt.enabled = true;
@@ -352,8 +362,9 @@ test "PZZ-14: exactly one sequence per change, exact bytes per terminal kind" {
     // The same state again says nothing: one notification per change.
     try std.testing.expect((try wt.note(.idle, "Desk", 12_000)) == null);
     try std.testing.expectEqual(@as(usize, 1), wt_rec.calls);
-    // The change back does.
-    const back = (try wt.note(.working, "Desk", 0)).?;
+    // Starting a turn says nothing, so the next change does.
+    try std.testing.expect((try wt.note(.working, "Desk", 0)) == null);
+    const back = (try wt.note(.needs_you, "Desk", 0)).?;
     try std.testing.expectEqualStrings("\x1b]9;4;2;Desk\x07", back);
     try std.testing.expectEqual(@as(usize, 2), wt_rec.calls);
 
@@ -398,7 +409,7 @@ test "PZZ-14: nothing for a short turn, nothing with the setting off" {
     short.sink = sinkOf(&short_rec);
     // 9999 ms of a 10000 ms limit: nothing.
     try std.testing.expect((try short.note(.idle, "Desk", 9_999)) == null);
-    // The limit itself says it.
+    // A short turn followed by a long one is a change, so the long one says it.
     const said = (try short.note(.idle, "Desk", 10_000)).?;
     try std.testing.expectEqualStrings("\x1b]777;notify;Desk;done\x1b\\", said);
     // A question waits whatever the clock says.
@@ -510,14 +521,12 @@ test "PZZ-14: the optional command runs without a shell and with the two words" 
 }
 
 test "PZZ-14: a command that never ends is killed, the session goes on" {
-    var rec = Rec{};
-    const sink: Sink = .{ .write = Rec.write, .run = Rec.run };
-    // `sleep 30` with a 20 ms grace: the call comes back long before the
-    // command ends, so the session is not held up by it.
+    // `sleep 30` with a 20 ms grace: the call comes back at once, and the
+    // reaper kills the child after the grace, so the session is not held up.
     const start = iog.unixMilli();
-    spawnDetached(&sink, &.{ "/bin/sleep", "30" }, 20);
+    spawnDetached(&.{ "/bin/sleep", "30" }, 20);
     const spent = @as(u64, @intCast(iog.unixMilli() - start));
-    try std.testing.expect(spent < 5_000);
+    try std.testing.expect(spent < 1_000);
 }
 
 test "PZZ-14: the terminal is read from the variables the terminals set" {
