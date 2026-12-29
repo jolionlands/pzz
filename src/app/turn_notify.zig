@@ -491,7 +491,9 @@ test "PZZ-14: a control character in a title cannot end a sequence early" {
     const osc9 = (try wt.note(.idle, dirty, 60_000)).?;
     try std.testing.expectEqualStrings("\x1b]9;4;0;Deskfakeneeds\x07", osc9);
     var wt_esc: usize = 0;
-    for (osc9) |byte| if (byte == 0x1b) wt_esc += 1;
+    for (osc9) |byte| {
+        if (byte == 0x1b) wt_esc += 1;
+    }
     try std.testing.expectEqual(@as(usize, 1), wt_esc);
 }
 
