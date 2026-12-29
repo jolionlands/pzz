@@ -227,7 +227,8 @@ pub const PiMode = struct {
     /// `deferred` (`_isActivatedOnRegistration`, `agent-session.js:2958-2961`): callable, and
     /// declared to the model only after `tool_search` loads them. None of them is in `order`.
     deferred: []const []const u8 = &.{},
-    /// The keyboard TUI owns a question handler.
+    /// The run has a question handler: the keyboard TUI, or the client of an
+    /// rpc run.
     interactive_ask: bool = false,
     /// `--tools` / `--no-tools`: MCP tools outside this list are not published.
     allow: ?[]const []const u8 = null,
@@ -439,6 +440,9 @@ pub const Runtime = struct {
     file_policy: ?*const policy_mod.Resolved,
     agent_hook: ?*agent_tool.Hook,
     ask_hook: ?*AskHook,
+    /// Where an approval is asked. Null asks with `ask_hook`; both null is a
+    /// run with nobody to ask.
+    approval_ask: ?*AskHook = null,
     policy_hash: ?[]const u8,
     skill_cache: skill.Cache,
     entries: [14]tools.Entry = undefined,

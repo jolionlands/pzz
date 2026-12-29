@@ -80,6 +80,7 @@ const hub_activity = @import("hub_activity.zig");
 /// Row P19: the owner's `pi-files-widget-overlay` 0.6.2 `/readfiles`, native.
 const files_activity = @import("files_activity.zig");
 const files_widget = @import("../modes/tui/files_widget.zig");
+const mcp_gate = @import("mcp_gate.zig");
 const tui_startup_anim = @import("../modes/tui/startup_anim.zig");
 const center_index = @import("center_index.zig");
 const center_presence = @import("center_presence.zig");
@@ -102,6 +103,7 @@ const blackhole_settings_session = @import("blackhole_settings_session.zig");
 /// Row P17: the package's `recall` tool, its ledger and its paging.
 const blackhole_tool = @import("../core/tools/plugins/blackhole.zig");
 const session_view = @import("session_view.zig");
+const session_snapshot = @import("session_snapshot.zig");
 const package_store = @import("package.zig");
 const bg = @import("bg.zig");
 const changelog = @import("changelog.zig");
@@ -154,7 +156,7 @@ fn readBlackholeSession(alloc: std.mem.Allocator, dir_path: []const u8, sid: []c
     defer dir.close(iog.get());
     const name = try std.fmt.allocPrint(alloc, "{s}.jsonl", .{sid});
     defer alloc.free(name);
-    return try dir.readFileAlloc(iog.get(), name, alloc, .limited(core.session.pi_format.max_session_bytes));
+    return try session_snapshot.read(alloc, dir, name, core.session.pi_format.max_session_bytes);
 }
 const config = @import("config.zig");
 const models_json = @import("../core/providers/models_json.zig");
@@ -4163,6 +4165,10 @@ const RpcReq = struct {
     since: RpcField = .{},
     name: ?std.json.Value = null,
     count: ?usize = null,
+    /// The three ways an `extension_ui_response` answers (`rpc-types.d.ts`).
+    value: RpcField = .{},
+    confirmed: RpcField = .{},
+    cancelled: RpcField = .{},
 };
 
 /// Per-run hooks used by native embedded agents. The caller owns the state and
@@ -4751,6 +4757,8 @@ const McpServers = struct {
     hub_route: ?hub.Route = null,
     trust_path: ?[]u8 = null,
     pin_path: ?[]u8 = null,
+    /// The project an "Allow always in this project" answer is kept for.
+    project: ?[]u8 = null,
     /// Lazy start: `<home>/.pz/mcp-tool-cache.json`, the tool cache the
     /// manager reads and writes. Null under `mcpStart: "eager"` and without a
     /// home directory.
@@ -4793,6 +4801,8 @@ const McpServers = struct {
         self.trust_path = null;
         if (self.pin_path) |path| self.alloc.free(path);
         self.pin_path = null;
+        if (self.project) |path| self.alloc.free(path);
+        self.project = null;
         if (self.cache_path) |path| self.alloc.free(path);
         self.cache_path = null;
     }
@@ -5367,6 +5377,11 @@ fn startMcpServers(alloc: std.mem.Allocator, run_cmd: cli.Run, home: ?[]const u8
         try std.fs.path.join(alloc, &.{ h, core.mcp.pins.pin_rel_path })
     else
         null;
+    {
+        const cwd = try iog.realpathAlloc(alloc, iog.cwd(), ".");
+        defer alloc.free(cwd);
+        out.project = try mcp_gate.projectRootAlloc(alloc, cwd);
+    }
     // Lazy start (`mcpStart`, pz's default): a server that runs a process
     // starts on first use, its tools declared from the tool cache. The cache
     // sits beside the pin file, in pz's own state directory and never in the
@@ -5402,6 +5417,7 @@ fn startMcpServers(alloc: std.mem.Allocator, run_cmd: cli.Run, home: ?[]const u8
         .agent_dir = if (run_cmd.profile) |profile| profile.profile_dir else null,
         .trust_path = out.trust_path,
         .pin_path = out.pin_path,
+        .project = out.project,
         // `extensions/mcp/config.js:28`: the last document that names `autoEnableCodemode` decides.
         .auto_enable_codemode = autoEnableCodemode(if (run_cmd.prepared_mcp) |found| found.loaded else loaded.items),
         .hub = if (hub_connection) |connection|
@@ -5972,7 +5988,9 @@ fn execWithIoTuiHooksOwned(
     try enableEmbeddedPlugins(&plugin_state, audit_hooks.run_hooks);
     var pi_tools_sel: ?pi_mode.Tools = if (run_cmd.profile != null) try selectPiTools(alloc, &run_cmd, &plugin_state, mcpDiscovery(
         &mcp_servers,
-        run_cmd.mode == .tui and (tui_hooks.live orelse isTtyFd(resolveStdinFd(tui_hooks.stdin_fd))),
+        // Somebody can answer: the person at the terminal, or the program an
+        // rpc run asks (`rpc_ui.zig`).
+        run_cmd.mode == .rpc or (run_cmd.mode == .tui and (tui_hooks.live orelse isTtyFd(resolveStdinFd(tui_hooks.stdin_fd)))),
     )) else null;
     defer if (pi_tools_sel) |*selected| selected.deinit();
     var plugin_client: plugin_http.Client = .{ .ca_file = run_cmd.cfg.ca_file };
@@ -6115,6 +6133,14 @@ fn execWithIoTuiHooksOwned(
     }, &resource_cmds);
     defer tools_rt.deinit();
     try configureRunTools(&tools_rt, audit_hooks.run_hooks);
+    // An MCP tool nobody approved is asked about where the run has somebody to
+    // ask, and refused where it has not.
+    var mcp_asker = mcp_gate.Asker{ .alloc = alloc, .tools = &tools_rt };
+    defer mcp_asker.deinit();
+    if (mcp_servers.mgr) |mgr| mgr.gate = &mcp_asker.gate;
+    defer if (mcp_servers.mgr) |mgr| {
+        mgr.gate = null;
+    };
 
     // P22: the `pi-apply-patch` gate's `auto` mode follows the selected model, as the
     // installed extension's `model_select` hook does. A GPT model activates `apply_patch`;
@@ -7301,10 +7327,12 @@ fn runJson(
         .stdin_text = run_cmd.stdin_text,
     };
 
-    if (run_cmd.prompt) |prompt| {
+    if (run_cmd.prompt != null or run_cmd.stdin_text != null or (run_cmd.one_message and run_cmd.file_arg_count > 0)) {
+        // One message: the turn puts the piped stdin and the `@file` arguments
+        // in front of the prompt, as the print mode does.
         try tctx.run(.{
             .sid = sid,
-            .prompt = prompt,
+            .prompt = run_cmd.prompt orelse "",
             .model = resolveDefault(run_cmd.cfg.model),
             .provider_label = resolveDefaultProvider(run_cmd.cfg.provider),
             .provider_opts = popts,
@@ -7316,12 +7344,12 @@ fn runJson(
     }
 
     var turn_ct: usize = 0;
-    while (try readLineAlloc(in, alloc, '\n', 64 * 1024)) |raw_line| {
+    while (!run_cmd.one_message) {
+        const raw_line = try readLineAlloc(in, alloc, '\n', 64 * 1024) orelse break;
         defer alloc.free(raw_line);
 
-        var line = raw_line;
-        if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
-        const trimmed = std.mem.trim(u8, line, " \t");
+        // The line comes with its LF or CRLF, which is not part of the prompt.
+        const trimmed = std.mem.trim(u8, raw_line, " \t\r\n");
         if (trimmed.len == 0) continue;
 
         try tctx.run(.{
@@ -7339,26 +7367,10 @@ fn runJson(
     if (turn_ct == 0) {
         // Pi v1.4.0 `modes/print-mode.js`: the json mode writes the session
         // header and prompts nothing when there is nothing to prompt. A Pi
-        // profile run follows that; a native run refuses the empty prompt.
-        if (run_cmd.profile != null) {
-            try emitJsonSessionHeader(alloc, &sink_impl, sid);
-            return;
-        }
-        return error.EmptyPrompt;
+        // profile run follows that (`begin` wrote the header); a native run
+        // refuses the empty prompt.
+        if (run_cmd.profile == null) return error.EmptyPrompt;
     }
-}
-
-/// The json mode's session header: the first record of the stream, the way
-/// pi writes it (`core/session-manager.js:697-703`, `modes/print-mode.js`).
-fn emitJsonSessionHeader(alloc: std.mem.Allocator, sink: *JsonSink, sid: []const u8) !void {
-    const cwd_z = try iog.cwdAlloc(alloc);
-    defer alloc.free(cwd_z);
-    const cwd: []const u8 = cwd_z;
-    try sink.emit("session", .{
-        .id = sid,
-        .cwd = cwd,
-        .version = core.session.pi_format.current_version,
-    });
 }
 
 // Keep the diagnostic in the transcript (not only a transient terminal write).
@@ -8746,6 +8758,10 @@ fn runTui(
         };
 
         live_tctx.approver = &live_approver_impl.approver;
+        // Like the others, an MCP approval is answered in this terminal and not
+        // from another session's dashboard.
+        tools_rt.approval_ask = &live_ask_ctx.ask_hook;
+        defer tools_rt.approval_ask = null;
         var pending = PendingQueue{ .commands = resource_cmds };
         defer pending.deinit(alloc);
         pending.bind(alloc, &live_tctx, &live_turn);
@@ -9271,7 +9287,20 @@ fn runTui(
                         // closes the viewer, clears a query, or closes the
                         // overlay.
                         if (ui.ov.?.files) |files| {
-                            if (files.handleKey(key) == .close) {
+                            const action = files.handleKey(key);
+                            // A finished comment is a draft: it waits in the
+                            // message editor for the person to send it.
+                            if (try files.takeDraft()) |draft| {
+                                defer alloc.free(draft);
+                                ui.ed.appendBlock(draft) catch |err| switch (err) {
+                                    error.VoicePasteMarker => {
+                                        files.commented_until = 0;
+                                        try ui.tr.infoText("The quoted line reads like a pasted block in your message, so the comment was not added.");
+                                    },
+                                    else => return err,
+                                };
+                            }
+                            if (action == .close) {
                                 ui.ov.?.deinit(alloc);
                                 ui.ov = null;
                             }
@@ -10932,6 +10961,10 @@ fn runTui(
                             try ui.draw(out);
                             continue;
                         }
+                        if (ov.files) |files| if (try files.paste(text)) {
+                            try ui.draw(out);
+                            continue;
+                        };
                         if (ov.kind == .keys or ov.kind == .image or ov.kind == .mcp) continue;
                         if (ov.kind == .settings) {
                             if (ov.isSettings()) {
@@ -11184,6 +11217,8 @@ fn startIdleWatchdog(live: *LiveTurn, turn: *TurnCtx, idle_mode: *core.loop.Mode
 }
 
 const RpcInput = @import("rpc_input.zig").RpcInput;
+const rpc_ui = @import("rpc_ui.zig");
+const RpcUi = rpc_ui.RpcUi;
 
 /// Public model metadata for the Pi RPC protocol. A provider's headers,
 /// keys and endpoint can contain credentials and stay inside the runtime.
@@ -12201,6 +12236,19 @@ fn runRpc(
     var retry_wait: core.loop.RetryWait = .{};
     if (run_cmd.profile != null) tctx.pi_retry.retry_wait = &retry_wait;
     var turn = RpcTurn{ .input = &input, .tctx = &tctx, .events = sink_impl.pi, .catalog = rpc_catalog, .run_config = &run_cmd };
+    // Pi's extension UI requests: what a terminal would ask or show goes to the
+    // client. Only a Pi run reads stdin while a turn works.
+    var ui = RpcUi{ .responder = responder, .cancel = &turn.cancel_src, .input_ended = &input.ended, .timeout_ms = run_cmd.cfg.rpc_ui_timeout_ms };
+    const confirm_before = tools_rt.plugin_confirm;
+    if (run_cmd.profile != null) {
+        tools_rt.ask_hook = &ui.ask_hook;
+        tools_rt.plugin_confirm = &ui.confirm;
+        tctx.notices = ui.notices();
+    }
+    defer if (run_cmd.profile != null) {
+        tools_rt.ask_hook = null;
+        tools_rt.plugin_confirm = confirm_before;
+    };
     var shell_task: ?*RpcBash = null;
     defer if (shell_task) |task| task.deinit();
     defer turn.deinit();
@@ -12307,6 +12355,14 @@ fn runRpc(
         const raw_cmd = req.cmd orelse req.type orelse "";
         if (raw_cmd.len == 0) {
             try responder.fail(req.id, null, "missing command field (cmd or type)");
+            continue;
+        }
+        // The answer to a question of the running turn (`rpc-mode.js:613-624`),
+        // not a command: only a response pz cannot use gets a record.
+        if (run_cmd.profile != null and std.mem.eql(u8, raw_cmd, rpc_ui.response_type)) {
+            if (try ui.answer(.{ .id = req.id, .value = req.value.value, .confirmed = req.confirmed.value, .cancelled = req.cancelled.value })) |problem| {
+                try responder.fail(req.id, raw_cmd, problem);
+            }
             continue;
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
@@ -16251,17 +16307,15 @@ fn sessionStats(
     // The session dir is relative by default (`.pz/sessions`) and the rest of
     // the runtime opens it through the cwd handle, so do the same here: the
     // absolute-only API asserts on a relative path.
-    const f = iog.cwd().openFile(iog.get(), abs, .{ .mode = .read_only }) catch |err| switch (err) {
+    const bytes = session_snapshot.readPath(alloc, abs, core.session.pi_format.max_session_bytes) catch |err| switch (err) {
         error.FileNotFound => return .{ .path = abs, .path_owned = abs },
         else => return err,
     };
-    defer f.close(iog.get());
+    defer alloc.free(bytes);
 
     var stats = SessStats{ .path = abs, .path_owned = abs };
     errdefer if (stats.name) |n| alloc.free(n);
 
-    const bytes = try iog.readFileAllocHandle(alloc, f, core.session.pi_format.max_session_bytes);
-    defer alloc.free(bytes);
     stats.bytes = bytes.len;
     stats.lines = std.mem.count(u8, bytes, "\n");
 
@@ -16895,15 +16949,39 @@ fn exportSessionJsonl(
 ) !void {
     const rel = try core.session.path.sidJsonlAlloc(alloc, sid);
     defer alloc.free(rel);
-    const f = try dir.openFile(iog.get(), rel, .{ .mode = .read_only });
-    defer f.close(iog.get());
-    const data = try iog.readFileAllocHandle(alloc, f, 64 * 1024 * 1024);
+    const data = try session_snapshot.read(alloc, dir, rel, 64 * 1024 * 1024);
     defer alloc.free(data);
     // Validate these exact bytes before replacing the destination; do not
     // reload the source between validation and the raw, lossless copy.
     var doc = try core.session.pi_format.parseSession(alloc, data);
     defer doc.deinit();
     try writeExportFile(alloc, dir, sid, dest, data);
+}
+
+test "IO-29 recall, statistics and raw export refuse an uncommitted session" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try iog.realpathAlloc(a, tmp.dir, ".");
+    const dest = try std.fs.path.join(a, &.{ dir, "out.jsonl" });
+    try iog.writeFile(tmp.dir, "s.jsonl", "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\n");
+    try iog.writeFile(tmp.dir, "out.jsonl", "unchanged");
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "s.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionBusy, readBlackholeSession(a, dir, "s"));
+        try std.testing.expectError(error.SessionBusy, sessionStats(a, dir, "s", false, .{}));
+        try std.testing.expectError(error.SessionBusy, exportSessionJsonl(a, tmp.dir, "s", dest));
+    }
+    try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
+    try std.testing.expectError(error.SessionBusy, readBlackholeSession(a, dir, "s"));
+    try std.testing.expectError(error.SessionBusy, sessionStats(a, dir, "s", false, .{}));
+    try std.testing.expectError(error.SessionBusy, exportSessionJsonl(a, tmp.dir, "s", dest));
+    try std.testing.expectEqualStrings("unchanged", try tmp.dir.readFileAlloc(iog.get(), "out.jsonl", a, .limited(64)));
+    try std.testing.expectEqualStrings("pending", try tmp.dir.readFileAlloc(iog.get(), "s.jsonl.lock", a, .limited(64)));
 }
 
 test "session depth: runtime JSONL and HTML exports refuse deep disk JSON" {
@@ -17429,6 +17507,35 @@ const ResumeView = struct {
 
 /// Prepare all replay, editor and selection allocations before publishing the ID.
 const local_import = @import("session_import.zig");
+
+test "IO-29 local import must not recover or publish provisional bytes" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.writeFile(tmp.dir, "source.jsonl", "torn");
+    const source = try iog.realpathAlloc(a, tmp.dir, "source.jsonl");
+    defer a.free(source);
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "source.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionBusy, local_import.read(a, source, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    }
+    try iog.writeFile(tmp.dir, "source.jsonl.lock", "pending");
+    try std.testing.expectError(error.SessionBusy, local_import.read(a, source, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    const marker = try tmp.dir.readFileAlloc(iog.get(), "source.jsonl.lock", a, .limited(64));
+    defer a.free(marker);
+    try std.testing.expectEqualStrings("pending", marker);
+    const lock_path = try iog.realpathAlloc(a, tmp.dir, "source.jsonl.lock");
+    defer a.free(lock_path);
+    try std.testing.expectError(error.SessionBusy, local_import.read(a, lock_path, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    for ([_][]const u8{ "pzundo1\n", "pzundo2\n" }) |signature| {
+        try iog.writeFile(tmp.dir, "copied.loc", signature);
+        const copy = try iog.realpathAlloc(a, tmp.dir, "copied.loc");
+        defer a.free(copy);
+        try std.testing.expectError(error.SessionBusy, local_import.read(a, copy, "next", .{ .provider = "p", .model = "m", .thinking = "off" }));
+    }
+}
 
 fn confirmImport(a: std.mem.Allocator, hook: *core.tools.builtin.AskHook, path: []const u8, private: bool) !bool {
     const safe = try files_widget.sanitizeTerminalLabel(a, path);
@@ -32379,7 +32486,7 @@ const Mw03c = struct {
         gate: core.mcp.manager.Gate = .{ .vt = &core.mcp.manager.Gate.Bind(@This(), decide).vt },
         calls: usize = 0,
         deny: bool = false,
-        fn decide(self: *@This(), _: []const u8, _: []const u8) !core.mcp.manager.Decision {
+        fn decide(self: *@This(), _: core.mcp.manager.Request) !core.mcp.manager.Decision {
             self.calls += 1;
             return if (self.deny) .deny else .allow_once;
         }
@@ -39236,6 +39343,57 @@ test "runtime json mode uses configured model and stdin prompts" {
 
     const written = w_out_fbs.buffered();
     try std.testing.expect(std.mem.indexOf(u8, written, "model=cfg-json-model provider=cfg-json-provider") != null);
+}
+
+test "JSON-STDIN runtime json mode reads one prompt per line until the run has one message" {
+    const alloc = std.testing.allocator;
+    const Case = struct { one_message: bool, stdin_text: ?[]const u8, want: []const []const u8 };
+    for ([_]Case{
+        .{ .one_message = false, .stdin_text = null, .want = &.{ "first", "second" } },
+        // The command line already read the pipe: the lines on `in` are not prompts.
+        .{ .one_message = true, .stdin_text = "one\n\nmessage", .want = &.{"one\n\nmessage"} },
+    }) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try iog.makePath(tmp.dir, "sess");
+        const sess_abs = try iog.realpathAlloc(alloc, tmp.dir, "sess");
+        defer alloc.free(sess_abs);
+        var run = cli.Run{
+            .mode = .json,
+            .prompt = null,
+            .session_id = "lines",
+            .one_message = case.one_message,
+            .stdin_text = case.stdin_text,
+            .cfg = .{
+                .mode = .json,
+                .model = try alloc.dupe(u8, "m"),
+                .provider = try alloc.dupe(u8, "p"),
+                .session_dir = try alloc.dupe(u8, sess_abs),
+                .provider_cmd = try alloc.dupe(u8, "cat >/dev/null; printf 'text:ok\\nstop:done\\n'"),
+            },
+        };
+        defer run.cfg.deinit(alloc);
+        var in = std.Io.Reader.fixed("first\n\nsecond\n");
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        const sid = try execWithIo(alloc, run, &in, &out.writer);
+        defer alloc.free(sid);
+
+        var dir = try std.Io.Dir.openDirAbsolute(iog.get(), sess_abs, .{});
+        defer dir.close(iog.get());
+        var replay = try core.session.ReplayReader.init(alloc, dir, sid, .{});
+        defer replay.deinit();
+        var at: usize = 0;
+        while (try replay.next()) |ev| switch (ev.data) {
+            .prompt => |prompt| {
+                try std.testing.expect(at < case.want.len);
+                try std.testing.expectEqualStrings(case.want[at], prompt.text);
+                at += 1;
+            },
+            else => {}, // only the prompts say how stdin was read
+        };
+        try std.testing.expectEqual(case.want.len, at);
+    }
 }
 
 test "runtime json mode errors on empty stdin when no prompt is supplied" {
@@ -49190,12 +49348,13 @@ test "UX3 /changelog returns changelog text" {
     var bg_mgr = try bg.Manager.init(alloc);
     defer bg_mgr.deinit();
     var ctl_audit = RuntimeCtlAudit{ .hooks = .{} };
-    var out_buf: [4096]u8 = undefined;
-    var w_out_fbs = std.Io.Writer.fixed(&out_buf);
+    // The changelog grows with every change, so its text has no fixed size.
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
 
-    const got = try slashHelper(alloc, "/changelog", &sid, &model, &model_owned, &provider, &provider_owned, &pol, &tools_rt, &bg_mgr, null, true, &w_out_fbs, &ctl_audit);
+    const got = try slashHelper(alloc, "/changelog", &sid, &model, &model_owned, &provider, &provider_owned, &pol, &tools_rt, &bg_mgr, null, true, &out.writer, &ctl_audit);
     try std.testing.expectEqual(CmdRes.handled, got);
-    try std.testing.expect(std.mem.indexOf(u8, w_out_fbs.buffered(), "What's New") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "What's New") != null);
 
     // UX-55: a Pi-profile run prints pi's chat-container document instead
     // (`interactive-mode.js:5643-5648`), which is the whole changelog and so

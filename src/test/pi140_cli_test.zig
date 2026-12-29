@@ -120,6 +120,42 @@ test "PI140-P56-native-tool-flags" {
     try std.testing.expectEqualStrings("", scope.models.?);
 }
 
+test "IO-29 CLI --export refuses a locked or uncommitted source and retries after publication" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "home");
+    const home = try iog.realpathAlloc(a, tmp.dir, "home");
+    const cwd = try iog.realpathAlloc(a, tmp.dir, ".");
+    const raw =
+        \\{"type":"session","version":3,"id":"s","timestamp":"2026-10-20T00:00:00.000Z","cwd":"/work"}
+        \\{"type":"message","id":"u","parentId":null,"timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"user","content":"hello","timestamp":1}}
+        \\
+    ;
+    try iog.writeFile(tmp.dir, "s.jsonl", raw);
+    try iog.writeFile(tmp.dir, "out.html", "original");
+    const export_args = &[_][]const u8{ "--export", "s.jsonl", "out.html" };
+    for ([_]bool{ true, false }) |locked| {
+        const writer = try tmp.dir.openFile(iog.get(), "s.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        if (locked) try writer.lock(iog.get(), .exclusive) else try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
+        const refused = try spawnPzAt(a, &tmp, cwd, home, export_args);
+        try std.testing.expectEqual(@as(u8, 1), refused.code);
+        try std.testing.expectEqualStrings("", refused.stdout);
+        try std.testing.expect(std.mem.indexOf(u8, refused.stderr, "SessionBusy") != null);
+        try std.testing.expectEqualStrings("original", try tmp.dir.readFileAlloc(iog.get(), "out.html", a, .limited(64)));
+    }
+    try std.testing.expectEqualStrings("pending", try tmp.dir.readFileAlloc(iog.get(), "s.jsonl.lock", a, .limited(64)));
+    try tmp.dir.deleteFile(iog.get(), "s.jsonl.lock");
+    const done = try spawnPzAt(a, &tmp, cwd, home, export_args);
+    try std.testing.expectEqual(@as(u8, 0), done.code);
+    const html = try tmp.dir.readFileAlloc(iog.get(), "out.html", a, .limited(1024 * 1024));
+    try std.testing.expect(std.mem.indexOf(u8, html, "hello") != null);
+    try std.testing.expectEqualStrings(raw, try tmp.dir.readFileAlloc(iog.get(), "s.jsonl", a, .limited(1024)));
+}
+
 test "PI140-P56-native-mode-validation" {
     // Pi v1.4.0 `cli/args.js:41-56`: `--mode` validates its value in every
     // run, and the diagnostic is printed as `Error: <message>` on stderr with

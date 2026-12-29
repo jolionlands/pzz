@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 const iog = @import("iog");
 const center = @import("../modes/tui/command_center.zig");
 const presence = @import("center_presence.zig");
+const session_snapshot = @import("session_snapshot.zig");
 const labels = @import("../modes/tui/files_widget.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -170,10 +171,11 @@ fn readDir(a: Allocator, scratch: *std.heap.ArenaAllocator, path: []const u8, qu
         const opened: anyerror!std.Io.File = if (builtin.is_test and test_deny.len != 0 and std.mem.eql(u8, entry.name, test_deny))
             error.AccessDenied
         else
-            dir.openFile(iog.get(), entry.name, .{});
+            session_snapshot.open(dir, entry.name);
         var file = opened catch |err| switch (err) {
-            // Gone since the listing: nothing to show.
-            error.FileNotFound => continue,
+            // Never wait for a writer or inspect a provisional preview.
+            // collect() adds the active session if its file is busy.
+            error.FileNotFound, error.SessionBusy => continue,
             // Refused: counted, and the folder on screen keeps its row.
             error.AccessDenied => {
                 _ = skipped_files.fetchAdd(1, .monotonic);
@@ -384,6 +386,33 @@ test "command center finds visible text after empty message parts" {
     );
     try std.testing.expectEqualStrings("Draft title", row.title);
     try std.testing.expectEqualStrings("Draft title", row.last_message);
+}
+
+test "IO-29 command center skips busy previews and still lists committed neighbors" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const body = "{\"type\":\"session\",\"cwd\":\"/project\"}\n" ++
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"First question\"}}\n";
+    for ([_][]const u8{ "live.jsonl", "saved.jsonl", "pending.jsonl" }) |name| try iog.writeFile(tmp.dir, name, body);
+    try iog.writeFile(tmp.dir, "pending.jsonl.lock", "pending");
+    const writer = try tmp.dir.openFile(iog.get(), "live.jsonl", .{ .mode = .read_write });
+    defer writer.close(iog.get());
+    try writer.lock(iog.get(), .exclusive);
+    const Age = struct {
+        fn format(_: Allocator, _: i64, _: i64) ![]const u8 {
+            return "now";
+        }
+    };
+    const query: Query = .{ .dir = try iog.realpathAlloc(a, tmp.dir, "."), .project = "/project", .sid = "live", .name = "", .model = "m", .working = true, .all_projects = false };
+    const rows = try collect(a, alloc, query, Age.format);
+    try std.testing.expectEqual(@as(usize, 2), rows.len);
+    try std.testing.expect(rows[0].current and rows[0].working);
+    try std.testing.expectEqualStrings("Current session", rows[0].title);
+    try std.testing.expectEqualStrings("saved", rows[1].sid);
 }
 
 test "CENTER-ERR a session file the store refuses keeps its row, marked, and is said once" {

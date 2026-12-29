@@ -469,6 +469,7 @@ comptime {
     _ = @import("core/mcp/trust.zig");
     _ = @import("core/mcp/manager.zig");
     _ = @import("core/mcp/loader.zig");
+    _ = @import("app/mcp_gate.zig");
     _ = @import("core/tools/mcp_tool.zig");
     _ = @import("core/mcp/live_test.zig");
     _ = @import("test/utf8_e2e.zig");
@@ -477,9 +478,14 @@ comptime {
     _ = @import("test/tui_ast.zig");
     _ = @import("test/cli_flags_test.zig");
     _ = @import("test/pi140_cli_test.zig");
+    // A json run takes a piped prompt as one message, over real pipes.
+    _ = @import("test/json_stdin_run.zig");
     _ = @import("test/flag_parity_test.zig");
     _ = @import("test/resources_test.zig");
     _ = @import("test/resources_slice_test.zig");
+    // Pi's extension UI requests of an rpc run, over real pipes.
+    _ = @import("app/rpc_ui.zig");
+    _ = @import("test/rpc_ui_run.zig");
     _ = @import("core/tools/plugins/web_access_github_test.zig");
     // R-11: the P23 PDF reader (xref recovery, object streams, CMaps, fonts,
     // the Gemini/Datalab providers) — 97 tests that no root imported before.

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Prompts on stdin
+
+- `pz --mode json -p < task.md` sends the whole file as one message. Before, every line was a turn of its own, and a line over 64 KiB ended the run. A Pi profile run reads a pipe that way without `-p` too, as Pi does.
+- `pz -p < task.md` works in a Pi profile. It was refused with "print mode requires a prompt".
+- `pz --mode json` without `-p` still takes one prompt per line in a native run and at a terminal. Blank lines are skipped now, and the line break is no longer part of the prompt.
+- An empty pipe in a Pi profile writes the session header once, not twice.
+
 ### Voice controls
 
 - Open `/voice` to select speech recognition and playback models, confirm downloads, preview a speaker or add a trusted registry. Compatible models can be added through JSON.
@@ -11,6 +18,12 @@ All notable changes to this project will be documented in this file.
 - Press Alt+M or enter `/voice record` to dictate an English draft. The meter shows input, time left and how to cancel. Use `/voice speak` for the last reply or `/voice say <text>` for a short passage.
 - Cancelling dictation or starting without a speech pack keeps a queued Enter from submitting the draft.
 - Build dictation and system playback with `zig build voice`. Use `zig build voice-full` to include a verified CPU runtime for Chotu voices. The standard build keeps working without audio dependencies.
+
+### MCP approvals
+
+- The TUI asks before it runs an MCP tool that is not approved yet: allow it once, allow it always in this project, or refuse. Such a tool was refused without a question before.
+- "Allow always in this project" is kept in `~/.pz/mcp-trust.json` under the project's root directory. `pz mcp approve` still approves a tool for every project. A server the project's own files name asks every time.
+- Runs without a terminal still refuse a tool that is not approved.
 
 ### P20 part C: the rest of the `pi-subagents` commands
 
@@ -26,6 +39,11 @@ All notable changes to this project will be documented in this file.
   model recommendation and the main watchdog's review runtime, fed by the run's session events.
   [Record](docs/parity/2026-11-04-p20-subagents.md).
 
+### Questions over RPC
+
+- A Pi run in `--mode rpc` asks its client what a terminal would ask the person. It sends Pi's `extension_ui_request` (`select`, `confirm`, `input`, `editor` and `notify`) and reads the `extension_ui_response`, so the `ask` tool works there.
+- A question ends with its answer, a cancel, `abort`, the end of stdin, or after `rpcUiTimeoutMs` (ten minutes). A late, unknown or unfitting response gets a failed response that says why.
+
 ### Current-instance session foundation
 
 - Use canonical Pi v3 documents with complete branch/plugin metadata and image
@@ -37,6 +55,11 @@ All notable changes to this project will be documented in this file.
 - Record Windows candidate checks in
   [session validation](docs/parity/2026-10-20-session-undo-validation.md).
   The bounded full suite remains inconclusive; published binaries are unchanged.
+
+### Comments from the file viewer
+
+- In `/readfiles`, press `c` on a line, or on a selection made with `v`, to comment on it. Enter puts `path:line`, the quoted lines and the comment under the message you are writing. Nothing is sent until you send it. `C` comments on the whole file.
+- The footer of the viewer offers only keys that work: `d`, `m` and `[` `]` are gone, `n`/`N` appear once a search has matches, and `v` leaves the selection. The browser offers `p` where there is room for the preview.
 
 ### Parity port (pi v0.85.1 -> pz)
 

@@ -353,12 +353,47 @@ Validation without a summary does not reduce model context.
 
 ## Publication
 
-Writes validate first, acquire a session sentinel lock, check the source
-fingerprint, write and sync a confined temporary file, then rename atomically.
-Stale pz writers fail without replacing the source. Fork and conversion use an
-exclusive destination. An interrupted process can leave a lock; external Pi
-processes do not participate in pz's lock protocol. Close other writers before
-modifying the same file from both programs.
+PZ validates the full graph before saving. A writer holds the session sentinel
+lock and checks the complete source fingerprint. A changed revision stops the
+save. The resulting session must fit in 256 MiB. Fork and conversion require
+an exclusive destination.
+
+For a Pi v3 file of at least 256 KiB, a writer can append up to 1 MiB of
+new rows in place. An unfinished assistant response can also change a row
+several lines back. PZ can rewrite just the suffix starting at that row.
+It preserves the intervening rows byte for byte and adds the new rows at
+the end. The original and proposed suffixes must each fit in 1 MiB. PZ
+uses this edit only when writing the undo record and the new suffix costs
+fewer bytes than writing the entire new file.
+
+The writer holds an exclusive file lock. It writes and syncs an undo record
+in a private temporary file, then atomically renames it over the empty
+sentinel. An append record (`pzundo1`) contains the new bytes. An edit
+record (`pzundo2`) also contains the original suffix. For an edit, PZ
+truncates the session at the start of the changed row and writes the new
+suffix. It syncs the session before removing the sentinel. Removal commits
+the save.
+
+Readers hold a shared lock while reading. The picker, index and app
+previews try the lock without waiting. They can skip a busy file. Imports,
+exports, statistics and Blackhole scans refuse provisional data. These
+readers leave any undo record for the session document reader.
+
+After a process interruption, the document reader checks the file identity,
+size, previous fingerprint, undo record and remaining bytes. A partial
+suffix must match the beginning of the old or proposed suffix. Until the
+commit point, recovery restores the previous revision even when the new
+last line looks complete. If recovery itself stops during a write, it can
+repeat from the same boundary. A mismatch stops recovery. Keep both files
+for inspection. An empty sentinel can still require manual cleanup after
+an interrupted writer. Verify the writer has exited first. Power failure
+can also affect the durability of directory changes.
+
+For larger edits, small files or a conflicting reader, PZ can stream
+unchanged ranges into a synced temporary file and rename it atomically.
+Migrations and parent-header edits use the editable document. External Pi
+processes do not participate in PZ's locks. Close other writers before
+editing the same session with both programs.
 
 ## Retired pz-v1 files
 

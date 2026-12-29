@@ -85,6 +85,14 @@ pub fn openConfined(dir: std.Io.Dir, name: []const u8, flags: std.Io.Dir.OpenFil
     return .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
 
+/// A read-only confined handle which may outlive an atomic replacement.
+/// Windows still pins the parent and checks the opened object on the walk.
+pub fn openSnapshot(dir: std.Io.Dir, name: []const u8) !std.Io.File {
+    if (builtin.os.tag != .windows) return openConfined(dir, name, .{ .mode = .read_only });
+    try validateLeaf(name);
+    return @import("tools/path_guard_win.zig").openSnapshotUnder(std.heap.smp_allocator, dir.handle, name);
+}
+
 /// Create or open a file confined to `dir` with O_NOFOLLOW, O_CREAT,
 /// hardlink check, and secure mode.
 pub fn createConfined(dir: std.Io.Dir, name: []const u8, flags: std.Io.Dir.CreateFileOptions) !std.Io.File {
@@ -323,6 +331,7 @@ test "openConfined rejects symlinks" {
     try symlink.createFile(tmp.dir, "real.txt", "link.txt");
 
     try std.testing.expectError(error.SymLinkLoop, openConfined(tmp.dir, "link.txt", .{}));
+    try std.testing.expectError(error.SymLinkLoop, openSnapshot(tmp.dir, "link.txt"));
 }
 
 test "openConfined rejects path traversal" {
@@ -332,6 +341,9 @@ test "openConfined rejects path traversal" {
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "..", .{}));
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "a/b", .{}));
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "", .{}));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, ".."));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, "a/b"));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, ""));
 }
 
 test "createConfined rejects symlinks" {
@@ -359,6 +371,8 @@ test "openConfined rejects hardlinks" {
     }
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "hard.txt", .{}));
     try std.testing.expectError(error.AccessDenied, openConfined(tmp.dir, "orig.txt", .{}));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, "hard.txt"));
+    try std.testing.expectError(error.AccessDenied, openSnapshot(tmp.dir, "orig.txt"));
 }
 
 test "atomicWriteAt creates file atomically" {

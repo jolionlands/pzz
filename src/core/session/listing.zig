@@ -32,7 +32,7 @@
 //!   not parse.
 const std = @import("std");
 const iog = @import("iog");
-const secure = @import("../fs_secure.zig");
+const append_log = @import("append_log.zig");
 const pi_format = @import("pi_format.zig");
 
 pub const chunk_len: usize = 64 * 1024;
@@ -233,7 +233,7 @@ pub const Scan = struct {
     /// Start the scan of `name` in `dir`, dropping the facts of the last file.
     pub fn open(self: *Scan, dir: std.Io.Dir, name: []const u8) !void {
         self.close();
-        const file = try secure.openConfined(dir, name, .{ .mode = .read_only });
+        const file = try append_log.openView(dir, name);
         errdefer file.close(iog.get());
         const st = try file.stat(iog.get());
         self.file = file;

@@ -438,6 +438,9 @@ pub const Run = struct {
     stdin_text: ?[]const u8 = null,
     /// True when `stdin_text` is a copy this run owns.
     stdin_text_owned: bool = false,
+    /// The run has one message (`takesOneMessage`): the prompt, the piped
+    /// stdin and the `@file` arguments. Nothing reads stdin after that.
+    one_message: bool = false,
 
     /// Pi warns on stderr when `--session-id` names a session it cannot find and no other session flag
     /// decided the session first (main.js `createSessionManager`, after fork, session, resume, continue;
@@ -1096,16 +1099,17 @@ pub fn parseForProject(
     // pi reads the piped stdin when the run has no prompt of its own, and
     // the piped text is the prompt of the turn. A run that has a prompt of
     // its own never waits on the pipe.
+    const one_message = takesOneMessage(parsed, mode);
     var stdin_text: ?[]u8 = null;
     errdefer if (stdin_text) |text| alloc.free(text);
-    if (mode == .print and prompt == null) {
+    if (one_message and prompt == null) {
         stdin_text = try readPipedStdin(alloc);
     }
     // Pi v1.4.0 `cli/initial-message.js`: a run with no prompt of its own and
     // no piped text has no initial message at all, and `modes/print-mode.js`
     // sends nothing. A Pi profile run follows that and prints the session
     // header alone; a native run keeps its refusal.
-    if (mode == .print and prompt == null and stdin_text == null and parsed.fileArgSlice().len == 0 and parsed.pi_profile == null) {
+    if (one_message and prompt == null and stdin_text == null and parsed.fileArgSlice().len == 0 and parsed.pi_profile == null) {
         return error.MissingPrintPrompt;
     }
 
@@ -1263,6 +1267,7 @@ pub fn parseForProject(
             .message_count = parsed.message_count,
             .stdin_text = stdin_text,
             .stdin_text_owned = stdin_text != null,
+            .one_message = one_message,
         },
     };
 }
@@ -2296,6 +2301,24 @@ pub fn tuiDrawsOnStderr(profile_selected: bool, stdout_is_tty: bool) bool {
     return profile_selected and !stdout_is_tty;
 }
 
+/// Whether the run has one message, so a piped stdin is read to its end and
+/// is that message, line breaks included.
+///
+/// Pi v1.4.0 `main.js:725-735` reads the whole pipe for every mode but rpc. A
+/// print run does, and so does a json run that has `-p` or a Pi profile: a
+/// caller that sends a prompt of several lines gets one turn.
+///
+/// `pz --mode json` without `-p` keeps pz's own reading, one prompt per line,
+/// where Pi has no meaning to follow: in a native run, and at a terminal, where
+/// Pi does not read stdin at all.
+fn takesOneMessage(parsed: Args.Parsed, mode: Args.Mode) bool {
+    return switch (mode) {
+        .print => true,
+        .json => parsed.print or (parsed.pi_profile != null and !stdinIsTty()),
+        .tui, .rpc => false,
+    };
+}
+
 /// The largest piped stdin that is read into a prompt.
 pub const max_stdin_bytes: usize = 4 * 1024 * 1024;
 
@@ -2336,7 +2359,8 @@ pub const help_text =
     \\  tui                         Interactive terminal mode (default)
     \\  interactive                 Alias for tui
     \\  print <PROMPT>              Headless print mode (same as --mode text)
-    \\  json [PROMPT]               Headless JSONL events mode; reads stdin lines when PROMPT is omitted
+    \\  json [PROMPT]               Headless JSONL events mode; without PROMPT, stdin is the prompt with -p or
+    \\                              a Pi profile, and one prompt per line otherwise
     \\  rpc                         JSON lines over stdin/stdout, one request per line
     \\
     \\Commands:
@@ -3417,6 +3441,42 @@ test "w3a cli an empty piped stdin is nothing" {
     defer file.close(iog.get());
 
     try std.testing.expect((try readPipedInput(std.testing.allocator, file)) == null);
+}
+
+test "JSON-STDIN a json run with -p takes the piped stdin as one message" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    profile_review_stdin = "first line\n\nthird line";
+    defer profile_review_stdin = null;
+
+    // `-p` asks for one turn, wherever it stands on the command line.
+    for ([_][]const []const u8{ &.{ "--mode", "json", "-p" }, &.{ "-p", "--mode", "json" } }) |argv| {
+        var cmd = try parse(alloc, tmp.dir, argv, .{});
+        defer cmd.deinit(alloc);
+        try std.testing.expectEqual(Args.Mode.json, cmd.run.mode);
+        try std.testing.expect(cmd.run.prompt == null);
+        try std.testing.expect(cmd.run.one_message);
+        try std.testing.expectEqualStrings("first line\n\nthird line", cmd.run.stdin_text orelse return error.TestUnexpectedResult);
+    }
+
+    // A prompt of the run's own wins, and the pipe is left alone.
+    var named = try parse(alloc, tmp.dir, &.{ "--mode", "json", "-p", "hi" }, .{});
+    defer named.deinit(alloc);
+    try std.testing.expectEqualStrings("hi", named.run.prompt.?);
+    try std.testing.expect(named.run.stdin_text == null);
+
+    // Without `-p` a native json run reads its prompts itself, line by line.
+    var lines = try parse(alloc, tmp.dir, &.{ "--mode", "json" }, .{});
+    defer lines.deinit(alloc);
+    try std.testing.expect(!lines.run.one_message);
+    try std.testing.expect(lines.run.stdin_text == null);
+
+    // rpc reads its requests from stdin, whatever else is on the line.
+    var rpc = try parse(alloc, tmp.dir, &.{ "--mode", "rpc", "-p" }, .{});
+    defer rpc.deinit(alloc);
+    try std.testing.expect(!rpc.run.one_message);
+    try std.testing.expect(rpc.run.stdin_text == null);
 }
 
 test "w3a cli refuses an @file argument in rpc mode" {

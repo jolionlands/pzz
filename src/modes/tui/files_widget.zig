@@ -18,6 +18,7 @@
 //! The viewer (`src/viewer.ts:690-741`, `src/file-viewer.ts:206-214`) draws its
 //! own header, rule, numbered source lines, rule and help line.
 const std = @import("std");
+const builtin = @import("builtin");
 const iog = @import("iog");
 const frame_mod = @import("frame.zig");
 const theme_mod = @import("theme.zig");
@@ -25,6 +26,7 @@ const wc = @import("wcwidth.zig");
 const editor = @import("editor.zig");
 const clipboard = @import("../../core/clipboard.zig");
 const activity = @import("../../app/files_activity.zig");
+const nodeRelative = @import("../../core/tools/pi_search.zig").nodeRelative;
 
 const Frame = frame_mod.Frame;
 const Style = frame_mod.Style;
@@ -45,6 +47,9 @@ pub const initial_panel_height_ratio: f64 = 0.85;
 pub const overlay_max_height_ratio: f64 = 0.95;
 /// `MIN_PREVIEW_WIDTH` (`src/browser.ts:30`).
 const min_preview_width: usize = 80;
+/// The bytes of one source line a comment quotes. A minified file is one line
+/// of megabytes, and `path:line` names the place anyway.
+const max_quoted_line: usize = 1000;
 
 /// `getIgnoredNames` (`src/file-tree.ts:295-313`).
 pub const ignored_names = [_][]const u8{
@@ -124,6 +129,13 @@ const RLine = struct {
 
 pub const Action = enum { none, close };
 
+/// The comment the person is typing in the viewer: about the lines the draft
+/// will quote, or about the whole file.
+const Comment = struct {
+    whole_file: bool,
+    ed: editor.Editor,
+};
+
 const Flat = struct { node: *Node, depth: usize };
 
 pub const Files = struct {
@@ -164,6 +176,10 @@ pub const Files = struct {
     copied_until: i64 = 0,
 
     viewer: ?Viewer = null,
+    comment: ?Comment = null,
+    /// The finished comments the message editor has not taken yet (`takeDraft`).
+    draft: std.ArrayListUnmanaged(u8) = .empty,
+    commented_until: i64 = 0,
 
     const OpenError = struct { message: []u8 };
     pub const OpenResult = union(enum) { files: *Files, err: []u8 };
@@ -209,6 +225,8 @@ pub const Files = struct {
     }
 
     pub fn deinit(self: *Files) void {
+        self.closeComment();
+        self.draft.deinit(self.alloc);
         self.arena.deinit();
         self.scratch.deinit();
         self.alloc.free(self.initial_root);
@@ -721,8 +739,98 @@ pub const Files = struct {
         return viewer;
     }
 
+    fn openComment(self: *Files, whole_file: bool) void {
+        self.closeComment();
+        self.comment = .{ .whole_file = whole_file, .ed = editor.Editor.init(self.alloc) };
+    }
+
+    fn closeComment(self: *Files) void {
+        if (self.comment) |*comment| comment.ed.deinit();
+        self.comment = null;
+    }
+
+    fn handleCommentKey(self: *Files, viewer: *Viewer, comment: *Comment, key: Key) !void {
+        switch (key) {
+            .esc, .ctrl_c => return self.closeComment(),
+            // The comment is one line, and it has no history to walk.
+            .up, .down, .ctrl_j, .ctrl_r => return,
+            else => {},
+        }
+        if (try comment.ed.apply(key) != .submit) return;
+        const text = std.mem.trim(u8, comment.ed.text(), " ");
+        // Pi's viewer leaves the comment without a message when it is empty.
+        if (text.len != 0) {
+            try self.addToDraft(viewer, comment.whole_file, text);
+            self.commented_until = iog.unixMilli() + 3000;
+            viewer.select = false;
+        }
+        self.closeComment();
+    }
+
+    /// Text pasted while a comment is typed. False leaves the paste to the
+    /// caller.
+    pub fn paste(self: *Files, raw: []const u8) !bool {
+        const comment = if (self.comment) |*value| value else return false;
+        const line = try self.alloc.dupe(u8, raw);
+        defer self.alloc.free(line);
+        for (line) |*byte| if (byte.* == '\n' or byte.* == '\r' or byte.* == '\t') {
+            byte.* = ' ';
+        };
+        const clean = try sanitizeTerminalLabel(self.alloc, line);
+        defer self.alloc.free(clean);
+        try comment.ed.paste(clean);
+        return true;
+    }
+
+    /// One comment as the message draft shows it: `path:line` (`path:3-5`, or
+    /// the path alone for the whole file), the lines it is about as a quote,
+    /// and the comment.
+    fn addToDraft(self: *Files, viewer: *Viewer, whole_file: bool, text: []const u8) !void {
+        var out: std.Io.Writer.Allocating = .init(self.alloc);
+        defer out.deinit();
+        const w = &out.writer;
+        const rel = try nodeRelative(self.alloc, self.cwd, viewer.node.path, builtin.os.tag == .windows);
+        defer self.alloc.free(rel);
+        const path = try sanitizeTerminalLabel(self.alloc, rel);
+        defer self.alloc.free(path);
+        if (self.draft.items.len != 0) try w.writeAll("\n\n");
+        // A message that starts with `!` is a shell command.
+        if (std.mem.startsWith(u8, path, "!")) try w.writeAll("./");
+        try w.writeAll(path);
+        const raw = viewer.raw orelse "";
+        if (!whole_file and viewer.raw != null) {
+            const bounds: Bounds = if (viewer.select) selectionBounds(viewer) else .{ .start = viewer.cursor, .end = viewer.cursor };
+            try w.print(":{d}", .{bounds.start + 1});
+            if (bounds.end != bounds.start) try w.print("-{d}", .{bounds.end + 1});
+            var lines = std.mem.splitScalar(u8, raw, '\n');
+            var at: usize = 0;
+            while (lines.next()) |line| : (at += 1) {
+                if (at < bounds.start) continue;
+                if (at > bounds.end) break;
+                var end = @min(line.len, max_quoted_line);
+                while (end < line.len and end > 0 and line[end] & 0xC0 == 0x80) end -= 1;
+                try w.print("\n> {s}{s}", .{ line[0..end], if (end < line.len) "…" else "" });
+            }
+        }
+        try w.print("\n\n{s}", .{text});
+        try self.draft.appendSlice(self.alloc, out.written());
+    }
+
+    /// The comments finished since the last call, for the message editor. The
+    /// caller owns the text.
+    pub fn takeDraft(self: *Files) !?[]u8 {
+        if (self.draft.items.len == 0) return null;
+        return try self.draft.toOwnedSlice(self.alloc);
+    }
+
     fn handleViewerKey(self: *Files, viewer: *Viewer, key: Key) Action {
         const a = self.arenaAlloc();
+        if (self.comment) |*comment| {
+            self.handleCommentKey(viewer, comment, key) catch {
+                self.error_message = "Out of memory";
+            };
+            return .none;
+        }
         // `takePendingLineNumber` (`src/viewer.ts:282-287`): digits before `G`.
         if (key == .char and key.char >= '0' and key.char <= '9' and !viewer.search_mode and !viewer.select) {
             const next = std.fmt.allocPrint(a, "{s}{c}", .{ viewer.pending_count, @as(u8, @intCast(key.char)) }) catch return .none;
@@ -780,7 +888,9 @@ pub const Files = struct {
                         viewer.select_end = if (last > 0) last - 1 else 0;
                         viewer.cursor = viewer.select_end;
                     },
-                    'v', 'c', 'C' => {},
+                    'v' => viewer.select = false,
+                    'c' => self.openComment(false),
+                    'C' => self.openComment(true),
                     else => {},
                 },
                 .down => self.moveSelectEnd(viewer, 1),
@@ -838,14 +948,14 @@ pub const Files = struct {
                 },
                 'n' => self.jumpViewerMatch(viewer, 1),
                 'N' => self.jumpViewerMatch(viewer, -1),
-                'v' => {
+                // A placeholder has no source lines to select or to quote.
+                'v' => if (viewer.raw != null) {
                     viewer.select = true;
                     viewer.select_start = viewer.cursor;
                     viewer.select_end = viewer.cursor;
                 },
-                'd', 'm', 'c', 'C' => {},
-                '[' => return .none,
-                ']' => return .none,
+                'c' => if (viewer.raw != null) self.openComment(false),
+                'C' => self.openComment(true),
                 else => {},
             },
             .down => self.moveViewerCursor(viewer, 1),
@@ -1291,19 +1401,21 @@ pub const Files = struct {
         }
 
         try out.append(a, .{ .text = try repeat(a, "─", width), .tone = .dim });
-        // Help (`src/browser.ts:1316-1327`).
+        // Help (`src/browser.ts:1316-1327`). `p` toggles the preview only where
+        // there is room for one.
         const changed: []const u8 = if (self.only_changed) " [changed only]" else "";
+        const preview: []const u8 = if (self.last_render_width >= min_preview_width) "p: preview  " else "";
         if (self.search_mode) {
             try out.append(a, .{ .text = "Type to search  ↑↓: nav  Enter: confirm  Esc: cancel", .tone = .dim });
         } else if (self.full_help) {
             try out.append(a, .{ .text = "j/k/↑/↓: move  Enter: open  h/l←→: folder  PgUp/PgDn: page  c: changed only", .tone = .dim });
             try out.append(a, .{
-                .text = try std.fmt.allocPrint(a, "C: expand  []: change  /:@ search  y: copy path  q/Esc: close  ?: hide  u: parent  .: root  p: preview  +/-: height{s}", .{changed}),
+                .text = try std.fmt.allocPrint(a, "C: expand  []: change  /:@ search  y: copy path  q/Esc: close  ?: hide  u: parent  .: root  {s}+/-: height{s}", .{ preview, changed }),
                 .tone = .dim,
             });
         } else {
             try out.append(a, .{
-                .text = try std.fmt.allocPrint(a, "c/C: changes  []: prev/next change  /: name  @: content  .: root  p: preview  y: copy path  ?: help{s}", .{changed}),
+                .text = try std.fmt.allocPrint(a, "c/C: changes  []: prev/next change  /: name  @: content  .: root  {s}y: copy path  ?: help{s}", .{ preview, changed }),
                 .tone = .dim,
             });
         }
@@ -1384,7 +1496,7 @@ pub const Files = struct {
         var out = std.ArrayListUnmanaged(RLine).empty;
 
         // Header (`src/viewer.ts:506-551`).
-        const copy_hint: []const u8 = if (self.pathCopied()) " Path copied" else "";
+        const copy_hint: []const u8 = if (iog.unixMilli() < self.commented_until) " Comment added to your message" else if (self.pathCopied()) " Path copied" else "";
         const name = try sanitizeAlloc(a, viewer.node.name);
         var header = std.ArrayListUnmanaged(u8).empty;
         try header.appendSlice(a, try truncatePlain(a, name, width -| displayWidth(copy_hint)));
@@ -1440,18 +1552,47 @@ pub const Files = struct {
         }
 
         try out.append(a, .{ .text = try repeat(a, "─", width), .tone = .dim });
-        // Footer (`src/viewer.ts:594-625`).
-        if (viewer.select) {
+        // Footer (`src/viewer.ts:594-625`), with the keys this viewer has: the
+        // package's diff, its Markdown rendering and its jump between changes
+        // are not in the native one.
+        if (self.comment) |*comment| {
+            try out.append(a, .{ .text = try commentLine(a, viewer, comment, width), .tone = .accent });
+            try out.append(a, .{ .text = "Enter: add to your message  Esc: cancel", .tone = .dim });
+        } else if (viewer.select) {
             try out.append(a, .{ .text = "j/k or ↑/↓: extend  c: line comment  C: file comment  v/Esc: cancel", .tone = .dim });
         } else if (viewer.search_mode) {
             try out.append(a, .{ .text = "Type to search  Enter: confirm  Esc: cancel", .tone = .dim });
+        } else if (viewer.raw == null) {
+            try out.append(a, .{ .text = "C: file comment  y: copy path  +/-: height  q/Esc/←: back", .tone = .dim });
         } else if (viewer.full_help) {
             try out.append(a, .{ .text = "j/k/↑/↓: move  PgUp/PgDn/Ctrl-U/Ctrl-D: page  g/G: line  w: wrap  y: copy path", .tone = .dim });
-            try out.append(a, .{ .text = "v: select  d: diff  m: render  []: change  +/-: height  ?: hide  q/Esc/←: back", .tone = .dim });
+            try out.append(a, .{ .text = "v: select  c: line comment  C: file comment  +/-: height  ?: hide  q/Esc/←: back", .tone = .dim });
+        } else if (viewer.matches.len != 0) {
+            try out.append(a, .{ .text = "/: search  n/N: match  v: select  c: comment  ?: help  q: back", .tone = .dim });
         } else {
-            try out.append(a, .{ .text = "/: search  n/N: match  v: select  m: raw/render  d: diff  y: copy path  ?: help  q: back", .tone = .dim });
+            try out.append(a, .{ .text = "/: search  v: select  c: comment  y: copy path  ?: help  q: back", .tone = .dim });
         }
         return out.toOwnedSlice(a);
+    }
+
+    /// The comment's own row: what it is about, then the text with its cursor.
+    /// A comment wider than the row shows the part around the cursor.
+    fn commentLine(a: Allocator, viewer: *const Viewer, comment: *const Comment, width: usize) ![]const u8 {
+        const label = if (comment.whole_file)
+            "Comment on the file: "
+        else if (viewer.select) blk: {
+            const bounds = selectionBounds(viewer);
+            break :blk if (bounds.start == bounds.end)
+                try std.fmt.allocPrint(a, "Comment on line {d}: ", .{bounds.start + 1})
+            else
+                try std.fmt.allocPrint(a, "Comment on lines {d}-{d}: ", .{ bounds.start + 1, bounds.end + 1 });
+        } else try std.fmt.allocPrint(a, "Comment on line {d}: ", .{viewer.cursor + 1});
+        const text = comment.ed.text();
+        const at = comment.ed.cursor();
+        const room = width -| displayWidth(label) -| 1;
+        const before = try truncateTail(a, text[0..at], room);
+        const after = text[at..][0..fitWidth(text[at..], room -| displayWidth(before))];
+        return std.fmt.allocPrint(a, "{s}{s}█{s}", .{ label, before, after });
     }
 
     const VisualLine = struct { text: []const u8, logical: usize };
@@ -1590,14 +1731,17 @@ pub const Files = struct {
         else
             viewer.height;
         // Viewer lines are header + rule + height + rule + footer, and the
-        // outer frame adds four more rows.
-        const chrome: usize = if (viewer.full_help) 10 else 9;
+        // outer frame adds four more rows. A comment and the expanded help
+        // take two footer rows.
+        const chrome: usize = if (viewer.full_help or self.comment != null) 10 else 9;
         const room = overlayMaxHeight(self.last_terminal_rows) -| chrome;
         return @max(min_panel_height, @min(base, room));
     }
 };
 
-fn selectionBounds(viewer: *const Viewer) struct { start: usize, end: usize } {
+const Bounds = struct { start: usize, end: usize };
+
+fn selectionBounds(viewer: *const Viewer) Bounds {
     return .{
         .start = @min(viewer.select_start, viewer.select_end),
         .end = @max(viewer.select_start, viewer.select_end),
@@ -2324,4 +2468,151 @@ test "P19 paths: sanitization and tail truncation follow the package" {
     const tail = try truncateTail(std.testing.allocator, "/a/b/c", 5);
     defer std.testing.allocator.free(tail);
     try std.testing.expectEqualStrings("…/b/c", tail);
+}
+
+/// Opens `name` of `cwd` in the viewer of a fresh browser.
+fn viewerOn(files: *Files, frm: *Frame, name: []const u8) !void {
+    try files.render(frm);
+    for (0..files.countVisible()) |at| {
+        if (!std.mem.eql(u8, files.nthVisible(at).?.node.name, name)) continue;
+        files.selected = at;
+        _ = files.handleKey(.enter);
+        return files.render(frm);
+    }
+    return error.TestUnexpectedResult;
+}
+
+fn typeText(files: *Files, text: []const u8) void {
+    for (text) |byte| _ = files.handleKey(.{ .char = byte });
+}
+
+fn expectDraft(files: *Files, want: []const u8) !void {
+    const got = (try files.takeDraft()) orelse return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings(want, got);
+}
+
+test "VIEWER-COMMENT c drafts path:line, the quoted lines and the comment" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "src");
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "src/main.zig", .data = "const a = 1;\r\nconst b = 2;\r\n\r\nconst c = 3;\r\n" });
+    const long: [max_quoted_line - 1]u8 = comptime @splat('x');
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "!run.sh", .data = long ++ "\u{00e9}tail" });
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(cwd);
+    const root = try std.fs.path.join(alloc, &.{ cwd, "src" });
+    defer alloc.free(root);
+
+    var tracker = activity.Tracker.init(alloc);
+    defer tracker.deinit();
+    tracker.setCwd(cwd);
+    // The browser starts in a subdirectory: the path is still the one from the
+    // run's directory, the one the model's tools take.
+    const files = try p19Open(alloc, &tracker, cwd, "src");
+    defer files.deinit();
+    var frm = try Frame.init(alloc, 100, 30);
+    defer frm.deinit(alloc);
+    const path = "src" ++ std.fs.path.sep_str ++ "main.zig";
+
+    try viewerOn(files, &frm, "main.zig");
+    _ = try expectRow(&frm, "v: select  c: comment  y: copy path");
+    _ = files.handleKey(.{ .char = 'j' });
+    _ = files.handleKey(.{ .char = 'c' });
+    // The viewer's own keys are letters of the comment now.
+    typeText(files, "why q, not v?");
+    try files.render(&frm);
+    _ = try expectRow(&frm, "Comment on line 2: why q, not v?█");
+    _ = try expectRow(&frm, "Enter: add to your message  Esc: cancel");
+    try std.testing.expect((try files.takeDraft()) == null);
+    _ = files.handleKey(.enter);
+    try files.render(&frm);
+    _ = try expectRow(&frm, "main.zig Comment added to your message");
+    try expectDraft(files, path ++ ":2\n> const b = 2;\n\nwhy q, not v?");
+    try std.testing.expect((try files.takeDraft()) == null);
+
+    // A selection quotes every line of it, whichever way it was made, and a
+    // paste goes into the comment.
+    try std.testing.expect(!try files.paste("not a comment"));
+    typeText(files, "Gkvkkc");
+    try std.testing.expect(try files.paste("one\ntwo\x1b"));
+    try files.render(&frm);
+    _ = try expectRow(&frm, "Comment on lines 2-4: one two\u{FFFD}█");
+    _ = files.handleKey(.enter);
+    try std.testing.expect(!files.viewer.?.select);
+    // Two comments made before the editor takes them are one draft.
+    typeText(files, "Cread it all");
+    _ = files.handleKey(.enter);
+    try expectDraft(files, path ++ ":2-4\n> const b = 2;\n> \n> const c = 3;\n\none two\u{FFFD}\n\n" ++ path ++ "\n\nread it all");
+
+    // Esc and an empty comment add nothing and leave the file open.
+    typeText(files, "cnever mind");
+    _ = files.handleKey(.esc);
+    typeText(files, "c  ");
+    _ = files.handleKey(.enter);
+    try std.testing.expect(files.comment == null);
+    try std.testing.expect(files.viewer != null);
+    try std.testing.expect((try files.takeDraft()) == null);
+
+    // A path that reads like a shell command does not start the message, and a
+    // very long line is cut between characters.
+    const top = try p19Open(alloc, &tracker, cwd, "");
+    defer top.deinit();
+    try viewerOn(top, &frm, "!run.sh");
+    typeText(top, "chm");
+    _ = top.handleKey(.enter);
+    try expectDraft(top, "./!run.sh:1\n> " ++ long ++ "…\n\nhm");
+}
+
+test "VIEWER-KEYS the viewer's footer offers the keys it has" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "notes.md", .data = "# one\ntwo" });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "blob.bin", .data = "a\x00b" });
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(cwd);
+    var tracker = activity.Tracker.init(alloc);
+    defer tracker.deinit();
+    tracker.setCwd(cwd);
+    const files = try p19Open(alloc, &tracker, cwd, "");
+    defer files.deinit();
+    var frm = try Frame.init(alloc, 100, 30);
+    defer frm.deinit(alloc);
+
+    const Case = struct { keys: []const u8, footer: []const []const u8 };
+    try viewerOn(files, &frm, "notes.md");
+    for ([_]Case{
+        .{ .keys = "", .footer = &.{"/: search  v: select  c: comment  y: copy path  ?: help  q: back"} },
+        .{ .keys = "?", .footer = &.{
+            "j/k/↑/↓: move  PgUp/PgDn/Ctrl-U/Ctrl-D: page  g/G: line  w: wrap  y: copy path",
+            "v: select  c: line comment  C: file comment  +/-: height  ?: hide  q/Esc/←: back",
+        } },
+        // `v` leaves the selection it opened, as the footer says.
+        .{ .keys = "?v", .footer = &.{"j/k or ↑/↓: extend  c: line comment  C: file comment  v/Esc: cancel"} },
+        .{ .keys = "v/two", .footer = &.{"Type to search  Enter: confirm  Esc: cancel"} },
+    }) |case| {
+        typeText(files, case.keys);
+        try files.render(&frm);
+        for (case.footer) |row| _ = try expectRow(&frm, row);
+        try std.testing.expect((try findRow(&frm, "diff")) == null);
+        try std.testing.expect((try findRow(&frm, "render")) == null);
+    }
+    // The match keys are offered once there is a match to go to.
+    _ = files.handleKey(.enter);
+    try files.render(&frm);
+    _ = try expectRow(&frm, "/: search  n/N: match  v: select  c: comment  ?: help  q: back");
+    _ = files.handleKey(.esc);
+    _ = files.handleKey(.{ .char = 'q' });
+
+    // A placeholder has no lines: a comment is about the file.
+    try viewerOn(files, &frm, "blob.bin");
+    _ = try expectRow(&frm, "C: file comment  y: copy path  +/-: height  q/Esc/←: back");
+    typeText(files, "vc");
+    try std.testing.expect(!files.viewer.?.select);
+    try std.testing.expect(files.comment == null);
+    typeText(files, "Cwhat is this?");
+    _ = files.handleKey(.enter);
+    try expectDraft(files, "blob.bin\n\nwhat is this?");
 }
