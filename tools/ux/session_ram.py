@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Measure two real RPC prompts against generated Pi v3 history on Linux.
 
-python3 tools/ux/session_ram.py --pz zig-out/bin/pz [--steps 20]
+python3 tools/ux/session_ram.py --pz zig-out/bin/pz [--steps 20] [--check-writes]
 
 The default history has nine compactions and over a million small deltas. Only
 the child is measured. Linux rchar/wchar include cached and pipe I/O. The
 high-water mark and I/O counters are cumulative. Each request is sampled
 before returning the stream. Each prompt is sampled when agent_settled arrives.
+
+With --check-writes the session must keep its file identity. Each prompt may
+write at most 1 MiB and less than the original history size. The first prompt
+includes startup. The guard runs after the content and replay checks.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import queue
 import subprocess
 import tempfile
@@ -262,6 +267,21 @@ def saved(path, offset, count):
     return path.stat().st_size - offset
 
 
+def check_writes(turns, initial, final):
+    # The byte limit catches even two replacements that reuse the original inode.
+    limit = min(1 << 20, initial.st_size - 1)
+    previous = 0
+    for n, row in enumerate(turns, 1):
+        total = row["wchar"] if "wchar" in row else row["write_bytes"]
+        written = total - previous
+        previous = total
+        row.update(written=written, write_limit=limit)
+        require(row["same_file"] and 0 < written <= limit,
+                f"prompt {n} write regression: {written} bytes, limit {limit}, "
+                f"history {initial.st_size} bytes, session replaced={not row['same_file']}")
+    require(os.path.samestat(initial, final), "session file replaced on exit")
+
+
 def drive(args, home, s):
     agent = profile(home, s.server_port)
     work = home / "work"
@@ -270,6 +290,7 @@ def drive(args, home, s):
     path = home / "sessions/trace.jsonl"
     path.parent.mkdir()
     shape, checksum = history(path, args.steps)
+    initial = path.stat() if args.check_writes else None
     env = dict(HOME=str(home), TMPDIR=str(home), PATH="/usr/bin:/bin", LANG="C.UTF-8",
                PI_CODING_AGENT_DIR=str(agent), PZ_NO_UPDATE="1", PI_OFFLINE="1",
                PI_SKIP_VERSION_CHECK="1", GIT_ALLOW_PROTOCOL="file", NO_PROXY="127.0.0.1")
@@ -308,6 +329,8 @@ def drive(args, home, s):
                 require(previous is None or current > previous, "Blackhole state was not refreshed")
                 previous = current
                 growth = saved(path, shape["bytes"], n)
+                if initial is not None:
+                    row["same_file"] = os.path.samestat(initial, path.stat())
                 turns.append(dict(row, elapsed_s=round(elapsed, 3), growth=growth))
             proc.stdin.close()
             require(proc.wait(timeout=15) == 0, "PZZ exited with an error")
@@ -329,6 +352,8 @@ def drive(args, home, s):
             check.update(block)
             remaining -= len(block)
         require(check.digest() == checksum, "saved history prefix changed")
+    if initial is not None:
+        check_writes(turns, initial, path.stat())
     return dict(history=shape, requests=s.samples, turns=turns)
 
 
@@ -337,6 +362,8 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pz", required=True, type=Path)
     parser.add_argument("--steps", type=int, default=2076)
+    parser.add_argument("--check-writes", action="store_true",
+                        help="reject session replacements and excessive writes per prompt")
     parser.add_argument("--timeout", type=int, default=600, help="seconds per prompt")
     args = parser.parse_args()
     args.pz = args.pz.resolve(strict=True)
