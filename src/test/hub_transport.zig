@@ -87,7 +87,7 @@ const Reader = struct {
 
 const Approval = struct {
     gate: manager.Gate = .{ .vt = &manager.Gate.Bind(@This(), decide).vt },
-    fn decide(_: *@This(), _: []const u8, _: []const u8) !manager.Decision {
+    fn decide(_: *@This(), _: manager.Request) !manager.Decision {
         return .allow_once;
     }
 };
@@ -602,8 +602,8 @@ test "MW02 prepared Manager restart recovers canceled head and body without repl
     const CountingApproval = struct {
         gate: manager.Gate = .{ .vt = &manager.Gate.Bind(@This(), decide).vt },
         calls: usize = 0,
-        fn decide(self: *@This(), server: []const u8, tool: []const u8) !manager.Decision {
-            if (!hubnames.isHub(server) or !std.mem.eql(u8, tool, "echo")) return error.TestUnexpectedApproval;
+        fn decide(self: *@This(), req: manager.Request) !manager.Decision {
+            if (!hubnames.isHub(req.server) or !std.mem.eql(u8, req.tool, "echo")) return error.TestUnexpectedApproval;
             self.calls += 1;
             return .allow_once;
         }

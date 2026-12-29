@@ -19,6 +19,12 @@ All notable changes to this project will be documented in this file.
 - Cancelling dictation or starting without a speech pack keeps a queued Enter from submitting the draft.
 - Build dictation and system playback with `zig build voice`. Use `zig build voice-full` to include a verified CPU runtime for Chotu voices. The standard build keeps working without audio dependencies.
 
+### MCP approvals
+
+- The TUI asks before it runs an MCP tool that is not approved yet: allow it once, allow it always in this project, or refuse. Such a tool was refused without a question before.
+- "Allow always in this project" is kept in `~/.pz/mcp-trust.json` under the project's root directory. `pz mcp approve` still approves a tool for every project. A server the project's own files name asks every time.
+- Runs without a terminal still refuse a tool that is not approved.
+
 ### P20 part C: the rest of the `pi-subagents` commands
 
 - `/subagent-cost` collects from the session branch, the tool-result details, the workflow

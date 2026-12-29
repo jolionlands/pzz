@@ -80,6 +80,7 @@ const hub_activity = @import("hub_activity.zig");
 /// Row P19: the owner's `pi-files-widget-overlay` 0.6.2 `/readfiles`, native.
 const files_activity = @import("files_activity.zig");
 const files_widget = @import("../modes/tui/files_widget.zig");
+const mcp_gate = @import("mcp_gate.zig");
 const tui_startup_anim = @import("../modes/tui/startup_anim.zig");
 const center_index = @import("center_index.zig");
 const center_presence = @import("center_presence.zig");
@@ -4752,6 +4753,8 @@ const McpServers = struct {
     hub_route: ?hub.Route = null,
     trust_path: ?[]u8 = null,
     pin_path: ?[]u8 = null,
+    /// The project an "Allow always in this project" answer is kept for.
+    project: ?[]u8 = null,
     /// Lazy start: `<home>/.pz/mcp-tool-cache.json`, the tool cache the
     /// manager reads and writes. Null under `mcpStart: "eager"` and without a
     /// home directory.
@@ -4794,6 +4797,8 @@ const McpServers = struct {
         self.trust_path = null;
         if (self.pin_path) |path| self.alloc.free(path);
         self.pin_path = null;
+        if (self.project) |path| self.alloc.free(path);
+        self.project = null;
         if (self.cache_path) |path| self.alloc.free(path);
         self.cache_path = null;
     }
@@ -5368,6 +5373,11 @@ fn startMcpServers(alloc: std.mem.Allocator, run_cmd: cli.Run, home: ?[]const u8
         try std.fs.path.join(alloc, &.{ h, core.mcp.pins.pin_rel_path })
     else
         null;
+    {
+        const cwd = try iog.realpathAlloc(alloc, iog.cwd(), ".");
+        defer alloc.free(cwd);
+        out.project = try mcp_gate.projectRootAlloc(alloc, cwd);
+    }
     // Lazy start (`mcpStart`, pz's default): a server that runs a process
     // starts on first use, its tools declared from the tool cache. The cache
     // sits beside the pin file, in pz's own state directory and never in the
@@ -5403,6 +5413,7 @@ fn startMcpServers(alloc: std.mem.Allocator, run_cmd: cli.Run, home: ?[]const u8
         .agent_dir = if (run_cmd.profile) |profile| profile.profile_dir else null,
         .trust_path = out.trust_path,
         .pin_path = out.pin_path,
+        .project = out.project,
         // `extensions/mcp/config.js:28`: the last document that names `autoEnableCodemode` decides.
         .auto_enable_codemode = autoEnableCodemode(if (run_cmd.prepared_mcp) |found| found.loaded else loaded.items),
         .hub = if (hub_connection) |connection|
@@ -6116,6 +6127,14 @@ fn execWithIoTuiHooksOwned(
     }, &resource_cmds);
     defer tools_rt.deinit();
     try configureRunTools(&tools_rt, audit_hooks.run_hooks);
+    // An MCP tool nobody approved is asked about where the run has somebody to
+    // ask, and refused where it has not.
+    var mcp_asker = mcp_gate.Asker{ .alloc = alloc, .tools = &tools_rt };
+    defer mcp_asker.deinit();
+    if (mcp_servers.mgr) |mgr| mgr.gate = &mcp_asker.gate;
+    defer if (mcp_servers.mgr) |mgr| {
+        mgr.gate = null;
+    };
 
     // P22: the `pi-apply-patch` gate's `auto` mode follows the selected model, as the
     // installed extension's `model_select` hook does. A GPT model activates `apply_patch`;
@@ -8733,6 +8752,10 @@ fn runTui(
         };
 
         live_tctx.approver = &live_approver_impl.approver;
+        // Like the others, an MCP approval is answered in this terminal and not
+        // from another session's dashboard.
+        tools_rt.approval_ask = &live_ask_ctx.ask_hook;
+        defer tools_rt.approval_ask = null;
         var pending = PendingQueue{ .commands = resource_cmds };
         defer pending.deinit(alloc);
         pending.bind(alloc, &live_tctx, &live_turn);
@@ -32417,7 +32440,7 @@ const Mw03c = struct {
         gate: core.mcp.manager.Gate = .{ .vt = &core.mcp.manager.Gate.Bind(@This(), decide).vt },
         calls: usize = 0,
         deny: bool = false,
-        fn decide(self: *@This(), _: []const u8, _: []const u8) !core.mcp.manager.Decision {
+        fn decide(self: *@This(), _: core.mcp.manager.Request) !core.mcp.manager.Decision {
             self.calls += 1;
             return if (self.deny) .deny else .allow_once;
         }

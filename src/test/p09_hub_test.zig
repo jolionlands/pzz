@@ -186,7 +186,7 @@ test "P09C a hub tool call reaches the stub Hub endpoint" {
     // one call through.
     const Gate = struct {
         gate: mcp_manager.Gate = .{ .vt = &mcp_manager.Gate.Bind(@This(), decide).vt },
-        fn decide(self: *@This(), _: []const u8, _: []const u8) !mcp_manager.Decision {
+        fn decide(self: *@This(), _: mcp_manager.Request) !mcp_manager.Decision {
             _ = self;
             return .allow_once;
         }
