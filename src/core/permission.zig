@@ -38,18 +38,19 @@ pub fn effective(flag: ?Mode, setting: ?Mode) Mode {
     return flag orelse setting orelse .full;
 }
 
-/// The order of the modes: index 0 is the most limited. A child's mode is never
+/// The order of the modes: 0 is the most limited. A child's mode is never
 /// above its parent's.
-const order = [_]Mode{ .ask, .accept_edits, .full };
-
 pub fn rank(m: Mode) usize {
-    for (order, 0..) |mode, i| if (mode == m) return i;
-    unreachable;
+    return switch (m) {
+        .ask => 0,
+        .accept_edits => 1,
+        .full => 2,
+    };
 }
 
 /// The mode of a child agent: `child` kept, or lowered to `parent` when the
 /// child would have more rights than the parent.
-pub fn forChild(parent: Mode, child: Mode) Mode {
+pub fn childMode(parent: Mode, child: Mode) Mode {
     return if (rank(child) <= rank(parent)) child else parent;
 }
 
@@ -84,7 +85,7 @@ pub fn cycle(m: Mode) Mode {
 /// `edit_write_inside` is the resolved-path check of an `edit` or `write` (false
 /// when the path leaves the working folder, or through a link out of it). A read
 /// is never asked, so `edit_write_inside` is only read for edit-shaped kinds.
-pub fn allows(mode: Mode, kind: std.meta.FieldEnum(tools.Kind), edit_write_inside: bool) bool {
+pub fn allows(mode: Mode, kind: tools.Kind, edit_write_inside: bool) bool {
     switch (mode) {
         .full => return true,
         .accept_edits => switch (kind) {
@@ -109,7 +110,7 @@ pub const Policy = struct {
 
     /// The mode of a child agent of this run: never above the parent's.
     pub fn forChild(self: Policy, child: Mode) Policy {
-        return .{ .mode = forChild(self.mode, child), .root = self.root };
+        return .{ .mode = childMode(self.mode, child), .root = self.root };
     }
 
     /// The resolved path stays inside the working folder, judged on the resolved
@@ -122,7 +123,7 @@ pub const Policy = struct {
         if (!std.mem.startsWith(u8, resolved_abs, root)) return false;
         const rest = resolved_abs[root.len..];
         // A sibling whose name only shares a prefix (`/workx`) is outside.
-        if (rest.len != 0 and rest[0] != std.fs.path.sep_str) return false;
+        if (rest.len != 0 and rest[0] != std.fs.path.sep) return false;
         return true;
     }
 
@@ -165,7 +166,7 @@ fn insideReal(root: []const u8, path: []const u8) bool {
     if (std.mem.eql(u8, root, path)) return true;
     if (!std.mem.startsWith(u8, path, root)) return false;
     const rest = path[root.len..];
-    if (rest.len != 0 and rest[0] != std.fs.path.sep_str) return false;
+    if (rest.len != 0 and rest[0] != std.fs.path.sep) return false;
     return true;
 }
 
@@ -190,7 +191,7 @@ pub const Refusal = struct {
 
 /// The path a tool call would open, or null when the call carries none. Only
 /// `edit` and `write` carry the path the policy judges; everything else asks.
-pub fn openPath(kind: std.meta.FieldEnum(tools.Kind), args: tools.Call.Args) ?[]const u8 {
+pub fn openPath(kind: tools.Kind, args: tools.Call.Args) ?[]const u8 {
     return switch (kind) {
         .edit => args.edit.path,
         .write => args.write.path,
@@ -208,7 +209,7 @@ pub const Gate = struct {
     pub fn permits(
         self: Gate,
         alloc: std.mem.Allocator,
-        kind: std.meta.FieldEnum(tools.Kind),
+        kind: tools.Kind,
         args: tools.Call.Args,
         realpath: *const fn (std.mem.Allocator, []const u8) anyerror![]const u8,
     ) bool {
@@ -262,13 +263,13 @@ test "PZZ-21 default full, flag and setting parsing and validation, child clamp"
 }
 
 test "PZZ-13 mode order: a child never has more rights than its parent" {
-    try std.testing.expectEqual(Mode.full, forChild(.full, .accept_edits));
-    try std.testing.expectEqual(Mode.full, forChild(.full, .ask));
-    try std.testing.expectEqual(Mode.accept_edits, forChild(.accept_edits, .ask));
-    try std.testing.expectEqual(Mode.accept_edits, forChild(.accept_edits, .accept_edits));
+    try std.testing.expectEqual(Mode.full, childMode(.full, .accept_edits));
+    try std.testing.expectEqual(Mode.full, childMode(.full, .ask));
+    try std.testing.expectEqual(Mode.accept_edits, childMode(.accept_edits, .ask));
+    try std.testing.expectEqual(Mode.accept_edits, childMode(.accept_edits, .accept_edits));
     // A child that would raise the mode is lowered to the parent's.
-    try std.testing.expectEqual(Mode.ask, forChild(.ask, .accept_edits));
-    try std.testing.expectEqual(Mode.ask, forChild(.ask, .full));
+    try std.testing.expectEqual(Mode.ask, childMode(.ask, .accept_edits));
+    try std.testing.expectEqual(Mode.ask, childMode(.ask, .full));
     const child = (Policy{ .mode = .accept_edits, .root = "/w" }).forChild(.full);
     try std.testing.expectEqual(Mode.accept_edits, child.mode);
     const raised = (Policy{ .mode = .ask, .root = "/w" }).forChild(.full);
@@ -285,7 +286,6 @@ test "PZZ-13 a resolved path through a link out of the folder is not inside" {
     try std.testing.expect(!p.insideRoot("/workx/y"));
     // No known root: nothing is accepted.
     try std.testing.expect(!(Policy{ .mode = .accept_edits, .root = null }).insideRoot("/work/a"));
-    const Kind = std.meta.FieldEnum(tools.Kind);
     try std.testing.expect(!allows(.accept_edits, .write, false));
     try std.testing.expect(allows(.accept_edits, .edit, true));
     // Reads are never asked, in every mode but full they are the only free ones.
@@ -327,7 +327,6 @@ test "PZZ-13 a gate asks for a call it cannot settle on the path alone" {
             return alloc.dupe(u8, "/work");
         }
     }.run;
-    const Kind = std.meta.FieldEnum(tools.Kind);
     // No person, no approver: a call the mode refuses is a refusal with the
     // mode and the call in it, the text the model reads.
     const no_person = Gate{ .mode = .ask, .policy = .{ .mode = .ask, .root = "/work" } };

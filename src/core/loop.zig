@@ -3026,6 +3026,29 @@ pub fn permissionPolicy(flag: ?permission.Mode, setting: ?permission.Mode, loc: 
     return .{ .mode = permission.effective(flag, setting), .root = permissionRoot(loc) };
 }
 
+test "PZZ-21 the policy a run carries takes the flag over the setting and the folder from its location" {
+    // `--permission-mode ask` over a `permissionMode` of `full` runs as `ask`;
+    // the folder is the working directory of the run's location.
+    const from_flag = permissionPolicy(.ask, .full, .{ .cwd = "/work" });
+    try std.testing.expectEqual(permission.Mode.ask, from_flag.mode);
+    try std.testing.expectEqualStrings("/work", from_flag.root.?);
+    // No flag: the setting decides, and a repository location names the folder.
+    const from_setting = permissionPolicy(null, .accept_edits, .{ .repo_root = "/repo" });
+    try std.testing.expectEqual(permission.Mode.accept_edits, from_setting.mode);
+    try std.testing.expectEqualStrings("/repo", from_setting.root.?);
+    // Neither names a mode: `full`, with the folder still known.
+    const from_default = permissionPolicy(null, null, .{ .cwd = "/work" });
+    try std.testing.expectEqual(permission.Mode.full, from_default.mode);
+    try std.testing.expectEqualStrings("/work", from_default.root.?);
+    // No location yet: the mode stands and the folder is unknown, so an
+    // `edit`/`write` is asked for rather than accepted.
+    try std.testing.expect(permissionRoot(null) == null);
+    const no_loc = permissionPolicy(.accept_edits, null, null);
+    try std.testing.expectEqual(permission.Mode.accept_edits, no_loc.mode);
+    try std.testing.expect(no_loc.root == null);
+    try std.testing.expect(!no_loc.insideRoot("/work/a.zig"));
+}
+
 pub fn run(opts: Opts) (Err || anyerror)!RunOut {
     var ctx = try LoopCtx.init(opts);
     defer ctx.deinit();

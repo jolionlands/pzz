@@ -28,7 +28,7 @@ folder's prefix (`/work` vs `/workx`) is outside as well.
 
 The mode is a capability. A child agent (`agent` tool, subagents, codemode children)
 inherits the parent's mode and can only keep or lower it: a child asked for `full`
-under an `ask` parent runs as `ask`. `PermissionMode.forChild` is the one place that
+under an `ask` parent runs as `ask`. `permission.childMode` is the one place that
 decides it.
 
 ## No person to ask
@@ -40,7 +40,7 @@ that names the mode and the reason, and may continue without the call.
 
 ## Where it is
 
-- `src/core/permission.zig` — the mode, the order, `forChild`, the resolved-path check
+- `src/core/permission.zig` — the mode, the order, `childMode` and `Policy.forChild`, the resolved-path check
   and the refusal text.
 - `src/core/loop.zig` — `Opts.permission` and the check in `noteApproval`. `full`
   returns before any of it, so the default path is unchanged.
@@ -48,6 +48,24 @@ that names the mode and the reason, and may continue without the call.
 ## Status
 
 The policy, the resolved-path rule, the child rule and the refusal text are implemented
-and unit-tested (`PZZ-13 …` tests, `zig build test -Dtest-filter=PZZ-13`). The
-`--permission-mode` flag, the settings key, the footer indicator and the mode-switch
-key are **not wired yet**: a run today carries the default `full`.
+and unit-tested (`PZZ-13 …` tests, `zig build test -Dtest-filter=PZZ-13`).
+
+The `--permission-mode` flag and the `permissionMode` settings key are in place
+(PZZ-21): the flag is parsed in `src/app/args.zig` (`args.parse`, tested by
+`PZZ-21 --permission-mode takes ask, accept-edits and full, and refuses the rest`),
+the setting is read and validated by `permission.parseSetting` in `src/app/config.zig`
+(tested by `PZZ-21 permissionMode setting defaults to full, parses, and refuses bad
+values`), and `core.permission.effective` picks the flag, then the setting, then the
+`full` default.
+
+What a run still carries is `full`: the runtime does not build `loop.Opts.permission`
+from the flag and the setting yet (`loop.permissionPolicy` is the helper it calls), and
+the footer indicator and the mode-switch key are not wired. Those are the next steps,
+each on its own:
+
+1. build `loop.Opts.permission` from the config's `permission_flag`/`permission_mode`
+   and the run's location at the places the runtime starts a Pi turn;
+2. judge an `edit`/`write` in the loop on the path after Pi's resolve
+   (`permission.staysInside`), not on the model's spelling;
+3. show the mode in the footer and switch it with the footer key
+   (`permission.cycle`).
