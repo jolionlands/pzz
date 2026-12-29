@@ -3,9 +3,13 @@
 //!
 //! One change of state says one thing:
 //!
-//! 1. one sequence, by the terminal pz runs in: `OSC 9` (Windows Terminal),
-//!    `OSC 777` (kitty, wezterm, konsole, foot), or the bell when none of the
-//!    two is known;
+//! 1. one sequence, by the terminal pz runs in. Only two of them carry text:
+//!    `OSC 9;4;<state>;<title>` of Windows Terminal, whose `<state>` is `0`
+//!    when the turn is done and `2` when a question waits, and `OSC
+//!    777;notify;<title>;<body>` of kitty, wezterm, konsole and foot. Every
+//!    other terminal gets the bell, which carries no text: the words of the
+//!    change travel by the settings command, never by a sequence the terminal
+//!    would show as a line.
 //! 2. an optional command from the settings, spawned without a shell, with the
 //!    session's title and the word as its last two arguments, killed after
 //!    `spawn_grace_ms` so it cannot hold the session up.
@@ -44,7 +48,10 @@ pub const Kind = enum {
     bell,
 
     pub const seq = struct {
-        pub const windows_terminal_head: []const u8 = "\x1b]9;";
+        /// Windows Terminal's progress sequence. It carries a state, not text:
+        /// `;0;` is done, `;2;` is a wait. The title is what follows it.
+        pub const windows_terminal_done: []const u8 = "\x1b]9;4;0;";
+        pub const windows_terminal_needs: []const u8 = "\x1b]9;4;2;";
         pub const kitty: []const u8 = "\x1b]777;notify;{s};{s}\x1b\\";
         pub const bell: []const u8 = "\x07";
         pub const bel: u8 = 0x07;
@@ -63,7 +70,10 @@ pub const Kind = enum {
         errdefer out.deinit(alloc);
         switch (self) {
             .windows_terminal => {
-                try out.appendSlice(alloc, seq.windows_terminal_head);
+                try out.appendSlice(alloc, switch (word) {
+                    words.done => seq.windows_terminal_done,
+                    else => seq.windows_terminal_needs,
+                });
                 const safe = try label(alloc, title);
                 defer alloc.free(safe);
                 try out.appendSlice(alloc, safe);
@@ -338,13 +348,13 @@ test "PZZ-14: exactly one sequence per change, exact bytes per terminal kind" {
     var wt_rec = Rec{};
     wt.sink = sinkOf(&wt_rec);
     const first = (try wt.note(.idle, "Desk", 12_000)).?;
-    try std.testing.expectEqualStrings("\x1b]9;Desk\x07", first);
+    try std.testing.expectEqualStrings("\x1b]9;4;0;Desk\x07", first);
     // The same state again says nothing: one notification per change.
     try std.testing.expect((try wt.note(.idle, "Desk", 12_000)) == null);
     try std.testing.expectEqual(@as(usize, 1), wt_rec.calls);
     // The change back does.
     const back = (try wt.note(.working, "Desk", 0)).?;
-    try std.testing.expectEqualStrings("\x1b]9;Desk needs you\x07", back);
+    try std.testing.expectEqualStrings("\x1b]9;4;2;Desk\x07", back);
     try std.testing.expectEqual(@as(usize, 2), wt_rec.calls);
 
     // kitty: OSC 777 with the title and the word, ST terminated.
@@ -468,7 +478,7 @@ test "PZZ-14: a control character in a title cannot end a sequence early" {
     var wt_rec = Rec{};
     wt.sink = sinkOf(&wt_rec);
     const osc9 = (try wt.note(.idle, dirty, 60_000)).?;
-    try std.testing.expectEqualStrings("\x1b]9;Deskfakeneeds\x07", osc9);
+    try std.testing.expectEqualStrings("\x1b]9;4;0;Deskfakeneeds\x07", osc9);
     var wt_esc: usize = 0;
     for (osc9) |byte| if (byte == 0x1b) wt_esc += 1;
     try std.testing.expectEqual(@as(usize, 1), wt_esc);
