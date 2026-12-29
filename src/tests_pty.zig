@@ -53,6 +53,8 @@ comptime {
     // JUICE-B: the owner's juice pass for the tool, code and diff blocks
     // (UXJ-3, UXJ-8, UXJ-11), driven through a real terminal.
     _ = @import("test/pty_ux_juice_b_test.zig");
+    // A comment of the /readfiles viewer becomes a draft and then a message.
+    _ = @import("test/pty_files_comment_test.zig");
 
     // UXJ-10 (P-10): the exit screen says the session was saved, with its
     // message count.

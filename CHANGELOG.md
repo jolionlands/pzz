@@ -56,6 +56,11 @@ All notable changes to this project will be documented in this file.
   [session validation](docs/parity/2026-10-20-session-undo-validation.md).
   The bounded full suite remains inconclusive; published binaries are unchanged.
 
+### Comments from the file viewer
+
+- In `/readfiles`, press `c` on a line, or on a selection made with `v`, to comment on it. Enter puts `path:line`, the quoted lines and the comment under the message you are writing. Nothing is sent until you send it. `C` comments on the whole file.
+- The footer of the viewer offers only keys that work: `d`, `m` and `[` `]` are gone, `n`/`N` appear once a search has matches, and `v` leaves the selection. The browser offers `p` where there is room for the preview.
+
 ### Parity port (pi v0.85.1 -> pz)
 
 The pi coding harness is being ported to pz in full. The authoritative spec is `PARITY.md`

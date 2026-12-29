@@ -9287,7 +9287,20 @@ fn runTui(
                         // closes the viewer, clears a query, or closes the
                         // overlay.
                         if (ui.ov.?.files) |files| {
-                            if (files.handleKey(key) == .close) {
+                            const action = files.handleKey(key);
+                            // A finished comment is a draft: it waits in the
+                            // message editor for the person to send it.
+                            if (try files.takeDraft()) |draft| {
+                                defer alloc.free(draft);
+                                ui.ed.appendBlock(draft) catch |err| switch (err) {
+                                    error.VoicePasteMarker => {
+                                        files.commented_until = 0;
+                                        try ui.tr.infoText("The quoted line reads like a pasted block in your message, so the comment was not added.");
+                                    },
+                                    else => return err,
+                                };
+                            }
+                            if (action == .close) {
                                 ui.ov.?.deinit(alloc);
                                 ui.ov = null;
                             }
@@ -10948,6 +10961,10 @@ fn runTui(
                             try ui.draw(out);
                             continue;
                         }
+                        if (ov.files) |files| if (try files.paste(text)) {
+                            try ui.draw(out);
+                            continue;
+                        };
                         if (ov.kind == .keys or ov.kind == .image or ov.kind == .mcp) continue;
                         if (ov.kind == .settings) {
                             if (ov.isSettings()) {
