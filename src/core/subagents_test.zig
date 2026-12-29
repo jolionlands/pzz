@@ -930,3 +930,202 @@ test "PZZ fleet timeout arguments reject fractional and out of range numbers bef
         try std.testing.expectError(error.InvalidArgs, subagents.parseBgWaitArgs(obj.value));
     }
 }
+
+// ---------------------------------------------------------------------------
+// PZZ-24: `worktree: true`, the core path. A child runs in its own git
+// worktree on a new branch from the parent's HEAD, the result names the
+// branch, the commits and the files, nothing is merged, and the parent's
+// working directory is never touched.
+// ---------------------------------------------------------------------------
+
+/// One `git` call for the fixture and its checks.
+fn gitRun(alloc: std.mem.Allocator, dir: []const u8, argv: []const []const u8) !void {
+    const ran = try std.process.run(alloc, iog.get(), .{
+        .argv = argv,
+        .cwd = .{ .path = dir },
+        .create_no_window = true,
+        .stdout_limit = .limited(4 * 1024 * 1024),
+        .stderr_limit = .limited(4 * 1024 * 1024),
+    });
+    defer alloc.free(ran.stdout);
+    defer alloc.free(ran.stderr);
+    switch (ran.term) {
+        .exited => |code| if (code == 0) return,
+        else => {},
+    }
+    std.debug.print("git {s} in {s} failed:\n{s}\n", .{ argv[1], dir, ran.stderr });
+    return error.TestGitFailed;
+}
+
+/// `git`'s trimmed answer for the fixture's own checks.
+fn gitOut(alloc: std.mem.Allocator, dir: []const u8, argv: []const []const u8) ![]u8 {
+    const ran = try std.process.run(alloc, iog.get(), .{
+        .argv = argv,
+        .cwd = .{ .path = dir },
+        .create_no_window = true,
+        .stdout_limit = .limited(4 * 1024 * 1024),
+        .stderr_limit = .limited(4 * 1024 * 1024),
+    });
+    defer alloc.free(ran.stdout);
+    defer alloc.free(ran.stderr);
+    return alloc.dupe(u8, std.mem.trim(u8, ran.stdout, " \t\r\n"));
+}
+
+/// A repository with one commit on `main`.
+fn initWorktreeRepo(alloc: std.mem.Allocator, tmp: *std.testing.TmpDir, root: []const u8) !void {
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "base.txt", .data = "fixture\n" });
+    try gitRun(alloc, root, &.{ "git", "init", "-q", "-b", "main" });
+    try gitRun(alloc, root, &.{ "git", "config", "user.email", "pz@example.invalid" });
+    try gitRun(alloc, root, &.{ "git", "config", "user.name", "pz test" });
+    try gitRun(alloc, root, &.{ "git", "config", "commit.gpgsign", "false" });
+    try gitRun(alloc, root, &.{ "git", "add", "-A" });
+    try gitRun(alloc, root, &.{ "git", "commit", "-q", "-m", "init" });
+}
+
+/// One file of the fixture as it is on disk.
+fn readFixture(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+    const file = try iog.openFileAbsolute(path, .{});
+    defer iog.close(file);
+    return iog.readFileAllocHandle(alloc, file, 1 << 20);
+}
+
+/// Runs one `bg_wait` call on a run and returns the tool's outcome.
+fn callWait(alloc: std.mem.Allocator, run: *subagents.Run, json: []const u8) !plugin.Outcome {
+    var args = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
+    defer args.deinit();
+    var ctx: plugin.Ctx = .{ .alloc = alloc, .subagents = run };
+    return subagents.executeBgWait(&ctx, args.value);
+}
+
+test "PZZ-24 two worktree subagents edit the same file, both answer whole and the parent stays untouched" {
+    const path_guard = @import("tools/path_guard.zig");
+    const a = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(root);
+    try initWorktreeRepo(a, &tmp, root);
+    const head = try gitOut(a, root, &.{ "git", "rev-parse", "HEAD" });
+    defer a.free(head);
+
+    var harness: Harness = .{ .mode = .edit };
+    var run = subagents.Run.init(a, harness.spawner(), policy_hash);
+    defer run.deinit();
+    try dirs.useFor(&run, &.{"scout"});
+    var cwd = try path_guard.CwdGuard.enter(tmp.dir);
+    defer cwd.deinit();
+
+    // Both children are started before either answers: they work at the same
+    // time, each in its own worktree, and both change `shared.txt`.
+    var first = try callTool(a, &run, "{\"agent\":\"scout\",\"task\":\"kid a\",\"async\":true,\"worktree\":true}");
+    defer first.deinit(a);
+    try std.testing.expect(!first.is_err);
+    var second = try callTool(a, &run, "{\"agent\":\"scout\",\"task\":\"kid b\",\"async\":true,\"worktree\":true}");
+    defer second.deinit(a);
+    try std.testing.expect(!second.is_err);
+
+    const ids = [_][]const u8{ "subagent-1", "subagent-2" };
+    const tasks = [_][]const u8{ "kid a", "kid b" };
+    for (ids, tasks) |id, task| {
+        const json = try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"timeoutMs\":30000}}", .{id});
+        defer a.free(json);
+        var waited = try callWait(a, &run, json);
+        defer waited.deinit(a);
+        try std.testing.expect(!waited.is_err);
+        const text = waited.text;
+
+        // The child's own whole answer, not a piece of the other's.
+        const answer = try std.fmt.allocPrint(a, "edited:{s}", .{task});
+        defer a.free(answer);
+        try std.testing.expect(std.mem.indexOf(u8, text, answer) != null);
+
+        // The result names the worktree, the branch off the parent's HEAD,
+        // the commit the child made and the file it changed.
+        const worktree_line = try std.fmt.allocPrint(a, "Worktree: {s} (", .{id});
+        defer a.free(worktree_line);
+        try std.testing.expect(std.mem.indexOf(u8, text, worktree_line) != null);
+        const branch_line = try std.fmt.allocPrint(a, "\nBranch: worktree/{s} (from {s})\n", .{ id, head });
+        defer a.free(branch_line);
+        try std.testing.expect(std.mem.indexOf(u8, text, branch_line) != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "\nWorktree kept: it has changes (nothing was merged).\n") != null);
+        const wt_path = try std.fmt.allocPrint(a, "{s}/.worktrees/{s}", .{ root, id });
+        defer a.free(wt_path);
+        const short = try gitOut(a, wt_path, &.{ "git", "rev-parse", "--short", "HEAD" });
+        defer a.free(short);
+        const commits_line = try std.fmt.allocPrint(a, "\nCommits: {s} child: {s}\n", .{ short, task });
+        defer a.free(commits_line);
+        try std.testing.expect(std.mem.indexOf(u8, text, commits_line) != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "\nFiles: shared.txt\n") != null);
+
+        // The same path in this child's worktree holds this child's edit whole.
+        const shared = try std.fmt.allocPrint(a, "{s}/.worktrees/{s}/shared.txt", .{ root, id });
+        defer a.free(shared);
+        const content = try readFixture(a, shared);
+        defer a.free(content);
+        try std.testing.expectEqualStrings(task, content);
+    }
+
+    // The parent's working directory was never touched: no `shared.txt`, the
+    // same HEAD, the same single commit, no tracked change, and two branches
+    // that were never merged.
+    const parent_shared = try std.fmt.allocPrint(a, "{s}/shared.txt", .{root});
+    defer a.free(parent_shared);
+    try std.testing.expect(!iog.pathExistsAbsolute(parent_shared));
+    const parent_head = try gitOut(a, root, &.{ "git", "rev-parse", "HEAD" });
+    defer a.free(parent_head);
+    try std.testing.expectEqualStrings(head, parent_head);
+    const count = try gitOut(a, root, &.{ "git", "rev-list", "--count", "HEAD" });
+    defer a.free(count);
+    try std.testing.expectEqualStrings("1", count);
+    const tracked = try gitOut(a, root, &.{ "git", "diff", "--name-only", "HEAD" });
+    defer a.free(tracked);
+    try std.testing.expectEqualStrings("", tracked);
+    const branches = try gitOut(a, root, &.{ "git", "branch", "--list", "worktree/subagent-1", "worktree/subagent-2" });
+    defer a.free(branches);
+    try std.testing.expectEqualStrings("worktree/subagent-1\nworktree/subagent-2", branches);
+}
+
+test "PZZ-24 worktree: true branches from the parent's HEAD and removes a worktree the child left clean" {
+    const path_guard = @import("tools/path_guard.zig");
+    const a = std.testing.allocator;
+    var dirs = try agent_defs.TestDirs.init();
+    defer dirs.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(root);
+    try initWorktreeRepo(a, &tmp, root);
+    const head = try gitOut(a, root, &.{ "git", "rev-parse", "HEAD" });
+    defer a.free(head);
+
+    var harness: Harness = .{ .mode = .echo };
+    var run = subagents.Run.init(a, harness.spawner(), policy_hash);
+    defer run.deinit();
+    try dirs.useFor(&run, &.{"scout"});
+    var cwd = try path_guard.CwdGuard.enter(tmp.dir);
+    defer cwd.deinit();
+
+    var got = try callTool(a, &run, "{\"agent\":\"scout\",\"task\":\"quick\",\"worktree\":true}");
+    defer got.deinit(a);
+    try std.testing.expect(!got.is_err);
+
+    // The child's answer, then the worktree it ran in: the branch is off the
+    // parent's HEAD, the child changed nothing, so the worktree is removed and
+    // its branch deleted. Nothing was merged.
+    const tail = try std.fmt.allocPrint(a, "Branch: worktree/subagent-1 (from {s})\nWorktree removed: it had no changes.\nCommits: none\nFiles: none", .{head});
+    defer a.free(tail);
+    try std.testing.expect(std.mem.startsWith(u8, got.text, "echo:quick\n\nWorktree: subagent-1 ("));
+    try std.testing.expect(std.mem.endsWith(u8, got.text, tail));
+
+    const wt_path = try std.fmt.allocPrint(a, "{s}/.worktrees/subagent-1", .{root});
+    defer a.free(wt_path);
+    try std.testing.expect(!iog.pathExistsAbsolute(wt_path));
+    const branch = try gitOut(a, root, &.{ "git", "branch", "--list", "worktree/subagent-1" });
+    defer a.free(branch);
+    try std.testing.expectEqualStrings("", branch);
+    const parent_head = try gitOut(a, root, &.{ "git", "rev-parse", "HEAD" });
+    defer a.free(parent_head);
+    try std.testing.expectEqualStrings(head, parent_head);
+}

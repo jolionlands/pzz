@@ -515,6 +515,9 @@ pub const Job = struct {
     /// `worktree: true`. Settled when the child ends.
     wt_child: ?worktree.Child = null,
     wt_settled: ?worktree.Settled = null,
+    /// Why settling the worktree did not run, when it did not. The worktree
+    /// then stays as the child left it.
+    wt_error: ?[]u8 = null,
 
     pub fn cancellationRequested(self: *Job) bool {
         if (self.stop_requested.load(.acquire)) return true;
@@ -610,6 +613,7 @@ pub const Job = struct {
     fn deinit(self: *Job, alloc: Allocator) void {
         if (self.wt_child) |*child| child.deinit(alloc);
         if (self.wt_settled) |*settled| settled.deinit(alloc);
+        if (self.wt_error) |text| alloc.free(text);
         alloc.free(self.id);
         alloc.free(self.agent_id);
         if (self.model) |model| alloc.free(model);
@@ -1303,12 +1307,14 @@ pub const Run = struct {
 
     /// Why `worktree: true` could not start a child, in plain words, kept for
     /// the tool's answer: outside a git repository, or a repository with no
-    /// commit, or a git failure.
-    fn worktreeRefused(self: *Run, host: *worktree.Host, err: anyerror) anyerror {
+    /// commit, or a git failure. The reasons are the ones `worktree` raises.
+    fn worktreeRefused(self: *Run, host: *worktree.Host, err: worktree.Error) anyerror {
         const plain = switch (err) {
-            error.NotGitRepo, error.NotRepository => "not inside a git repository",
+            error.NotAGitRepo => "not inside a git repository",
             error.NoHead => "the repository has no commits yet",
+            error.GitMissing => "git is not on PATH",
             error.GitFailed => "git could not create the worktree",
+            error.Exists => "a worktree of that name is already there",
             else => @errorName(err),
         };
         if (self.worktree_error) |old| self.alloc.free(old);
@@ -1325,9 +1331,24 @@ pub const Run = struct {
         if (job.wt_settled != null) return;
         var host: worktree.Host = worktree.Host.init(self.alloc, worktree.system_runner);
         defer host.deinit();
-        var repo = worktree.openAt(&host, self.workdir) catch return;
+        var repo = worktree.openAt(&host, self.workdir) catch |err| {
+            noteSettleFailure(job, &host, err);
+            return;
+        };
         defer repo.deinit();
-        job.wt_settled = worktree.settle(&host, &repo, &child) catch null;
+        job.wt_settled = worktree.settle(&host, &repo, &child) catch |err| {
+            noteSettleFailure(job, &host, err);
+            return;
+        };
+    }
+
+    /// A settle that could not run leaves the worktree in place, which is the
+    /// safe side: its branch still holds whatever the child did. The reason
+    /// goes into the job, so the result says the worktree was not checked.
+    fn noteSettleFailure(job: *Job, host: *worktree.Host, err: worktree.Error) void {
+        const why: []const u8 = if (host.last.len != 0) host.last else @errorName(err);
+        if (job.wt_error) |old| host.alloc.free(old);
+        job.wt_error = host.alloc.dupe(u8, why) catch null;
     }
 
     fn newJob(self: *Run, args: SubagentArgs, background: bool, cancel: ?*tools.CancelSrc) !*Job {
@@ -1897,7 +1918,11 @@ pub fn worktreeReport(alloc: Allocator, job: *const Job) ![]u8 {
             }
         }
     } else {
-        try out.appendSlice(alloc, "\nWorktree outcome: not yet settled");
+        if (job.wt_error) |why| {
+            try out.print(alloc, "\nWorktree outcome: not settled ({s}); the worktree is left as the child made it.", .{why});
+        } else {
+            try out.appendSlice(alloc, "\nWorktree outcome: not yet settled");
+        }
     }
     if (child.parent_dirty != 0) {
         try out.print(alloc, "\nParent had {d} uncommitted path(s); those changes are not in the worktree.", .{child.parent_dirty});
