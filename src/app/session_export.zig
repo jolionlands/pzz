@@ -67,10 +67,10 @@ pub fn exportSessionDiagnostic(alloc: std.mem.Allocator, req: Request, diagnosti
         else => {
             diagnostic.cause = err;
             if (err == error.AccessDenied) {
-                if (req.out_path) |path| {
-                    const aliased = hardlinkAlias(req.session_path, path) catch return error.SessionUnreadable;
-                    if (aliased) return error.OutputUnwritable;
-                }
+                const path = try resolveOutPath(alloc, req);
+                defer alloc.free(path);
+                const aliased = hardlinkAlias(req.session_path, path) catch return error.SessionUnreadable;
+                if (aliased) return error.OutputUnwritable;
             }
             return error.SessionUnreadable;
         },
@@ -364,21 +364,23 @@ test "session-undo: HTML export refuses source and hardlink output aliases" {
         try std.testing.expectEqualStrings(raw, unchanged);
     }
     if (builtin.os.tag == .windows) {
-        try @import("../core/tools/path_guard_win.zig").makeHardLink(alloc, tmp.dir, "source.jsonl", "alias.html");
+        try @import("../core/tools/path_guard_win.zig").makeHardLink(alloc, tmp.dir, "source.jsonl", "source.html");
     } else {
-        try tmp.dir.hardLink("source.jsonl", tmp.dir, "alias.html", iog.get(), .{});
+        try tmp.dir.hardLink("source.jsonl", tmp.dir, "source.html", iog.get(), .{});
     }
-    const hardlink = try std.fs.path.join(alloc, &.{ base, "alias.html" });
+    const hardlink = try std.fs.path.join(alloc, &.{ base, "source.html" });
     defer alloc.free(hardlink);
     var diagnostic: Diagnostic = .{};
     try std.testing.expectError(error.OutputUnwritable, exportSessionDiagnostic(alloc, .{ .session_path = source, .out_path = hardlink }, &diagnostic));
+    try std.testing.expectEqual(error.AccessDenied, diagnostic.cause.?);
+    try std.testing.expectError(error.OutputUnwritable, exportSessionDiagnostic(alloc, .{ .session_path = source }, &diagnostic));
     try std.testing.expectEqual(error.AccessDenied, diagnostic.cause.?);
     const other = try std.fs.path.join(alloc, &.{ base, "other.html" });
     defer alloc.free(other);
     try std.testing.expectError(error.SessionUnreadable, exportSessionDiagnostic(alloc, .{ .session_path = source, .out_path = other }, &diagnostic));
     try std.testing.expectEqual(error.AccessDenied, diagnostic.cause.?);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(iog.get(), "other.html", .{}));
-    for ([_][]const u8{ "source.jsonl", "alias.html" }) |name| {
+    for ([_][]const u8{ "source.jsonl", "source.html" }) |name| {
         const unchanged = try tmp.dir.readFileAlloc(iog.get(), name, alloc, .limited(4096));
         defer alloc.free(unchanged);
         try std.testing.expectEqualStrings(raw, unchanged);
