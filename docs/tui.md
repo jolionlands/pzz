@@ -267,6 +267,31 @@ A model that started background work can request the answer with
 active workers running. With `all: true`, completed results share a 64 KiB
 answer budget. A clipped result includes the call to fetch that answer by ID.
 
+### A subagent in its own worktree
+
+Two subagents that edit the same repository step on each other. Pass
+`worktree: true` to the `subagent` tool and the child runs in a new git
+worktree on a new branch made from the parent's HEAD. The parent's folder is
+not touched: the child's edits land in the worktree, not next to the
+parent's files.
+
+```text
+subagent({agent: "worker", task: "Fix the parser test", worktree: true})
+```
+
+Nothing is merged by itself. When the child ends, a worktree with no changes
+is removed and its branch deleted; one with commits or changed files stays
+and is listed, so you can inspect it, merge it or remove it with
+`/worktree destroy <name>`. The settle runs after a normal answer, a stop and
+a child that failed or crashed alike.
+
+The result names the worktree and its branch, the commits made on the branch
+(`<short> <subject>`) and the files the child changed, committed or not. The
+parent's uncommitted files are not copied into the worktree; when the parent
+had any, the result says how many paths the worktree did not see. Outside a
+git repository the tool refuses `worktree: true` with a plain reason and
+starts no child.
+
 ## Background jobs
 
 `/bg` runs a command in the background:

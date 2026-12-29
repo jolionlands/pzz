@@ -95,6 +95,8 @@ pub const Error = error{
     Unpushed,
     /// The worktree is the run's own working directory.
     InPlace,
+    /// The repository has no commit to branch from yet.
+    NoHead,
 };
 
 // ---------------------------------------------------------------------------
@@ -445,15 +447,22 @@ fn expandHome(alloc: Allocator, dir: []const u8) Error![]u8 {
 /// The repository the process cwd is in. A linked worktree answers with the
 /// same common dir, so `/worktree-list` inside a pz worktree lists them all.
 pub fn open(host: *Host) Error!Repo {
+    return openAt(host, null);
+}
+
+/// The repository `dir` is in; null is the process cwd. A subagent worktree is
+/// settled from the parent's recorded top directory, so the answer does not
+/// depend on where the run stands when the child ends.
+pub fn openAt(host: *Host, dir: ?[]const u8) Error!Repo {
     host.forget();
     // Not a repository is the one answer the user can act on, so it keeps its
     // own name instead of becoming a git failure.
-    const common = gitText(host, null, &.{ "rev-parse", "--path-format=absolute", "--git-common-dir" }) catch |err| switch (err) {
+    const common = gitText(host, dir, &.{ "rev-parse", "--path-format=absolute", "--git-common-dir" }) catch |err| switch (err) {
         error.GitFailed => return error.NotAGitRepo,
         else => return err,
     };
     errdefer host.alloc.free(common);
-    const top = gitText(host, null, &.{ "rev-parse", "--path-format=absolute", "--show-toplevel" }) catch |err| switch (err) {
+    const top = gitText(host, dir, &.{ "rev-parse", "--path-format=absolute", "--show-toplevel" }) catch |err| switch (err) {
         error.GitFailed => return error.NotAGitRepo,
         else => return err,
     };
@@ -767,6 +776,248 @@ pub fn select(host: *Host, repo: *const Repo, name: []const u8) Error![]u8 {
 }
 
 // ---------------------------------------------------------------------------
+// Subagent worktrees (`worktree: true` on the `subagent` tool).
+// ---------------------------------------------------------------------------
+
+/// One worktree made for a child agent: a new branch from the parent's HEAD.
+pub const Child = struct {
+    name: []u8,
+    path: []u8,
+    branch: []u8,
+    /// The parent's HEAD commit when the worktree was made.
+    base: []u8,
+    /// How many paths the parent's working tree had uncommitted when the
+    /// worktree was made. Those changes are not copied into the worktree.
+    parent_dirty: usize = 0,
+
+    pub fn deinit(self: *Child, alloc: Allocator) void {
+        alloc.free(self.name);
+        alloc.free(self.path);
+        alloc.free(self.branch);
+        alloc.free(self.base);
+        self.* = undefined;
+    }
+};
+
+/// How many paths `git status --porcelain` reports in `dir`, skipping the
+/// worktree root pz owns: creating a worktree under the repository would
+/// otherwise count as an uncommitted change of the parent every time.
+fn parentChangedPaths(host: *Host, repo: *const Repo) Error!usize {
+    const ran = try git(host, repo.top, &.{ "status", "--porcelain" });
+    defer ran.deinit(host.alloc);
+    if (!ran.ok()) {
+        try host.remember(ran.stderr);
+        return error.GitFailed;
+    }
+    const root = try repo.root(host.alloc);
+    defer host.alloc.free(root);
+    var rel: ?[]const u8 = null;
+    if (root.len > repo.top.len + 1 and pathsEqual(root[0..repo.top.len], repo.top) and
+        (root[repo.top.len] == '/' or root[repo.top.len] == '\\'))
+    {
+        rel = root[repo.top.len + 1 ..];
+    }
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, ran.stdout, '\n');
+    while (it.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (std.mem.trim(u8, line, " \t").len == 0) continue;
+        // `XY path`: the status is two columns and a space.
+        if (line.len < 4) continue;
+        var path = line[3..];
+        if (std.mem.indexOf(u8, path, " -> ")) |arrow| path = path[arrow + 4 ..];
+        if (path.len > 1 and path[path.len - 1] == '/') path = path[0 .. path.len - 1];
+        if (rel) |skip| {
+            if (std.mem.eql(u8, path, skip)) continue;
+            if (path.len > skip.len and std.mem.startsWith(u8, path, skip) and
+                (path[skip.len] == '/' or path[skip.len] == '\\')) continue;
+        }
+        count += 1;
+    }
+    return count;
+}
+
+/// Make a worktree for a child agent: a new branch from the parent's HEAD.
+/// The name must not be taken by a worktree or a branch; the caller picks
+/// another name when `Exists` answers.
+pub fn fork(host: *Host, repo: *const Repo, name: []const u8) Error!Child {
+    if (!validName(name)) return error.InvalidName;
+    host.forget();
+    const base = (try headOf(host, repo.top)) orelse return error.NoHead;
+    errdefer host.alloc.free(base);
+    const parent_dirty = try parentChangedPaths(host, repo);
+    const path = try repo.path(host.alloc, name);
+    defer host.alloc.free(path);
+    const entries = try list(host, repo);
+    defer freeEntries(host.alloc, entries);
+    if (findEntry(entries, name) != null) return error.Exists;
+    if (iog.pathExistsAbsolute(path)) return error.Exists;
+    const branch = try repo.branch(host.alloc, name);
+    defer host.alloc.free(branch);
+    if (try branchExists(host, repo, branch)) return error.Exists;
+    try gitExpected(host, repo.top, &.{ "worktree", "add", "-b", branch, path, "HEAD" });
+    const after = try list(host, repo);
+    defer freeEntries(host.alloc, after);
+    const entry = findEntry(after, name) orelse {
+        try host.remember("the new worktree is not in `git worktree list`");
+        return error.GitFailed;
+    };
+    const name_copy = try host.alloc.dupe(u8, entry.name);
+    errdefer host.alloc.free(name_copy);
+    const path_copy = try host.alloc.dupe(u8, entry.path);
+    errdefer host.alloc.free(path_copy);
+    const branch_copy = try host.alloc.dupe(u8, entry.branch);
+    return .{
+        .name = name_copy,
+        .path = path_copy,
+        .branch = branch_copy,
+        .base = base,
+        .parent_dirty = parent_dirty,
+    };
+}
+
+/// One commit of a child worktree, for the result.
+pub const Commit = struct {
+    short: []u8,
+    subject: []u8,
+};
+
+/// What a child worktree changed since the parent's HEAD.
+pub const Status = struct {
+    commits: []Commit = &.{},
+    files: [][]u8 = &.{},
+
+    pub fn changed(self: Status) bool {
+        return self.commits.len != 0 or self.files.len != 0;
+    }
+
+    pub fn deinit(self: *Status, alloc: Allocator) void {
+        for (self.commits) |commit| {
+            alloc.free(commit.short);
+            alloc.free(commit.subject);
+        }
+        if (self.commits.len != 0) alloc.free(self.commits);
+        for (self.files) |file| alloc.free(file);
+        if (self.files.len != 0) alloc.free(self.files);
+        self.* = undefined;
+    }
+};
+
+fn lessThanString(_: void, a: []u8, b: []u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
+}
+
+/// The commits `base..HEAD` and the files the child changed in its worktree:
+/// committed and uncommitted tracked paths, plus untracked files. The caller
+/// frees the lists with `Status.deinit`.
+pub fn childStatus(host: *Host, child: *const Child) Error!Status {
+    host.forget();
+    var out: Status = .{};
+    errdefer out.deinit(host.alloc);
+
+    const range = std.fmt.allocPrint(host.alloc, "{s}..HEAD", .{child.base}) catch return error.OutOfMemory;
+    defer host.alloc.free(range);
+    const log = try gitText(host, child.path, &.{ "log", "--format=%h%x09%s", range });
+    defer host.alloc.free(log);
+    var commits: std.ArrayList(Commit) = .empty;
+    errdefer {
+        for (commits.items) |commit| {
+            host.alloc.free(commit.short);
+            host.alloc.free(commit.subject);
+        }
+        commits.deinit(host.alloc);
+    }
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0) continue;
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse {
+            const short = try host.alloc.dupe(u8, line);
+            errdefer host.alloc.free(short);
+            try commits.append(host.alloc, .{ .short = short, .subject = try host.alloc.dupe(u8, "") });
+            continue;
+        };
+        const short = try host.alloc.dupe(u8, line[0..tab]);
+        errdefer host.alloc.free(short);
+        const subject = try host.alloc.dupe(u8, line[tab + 1 ..]);
+        errdefer host.alloc.free(subject);
+        try commits.append(host.alloc, .{ .short = short, .subject = subject });
+    }
+    out.commits = try commits.toOwnedSlice(host.alloc);
+
+    var files: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (files.items) |file| host.alloc.free(file);
+        files.deinit(host.alloc);
+    }
+    const diff = try gitText(host, child.path, &.{ "diff", "--name-only", child.base });
+    defer host.alloc.free(diff);
+    try appendPaths(host.alloc, &files, diff);
+    const untracked = try gitText(host, child.path, &.{ "ls-files", "--others", "--exclude-standard" });
+    defer host.alloc.free(untracked);
+    try appendPaths(host.alloc, &files, untracked);
+    std.mem.sort([]u8, files.items, {}, lessThanString);
+    // The same path can appear in both lists (an uncommitted tracked change):
+    // drop the later copy.
+    var keep: usize = 0;
+    for (files.items) |file| {
+        if (keep != 0 and std.mem.eql(u8, files.items[keep - 1], file)) {
+            host.alloc.free(file);
+            continue;
+        }
+        files.items[keep] = file;
+        keep += 1;
+    }
+    files.shrinkRetainingCapacity(keep);
+    out.files = try files.toOwnedSlice(host.alloc);
+    return out;
+}
+
+fn appendPaths(alloc: Allocator, out: *std.ArrayList([]u8), text: []const u8) Error!void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, "\r");
+        if (line.len == 0) continue;
+        const copy = alloc.dupe(u8, line) catch return error.OutOfMemory;
+        errdefer alloc.free(copy);
+        try out.append(alloc, copy);
+    }
+}
+
+/// What happened to a child worktree when the child ended.
+pub const Settled = struct {
+    /// True when the worktree has changes and stays; false when it was clean
+    /// and removed.
+    kept: bool,
+    commits: []Commit = &.{},
+    files: [][]u8 = &.{},
+
+    pub fn deinit(self: *Settled, alloc: Allocator) void {
+        var status: Status = .{ .commits = self.commits, .files = self.files };
+        status.deinit(alloc);
+        self.* = undefined;
+    }
+};
+
+/// Inspect a child worktree when its child has ended: work is kept (nothing is
+/// merged), a worktree with no changes is removed and its branch deleted.
+pub fn settle(host: *Host, repo: *const Repo, child: *const Child) Error!Settled {
+    host.forget();
+    var status = try childStatus(host, child);
+    if (status.changed()) {
+        return .{ .kept = true, .commits = status.commits, .files = status.files };
+    }
+    status.deinit(host.alloc);
+    try gitExpected(host, repo.top, &.{ "worktree", "remove", child.path });
+    // `git branch -D "${branch}" 2>/dev/null || true`
+    // (`extensions/worktree.ts:567-575`): the worktree held no work, so the
+    // branch holds none either and its deletion is not the cleanup's failure.
+    const deleted = try git(host, repo.top, &.{ "branch", "-D", child.branch });
+    deleted.deinit(host.alloc);
+    return .{ .kept = false };
+}
+
+// ---------------------------------------------------------------------------
 // `--worktree <name>`: the flag, from a fresh host.
 // ---------------------------------------------------------------------------
 
@@ -982,6 +1233,7 @@ fn reasonText(alloc: Allocator, host: *Host, name_or_path: []const u8, err: Erro
         error.InPlace => std.fmt.allocPrint(alloc, "worktree \"{s}\" is this run's working directory", .{name_or_path}),
         error.Dirty => std.fmt.allocPrint(alloc, "worktree \"{s}\" has {d} uncommitted change(s)", .{ name_or_path, host.count }),
         error.Unpushed => std.fmt.allocPrint(alloc, "worktree \"{s}\" has {d} commit(s) that are neither pushed nor merged", .{ name_or_path, host.count }),
+        error.NoHead => alloc.dupe(u8, "the repository has no commits yet"),
         error.NotAGitRepo => alloc.dupe(u8, "Not inside a git repository"),
         error.GitMissing => alloc.dupe(u8, "git is not on PATH"),
         error.GitFailed => if (host.last.len == 0)
@@ -1528,4 +1780,89 @@ test "P27 a git that is not on PATH is a refusal, not a crash" {
     defer failing_host.deinit();
     try std.testing.expectError(error.GitFailed, gitExpected(&failing_host, "/r", &.{"worktree"}));
     try std.testing.expectEqualStrings("fatal: 'w1' is already checked out", failing_host.last);
+}
+
+test "PZZ fork branches from the parent HEAD, childStatus names commits and files, settle keeps work and removes a clean worktree" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(root);
+    try initRepo(a, &tmp, root);
+    var cwd = try path_guard.CwdGuard.enter(tmp.dir);
+    defer cwd.deinit();
+
+    var host: Host = Host.init(a, system_runner);
+    defer host.deinit();
+    var repo = try open(&host);
+    defer repo.deinit();
+    const head = try gitOutIn(a, root, &.{ "git", "rev-parse", "HEAD" });
+    defer a.free(head);
+
+    // The parent's uncommitted file is counted and stays out of the worktree.
+    try iog.writeFile(iog.cwd(), "dirty.txt", "parent only\n");
+
+    var clean = try fork(&host, &repo, "kid-clean");
+    defer clean.deinit(a);
+    try std.testing.expectEqualStrings("worktree/kid-clean", clean.branch);
+    try std.testing.expectEqualStrings(head, clean.base);
+    try std.testing.expectEqual(@as(usize, 1), clean.parent_dirty);
+    const clean_expected = try std.fmt.allocPrint(a, "{s}/.worktrees/kid-clean", .{root});
+    defer a.free(clean_expected);
+    try std.testing.expect(pathsEqual(clean_expected, clean.path));
+    const dirty_in_child = try std.fmt.allocPrint(a, "{s}/dirty.txt", .{clean.path});
+    defer a.free(dirty_in_child);
+    try std.testing.expect(!iog.pathExistsAbsolute(dirty_in_child));
+
+    var empty = try childStatus(&host, &clean);
+    defer empty.deinit(a);
+    try std.testing.expect(!empty.changed());
+
+    var gone = try settle(&host, &repo, &clean);
+    defer gone.deinit(a);
+    try std.testing.expect(!gone.kept);
+    try std.testing.expect(!iog.pathExistsAbsolute(clean.path));
+    const clean_branch = try gitOutIn(a, root, &.{ "git", "branch", "--list", "worktree/kid-clean" });
+    defer a.free(clean_branch);
+    try std.testing.expectEqualStrings("", clean_branch);
+
+    var kid = try fork(&host, &repo, "kid-work");
+    defer kid.deinit(a);
+    try iog.writeFile(iog.cwd(), ".worktrees/kid-work/shared.txt", "kid\n");
+    var dirty = try childStatus(&host, &kid);
+    defer dirty.deinit(a);
+    try std.testing.expect(dirty.changed());
+    try std.testing.expectEqual(@as(usize, 0), dirty.commits.len);
+    try std.testing.expectEqual(@as(usize, 1), dirty.files.len);
+    try std.testing.expectEqualStrings("shared.txt", dirty.files[0]);
+
+    var kept = try settle(&host, &repo, &kid);
+    defer kept.deinit(a);
+    try std.testing.expect(kept.kept);
+    try std.testing.expect(iog.pathExistsAbsolute(kid.path));
+    const kept_branch = try gitOutIn(a, root, &.{ "git", "branch", "--list", "worktree/kid-work" });
+    defer a.free(kept_branch);
+    try std.testing.expectEqualStrings("worktree/kid-work", kept_branch);
+
+    try gitIn(a, kid.path, &.{ "git", "add", "-A" });
+    try gitIn(a, kid.path, &.{ "git", "commit", "-q", "-m", "kid work" });
+    var committed = try childStatus(&host, &kid);
+    defer committed.deinit(a);
+    try std.testing.expect(committed.changed());
+    try std.testing.expectEqual(@as(usize, 1), committed.commits.len);
+    try std.testing.expectEqualStrings("kid work", committed.commits[0].subject);
+    try std.testing.expectEqual(@as(usize, 7), committed.commits[0].short.len);
+    try std.testing.expectEqual(@as(usize, 1), committed.files.len);
+    try std.testing.expectEqualStrings("shared.txt", committed.files[0]);
+
+    // The parent still carries its own dirty file and none of the child's.
+    const parent_shared = try std.fmt.allocPrint(a, "{s}/shared.txt", .{root});
+    defer a.free(parent_shared);
+    try std.testing.expect(!iog.pathExistsAbsolute(parent_shared));
+    const kid_dirty = try std.fmt.allocPrint(a, "{s}/dirty.txt", .{kid.path});
+    defer a.free(kid_dirty);
+    try std.testing.expect(!iog.pathExistsAbsolute(kid_dirty));
+    const root_dirty = try std.fmt.allocPrint(a, "{s}/dirty.txt", .{root});
+    defer a.free(root_dirty);
+    try std.testing.expect(iog.pathExistsAbsolute(root_dirty));
 }
