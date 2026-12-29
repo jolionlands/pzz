@@ -269,9 +269,9 @@ open on the worker list. Press Enter to read the selected worker's details.
 | D | Request a stop and confirm the target with Enter or Y |
 | Esc | Cancel the current action or close the inspector |
 
-The inspector shows the latest visible answer while a worker is replying.
-Only the selected worker's output is loaded for display. The transcript
-preview shows at most the last 200 lines within a 24 KiB window. A finishing
+For the selected worker the inspector shows its task, what it does now, where
+it runs, the time and the counters, and its answer as it is written. Only the
+selected worker's output is loaded for display. The preview shows at most the last 200 lines within a 24 KiB window. A finishing
 worker has stopped taking messages. Stop and steer controls depend on the
 current policy.
 

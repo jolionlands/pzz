@@ -2647,10 +2647,15 @@ test "PZZ parallel fetches keep every page and mirror each one once" {
     const per_thread = 20;
     const Mirror = struct {
         var seen: [4 * per_thread]u8 = @splat(0);
-        // The run's mirror reads the record it is given, as `retainHook` does.
+        var inside: std.atomic.Value(u32) = .init(0);
+        var overlapped: std.atomic.Value(bool) = .init(false);
+        // The run's mirror reads the record it is given and writes files, as
+        // `retainHook` does: it is slow, and two of them must not overlap.
         fn write(_: ?*const anyopaque, record: *const Record) void {
+            if (inside.fetchAdd(1, .acq_rel) != 0) overlapped.store(true, .release);
+            defer _ = inside.fetchSub(1, .acq_rel);
             const n = std.fmt.parseInt(usize, record.id, 10) catch return;
-            std.Thread.yield() catch {};
+            iog.sleepNs(200 * std.time.ns_per_us) catch {};
             seen[n] += 1;
         }
     };
@@ -2667,6 +2672,7 @@ test "PZZ parallel fetches keep every page and mirror each one once" {
         }
     };
     Mirror.seen = @splat(0);
+    Mirror.overlapped.store(false, .release);
     var store = Store.init(alloc);
     defer store.deinit();
     store.on_retain = .{ .func = Mirror.write };
@@ -2675,6 +2681,7 @@ test "PZZ parallel fetches keep every page and mirror each one once" {
     for (&threads, &errs, 0..) |*thread, *err, n| thread.* = try std.Thread.spawn(.{}, Fetch.run, .{ &store, n * per_thread, err });
     for (threads) |thread| thread.join();
     for (errs) |err| if (err) |e| return e;
+    try std.testing.expect(!Mirror.overlapped.load(.acquire));
     try std.testing.expectEqual(@as(usize, 4 * per_thread), store.records.items.len);
     for (Mirror.seen) |count| try std.testing.expectEqual(@as(u8, 1), count);
 }

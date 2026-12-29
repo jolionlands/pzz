@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - Fixed a crash (`panic: start index 1 is larger than end index 0`) when two tools of one reply saved to the session at the same moment, such as two `fetch_content` calls. The session writer and the store of fetched pages take one save at a time now. The same race could also lose a page or save one twice.
 - The strip above the editor shows what each agent does now, its task, tools, tokens and time.
+- The inspector (F6) lists each agent with its task and time, and shows what the selected one does now.
 - `subagent` and `bg_wait` calls read as a list of agents with their task and outcome instead of arguments and receipts. They look the same after a resume.
 - `/prompt-workflow` no longer freezes the screen while it runs. Its steps show in the strip and the chat, and Esc stops it.
 - Hub workflow calls (`supervisor_*`, `subagent_*`) show their goal, progress and tasks instead of JSON.

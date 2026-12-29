@@ -4533,7 +4533,7 @@ test "P20-A PTY: /subagents-fleet lists a run the model started" {
         .{ .sleep = 600 },
         .{ .inject = "/subagents-fleet\n" },
         .{ .wait_for = .{ .text = "Subagent fleet inspector", .timeout_ms = 8000 } },
-        .{ .wait_for = .{ .text = "worker \u{00B7} subagent-1", .timeout_ms = 5000 } },
+        .{ .wait_for = .{ .text = "worker #1", .timeout_ms = 5000 } },
         .{ .sleep = 600 },
         .{ .snapshot = "fleet" },
         .{ .inject = "q" },
@@ -4552,11 +4552,11 @@ test "P20-A PTY: /subagents-fleet lists a run the model started" {
     try std.testing.expect(std.mem.indexOf(u8, grid, "Subagent fleet inspector") != null);
     // The run the model started is the one row, and its detail is the
     // package's layout for a background run.
-    try std.testing.expect(std.mem.indexOf(u8, grid, "worker \u{00B7} subagent-1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "Run: subagent-1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "Mode: single") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "Step: 0 (worker)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "Transcript tail") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "worker #1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Task: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "State: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Source: background \u{B7} #1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "nswer") != null);
 }
 
 test "P20 PTY: the subagent tool refuses an unknown agent and the model is told which exist" {
@@ -5190,15 +5190,15 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
             .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
             .{ .snapshot = "tail" },
             .{ .inject = "\x1b[5~\x1b[5~" },
-            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = true } },
+            .{ .wait_for = .{ .text = "Task: second", .visible = true } },
             .{ .wait_for = .{ .text = "worker-finished1", .visible = false } },
             .{ .snapshot = "top" },
             .{ .inject = "J" },
-            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = false } },
+            .{ .wait_for = .{ .text = "Task: second", .visible = false } },
             .{ .wait_for = .{ .text = "Source: background", .visible = true } },
             .{ .snapshot = "line down" },
             .{ .inject = "K" },
-            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = true } },
+            .{ .wait_for = .{ .text = "Task: second", .visible = true } },
             .{ .inject = "\x1b[6~\x1b[6~" },
             .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
             .{ .snapshot = "page down" },
