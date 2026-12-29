@@ -228,14 +228,31 @@ profile defines a worker called `scout`, this gives it one minute.
 /run scout[timeoutMs=60000] Find the relevant tests --bg
 ```
 
-The status area above the editor shows up to three workers. It includes
-their IDs, mode, elapsed time and time remaining when space allows. In a
-narrow terminal the final 30 seconds take priority over elapsed time.
-Timeouts come first in the summary. A count such as `+2` means two more
-jobs have statuses that did not fit. The default and maximum run time
-are both 30 minutes.
-Completed, canceled, failed and timed-out jobs stay in the strip for ten
-seconds. The inspector keeps the 20 most recent completed background
+The status area above the editor shows up to five workers:
+
+```text
+ ⠹ 2 agents running · 1 done                          F6 details  Esc stop
+ ├ scout #1  Survey the 2026 KV cache papers   12 tools · 45.2k · 1m10s
+ │   Fetching arxiv.org/html/2612.15818
+ ├ scout #2  Compare the transform codings      8 tools · 31.0k · 1m08s
+ │   Writing the answer
+ └ ✓ reviewer #3  Check the branch                  Done · 88.4k · 4m02s
+```
+
+A row has the worker's name and number, the first line of its task, the
+tools it started, the tokens of its latest request and the elapsed time.
+The line below says what it does now. That line goes first when the
+terminal is short or narrower than 48 columns. In the last minute the time
+that is left takes the place of the counters. When not every count fits in
+the headline, timeouts and failures come first, and `+2` stands for two more
+workers. The default and maximum run time are both 30 minutes.
+
+In the chat a worker is one entry with its task. It changes once, when the
+worker ends: how it ended, what it took and, for a foreground worker, how
+its answer starts. **Ctrl+O** shows the whole task and answer. A wait for
+several workers lists each one the same way.
+Workers that are done, stopped, failed or timed out stay in the strip for
+ten seconds. The inspector keeps the 20 most recent completed background
 jobs from the current session.
 
 Open the inspector with **F6** or `/subagents-fleet`. When another binding
@@ -257,6 +274,14 @@ Only the selected worker's output is loaded for display. The transcript
 preview shows at most the last 200 lines within a 24 KiB window. A finishing
 worker has stopped taking messages. Stop and steer controls depend on the
 current policy.
+
+`/prompt-workflow <name>` works through its steps the same way. The strip
+numbers them, as in `2/3 review`, and the chat gets a line for each step
+that is done. The editor stays available, and Esc stops the step and with it
+the workflow.
+
+A call that starts or reads a workflow on the hub shows its goal, a progress
+bar and its tasks instead of JSON. Ctrl+O adds the full result.
 
 Without `--bg`, a foreground worker leaves the editor available for drafting.
 Close the inspector before pressing Esc to stop the foreground run. Use

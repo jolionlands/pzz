@@ -1170,6 +1170,8 @@ fn search(ctx: Ctx, arg: []const u8) Error!Reply {
         var out: std.Io.Writer.Allocating = .init(a);
         defer out.deinit();
         try out.writer.print("{s}\n", .{select_title});
+        store.hold();
+        defer store.release();
         for (store.records.items) |record| {
             const row = try optionRow(a, record, now);
             defer a.free(row);
@@ -1192,6 +1194,8 @@ fn search(ctx: Ctx, arg: []const u8) Error!Reply {
 /// notifies `No stored search results` and asks nothing (`index.ts:3621-3626`).
 pub fn hasStoredResults() bool {
     const store = g_store orelse return false;
+    store.hold();
+    defer store.release();
     return store.records.items.len != 0;
 }
 
@@ -1216,6 +1220,8 @@ pub fn selectRows(alloc: Allocator, store: *const web_access.Store, now_ms: i64)
         for (rows.items) |row| alloc.free(row);
         rows.deinit(alloc);
     }
+    store.hold();
+    defer store.release();
     for (store.records.items) |record| try rows.append(alloc, try optionRow(alloc, record, now_ms));
     return rows.toOwnedSlice(alloc);
 }
@@ -1235,6 +1241,8 @@ pub fn selectionPrefix(row: []const u8) ?[]const u8 {
 /// same second share their first six characters, and the package then acts on
 /// the first of them; so does this.
 pub fn recordWithPrefix(store: *const web_access.Store, prefix: []const u8) ?*const web_access.Record {
+    store.hold();
+    defer store.release();
     for (store.records.items) |record| {
         if (std.mem.startsWith(u8, record.id, prefix)) return record;
     }
@@ -1290,6 +1298,8 @@ pub const CurateAction = union(enum) {
 /// The URL of the newest retained result: the last query's first search hit, or
 /// the first page a fetch stored. Null when the newest record carries none.
 pub fn newestRetainedUrl(alloc: Allocator, store: *const web_access.Store) Error!?[]u8 {
+    store.hold();
+    defer store.release();
     if (store.records.items.len == 0) return null;
     const record = store.records.items[store.records.items.len - 1];
     switch (record.kind) {

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Agents and workflows on the screen
+
+- Fixed a crash (`panic: start index 1 is larger than end index 0`) when two tools of one reply saved to the session at the same moment, such as two `fetch_content` calls. The session writer and the store of fetched pages take one save at a time now. The same race could also lose a page or save one twice.
+- The strip above the editor shows what each agent does now, its task, tools, tokens and time.
+- `subagent` and `bg_wait` calls read as a list of agents with their task and outcome instead of arguments and receipts. They look the same after a resume.
+- `/prompt-workflow` no longer freezes the screen while it runs. Its steps show in the strip and the chat, and Esc stops it.
+- Hub workflow calls (`supervisor_*`, `subagent_*`) show their goal, progress and tasks instead of JSON.
+- An agent reports its tools and tokens to its parent only when the parent asks, so sessions started before this version keep working with agents of this one.
+
 ### Prompts on stdin
 
 - `pz --mode json -p < task.md` sends the whole file as one message. Before, every line was a turn of its own, and a line over 64 KiB ended the run. A Pi profile run reads a pipe that way without `-p` too, as Pi does.

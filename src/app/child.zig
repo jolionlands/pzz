@@ -33,6 +33,7 @@ const refine = @import("subagents_refine.zig");
 const events = @import("child_events.zig");
 const budget_mod = @import("../core/subagent_budget.zig");
 const agent_defs = @import("../core/subagent_agents.zig");
+const short_text = @import("../core/short_text.zig");
 
 const agent = core.agent;
 const policy = core.policy;
@@ -573,6 +574,17 @@ const EventWriter = struct {
     preview: [4096]u8 = undefined,
     used: usize = 0,
     next_preview_ms: i64 = 0,
+    /// The parent asked what this child does (`agent.Run.activity`).
+    report: bool = false,
+    doing: Doing = .{},
+
+    /// The strings an `agent.Activity` record borrows, kept between records.
+    const Doing = struct {
+        tool: short_text.Short(48) = .{},
+        detail: short_text.Short(200) = .{},
+        tools: u32 = 0,
+        tokens: u64 = 0,
+    };
 
     fn init(alloc: std.mem.Allocator, channel: *Channel, id: []const u8) EventWriter {
         return .{
@@ -624,6 +636,7 @@ const EventWriter = struct {
     fn accept(self: *EventWriter, line: []const u8) !void {
         const doc = (try self.collector.record(line)) orelse return;
         defer doc.deinit();
+        if (self.report) try self.reportActivity(doc.value);
         const bytes = events.delta(doc.value) orelse return;
         if (bytes.len == 0) return;
         var start = bytes.len -| self.preview.len;
@@ -643,6 +656,30 @@ const EventWriter = struct {
         if (now < self.next_preview_ms) return;
         self.next_preview_ms = now +| 160;
         try self.channel.send(.{ .out = .{ .id = self.id, .kind = .preview, .text = self.preview[0..self.used] } });
+    }
+
+    /// One small frame per started tool and per finished request: a handful a
+    /// minute, so nothing is throttled and the last one is never lost.
+    fn reportActivity(self: *EventWriter, record: std.json.Value) !void {
+        if (events.toolStart(record)) |start| {
+            var arena = std.heap.ArenaAllocator.init(self.collector.alloc);
+            defer arena.deinit();
+            self.doing.tool.set(start.name);
+            self.doing.detail.set(try events.toolDetail(arena.allocator(), start.args));
+            self.doing.tools +|= 1;
+        } else if (events.requestTokens(record)) |tokens| {
+            if (tokens == self.doing.tokens) return;
+            self.doing.tokens = tokens;
+        } else return;
+        var buf: [2048]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buf);
+        try std.json.Stringify.value(agent.Activity{
+            .tool = self.doing.tool.text(),
+            .detail = self.doing.detail.text(),
+            .tools = self.doing.tools,
+            .tokens = self.doing.tokens,
+        }, .{}, &out);
+        try self.channel.send(.{ .out = .{ .id = self.id, .kind = .activity, .text = out.buffered() } });
     }
 
     fn finish(self: *EventWriter) !Turn {
@@ -707,6 +744,7 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
         .run => |run_cmd| {
             var out = EventWriter.init(alloc, channel, req.id);
             defer out.deinit();
+            out.report = req.activity;
             var hooks_state: LiveHooks = .{
                 .alloc = alloc,
                 .gate = if (limits.tool_budget) |b| .{ .budget = b } else null,
@@ -1451,6 +1489,43 @@ test "PZZ fleet child bounds UTF-8 previews and suppresses updates after cancell
     const turn = try stream.finish();
     defer a.free(turn.text);
     try std.testing.expectEqual(@as(usize, 66012), turn.text.len);
+}
+
+test "PZZ activity a child reports its tools and tokens only to a parent that asked" {
+    const a = std.testing.allocator;
+    const records =
+        "{\"type\":\"tool_execution_start\",\"toolCallId\":\"1\",\"toolName\":\"read\",\"args\":{\"limit\":5,\"path\":\"src/a\\\"b.zig\"}}\n" ++
+        "{\"type\":\"message_end\",\"message\":{\"role\":\"user\",\"usage\":{\"input\":7}}}\n" ++
+        "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"usage\":{\"input\":1000,\"output\":50,\"cacheRead\":200}}}\n" ++
+        "{\"type\":\"provider\",\"event\":{\"tool_call\":{\"id\":\"2\",\"name\":\"bash\",\"args\":\"{\\\"command\\\":\\\"zig build\\\\nls\\\"}\"}}}\n";
+    for ([_]bool{ false, true }) |asked| {
+        var buf: [8192]u8 = undefined;
+        var w = iog.writerFixed(&buf);
+        var ch = Channel{ .alloc = a, .writer = &w };
+        var stream = EventWriter.init(a, &ch, "r");
+        defer stream.deinit();
+        stream.report = asked;
+        try stream.writer.writeAll(records);
+        if (!asked) {
+            try std.testing.expectEqual(@as(usize, 0), w.buffered().len);
+            continue;
+        }
+        const want = [_]agent.Activity{
+            .{ .tool = "read", .detail = "src/a\"b.zig", .tools = 1 },
+            .{ .tool = "read", .detail = "src/a\"b.zig", .tools = 1, .tokens = 1250 },
+            .{ .tool = "bash", .detail = "zig build", .tools = 2, .tokens = 1250 },
+        };
+        var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, w.buffered(), "\n"), '\n');
+        for (want) |expected| {
+            const frame = try agent.decodeSlice(a, lines.next() orelse return error.MissingFrame);
+            defer frame.deinit();
+            try std.testing.expectEqual(agent.OutputKind.activity, frame.value.msg.out.kind);
+            const got = try std.json.parseFromSlice(agent.Activity, a, frame.value.msg.out.text, .{});
+            defer got.deinit();
+            try std.testing.expectEqualDeep(expected, got.value);
+        }
+        try std.testing.expect(lines.next() == null);
+    }
 }
 
 test "PZZ fleet broken preview sink propagates the original error" {

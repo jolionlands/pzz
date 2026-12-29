@@ -90,19 +90,9 @@ pub const Store = struct {
     // command can precede the very first prompt. Take an owned snapshot
     // because appending that prompt can release the pending events.
     fn pendingShell(self: *Store, sid: []const u8, alloc: std.mem.Allocator) !reader.ReplayReader {
-        const pending = self.wr.sessions.get(sid) orelse return error.FileNotFound;
-        var events: std.ArrayList(session.Event) = .empty;
-        errdefer {
-            for (events.items) |event| event.free(alloc);
-            events.deinit(alloc);
-        }
-        for (pending.events.items) |event| {
-            if (!event.isBashExecution()) continue;
-            try events.ensureUnusedCapacity(alloc, 1);
-            events.appendAssumeCapacity(try event.dupe(alloc));
-        }
-        if (events.items.len == 0) return error.FileNotFound;
-        return .{ .alloc = alloc, .events = try events.toOwnedSlice(alloc) };
+        const events = try self.wr.queuedShell(alloc, sid);
+        if (events.len == 0) return error.FileNotFound;
+        return .{ .alloc = alloc, .events = events };
     }
 
     fn replayViewFn(ss: *session.SessionStore, sid: []const u8) anyerror!*session.Reader {

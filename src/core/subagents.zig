@@ -48,6 +48,8 @@ const plugin = @import("tools/plugin.zig");
 const tools = @import("tools.zig");
 const fs_secure = @import("fs_secure.zig");
 const agent_defs = @import("subagent_agents.zig");
+const agent_stat = @import("agent_stat.zig");
+const short_text = @import("short_text.zig");
 
 const Allocator = std.mem.Allocator;
 const budget = @import("subagent_budget.zig");
@@ -174,6 +176,11 @@ pub const SubagentArgs = struct {
     /// `--exclude-tools`. Borrowed like `system_prompt`.
     tools: ?[]const u8 = null,
     exclude_tools: ?[]const u8 = null,
+    /// The line that names the task in a list. Empty takes the task's own
+    /// first line.
+    title: []const u8 = "",
+    /// The tool call that starts the child. Empty for a slash command.
+    call_id: []const u8 = "",
 
     /// The agent id the child runs under: the profile it plays.
     pub fn agentId(self: SubagentArgs) []const u8 {
@@ -411,8 +418,28 @@ pub const JobUsage = struct {
     }
 };
 
+/// What a running child does now, for the live UI only.
+pub const Live = struct {
+    /// The tool it started last, and the argument that says on what.
+    tool: short_text.Short(48) = .{},
+    detail: short_text.Short(200) = .{},
+    /// Tools started so far, over every turn of the child.
+    tools: u32 = 0,
+    /// Tokens of its latest provider request.
+    tokens: u64 = 0,
+    /// The child counts per turn, and a steer message starts a new turn.
+    turn_tools: u32 = 0,
+};
+
 /// One child agent: its task, what it said and how it ended.
 pub const Job = struct {
+    /// The line that names the task in a list.
+    title: short_text.Short(160) = .{},
+    /// The tool call that started the child, so its chat row can follow it.
+    /// Empty for a child a slash command started.
+    call_id: []u8 = &.{},
+    /// Guarded by `output_mu`.
+    live: Live = .{},
     /// The id the tool hands out: `subagent-1`, `subagent-2`, ...
     id: []u8,
     /// The agent id the child runs under.
@@ -544,6 +571,29 @@ pub const Job = struct {
         self.replying.store(self.preview.items.len != 0, .release);
     }
 
+    /// A started tool ends the text before it: the child works again.
+    pub fn updateLive(self: *Job, now: rpc.Activity) void {
+        self.output_mu.lockUncancelable(iog.get());
+        defer self.output_mu.unlock(iog.get());
+        const before = if (now.tools < self.live.turn_tools) 0 else self.live.turn_tools;
+        if (now.tools > before) {
+            self.live.tools +|= now.tools - before;
+            self.replying.store(false, .release);
+        }
+        self.live.turn_tools = now.tools;
+        if (now.tool.len != 0) {
+            self.live.tool.set(now.tool);
+            self.live.detail.set(now.detail);
+        }
+        if (now.tokens != 0) self.live.tokens = now.tokens;
+    }
+
+    pub fn liveCopy(self: *Job) Live {
+        self.output_mu.lockUncancelable(iog.get());
+        defer self.output_mu.unlock(iog.get());
+        return self.live;
+    }
+
     fn clearPreview(self: *Job, alloc: Allocator) void {
         self.output_mu.lockUncancelable(iog.get());
         defer self.output_mu.unlock(iog.get());
@@ -601,6 +651,7 @@ pub const Job = struct {
         alloc.free(self.id);
         alloc.free(self.agent_id);
         if (self.model) |model| alloc.free(model);
+        alloc.free(self.call_id);
         alloc.free(self.prompt);
         if (self.system_prompt) |text| alloc.free(text);
         if (self.system_prompt_mode) |text| alloc.free(text);
@@ -741,7 +792,7 @@ pub const ForegroundResult = struct {
     /// `output` are empty, `job_id` names the job to wait for.
     detached: bool = false,
     /// The id of the job, borrowed from the run.
-    job_id: []const u8 = "",
+    job_id: []const u8,
 };
 
 /// The pi profile a run's children run with.
@@ -1112,6 +1163,7 @@ pub const Run = struct {
             .output_reference = reference,
             .output_error = save_error,
             .output_mode = job.output_mode,
+            .job_id = job.id,
         };
     }
 
@@ -1347,6 +1399,8 @@ pub const Run = struct {
             .all => {},
         };
         job.agent_id = try self.alloc.dupe(u8, args.agentId());
+        job.title.set(short_text.title(if (args.title.len != 0) args.title else args.task));
+        job.call_id = try self.alloc.dupe(u8, args.call_id);
         job.prompt = try self.alloc.dupe(u8, args.task);
         job.request_id = try self.alloc.dupe(u8, "subagent-0");
         if (args.model) |model| job.model = try self.alloc.dupe(u8, model);
@@ -1645,6 +1699,7 @@ pub fn requestFor(profile: ChildProfile, job: *const Job) rpc.Request {
         .tool_budget_block = if (job.tool_budget) |b| b.block else null,
         .deadline_ms = job.timeout_ms,
         .checkpoint_ms = job.checkpoint_ms,
+        .activity = true,
     };
 }
 
@@ -1723,6 +1778,7 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
     var sink = ProgressSink{ .job = job, .alloc = run.alloc };
     var ps = rpc.ProgressStream.init(&child.stub, job.agent_id, &sink.cb);
     ps.preview_fn = ProgressSink.preview;
+    ps.activity_fn = ProgressSink.activity;
 
     const res = child.runReqControlledUntil(
         requestFor(run.child_profile, job),
@@ -1760,6 +1816,11 @@ const ProgressSink = struct {
     fn preview(cb: *rpc.ProgressCb, bytes: []const u8) anyerror!void {
         const self: *ProgressSink = @fieldParentPtr("cb", cb);
         try self.job.updatePreview(self.alloc, bytes);
+    }
+
+    fn activity(cb: *rpc.ProgressCb, now: rpc.Activity) anyerror!void {
+        const self: *ProgressSink = @fieldParentPtr("cb", cb);
+        self.job.updateLive(now);
     }
 
     fn push(self: *ProgressSink, ev: rpc.ProgressEvent) void {
@@ -1915,35 +1976,38 @@ pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
     if (try resolveArgs(resolve_arena.allocator(), dirs, &parsed)) |refusal| {
         return .{ .text = try ctx.alloc.dupe(u8, refusal), .is_err = true };
     }
+    parsed.call_id = ctx.call_id;
     if (parsed.background) {
         const job_id = run.spawnBackground(parsed) catch |err| {
             return .{ .text = try launchFailureText(ctx.alloc, run, err, "did not start", parsed.usage_budget), .is_err = true };
         };
-        return .{ .text = try ruleWarnedText(ctx.alloc, run, try asyncStartedText(ctx.alloc, parsed.agent, job_id)) };
+        const text = try ruleWarnedText(ctx.alloc, run, try asyncStartedText(ctx.alloc, parsed.agent, job_id));
+        return described(ctx.alloc, run, job_id, text, false);
     }
     const outcome = run.runForeground(parsed, ctx.cancel) catch |err| {
         return .{ .text = try launchFailureText(ctx.alloc, run, err, "did not run", parsed.usage_budget), .is_err = true };
     };
     defer run.alloc.free(outcome.text);
     defer run.alloc.free(outcome.output);
-    if (outcome.detached) return .{ .text = try detachedText(ctx.alloc, parsed.agent, outcome.job_id) };
+    if (outcome.detached) return described(ctx.alloc, run, outcome.job_id, try detachedText(ctx.alloc, parsed.agent, outcome.job_id), false);
     defer if (outcome.err_msg) |message| run.alloc.free(message);
     defer if (outcome.saved_output_path) |path| run.alloc.free(path);
     defer if (outcome.output_reference) |message| run.alloc.free(message);
     defer if (outcome.output_error) |message| run.alloc.free(message);
-    switch (outcome.state) {
-        .done => return .{ .text = try ruleWarnedText(ctx.alloc, run, try answerText(ctx.alloc, outcome.text)) },
-        .canceled => return .{
-            .text = try ctx.alloc.dupe(u8, "subagent: the child agent was stopped before it answered."),
-            .is_err = true,
-        },
-        else => {
-            return .{
-                .text = try failedRunText(ctx.alloc, outcome.err_msg orelse "the child agent failed", outcome.output),
-                .is_err = true,
-            };
-        },
-    }
+    const text = switch (outcome.state) {
+        .done => try ruleWarnedText(ctx.alloc, run, try answerText(ctx.alloc, outcome.text)),
+        .canceled => try ctx.alloc.dupe(u8, "subagent: the child agent was stopped before it answered."),
+        else => try failedRunText(ctx.alloc, outcome.err_msg orelse "the child agent failed", outcome.output),
+    };
+    return described(ctx.alloc, run, outcome.job_id, text, outcome.state != .done);
+}
+
+/// A result about one job: its text, which it takes over, and the record the
+/// UI draws the row from.
+fn described(alloc: Allocator, run: *Run, job_id: []const u8, text: []u8, is_err: bool) !plugin.Outcome {
+    errdefer alloc.free(text);
+    const job = run.findJob(job_id) orelse return error.UnknownJob;
+    return .{ .text = text, .details_json = try agent_stat.json(alloc, &.{job}, false), .is_err = is_err };
 }
 
 /// `{action:"list"}`: the agents the run can name. The only action pz acts on;
@@ -2050,12 +2114,12 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
                 .is_err = true,
             };
         };
-        if (waited.timed_out) {
-            return .{
-                .text = try std.fmt.allocPrint(ctx.alloc, "Wait window elapsed after {d}ms with 1 async run(s) and 0 provider item(s) still active: {s}. The work keeps going. Call bg_wait again for the result.", .{ parsed.timeout_ms, id }),
-            };
-        }
-        return .{ .text = try bgWaitJobText(ctx.alloc, waited.job) };
+        const text = if (waited.timed_out)
+            try std.fmt.allocPrint(ctx.alloc, "Wait window elapsed after {d}ms with 1 async run(s) and 0 provider item(s) still active: {s}. The work keeps going. Call bg_wait again for the result.", .{ parsed.timeout_ms, id })
+        else
+            try bgWaitJobText(ctx.alloc, waited.job);
+        errdefer ctx.alloc.free(text);
+        return .{ .text = text, .details_json = try agent_stat.json(ctx.alloc, &.{waited.job}, waited.timed_out) };
     }
     const all = run.waitAllControlled(parsed.timeout_ms, ctx.cancel) catch |err| {
         if (err == error.Canceled) return err;
@@ -2065,7 +2129,9 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
         };
     };
     defer run.alloc.free(all.jobs);
-    return .{ .text = try bgWaitAllText(ctx.alloc, all) };
+    const text = try bgWaitAllText(ctx.alloc, all);
+    errdefer ctx.alloc.free(text);
+    return .{ .text = text, .details_json = try agent_stat.json(ctx.alloc, all.jobs, all.timed_out) };
 }
 
 // A single wait returns the full result. All-job waits share an answer

@@ -814,6 +814,49 @@ test "P20 a child's request names the parent's pi profile, or that the parent is
     try std.testing.expect(!plain.native);
 }
 
+test "PZZ activity counts tools over every turn and a new tool ends the text before it" {
+    var job = subagents.Job{ .id = "", .agent_id = "", .prompt = "", .request_id = "" };
+    job.updateLive(.{ .tool = "read", .detail = "a.zig", .tools = 1 });
+    job.updateLive(.{ .tool = "grep", .detail = "needle", .tools = 2, .tokens = 900 });
+    job.replying.store(true, .release);
+    // Usage alone says nothing about the text.
+    job.updateLive(.{ .tool = "grep", .detail = "needle", .tools = 2, .tokens = 950 });
+    try std.testing.expect(job.replying.load(.acquire));
+    job.updateLive(.{ .tool = "bash", .detail = "ls", .tools = 3, .tokens = 950 });
+    try std.testing.expect(!job.replying.load(.acquire));
+    // A steer message starts another turn, which counts from one again.
+    job.updateLive(.{ .tool = "write", .detail = "b.zig", .tools = 1 });
+    const now = job.liveCopy();
+    try std.testing.expectEqual(@as(u32, 4), now.tools);
+    try std.testing.expectEqual(@as(u64, 950), now.tokens);
+    try std.testing.expectEqualStrings("write", now.tool.text());
+    try std.testing.expectEqualStrings("b.zig", now.detail.text());
+}
+
+test "PZZ activity a tool result carries the record its chat row is drawn from" {
+    const alloc = std.testing.allocator;
+    const agent_stat = @import("agent_stat.zig");
+    var job = subagents.Job{
+        .id = @constCast("subagent-4"),
+        .agent_id = @constCast("scout"),
+        .title = .from("Survey"),
+        .prompt = "",
+        .request_id = "",
+        .started_ms = 1_000,
+        .ended_ms = 73_400,
+        .err_msg = @constCast("child_failed: no lane\nmore"),
+        .live = .{ .tools = 2, .tokens = 1250 },
+    };
+    job.state.store(@backingInt(subagents.JobState.err), .release);
+    const text = try agent_stat.json(alloc, &.{&job}, false);
+    defer alloc.free(text);
+    try std.testing.expectEqualStrings(
+        "{\"agents\":[{\"agent\":\"scout\",\"id\":\"subagent-4\",\"title\":\"Survey\",\"state\":\"failed\",\"background\":false,\"model\":\"\"," ++
+            "\"tool\":\"\",\"detail\":\"\",\"tools\":2,\"tokens\":1250,\"ms\":72400,\"err\":\"child_failed: no lane\"}],\"results\":[],\"gave_up\":false}",
+        text,
+    );
+}
+
 test "PZZ fleet interrupting either bg_wait releases the snapshot and leaves the worker running" {
     const a = std.testing.allocator;
     var harness: Harness = .{ .mode = .silent };

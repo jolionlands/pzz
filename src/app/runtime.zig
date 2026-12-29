@@ -5522,6 +5522,26 @@ fn pluginEnvLookupOwned(_: ?*const anyopaque, alloc: std.mem.Allocator, name: []
     return envz.lookupOwned(alloc, name);
 }
 
+/// Brings the chat rows of `subagent` calls up to their jobs. True when a row
+/// changed. A row that is up to date costs one lookup a scan.
+fn followAgents(alloc: std.mem.Allocator, tr: *tui_transcript.Transcript, run: *core.subagents.Run) !bool {
+    const jobs = try run.snapshotJobs(alloc);
+    defer alloc.free(jobs);
+    var changed = false;
+    for (jobs) |job| {
+        if (job.call_id.len == 0) continue;
+        const state = core.agent_stat.stateOf(job);
+        const row: tui_transcript.AgentRow = if (state.live()) .working else if (state == .done) .done else .failed;
+        const shown = tr.agentRow(job.call_id) orelse continue;
+        if (shown == row) continue;
+        const details = try core.agent_stat.json(alloc, &.{job}, false);
+        defer alloc.free(details);
+        try tr.followAgent(job.call_id, row, details);
+        changed = true;
+    }
+    return changed;
+}
+
 /// Row P09: the session store the run writes to, with the activity capture
 /// watching the events.
 ///
@@ -8471,6 +8491,7 @@ fn runTui(
     }
 
     var foreground: subagents_cmds.Foreground = .{};
+    defer foreground.deinit();
     var initial_live_prompt: ?[]u8 = null;
     defer if (initial_live_prompt) |text| alloc.free(text);
     if (run_cmd.prompt) |prompt| {
@@ -8854,10 +8875,13 @@ fn runTui(
                     next.add(job, iog.unixMilli());
                 }
                 if (foreground.job != null) next.stop_key = bindings.label(.stop_turn);
-                if (!std.meta.eql(ui.agents, next)) {
-                    ui.agents = next;
-                    if (ui.ov == null) try ui.draw(out);
+                next.step(iog.unixMilli());
+                var changed = !std.meta.eql(ui.agents, next);
+                ui.agents = next;
+                if (tools_rt.subagents) |run| {
+                    if (try followAgents(alloc, &ui.tr, run)) changed = true;
                 }
+                if (changed and ui.ov == null) try ui.draw(out);
             }
             try presence.select(sid.*);
             if (presence.lease) |*lease| try lease.setTerminalTitle(title_name orelse "");
@@ -14307,9 +14331,10 @@ fn handleSlashCommandWithStore(
             // command runs. Only a Pi-profile run has a catalog.
             var sub_ctx = subagents_cmds.Ctx.fromGlobals(alloc);
             if (resume_view) |view| {
-                if (kind == .run and view.interactive) {
+                const works = kind == .run or (kind == .prompt_workflow and subagents_cmds.startsWorkflow(arg));
+                if (works and view.interactive) {
                     if (view.new_session_busy) {
-                        try writeTextLine(alloc, out, "Finish the active turn and queued messages before starting /run.\n", .{});
+                        try writeTextLine(alloc, out, "Finish the active turn and queued messages before starting {s}.\n", .{if (kind == .run) "/run" else "a workflow"});
                         return .handled;
                     }
                     sub_ctx.foreground = view.foreground;

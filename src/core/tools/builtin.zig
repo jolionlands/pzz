@@ -1399,6 +1399,7 @@ pub const Runtime = struct {
         };
         const ctx: plugin.Ctx = .{
             .alloc = self.alloc,
+            .call_id = call.id,
             .http = http,
             .env = self.plugin_env,
             .cancel = call.cancel,

@@ -9,6 +9,7 @@ const frame = @import("frame.zig");
 const row_conv = @import("render.zig");
 const tool_display = @import("tool_display.zig");
 const tool_view = @import("tool_view.zig");
+const agent_view = @import("agent_view.zig");
 /// Pi's `formatToolDuration`, the duration shape the thinking block's header
 /// row reads with (UXJ-17).
 const shared = @import("../../core/tools/shared.zig");
@@ -102,6 +103,8 @@ const PiTool = struct {
     /// CM-9: the row is showing a running tool's `onUpdate` snapshot (Pi's `options.isPartial`):
     /// the output is hidden and the timer reads `Elapsed`.
     partial: bool = false,
+    /// The row follows a job of this session (`followAgent`).
+    agent: AgentRow = .none,
     started_ms: ?i64 = null,
     now_ms: i64 = 0,
     expanded: bool = false,
@@ -116,6 +119,9 @@ const PiTool = struct {
         alloc.destroy(self);
     }
 };
+
+/// How a `subagent` row stands to the job its call started.
+pub const AgentRow = enum { none, working, done, failed };
 
 const Block = struct {
     seq: u64 = 0,
@@ -1521,6 +1527,31 @@ pub const Transcript = struct {
         tool.* = next;
     }
 
+    /// How the row of a `subagent` call stands to its job; null without a row.
+    pub fn agentRow(self: *const Transcript, call_id: []const u8) ?AgentRow {
+        const gid = toolGroup(call_id);
+        if (gid == 0) return null;
+        const idx = self.findPiTool(gid) orelse return null;
+        return self.blocks.items[idx].pi_tool.?.agent;
+    }
+
+    /// Redraws the row of a `subagent` call from its job: once when the job
+    /// starts and once when it ends, which for a background call is long after
+    /// the call returned. Rows above the screen are history in the regular
+    /// layout, so the clock and the counters run in the live strip instead.
+    pub fn followAgent(self: *Transcript, call_id: []const u8, now: AgentRow, details_json: []const u8) AppendError!void {
+        const idx = self.findPiTool(toolGroup(call_id)) orelse return;
+        const b = &self.blocks.items[idx];
+        const tool = b.pi_tool.?;
+        var next = tool.*;
+        next.agent = now;
+        next.details = try self.alloc.dupe(u8, details_json);
+        errdefer self.alloc.free(next.details.?);
+        try self.renderPiToolAs(b, &next);
+        if (tool.details) |old| self.alloc.free(old);
+        tool.* = next;
+    }
+
     /// The previews of a row whose cutting depends on the width (`codemode`'s script and output,
     /// Pi's `VisualLinePreview`) are rendered when the row is created and re-rendered when the
     /// frame's width changes, so a resize re-cuts them exactly as Pi does (`render(width)` runs
@@ -1536,7 +1567,8 @@ pub const Transcript = struct {
         errdefer self.tool_width = 0;
         for (self.blocks.items) |*b| {
             if (b.pi_tool == null) continue;
-            if (!b.pi_tool.?.user_bash and tool_view.kindOf(b.pi_tool.?.name) != .codemode) continue;
+            const tool = b.pi_tool.?;
+            if (!tool.user_bash and tool_view.kindOf(tool.name) != .codemode and !agent_view.draws(tool.name)) continue;
             try self.renderPiTool(b);
         }
     }
@@ -2255,7 +2287,7 @@ pub const Transcript = struct {
         self.tagToolAt(idx, gid, .result);
     }
 
-    fn findPiTool(self: *Transcript, gid: u64) ?usize {
+    fn findPiTool(self: *const Transcript, gid: u64) ?usize {
         var i = self.blocks.items.len;
         while (i > 0) {
             i -= 1;
@@ -2290,6 +2322,7 @@ pub const Transcript = struct {
             // lines at the width it is drawn at (`renderer.js:104-136`).
             .width = if (self.tool_width == 0) null else self.tool_width,
             .partial = tool.partial,
+            .live = tool.agent != .none,
             // UX-47/UX-22: the user's `!command` is Pi's `BashExecutionComponent`.
             .bash_execution = tool.user_bash,
             .exclude_from_context = tool.exclude_from_context,
@@ -2318,7 +2351,9 @@ pub const Transcript = struct {
         b.buf = .fromOwnedSlice(safe);
         b.spans.clearRetainingCapacity();
 
-        const bg = if (!tool.has_result)
+        const bg: frame.Color = if (agent_view.draws(tool.name))
+            .default
+        else if (!tool.has_result)
             t.tool_pending_bg
         else if (tool.is_err)
             t.tool_error_bg
@@ -2629,6 +2664,8 @@ fn needsGap(prev: *const Block, cur: *const Block) bool {
     // the document's first `DynamicBorder`. pi shows exactly one.
     if (cur.document) return false;
     if (prev.tool_gid != 0 and prev.tool_gid == cur.tool_gid) return false;
+    // Agents that were started together read as one list.
+    if (prev.pi_tool) |above| if (cur.pi_tool) |below| if (agent_view.isAgent(above.name) and agent_view.isAgent(below.name)) return false;
     return true;
 }
 
@@ -2708,6 +2745,7 @@ fn roleColor(role: tool_view.Role) frame.Color {
         .muted => t.muted,
         .dim => t.dim,
         .dim_header => t.dim,
+        .ok => t.success,
         .err => t.err,
         .warn => t.warn,
         .diff_add => t.tool_diff_add,
@@ -3332,6 +3370,34 @@ fn styledTextSnap(alloc: std.mem.Allocator, text: []const u8, spans: []const Spa
         });
     }
     return out.toOwnedSlice(alloc);
+}
+
+test "PZZ agent rows form one list and follow their jobs after the call returned" {
+    const a = std.testing.allocator;
+    var tr = Transcript.init(a);
+    defer tr.deinit();
+    tr.pi = true;
+    const started = "Async: scout [subagent-1]";
+    const working = "{\"agents\":[{\"agent\":\"scout\",\"id\":\"subagent-1\",\"title\":\"Survey\",\"state\":\"running\",\"background\":true}]}";
+    const done = "{\"agents\":[{\"agent\":\"scout\",\"id\":\"subagent-1\",\"title\":\"Survey\",\"state\":\"done\",\"background\":true,\"tools\":2,\"ms\":4000}]}";
+    for ([_][]const u8{ "c1", "c2" }) |id| {
+        try tr.append(.{ .tool_call = .{ .id = id, .name = "subagent", .args = "{\"agent\":\"scout\",\"task\":\"Survey\",\"async\":true}" } });
+    }
+    for ([_][]const u8{ "c1", "c2" }) |id| {
+        try tr.append(.{ .tool_result = .{ .id = id, .output = started, .details_json = working } });
+    }
+    try std.testing.expect(!needsGap(&tr.blocks.items[0], &tr.blocks.items[1]));
+    try std.testing.expectEqual(AgentRow.none, tr.agentRow("c1").?);
+    try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[0].text(), "Started in the background"));
+    try tr.followAgent("c1", .working, working);
+    try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[0].text(), "Working in the background"));
+    try tr.followAgent("c1", .done, done);
+    try std.testing.expectEqual(AgentRow.done, tr.agentRow("c1").?);
+    try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[0].text(), "Done \u{b7} 2 tools \u{b7} 4s"));
+    try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[1].text(), "Started in the background"));
+    // A row that is gone, as after `/new`, is no error.
+    try tr.followAgent("c3", .done, done);
+    try std.testing.expect(tr.agentRow("c3") == null and tr.agentRow("") == null);
 }
 
 test "transcript appends provider events and renders fixed-height tail" {

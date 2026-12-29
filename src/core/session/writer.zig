@@ -31,7 +31,12 @@ pub const Opts = struct {
     work: std.mem.Allocator = std.heap.smp_allocator,
 };
 
+/// Safe to share between threads. The tools of one batch run in parallel and
+/// some of them save a record of their own (`fetch_content` keeps its pages)
+/// while the turn appends its events. A public call queues and publishes as one
+/// step, so no call sees or drops what another one queued.
 pub const Writer = struct {
+    mu: std.Io.Mutex = .init,
     alloc: std.mem.Allocator,
     dir: std.Io.Dir,
     flush: FlushPolicy,
@@ -99,16 +104,20 @@ pub const Writer = struct {
     }
 
     pub fn append(self: *Writer, sid: []const u8, ev: Event) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
         if (ev.custom != null or ev.publish_existing or ev.steering_prompt or ev.isBashExecution()) return self.appendImmediately(sid, ev);
         try self.queue(sid, ev);
-        try self.flushSid(sid);
+        try self.flushLocked(sid);
     }
 
     /// Streaming stores batch deltas until a tool/message boundary. One flush
     /// reads and publishes the document once, instead of once per character.
     pub fn appendBuffered(self: *Writer, sid: []const u8, ev: Event) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
         if (ev.custom != null or ev.publish_existing or ev.steering_prompt or ev.isBashExecution()) return self.appendImmediately(sid, ev);
-        if (ev.data == .prompt) try self.flushSid(sid);
+        if (ev.data == .prompt) try self.flushLocked(sid);
         try self.queue(sid, ev);
         const item = self.sessions.get(sid).?;
         const boundary = switch (ev.data) {
@@ -121,7 +130,7 @@ pub const Writer = struct {
             .always => 256,
             .every_n => |n| n,
         };
-        if (boundary or item.events.items.len >= limit) try self.flushSid(sid);
+        if (boundary or item.events.items.len >= limit) try self.flushLocked(sid);
     }
 
     /// A caller commits a control change or retires a steering prompt only
@@ -129,7 +138,7 @@ pub const Writer = struct {
     fn appendImmediately(self: *Writer, sid: []const u8, ev: Event) !void {
         const prior_len = if (self.sessions.get(sid)) |pending| pending.events.items.len else 0;
         try self.queue(sid, ev);
-        self.flushSid(sid) catch |err| {
+        self.flushLocked(sid) catch |err| {
             const pending = self.sessions.getPtr(sid).?;
             for (pending.events.items[prior_len..]) |event| event.free(self.alloc);
             pending.events.shrinkRetainingCapacity(prior_len);
@@ -154,6 +163,12 @@ pub const Writer = struct {
     }
 
     pub fn flushSid(self: *Writer, sid: []const u8) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        return self.flushLocked(sid);
+    }
+
+    fn flushLocked(self: *Writer, sid: []const u8) !void {
         const item = self.sessions.getPtr(sid) orelse return;
         if (item.events.items.len == 0) return;
         // Ordinary flushes retain only the Pi graph, the current batch and
@@ -176,8 +191,28 @@ pub const Writer = struct {
     /// Publish every queued event of every session: a response that never got a stop (a crash
     /// of the provider, a shutdown mid-stream) is still part of the session (D14).
     pub fn flushAll(self: *Writer) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
         var it = self.sessions.iterator();
-        while (it.next()) |item| try self.flushSid(item.key_ptr.*);
+        while (it.next()) |item| try self.flushLocked(item.key_ptr.*);
+    }
+
+    /// Copies of the shell commands still queued for a session, owned by `alloc`.
+    pub fn queuedShell(self: *Writer, alloc: std.mem.Allocator, sid: []const u8) ![]Event {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        const pending = self.sessions.get(sid) orelse return &.{};
+        var events: std.ArrayList(Event) = .empty;
+        errdefer {
+            for (events.items) |event| event.free(alloc);
+            events.deinit(alloc);
+        }
+        for (pending.events.items) |event| {
+            if (!event.isBashExecution()) continue;
+            try events.ensureUnusedCapacity(alloc, 1);
+            events.appendAssumeCapacity(try event.dupe(alloc));
+        }
+        return events.toOwnedSlice(alloc);
     }
 
     pub fn deinit(self: *Writer) void {
@@ -190,6 +225,58 @@ pub const Writer = struct {
         self.* = undefined;
     }
 };
+
+test "PZZ parallel tools save to one session without losing or tearing a record" {
+    const alloc = std.testing.allocator;
+    const Saver = struct {
+        wr: *Writer,
+        go: *std.atomic.Value(bool),
+        n: usize,
+        err: ?anyerror = null,
+
+        fn run(self: *@This()) void {
+            while (!self.go.load(.acquire)) std.atomic.spinLoopHint();
+            for (0..per_thread) |i| self.save(i) catch |err| {
+                self.err = err;
+                return;
+            };
+        }
+
+        // What `fetch_content` does beside the turn that called it.
+        fn save(self: *@This(), i: usize) !void {
+            var buf: [48]u8 = undefined;
+            const data = try std.fmt.bufPrint(&buf, "{{\"id\":\"{d}-{d}\"}}", .{ self.n, i });
+            const ev: Event = .{ .custom = &.{.{ .custom_type = "web-search-results", .data_json = data }} };
+            if (self.n % 2 == 0) try self.wr.appendBuffered("s", ev) else try self.wr.append("s", ev);
+        }
+        const per_thread = 12;
+    };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var wr = try Writer.init(alloc, tmp.dir, .{});
+    defer wr.deinit();
+    try wr.append("s", .{ .data = .{ .text = .{ .text = "baseline" } } });
+    try wr.append("s", .{ .data = .{ .stop = .{ .reason = .done } } });
+
+    var go = std.atomic.Value(bool).init(false);
+    var savers: [4]Saver = undefined;
+    var threads: [savers.len]std.Thread = undefined;
+    for (&savers, &threads, 0..) |*saver, *thread, n| {
+        saver.* = .{ .wr = &wr, .go = &go, .n = n };
+        thread.* = try std.Thread.spawn(.{}, Saver.run, .{saver});
+    }
+    go.store(true, .release);
+    for (threads) |thread| thread.join();
+    for (savers) |saver| if (saver.err) |err| return err;
+
+    var saved = try pi.readSessionFile(alloc, tmp.dir, "s.jsonl");
+    defer saved.deinit();
+    var records: usize = 0;
+    for (saved.entries.items) |entry| {
+        if (std.mem.eql(u8, entry.customType() orelse "", "web-search-results")) records += 1;
+    }
+    try std.testing.expectEqual(savers.len * Saver.per_thread, records);
+}
 
 test "plan publication failure cannot persist a rejected queued transition later" {
     const alloc = std.testing.allocator;

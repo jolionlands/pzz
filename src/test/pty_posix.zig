@@ -5182,9 +5182,9 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker first --bg\r" },
-            .{ .wait_for = .{ .text = "1 done", .timeout_ms = 10000 } },
+            .{ .wait_for = .{ .text = "1 agent done", .timeout_ms = 10000 } },
             .{ .inject = "/run worker second --bg\r" },
-            .{ .wait_for = .{ .text = "2 done", .timeout_ms = 10000 } },
+            .{ .wait_for = .{ .text = "2 agents done", .timeout_ms = 10000 } },
             .{ .inject = "\x1b[17~" },
             .{ .wait_for = .{ .text = "1/2  Esc close", .visible = true } },
             .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
@@ -5209,7 +5209,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
             .{ .wait_for = .{ .text = "1/2  Esc close", .visible = true } },
             .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
             .{ .inject = "q" },
-            .{ .wait_for = .{ .text = "F6 fleet", .visible = true } },
+            .{ .wait_for = .{ .text = "F6 details", .visible = true } },
             .{ .inject = "\x03\x03" },
         };
         var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
@@ -5226,7 +5226,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker wait --bg\r" },
-            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  wait", .timeout_ms = 8000 } },
             .{ .inject = "\x1b[17~" },
             .{ .wait_for = .{ .text = "Subagent fleet inspector" } },
             .{ .inject = "skeep" },
@@ -5248,7 +5248,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
             .{ .resize = .{ .cols = 120, .rows = 40 } },
             .{ .wait_for = .{ .text = "worker-finished", .timeout_ms = 10000, .visible = true } },
             .{ .inject = "q" },
-            .{ .wait_for = .{ .text = "1 done", .visible = true } },
+            .{ .wait_for = .{ .text = "1 agent done", .visible = true } },
             .{ .inject = "\x03\x03" },
         };
         var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--tui-mode", "fullscreen" }, &steps);
@@ -5260,7 +5260,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker summarize notes --bg\r" },
-            .{ .wait_for = .{ .text = "replying", .timeout_ms = 10000 } },
+            .{ .wait_for = .{ .text = "Writing the answer", .timeout_ms = 10000 } },
             .{ .inject = "\x1b[17~" },
             .{ .wait_for = .{ .text = "Live answer", .timeout_ms = 5000 } },
             .{ .wait_for = .{ .text = "visible-prefix", .timeout_ms = 5000 } },
@@ -5298,7 +5298,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker summarize notes --bg\r" },
-            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  summarize notes", .timeout_ms = 8000 } },
             .{ .inject = "\x1b[17~" },
             .{ .wait_for = .{ .text = "Subagent fleet inspector", .timeout_ms = 5000 } },
             .{ .inject = "s" },
@@ -5327,7 +5327,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker summarize notes\r" },
-            .{ .wait_for = .{ .text = "worker #1 FG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  summarize notes", .timeout_ms = 8000 } },
             .{ .inject = "\x1b[200~/quit\x1b[201~" },
             .{ .sleep = 120 },
             .{ .inject = "\x15/subagents-fleet\r" },
@@ -5350,11 +5350,11 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker[timeoutMs=1500] summarize notes --bg\r" },
-            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  summarize notes", .timeout_ms = 8000 } },
             .{ .resize = .{ .cols = 28, .rows = 24 } },
             .{ .wait_for = .{ .text = "s left", .visible = true } },
             .{ .inject = "unfinished" },
-            .{ .wait_for = .{ .text = "1 timed out", .visible = true, .timeout_ms = 10000 } },
+            .{ .wait_for = .{ .text = "1 agent timed out", .visible = true, .timeout_ms = 10000 } },
             .{ .snapshot = "deadline" },
             .{ .resize = .{ .cols = 120, .rows = 40 } },
             .{ .inject = "\x1b[17~" },
@@ -5369,7 +5369,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         defer result.deinit(alloc);
         const shots = result.snapshots;
         try std.testing.expectEqual(@as(usize, 2), shots.len);
-        try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "1 timed out") != null);
+        try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "1 agent timed out") != null);
         try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "unfinished") != null);
         try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "State: timed out") != null);
         return;
@@ -5378,7 +5378,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker summarize notes\r" },
-            .{ .wait_for = .{ .text = "worker #1 FG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  summarize notes", .timeout_ms = 8000 } },
             .{ .snapshot = "working" },
             .{ .inject = "newdraft" },
             .{ .sleep = 160 },
@@ -5401,14 +5401,14 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "Esc stop") != null);
         try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "Timeout in") != null);
         try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, "newdraft") != null);
-        const final = if (mode == .stop) "1 canceled" else "1 done";
+        const final = if (mode == .stop) "1 agent stopped" else "1 agent done";
         try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, final) != null);
         return;
     }
     const steps = [_]InteractiveStep{
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
         .{ .inject = "/run worker summarize notes --bg\r" },
-        .{ .wait_for = .{ .text = "1 running", .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "1 agent running", .timeout_ms = 8000 } },
         .{ .inject = "keepdraft" },
         .{ .sleep = 180 },
         .{ .snapshot = "active" },
@@ -5440,8 +5440,8 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
     defer result.deinit(alloc);
     const shots = result.snapshots;
     try std.testing.expectEqual(@as(usize, 5), shots.len);
-    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "F6 fleet") != null);
-    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "worker #1 BG") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "F6 details") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "worker #1  summarize notes") != null);
     try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "non-interactive run") == null);
     try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "Timeout in") != null);
     try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, "summarize notes") != null);
@@ -5449,7 +5449,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
     try std.testing.expect(std.mem.indexOf(u8, shots[3].grid, "complete") != null);
     try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "keepdraft") != null);
     try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "fleet-only") == null);
-    try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "1 done") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "1 agent done") != null);
 }
 
 test "PZZ native agent status PTY an unavailable child settles in one failed row" {

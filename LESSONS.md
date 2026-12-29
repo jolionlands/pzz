@@ -1920,3 +1920,13 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 - Bound both suffixes and count the undo record when deciding whether a short edit saves writes. Preserve all the intervening native batches.
 - Use the same cut for the forward write and rollback. Inject a short write, a sync failure and a failed rollback, then check that recovery restores the original and one retry publishes exactly once.
 - Keep passive readers out of recovery. Hold an actual exclusive lock in tests and check a leftover journal separately. A refused snapshot is insufficient evidence to classify pending data as orphaned.
+
+## Parallel tools and shared stores (2026-12-29)
+
+A tool that saves something for itself runs on the tool's thread, beside the turn and beside the other tools of its batch. `fetch_content` appends a session record that way. The session writer and the store of fetched pages had no lock: two fetches that ended together emptied each other's queue, and the slice behind `prior_len` panicked with "start index 1 is larger than end index 0". Guard a store where its state lives, not in one of its callers, and test it with threads that do what the tools do.
+
+Read the crashing build from the exe, not from the installed version. A session keeps the exe it was started with, so match the frames against the rollback copies first. The strings a function refers to name it in seconds. A symbol build takes a quarter of an hour.
+
+Put what changes every second in the live strip. A chat row above the screen is history in the regular layout, and redrawing it repaints everything below. Change it when the state changes.
+
+A result's details are read by other programs too. Pi's row for `subagent` takes the length of `details.results`, so a record without that list would have broken the session there.
