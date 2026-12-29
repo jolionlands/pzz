@@ -292,6 +292,13 @@ pub fn build(b: *std.Build) void {
     test_options.addOptionPath("env_dump_child_path", env_dump_child.getEmittedBin());
     test_options.addOptionPath("proc_tree_child_path", proc_tree_child.getEmittedBin());
 
+    // The unit suite and the terminal tests have thousands of tests and mostly wait, so on Linux several processes share
+    // them (the header of the runner). It prints to the terminal itself instead of speaking the build runner's protocol.
+    const parallel = target.result.os.tag == .linux;
+    const long_test_runner: std.Build.Step.Compile.TestRunner = if (parallel)
+        .{ .path = b.path("tools/parallel_test_runner.zig"), .mode = .simple }
+    else
+        test_runner;
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,
         .filters = test_filters,
@@ -311,7 +318,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
         .filters = test_filters,
-        .test_runner = test_runner,
+        .test_runner = long_test_runner,
     });
     suite_tests.root_module.link_libc = true;
     suite_tests.root_module.addImport("iog", iog_mod);
@@ -351,6 +358,7 @@ pub fn build(b: *std.Build) void {
     }
     const run_suite_tests = b.addRunArtifact(suite_tests);
     run_suite_tests.setEnvironmentVariable("PZ_DISABLE_BROWSER_OPEN", "1");
+    if (parallel) run_suite_tests.stdio = .inherit;
     // The P05/P13 tests install the stub command in their own directory, so
     // the stub has to exist before the suite runs.
     run_suite_tests.step.dependOn(&stub_cli.step);
@@ -383,7 +391,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
         .filters = test_filters,
-        .test_runner = test_runner,
+        .test_runner = long_test_runner,
     });
     pty_tests.root_module.link_libc = true;
     pty_tests.root_module.addImport("iog", iog_mod);
@@ -418,6 +426,7 @@ pub fn build(b: *std.Build) void {
     }
     const run_pty_tests = b.addRunArtifact(pty_tests);
     run_pty_tests.setEnvironmentVariable("PZ_DISABLE_BROWSER_OPEN", "1");
+    if (parallel) run_pty_tests.stdio = .inherit;
     // IR8-HOST: the legacy-conhost rows spawn this helper, so it has to exist
     // before the PTY tests run.
     if (conhost_helper) |helper| run_pty_tests.step.dependOn(&helper.step);
