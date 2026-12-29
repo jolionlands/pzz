@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Prompts on stdin
+
+- `pz --mode json -p < task.md` sends the whole file as one message. Before, every line was a turn of its own, and a line over 64 KiB ended the run. A Pi profile run reads a pipe that way without `-p` too, as Pi does.
+- `pz -p < task.md` works in a Pi profile. It was refused with "print mode requires a prompt".
+- `pz --mode json` without `-p` still takes one prompt per line in a native run and at a terminal. Blank lines are skipped now, and the line break is no longer part of the prompt.
+- An empty pipe in a Pi profile writes the session header once, not twice.
+
 ### Voice controls
 
 - Open `/voice` to select speech recognition and playback models, confirm downloads, preview a speaker or add a trusted registry. Compatible models can be added through JSON.

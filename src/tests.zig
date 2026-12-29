@@ -473,6 +473,8 @@ comptime {
     _ = @import("test/tui_ast.zig");
     _ = @import("test/cli_flags_test.zig");
     _ = @import("test/pi140_cli_test.zig");
+    // A json run takes a piped prompt as one message, over real pipes.
+    _ = @import("test/json_stdin_run.zig");
     _ = @import("test/flag_parity_test.zig");
     _ = @import("test/resources_test.zig");
     _ = @import("test/resources_slice_test.zig");
