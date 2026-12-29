@@ -4165,6 +4165,10 @@ const RpcReq = struct {
     since: RpcField = .{},
     name: ?std.json.Value = null,
     count: ?usize = null,
+    /// The three ways an `extension_ui_response` answers (`rpc-types.d.ts`).
+    value: RpcField = .{},
+    confirmed: RpcField = .{},
+    cancelled: RpcField = .{},
 };
 
 /// Per-run hooks used by native embedded agents. The caller owns the state and
@@ -5984,7 +5988,9 @@ fn execWithIoTuiHooksOwned(
     try enableEmbeddedPlugins(&plugin_state, audit_hooks.run_hooks);
     var pi_tools_sel: ?pi_mode.Tools = if (run_cmd.profile != null) try selectPiTools(alloc, &run_cmd, &plugin_state, mcpDiscovery(
         &mcp_servers,
-        run_cmd.mode == .tui and (tui_hooks.live orelse isTtyFd(resolveStdinFd(tui_hooks.stdin_fd))),
+        // Somebody can answer: the person at the terminal, or the program an
+        // rpc run asks (`rpc_ui.zig`).
+        run_cmd.mode == .rpc or (run_cmd.mode == .tui and (tui_hooks.live orelse isTtyFd(resolveStdinFd(tui_hooks.stdin_fd)))),
     )) else null;
     defer if (pi_tools_sel) |*selected| selected.deinit();
     var plugin_client: plugin_http.Client = .{ .ca_file = run_cmd.cfg.ca_file };
@@ -11194,6 +11200,8 @@ fn startIdleWatchdog(live: *LiveTurn, turn: *TurnCtx, idle_mode: *core.loop.Mode
 }
 
 const RpcInput = @import("rpc_input.zig").RpcInput;
+const rpc_ui = @import("rpc_ui.zig");
+const RpcUi = rpc_ui.RpcUi;
 
 /// Public model metadata for the Pi RPC protocol. A provider's headers,
 /// keys and endpoint can contain credentials and stay inside the runtime.
@@ -12211,6 +12219,19 @@ fn runRpc(
     var retry_wait: core.loop.RetryWait = .{};
     if (run_cmd.profile != null) tctx.pi_retry.retry_wait = &retry_wait;
     var turn = RpcTurn{ .input = &input, .tctx = &tctx, .events = sink_impl.pi, .catalog = rpc_catalog, .run_config = &run_cmd };
+    // Pi's extension UI requests: what a terminal would ask or show goes to the
+    // client. Only a Pi run reads stdin while a turn works.
+    var ui = RpcUi{ .responder = responder, .cancel = &turn.cancel_src, .input_ended = &input.ended, .timeout_ms = run_cmd.cfg.rpc_ui_timeout_ms };
+    const confirm_before = tools_rt.plugin_confirm;
+    if (run_cmd.profile != null) {
+        tools_rt.ask_hook = &ui.ask_hook;
+        tools_rt.plugin_confirm = &ui.confirm;
+        tctx.notices = ui.notices();
+    }
+    defer if (run_cmd.profile != null) {
+        tools_rt.ask_hook = null;
+        tools_rt.plugin_confirm = confirm_before;
+    };
     var shell_task: ?*RpcBash = null;
     defer if (shell_task) |task| task.deinit();
     defer turn.deinit();
@@ -12317,6 +12338,14 @@ fn runRpc(
         const raw_cmd = req.cmd orelse req.type orelse "";
         if (raw_cmd.len == 0) {
             try responder.fail(req.id, null, "missing command field (cmd or type)");
+            continue;
+        }
+        // The answer to a question of the running turn (`rpc-mode.js:613-624`),
+        // not a command: only a response pz cannot use gets a record.
+        if (run_cmd.profile != null and std.mem.eql(u8, raw_cmd, rpc_ui.response_type)) {
+            if (try ui.answer(.{ .id = req.id, .value = req.value.value, .confirmed = req.confirmed.value, .cancelled = req.cancelled.value })) |problem| {
+                try responder.fail(req.id, raw_cmd, problem);
+            }
             continue;
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);

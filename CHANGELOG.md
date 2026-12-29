@@ -39,6 +39,11 @@ All notable changes to this project will be documented in this file.
   model recommendation and the main watchdog's review runtime, fed by the run's session events.
   [Record](docs/parity/2026-11-04-p20-subagents.md).
 
+### Questions over RPC
+
+- A Pi run in `--mode rpc` asks its client what a terminal would ask the person. It sends Pi's `extension_ui_request` (`select`, `confirm`, `input`, `editor` and `notify`) and reads the `extension_ui_response`, so the `ask` tool works there.
+- A question ends with its answer, a cancel, `abort`, the end of stdin, or after `rpcUiTimeoutMs` (ten minutes). A late, unknown or unfitting response gets a failed response that says why.
+
 ### Current-instance session foundation
 
 - Use canonical Pi v3 documents with complete branch/plugin metadata and image

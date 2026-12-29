@@ -479,6 +479,9 @@ comptime {
     _ = @import("test/flag_parity_test.zig");
     _ = @import("test/resources_test.zig");
     _ = @import("test/resources_slice_test.zig");
+    // Pi's extension UI requests of an rpc run, over real pipes.
+    _ = @import("app/rpc_ui.zig");
+    _ = @import("test/rpc_ui_run.zig");
     _ = @import("core/tools/plugins/web_access_github_test.zig");
     // R-11: the P23 PDF reader (xref recovery, object streams, CMaps, fonts,
     // the Gemini/Datalab providers) — 97 tests that no root imported before.
