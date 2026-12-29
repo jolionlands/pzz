@@ -13382,7 +13382,6 @@ fn runAcp(
     _ = session_dir_path;
     _ = no_session;
     _ = pi_info;
-    _ = launch;
     const home = run_cmd.home;
     const model: []const u8 = resolveDefault(run_cmd.cfg.model);
     const provider_label: []const u8 = resolveDefaultProvider(run_cmd.cfg.provider);
@@ -13493,9 +13492,11 @@ fn runAcp(
                 return;
             }
             var failed = true;
-            turn.join() catch |err| {
+            if (turn.join()) |_| {
+                failed = false;
+            } else |err| {
                 if (err == error.OutOfMemory) return err;
-            } else failed = false;
+            }
             const cancelled = if (active) |a| a.cancel_requested or turn.stop.load(.acquire) else turn.stop.load(.acquire);
             if (active) |a| {
                 output_mutex.lockUncancelable(iog.get());
