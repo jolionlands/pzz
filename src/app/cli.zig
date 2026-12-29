@@ -3565,15 +3565,17 @@ test "P20C-win the command line of a child agent never probes a terminal" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.createDirPath(iog.get(), "profile");
-    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    try tmp.dir.createDirPath(iog.get(), "home/profile");
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "home/profile");
     defer alloc.free(profile);
     // What `child.runTurn` puts together, for a parent with a profile and for
     // one without. A probe here is a child that never starts on Windows.
     const base = [_][]const u8{ "--mode", "json", "--prompt", "the child task", "--no-session" };
     for ([_][]const []const u8{ &(base ++ [_][]const u8{ "--pi-profile", profile }), &(base ++ [_][]const u8{"--native"}) }) |argv| {
         const before = tty_probes;
-        var cmd = try parse(alloc, tmp.dir, argv, .{});
+        var cmd = try parse(alloc, tmp.dir, argv, .{ .home = home });
         defer cmd.deinit(alloc);
         try std.testing.expectEqualStrings("the child task", cmd.run.prompt.?);
         try std.testing.expectEqual(before, tty_probes);
