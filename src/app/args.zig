@@ -5,6 +5,7 @@ const file_args = @import("file_args.zig");
 const jstext = @import("../core/jstext.zig");
 const patterns = @import("model_patterns.zig");
 const pi_mode = @import("pi_mode.zig");
+const permission = @import("../core/permission.zig");
 
 pub const Mode = enum {
     tui,
@@ -204,6 +205,9 @@ pub const Parsed = struct {
     /// `tuiMode` setting before it (IR-8, owner decision D-13). Native pz
     /// keeps pz's own default, the alternate screen buffer (OPT-29, S2-33).
     tui_mode: ?TuiMode = null,
+    /// `--permission-mode <ask|accept-edits|full>` (PZZ-13). Null means the
+    /// command line named none and the settings or the `full` default decide.
+    permission_mode: ?permission.Mode = null,
     /// `-a`/`--approve` and `-na`/`--no-approve`: the per-run project trust
     /// decision. Null means undecided, and undecided is not trusted.
     approve: ?bool = null,
@@ -493,6 +497,8 @@ pub const ParseError = error{
     DuplicateExport,
     MissingTuiModeValue,
     InvalidTuiMode,
+    MissingPermissionModeValue,
+    InvalidPermissionMode,
     DuplicateApprove,
     ApproveConflict,
     MissingSkillValue,
@@ -730,6 +736,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         export_file,
         no_context_files,
         tui_mode,
+        permission_mode,
         approve,
         no_approve,
         skill,
@@ -808,6 +815,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         .{ "-nc", .no_context_files },
         .{ "--no-context-files", .no_context_files },
         .{ "--tui-mode", .tui_mode },
+        .{ "--permission-mode", .permission_mode },
         .{ "-a", .approve },
         .{ "--approve", .approve },
         .{ "-na", .no_approve },
@@ -1099,6 +1107,11 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
                         if (val.len == 0) return error.MissingTuiModeValue;
                         out.tui_mode = tui_mode_map.get(val) orelse return error.InvalidTuiMode;
                     }
+                },
+                .permission_mode => {
+                    const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingPermissionModeValue;
+                    if (val.len == 0) return error.MissingPermissionModeValue;
+                    out.permission_mode = permission.parse(val) orelse return error.InvalidPermissionMode;
                 },
                 .approve => try setApprove(&out, true),
                 .no_approve => try setApprove(&out, false),

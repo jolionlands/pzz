@@ -48,6 +48,16 @@ pub fn parse(text: []const u8) ?Mode {
     return null;
 }
 
+/// The next mode when the operator switches the mode with the footer key:
+/// `ask` -> `accept edits` -> `full` -> `ask`.
+pub fn cycle(m: Mode) Mode {
+    return switch (m) {
+        .ask => .accept_edits,
+        .accept_edits => .full,
+        .full => .ask,
+    };
+}
+
 /// Whether the mode lets a tool call through without asking a person.
 ///
 /// `edit_write_inside` is the resolved-path check of an `edit` or `write` (false
@@ -142,7 +152,11 @@ test "PZZ-13 a resolved path through a link out of the folder is not inside" {
     try std.testing.expect(allows(.full, .bash, false));
     try std.testing.expectEqualStrings("accept edits", label(.accept_edits));
     try std.testing.expectEqual(Mode.accept_edits, parse("accept-edits").?);
+    try std.testing.expectEqual(Mode.full, parse("full").?);
     try std.testing.expect(parse("yes") == null);
+    try std.testing.expectEqual(Mode.accept_edits, cycle(.ask));
+    try std.testing.expectEqual(Mode.full, cycle(.accept_edits));
+    try std.testing.expectEqual(Mode.ask, cycle(.full));
     const text = try refusalText(std.testing.allocator, .ask, "bash: ls");
     defer std.testing.allocator.free(text);
     try std.testing.expect(std.mem.indexOf(u8, text, "permission mode \"ask\"") != null);
