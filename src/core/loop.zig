@@ -3,6 +3,7 @@ const std = @import("std");
 const hubnames = @import("names.zig");
 const iog = @import("iog");
 const policy = @import("policy.zig");
+const permission = @import("permission.zig");
 const providers = @import("providers.zig");
 const Deadline = @import("providers/deadline.zig").Deadline;
 pub const RequestClock = @import("providers/deadline.zig").RequestClock;
@@ -1086,6 +1087,9 @@ pub const Opts = struct {
     /// A Pi profile run: send raw user/tool text without the prompt guard, skip approvals,
     /// and record missing stop events (the Pi request writer groups by response).
     pi_turns: bool = false,
+    /// PZZ-13 permission mode for a Pi run. The default (`full`) skips every
+    /// check below, so a run that names no mode behaves exactly as before.
+    permission: permission.Policy = .{},
     /// Pi's `settings.images.blockImages` (`core/settings-manager.js:1045`
     /// `getBlockImages()`), read again for every request: the SDK's
     /// `convertToLlm` wrapper checks it each time (`core/sdk.js:165`, "Check
@@ -4505,6 +4509,29 @@ fn noteApproval(
     tc: providers.ToolCall,
     parsed_args: tools.Call.Args,
 ) !void {
+    // PZZ-13: in a Pi run whose mode is not `full`, the mode decides whether
+    // the tool call needs a person. `full` returns here untouched, so the
+    // default output stays byte-identical.
+    if (opts.pi_turns and opts.permission.mode != .full) {
+        const edit_inside = switch (kind) {
+            .write => opts.permission.insideRoot(parsed_args.write.path),
+            .edit => opts.permission.insideRoot(parsed_args.edit.path),
+            else => false,
+        };
+        if (!permission.allows(opts.permission.mode, kind, edit_inside)) {
+            const approver = opts.approver orelse return error.ApprovalRequired;
+            const ctx = opts.approval orelse return error.ApprovalRequired;
+            const key: CmdCache.Key = .{
+                .tool = kind,
+                .cmd = tc.args,
+                .loc = ctx.loc,
+                .policy = ctx.policy,
+                .life = .{ .session = opts.sid },
+            };
+            try approver.check(key, false);
+        }
+        return;
+    }
     // Plan and explicit policy authorization run before this approval-only hook.
     if (opts.pi_turns) return;
     const needs_approval = switch (kind) {

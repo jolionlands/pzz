@@ -6,6 +6,7 @@ const iog = @import("iog");
 const envz = @import("../env.zig");
 const core = @import("../core.zig");
 const codemode_loadout = @import("../core/tools/codemode_loadout.zig");
+const permission = @import("../core/permission.zig");
 const models_json = @import("../core/providers/models_json.zig");
 const no_grow = @import("../core/no_grow.zig");
 const hub_tool = @import("../core/tools/hub_tool.zig");
@@ -218,6 +219,13 @@ pub const Config = struct {
     /// cache; `eager` starts every server at launch. A value that is neither
     /// stops the run (`error.InvalidEnumTag`), like any value pz cannot use.
     mcp_start: core.mcp.manager.StartPolicy = .lazy,
+    /// pz's own `permissionMode` (PZZ-21): the permission mode of the run,
+    /// `ask`, `accept-edits` or `full`, the same three names the
+    /// `--permission-mode` flag takes. Null when no settings file names it;
+    /// `core.permission.effective` then decides, and its default is `full`,
+    /// so a run that names no mode keeps pz's old behaviour. A value pz
+    /// cannot use stops the run (`error.InvalidPermissionMode`).
+    permission_mode: ?permission.Mode = null,
     /// pi's `quietStartup`: hide the startup header.
     quiet_startup: ?bool = null,
     /// pi's `showHardwareCursor` (`core/settings-manager.js:1089-1091`): show the
@@ -497,6 +505,10 @@ const SettingsCfg = struct {
     patchMode: ?core.tools.builtin.PatchMode = null,
     /// When the MCP servers start: `"lazy"` (the default) or `"eager"`.
     mcpStart: ?core.mcp.manager.StartPolicy = null,
+    /// pz's own `permissionMode`: `"ask"`, `"accept-edits"` or `"full"`
+    /// (PZZ-21). Validated by `permission.parseSetting`; a value pz cannot
+    /// use stops the run.
+    permissionMode: ?[]const u8 = null,
     defaultModel: ?[]const u8 = null,
     model: ?[]const u8 = null,
     defaultProvider: ?[]const u8 = null,
@@ -645,6 +657,9 @@ pub const pi_settings_keys = [_]SettingsKey{
     .{ .name = "defaultProvider", .status = .honoured },
     .{ .name = "defaultModel", .status = .honoured },
     .{ .name = "defaultThinkingLevel", .status = .honoured },
+    // PZZ-21: pz's own permission-mode setting; the flag and the setting
+    // share the three names and the `full` default.
+    .{ .name = permission.setting_key, .status = .honoured },
     // Per-model defaults when selecting or cycling a model through Pi RPC.
     .{ .name = "modelThinkingLevels", .status = .honoured },
     .{
@@ -984,6 +999,41 @@ test "pz state save locks dir and file modes" {
 
 test "pz state load returns null without overrideable home" {
     try std.testing.expect((try PzState.loadForHome(std.testing.allocator, null)) == null);
+}
+
+test "PZZ-21 permissionMode setting defaults to full, parses, and refuses bad values" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // No file names the key: the default is full, so a run is unchanged.
+    try writeAutoCfg(tmp.dir, "{}");
+    var cfg = try discover(alloc, tmp.dir, try args.parse(&.{}), .{});
+    defer cfg.deinit(alloc);
+    try std.testing.expect(cfg.permission_mode == null);
+    try std.testing.expectEqual(permission.Mode.full, permission.effective(null, cfg.permission_mode));
+    // The three names parse to their modes.
+    for ([_][]const u8{ "ask", "accept-edits", "full" }) |name| {
+        try writeAutoCfg(tmp.dir, "{\"permissionMode\":\"" ++ name ++ "\"}");
+        var with_mode = try discover(alloc, tmp.dir, try args.parse(&.{}), .{});
+        defer with_mode.deinit(alloc);
+        const want = permission.parse(name).?;
+        try std.testing.expectEqual(want, with_mode.permission_mode.?);
+    }
+    // A value pz cannot use stops the run: no silent default.
+    try writeAutoCfg(tmp.dir, "{\"permissionMode\":\"yes\"}");
+    try std.testing.expectError(error.InvalidPermissionMode, discover(alloc, tmp.dir, try args.parse(&.{}), .{}));
+    // A number is not a mode either.
+    try writeAutoCfg(tmp.dir, "{\"permissionMode\":0}");
+    try std.testing.expectError(error.InvalidEnumTag, discover(alloc, tmp.dir, try args.parse(&.{}), .{}));
+    // The flag wins over the setting.
+    try writeAutoCfg(tmp.dir, "{\"permissionMode\":\"full\"}");
+    var overridden = try discover(alloc, tmp.dir, try args.parse(&.{ "--permission-mode", "ask" }), .{});
+    defer overridden.deinit(alloc);
+    try std.testing.expectEqual(permission.Mode.full, overridden.permission_mode.?);
+    try std.testing.expectEqual(permission.Mode.ask, permission.effective(overridden.permission_mode, cfg.permission_mode));
+    // The table names the key pz honours.
+    const row = piSettingsKey(permission.setting_key) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(KeyStatus.honoured, row.status);
 }
 
 test "patch mode settings apply from files and command-line overrides" {
@@ -1563,6 +1613,10 @@ test "no models.json is not an error" {
 fn applySettingsCfg(alloc: std.mem.Allocator, cfg: *Config, pi: SettingsCfg, comptime invalid_mode: anytype) !void {
     if (pi.patchMode) |mode| cfg.patch_mode = mode;
     if (pi.mcpStart) |policy| cfg.mcp_start = policy;
+    // pz's own `permissionMode` (PZZ-21): validated exactly like the
+    // `--permission-mode` flag value. A value pz cannot use stops the run
+    // with a named error, never a silent default.
+    if (pi.permissionMode) |text| cfg.permission_mode = try permission.parseSetting(text);
     try applyRawCfg(
         alloc,
         cfg,
