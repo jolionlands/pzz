@@ -185,6 +185,7 @@ jobs:
           name: pz-aarch64-windows-releasesafe
           path: zig-out/bin/pz.exe
           if-no-files-found: error
+          retention-days: 7  # the default of 90 kept 189 builds, 1.3 GB of the account's shared storage
 
   # Use one synthetic clip on every architecture. No microphone or personal recording.
   voice-sample:
