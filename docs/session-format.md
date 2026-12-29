@@ -355,32 +355,45 @@ Validation without a summary does not reduce model context.
 
 PZ validates the full graph before saving. A writer holds the session sentinel
 lock and checks the complete source fingerprint. A changed revision stops the
-save. Fork and conversion require an exclusive destination.
+save. The resulting session must fit in 256 MiB. Fork and conversion require
+an exclusive destination.
 
-For a Pi v3 file of at least 256 KiB, PZ can append up to 1 MiB of new rows
-in place under an exclusive file lock. It first writes and syncs the pending
-batch in a private temporary file and atomically renames it over the empty
-sentinel. It then appends and syncs the session before removing the sentinel.
-Readers of the session document share a lock while they read it. The session
-picker and offset index try the same lock without waiting. They report an
-active append or pending recovery as busy and leave the file untouched.
+For a Pi v3 file of at least 256 KiB, a writer can append up to 1 MiB of
+new rows in place. An unfinished assistant response can also change a row
+several lines back. PZ can rewrite just the suffix starting at that row.
+It preserves the intervening rows byte for byte and adds the new rows at
+the end. The original and proposed suffixes must each fit in 1 MiB. PZ
+uses this edit only when writing the undo record and the new suffix costs
+fewer bytes than writing the entire new file.
 
-After a process interruption, a document read checks the file identity, size,
-previous fingerprint, recovery record and every byte of any partial batch.
-Removing the sentinel after syncing the session commits the batch. Until
-that point, a recovery restores the prior revision before any retry, even
-when the last new line looks complete. A mismatched record stops recovery.
-Keep both files for inspection. An empty sentinel can still require manual
-cleanup after an interrupted writer. Verify the writer has exited first.
-This protocol addresses process interruptions. Power failure can also
-affect the durability of directory changes.
+The writer holds an exclusive file lock. It writes and syncs an undo record
+in a private temporary file, then atomically renames it over the empty
+sentinel. An append record (`pzundo1`) contains the new bytes. An edit
+record (`pzundo2`) also contains the original suffix. For an edit, PZ
+truncates the session at the start of the changed row and writes the new
+suffix. It syncs the session before removing the sentinel. Removal commits
+the save.
 
-An unfinished assistant response can change a row several lines back.
-PZ streams unchanged ranges around that row into a synced temporary file
-and renames it atomically. Large batches and active readers can also require
-replacement. Migrations and parent-header edits use the editable document.
-External Pi processes do not participate in PZ's locks. Close other writers
-before editing the same session with both programs.
+Readers hold a shared lock while reading. The picker, index and app
+previews try the lock without waiting. They can skip a busy file. Imports,
+exports, statistics and Blackhole scans refuse provisional data. These
+readers leave any undo record for the session document reader.
+
+After a process interruption, the document reader checks the file identity,
+size, previous fingerprint, undo record and remaining bytes. A partial
+suffix must match the beginning of the old or proposed suffix. Until the
+commit point, recovery restores the previous revision even when the new
+last line looks complete. If recovery itself stops during a write, it can
+repeat from the same boundary. A mismatch stops recovery. Keep both files
+for inspection. An empty sentinel can still require manual cleanup after
+an interrupted writer. Verify the writer has exited first. Power failure
+can also affect the durability of directory changes.
+
+For larger edits, small files or a conflicting reader, PZ can stream
+unchanged ranges into a synced temporary file and rename it atomically.
+Migrations and parent-header edits use the editable document. External Pi
+processes do not participate in PZ's locks. Close other writers before
+editing the same session with both programs.
 
 ## Retired pz-v1 files
 

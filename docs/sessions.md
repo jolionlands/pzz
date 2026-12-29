@@ -149,11 +149,12 @@ context, it reads one selected batch at a time on the same file handle.
 Blackhole and automatic token estimation use the Pi entries and skip decoding
 the individual stream fragments. A display excerpt is read-only.
 
-An ordinary save encodes the new rows and any change to the open assistant.
-It checks the original revision under lock. Small additions to large sessions
-use a recoverable append. If an earlier reply needs editing, PZ streams
-unchanged bytes into an atomic replacement. The [publication rules](session-format.md#publication)
-describe how PZ handles interrupted saves.
+An ordinary save checks the original revision under lock. PZ can append
+small batches to a large session. As a reply streams in, it can also
+rewrite the short tail starting at the unfinished assistant message. That
+keeps earlier history in place. A long tail or an active reader may still
+require a full replacement. The [publication rules](session-format.md#publication)
+describe the limits and how PZ handles an interrupted save.
 
 ### Large-session measurements
 
@@ -161,8 +162,8 @@ To measure a long streaming history on Linux, build PZ in ReleaseSafe mode
 and run these commands from the repository root.
 
 ```sh
-python3 tools/ux/session_ram.py --pz zig-out/bin/pz --steps 20
-python3 tools/ux/session_ram.py --pz zig-out/bin/pz
+python3 tools/ux/session_ram.py --pz zig-out/bin/pz --steps 20 --check-writes
+python3 tools/ux/session_ram.py --pz zig-out/bin/pz --check-writes
 ```
 
 The short run checks the setup. The default run creates a temporary
@@ -173,6 +174,14 @@ The script checks the original bytes, the replies and the retained context.
 Compare the final turn's `peak_kib` (peak resident memory), `rss_kib`
 (resident memory at turn end) and `growth` (bytes added) on the same host.
 Linux `rchar` and `wchar` count cached and pipe traffic too.
+
+For this workload, `--check-writes` requires the session to keep its file
+identity through both prompts and process exit. Each prompt must write
+some bytes, at most 1 MiB and less than the initial history size. The
+first measurement includes startup. The script reports `written`,
+`write_limit` and `same_file` for each prompt. Output to pipes also counts
+toward the limit. This check applies to the test workload. Longer responses
+can cross many save boundaries and write more in total.
 
 Selected events, Pi messages and the outgoing request still take memory.
 Manual editing and migration can load the complete document. File validation
@@ -216,7 +225,7 @@ session id can never turn into a path.
 | File | What it holds |
 |---|---|
 | `<id>.jsonl` | The complete Pi v3 document, branches and checkpoints. |
-| `<id>.jsonl.lock` | Temporary publication lock. It can contain a pending batch for recovery. |
+| `<id>.jsonl.lock` | Temporary publication lock. It can contain both the proposed bytes and the original tail for recovery. |
 
 See [Session format](session-format.md) for the format of the `.jsonl` file.
 

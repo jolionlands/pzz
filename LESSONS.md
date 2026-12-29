@@ -1913,3 +1913,10 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 - Count complete document loads inside a hook. Reuse the turn document and index overrides once before walking a long parent chain.
 - Test a failed save followed by a failed cleanup and a retry. A complete last row does not prove the caller accepted the save. Replaying an uncommitted batch can duplicate a queued event or resurrect a rejected one.
 - Keep a real reader open during publication on Windows. A file lock protects its bytes, and the read-only snapshot must also share DELETE for an atomic rename to leave that reader on the old file.
+
+## Session suffix edits (2026-12-29)
+
+- Count bytes written and track file identity across several flushes of one assistant reply. A small change in file size can hide a full copy on every flush.
+- Bound both suffixes and count the undo record when deciding whether a short edit saves writes. Preserve all the intervening native batches.
+- Use the same cut for the forward write and rollback. Inject a short write, a sync failure and a failed rollback, then check that recovery restores the original and one retry publishes exactly once.
+- Keep passive readers out of recovery. Hold an actual exclusive lock in tests and check a leftover journal separately. A refused snapshot is insufficient evidence to classify pending data as orphaned.
