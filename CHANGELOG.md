@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Agents and workflows on the screen
 
 - Fixed a crash (`panic: start index 1 is larger than end index 0`) when two tools of one reply saved to the session at the same moment, such as two `fetch_content` calls. The session writer and the store of fetched pages take one save at a time now. The same race could also lose a page or save one twice.
+- Fixed agents that never started on Windows in a run with a Pi profile. Since the change under "Prompts on stdin" a child asked whether its stdin is a terminal, and on Windows that question waits for the thread that reads it.
 - The strip above the editor shows what each agent does now, its task, tools, tokens and time.
 - The inspector (F6) lists each agent with its task and time, and shows what the selected one does now.
 - `subagent` and `bg_wait` calls read as a list of agents with their task and outcome instead of arguments and receipts. They look the same after a resume.

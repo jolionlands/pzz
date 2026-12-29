@@ -1099,7 +1099,7 @@ pub fn parseForProject(
     // pi reads the piped stdin when the run has no prompt of its own, and
     // the piped text is the prompt of the turn. A run that has a prompt of
     // its own never waits on the pipe.
-    const one_message = takesOneMessage(parsed, mode);
+    const one_message = takesOneMessage(parsed, mode, prompt != null);
     var stdin_text: ?[]u8 = null;
     errdefer if (stdin_text) |text| alloc.free(text);
     if (one_message and prompt == null) {
@@ -2311,10 +2311,15 @@ pub fn tuiDrawsOnStderr(profile_selected: bool, stdout_is_tty: bool) bool {
 /// `pz --mode json` without `-p` keeps pz's own reading, one prompt per line,
 /// where Pi has no meaning to follow: in a native run, and at a terminal, where
 /// Pi does not read stdin at all.
-fn takesOneMessage(parsed: Args.Parsed, mode: Args.Mode) bool {
+///
+/// A run with a prompt of its own has its message and must not look at stdin,
+/// not even to ask whether it is a terminal. The stdin of a child agent is the
+/// channel to its parent, and another thread is reading it: on Windows the
+/// question waits for that read, which ends with the run.
+fn takesOneMessage(parsed: Args.Parsed, mode: Args.Mode, has_prompt: bool) bool {
     return switch (mode) {
         .print => true,
-        .json => parsed.print or (parsed.pi_profile != null and !stdinIsTty()),
+        .json => parsed.print or (parsed.pi_profile != null and (has_prompt or !stdinIsTty())),
         .tui, .rpc => false,
     };
 }
@@ -3554,6 +3559,25 @@ test "P20C-win a run that names its mode never probes a terminal" {
     const mode = selectModeForRun(native, cfg);
     try std.testing.expect(mode == .print or mode == .tui);
     try std.testing.expect(tty_probes > open_before);
+}
+
+test "P20C-win the command line of a child agent never probes a terminal" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(iog.get(), "profile");
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    // What `child.runTurn` puts together, for a parent with a profile and for
+    // one without. A probe here is a child that never starts on Windows.
+    const base = [_][]const u8{ "--mode", "json", "--prompt", "the child task", "--no-session" };
+    for ([_][]const []const u8{ &(base ++ [_][]const u8{ "--pi-profile", profile }), &(base ++ [_][]const u8{"--native"}) }) |argv| {
+        const before = tty_probes;
+        var cmd = try parse(alloc, tmp.dir, argv, .{});
+        defer cmd.deinit(alloc);
+        try std.testing.expectEqualStrings("the child task", cmd.run.prompt.?);
+        try std.testing.expectEqual(before, tty_probes);
+    }
 }
 
 test "PI140-P55-redirected-stdout" {

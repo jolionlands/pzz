@@ -5537,7 +5537,7 @@ fn followAgents(alloc: std.mem.Allocator, tr: *tui_transcript.Transcript, run: *
         const newest = for (jobs[n + 1 ..]) |later| {
             if (std.mem.eql(u8, later.call_id, job.call_id)) break false;
         } else true;
-        const at = tr.agentRow(job.call_id, job.id, newest) orelse continue;
+        const at = tr.agentRow(job.call_id, job.id, job.started_ms, newest) orelse continue;
         if (tr.agentState(at) == row) continue;
         const details = try core.agent_stat.json(alloc, &.{job}, false);
         defer alloc.free(details);
@@ -5592,8 +5592,12 @@ test "PZZ agent rows follow their own job after a resume and when call ids repea
     const first = try Fixture.add(&run, "subagent-1", "First task");
     try Fixture.result(&tr, first);
     try std.testing.expect(try followAgents(alloc, &tr, &run));
-    // The second reply's call has not returned: only its place says whose it is.
+    first.started_ms -= 10_000;
+    // The second reply's call is drawn before its job exists. The job of the
+    // first reply has the same call id and must not take the row.
     try Fixture.call(&tr, "subagent");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, 1, "\u{25cf} scout  Look\n  \u{2514} Working");
     const second = try Fixture.add(&run, "subagent-2", "Second task");
     try std.testing.expect(try followAgents(alloc, &tr, &run));
     try Fixture.expect(&tr, 0, "scout #1  First task\n  \u{2514} Working in the background");

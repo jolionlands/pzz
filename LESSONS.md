@@ -1932,3 +1932,5 @@ Put what changes every second in the live strip. A chat row above the screen is 
 A result's details are read by other programs too. Pi's row for `subagent` takes the length of `details.results`, so a record without that list would have broken the session there.
 
 Prove that a new test runs: read its name in the list the test binary prints. A narrow filter also drops the tests that import a file, and with them the tests inside it. So `web_access.zig` ran in the full suite and not under `-Dtest-filter="PZZ parallel"`, and a check with the fix taken out passed because the test was not there. Register such a file in `src/tests.zig`.
+
+Run the tests with a real parent and child on Windows before an install. The change that lets a json run read its prompt from stdin asked "is stdin a terminal?" also in runs that had a prompt. The stdin of a child is its channel, a thread is reading it, and on Windows the question waits for that read: no agent started. The Linux suite was green, the Windows jobs of the workflow were skipped, and `P20-C actual parent and child` hangs there on the first try.

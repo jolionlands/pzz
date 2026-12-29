@@ -1918,7 +1918,7 @@ pub const Foreground = struct {
         defer a.free(reply.text);
         // The child may have answered while the stop was on its way. The person
         // stopped the workflow, not the answer.
-        if (state != .done or chain.stopped) {
+        if (state != .done or chain.stopped or job.stop_requested.load(.acquire)) {
             defer self.deinit();
             if (total == 1) return .{ .text = try a.dupe(u8, reply.text), .is_error = true };
             return .{

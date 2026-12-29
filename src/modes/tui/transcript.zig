@@ -1531,9 +1531,11 @@ pub const Transcript = struct {
         tool.* = next;
     }
 
-    /// The row of a `subagent` call: the one that names this job, or, for the
-    /// newest job of the call id, the one whose call has not returned yet.
-    pub fn agentRow(self: *const Transcript, call_id: []const u8, job_id: []const u8, newest: bool) ?usize {
+    /// The row of a `subagent` call: the one that names this job, or the one
+    /// whose call has not returned yet. That one belongs to the newest job of
+    /// its call id, and to none that had started before the call was made: the
+    /// call's own job may not exist yet.
+    pub fn agentRow(self: *const Transcript, call_id: []const u8, job_id: []const u8, started_ms: i64, newest: bool) ?usize {
         const gid = toolGroup(call_id);
         if (gid == 0) return null;
         var i = self.blocks.items.len;
@@ -1544,7 +1546,9 @@ pub const Transcript = struct {
             const tool = b.pi_tool orelse continue;
             if (!agent_view.isAgent(tool.name)) continue;
             if (tool.job.len == 0) {
-                if (newest and !tool.has_result) return i;
+                // The screen can draw the call a moment after its job started.
+                const slack_ms = 2_000;
+                if (newest and !tool.has_result and started_ms +| slack_ms >= (tool.started_ms orelse 0)) return i;
             } else if (std.mem.eql(u8, tool.job.text(), job_id)) return i;
         }
         return null;
@@ -3409,7 +3413,7 @@ test "PZZ agent rows form one list and follow their jobs after the call returned
         try tr.append(.{ .tool_result = .{ .id = id, .output = started, .details_json = working } });
     }
     try std.testing.expect(!needsGap(&tr.blocks.items[0], &tr.blocks.items[1]));
-    const at = tr.agentRow("c1", "subagent-1", true).?;
+    const at = tr.agentRow("c1", "subagent-1", 0, true).?;
     try std.testing.expectEqual(AgentRow.none, tr.agentState(at));
     try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[0].text(), "Started in the background"));
     try tr.followAgent(at, "subagent-1", .working, working);
@@ -3419,8 +3423,8 @@ test "PZZ agent rows form one list and follow their jobs after the call returned
     try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[0].text(), "Done \u{b7} 2 tools \u{b7} 4s"));
     try std.testing.expect(std.mem.endsWith(u8, tr.blocks.items[1].text(), "Started in the background"));
     // Another job, a call that is gone and no call at all have no row.
-    try std.testing.expect(tr.agentRow("c1", "subagent-9", true) == null);
-    try std.testing.expect(tr.agentRow("c3", "subagent-1", true) == null and tr.agentRow("", "subagent-1", true) == null);
+    try std.testing.expect(tr.agentRow("c1", "subagent-9", 0, true) == null);
+    try std.testing.expect(tr.agentRow("c3", "subagent-1", 0, true) == null and tr.agentRow("", "subagent-1", 0, true) == null);
 }
 
 test "transcript appends provider events and renders fixed-height tail" {
