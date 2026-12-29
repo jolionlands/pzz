@@ -15,6 +15,10 @@ comptime {
     _ = @import("app/pi_model_choice.zig");
     _ = @import("app/pi_package_dir_test.zig");
     _ = @import("app/config.zig");
+    // PZZ-14: the terminal notification of a finished turn or a waiting
+    // question. Named here so its tests are in this binary whatever else
+    // reaches the file.
+    _ = @import("app/turn_notify.zig");
     _ = @import("core/plan.zig");
     // P27: the owner's `pi-worktree` commands, native (`src/core/worktree.zig`).
     _ = @import("core/worktree.zig");
