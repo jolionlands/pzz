@@ -21,7 +21,7 @@ const policy_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 /// The fields pz's `subagent` schema declares: the ones the tool acts on, and
 /// `action` and `capabilities` for `{action:"list"}`.
 const package_subagent_fields = [_][]const u8{
-    "agent", "task", "action", "capabilities", "model", "async", "timeoutMs", "maxRuntimeMs",
+    "agent",      "task",        "action",                     "capabilities", "model", "async", "timeoutMs", "maxRuntimeMs",
     "toolBudget", "usageBudget", "checkpointBeforeDeadlineMs", "worktree",
 };
 
@@ -41,7 +41,7 @@ const Harness = struct {
 
     fn spawn(context: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8, cwd: ?[]const u8) !rpc.ChildProc {
         const raw: *const anyopaque = context.?;
-        const self: *@This() = @constCast(@ptrCast(@alignCast(raw)));
+        const self: *@This() = @ptrCast(@alignCast(@constCast(raw)));
         const build_options = @import("build_options");
         const child = try rpc.ChildProc.spawnHarnessIn(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash, cwd);
         if (builtin.os.tag == .windows) {
@@ -1036,28 +1036,22 @@ test "PZZ-24 two worktree subagents edit the same file, both answer whole and th
         try std.testing.expect(!waited.is_err);
         const text = waited.text;
 
-        // The child's own whole answer, not a piece of the other's.
-        const answer = try std.fmt.allocPrint(a, "edited:{s}", .{task});
-        defer a.free(answer);
-        try std.testing.expect(std.mem.indexOf(u8, text, answer) != null);
-
-        // The result names the worktree, the branch off the parent's HEAD,
-        // the commit the child made and the file it changed.
-        const worktree_line = try std.fmt.allocPrint(a, "Worktree: {s} (", .{id});
-        defer a.free(worktree_line);
-        try std.testing.expect(std.mem.indexOf(u8, text, worktree_line) != null);
-        const branch_line = try std.fmt.allocPrint(a, "\nBranch: worktree/{s} (from {s})\n", .{ id, head });
-        defer a.free(branch_line);
-        try std.testing.expect(std.mem.indexOf(u8, text, branch_line) != null);
-        try std.testing.expect(std.mem.indexOf(u8, text, "\nWorktree kept: it has changes (nothing was merged).\n") != null);
+        // Compare the whole result block: this child's own whole answer, its
+        // worktree and branch off the parent's HEAD, its commit and its file.
+        // Only the leading wait duration is variable, so it is not part of the
+        // result block under test.
         const wt_path = try std.fmt.allocPrint(a, "{s}/.worktrees/{s}", .{ root, id });
         defer a.free(wt_path);
         const short = try gitOut(a, wt_path, &.{ "git", "rev-parse", "--short", "HEAD" });
         defer a.free(short);
-        const commits_line = try std.fmt.allocPrint(a, "\nCommits: {s} child: {s}\n", .{ short, task });
-        defer a.free(commits_line);
-        try std.testing.expect(std.mem.indexOf(u8, text, commits_line) != null);
-        try std.testing.expect(std.mem.indexOf(u8, text, "\nFiles: shared.txt\n") != null);
+        const expected = try std.fmt.allocPrint(
+            a,
+            "\n\nscout [{s}] complete\n\nWorktree: {s} ({s})\nBranch: worktree/{s} (from {s})\nWorktree kept: it has changes (nothing was merged).\nCommits: {s} child: {s}\nFiles: shared.txt\nedited:{s}",
+            .{ id, id, wt_path, id, head, short, task, task },
+        );
+        defer a.free(expected);
+        const result_at = std.mem.indexOf(u8, text, "\n\nscout ") orelse return error.MissingWaitResult;
+        try std.testing.expectEqualStrings(expected, text[result_at..]);
 
         // The same path in this child's worktree holds this child's edit whole.
         const shared = try std.fmt.allocPrint(a, "{s}/.worktrees/{s}/shared.txt", .{ root, id });
@@ -1127,13 +1121,12 @@ test "PZZ-24 worktree: true branches from the parent's HEAD and removes a worktr
     // The child's answer, then the worktree it ran in: the branch is off the
     // parent's HEAD, the child changed nothing, so the worktree is removed and
     // its branch deleted. Nothing was merged.
-    const tail = try std.fmt.allocPrint(a, "Branch: worktree/subagent-1 (from {s})\nWorktree removed: it had no changes.\nCommits: none\nFiles: none", .{head});
-    defer a.free(tail);
-    try std.testing.expect(std.mem.startsWith(u8, got.text, "echo:quick\n\nWorktree: subagent-1 ("));
-    try std.testing.expect(std.mem.endsWith(u8, got.text, tail));
-
     const wt_path = try std.fmt.allocPrint(a, "{s}/.worktrees/subagent-1", .{root});
     defer a.free(wt_path);
+    const expected = try std.fmt.allocPrint(a, "echo:quick\n\nWorktree: subagent-1 ({s})\nBranch: worktree/subagent-1 (from {s})\nWorktree removed: it had no changes.\nCommits: none\nFiles: none", .{ wt_path, head });
+    defer a.free(expected);
+    try std.testing.expectEqualStrings(expected, got.text);
+
     try std.testing.expect(!iog.pathExistsAbsolute(wt_path));
     const branch = try gitOut(a, root, &.{ "git", "branch", "--list", "worktree/subagent-1" });
     defer a.free(branch);
