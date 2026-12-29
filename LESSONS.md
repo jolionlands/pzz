@@ -1920,3 +1920,9 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 - Bound both suffixes and count the undo record when deciding whether a short edit saves writes. Preserve all the intervening native batches.
 - Use the same cut for the forward write and rollback. Inject a short write, a sync failure and a failed rollback, then check that recovery restores the original and one retry publishes exactly once.
 - Keep passive readers out of recovery. Hold an actual exclusive lock in tests and check a leftover journal separately. A refused snapshot is insufficient evidence to classify pending data as orphaned.
+
+## Subagent worktree verification (2026-12-29)
+
+- When a reviewer finding says the branch already meets the criterion and turns time out without commits, verify the existing tests after the trunk merge instead of rewriting the implementation. Prove filtered runs are not vacuous against a non-matching filter, and pass `-Dgit-hash=<short>` on hosts without `jj`.
+- Compare exact branch lists with `git for-each-ref --format=%(refname:short)`, not `git branch --list`, which adds `*`/`+` checkout markers for branches checked out in linked worktrees.
+- Read `real-env PTY` failures against the host profile before touching code: that test uses the runner's real `HOME` with no override, so host MCP/extension startup can prevent `@path` from appearing. Re-run other PTY screen-timeout failures in isolation before calling them regressions.
