@@ -1822,7 +1822,9 @@ test "PZZ fork branches from the parent HEAD, childStatus names commits and file
     defer gone.deinit(a);
     try std.testing.expect(!gone.kept);
     try std.testing.expect(!iog.pathExistsAbsolute(clean.path));
-    const clean_branch = try gitOutIn(a, root, &.{ "git", "branch", "--list", "worktree/kid-clean" });
+    // `for-each-ref` names branches without `git branch`'s `*`/`+` checkout
+    // markers, so the deleted branch is compared as the empty list.
+    const clean_branch = try gitOutIn(a, root, &.{ "git", "for-each-ref", "--format=%(refname:short)", "refs/heads/worktree/kid-clean" });
     defer a.free(clean_branch);
     try std.testing.expectEqualStrings("", clean_branch);
 
@@ -1840,9 +1842,17 @@ test "PZZ fork branches from the parent HEAD, childStatus names commits and file
     defer kept.deinit(a);
     try std.testing.expect(kept.kept);
     try std.testing.expect(iog.pathExistsAbsolute(kid.path));
-    const kept_branch = try gitOutIn(a, root, &.{ "git", "branch", "--list", "worktree/kid-work" });
+    const kept_branch = try gitOutIn(a, root, &.{ "git", "for-each-ref", "--format=%(refname:short)", "refs/heads/worktree/kid-work" });
     defer a.free(kept_branch);
     try std.testing.expectEqualStrings("worktree/kid-work", kept_branch);
+    // The kept branch is off the parent's HEAD and nothing was merged back:
+    // the parent's HEAD is still the commit the worktree forked from.
+    const parent_head = try gitOutIn(a, root, &.{ "git", "rev-parse", "HEAD" });
+    defer a.free(parent_head);
+    try std.testing.expectEqualStrings(head, parent_head);
+    const unmerged = try gitOutIn(a, root, &.{ "git", "log", "--format=%s", "HEAD..worktree/kid-work" });
+    defer a.free(unmerged);
+    try std.testing.expectEqualStrings("", unmerged);
 
     try gitIn(a, kid.path, &.{ "git", "add", "-A" });
     try gitIn(a, kid.path, &.{ "git", "commit", "-q", "-m", "kid work" });

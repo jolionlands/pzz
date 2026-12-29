@@ -617,6 +617,11 @@ pub const ChildMode = enum {
     /// The child exits when the run arrives, without a frame: the parent's
     /// stream ends before any terminal frame.
     exit_on_run,
+
+    /// PZZ-24: the child writes and commits `shared.txt` in the directory it
+    /// was started in and answers `edited:<task>`. Two of these in two
+    /// worktrees change the same path and each answers whole.
+    edit,
 };
 
 /// Test-only: when set, ChildProc.waitRpcMs returns this error without polling.

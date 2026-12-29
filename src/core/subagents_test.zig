@@ -1082,9 +1082,22 @@ test "PZZ-24 two worktree subagents edit the same file, both answer whole and th
     const tracked = try gitOut(a, root, &.{ "git", "diff", "--name-only", "HEAD" });
     defer a.free(tracked);
     try std.testing.expectEqualStrings("", tracked);
-    const branches = try gitOut(a, root, &.{ "git", "branch", "--list", "worktree/subagent-1", "worktree/subagent-2" });
+    // `for-each-ref` names the two branches without `git branch`'s `*`/`+`
+    // checkout markers, so the two child branches are compared exactly.
+    const branches = try gitOut(a, root, &.{ "git", "for-each-ref", "--format=%(refname:short)", "refs/heads/worktree" });
     defer a.free(branches);
     try std.testing.expectEqualStrings("worktree/subagent-1\nworktree/subagent-2", branches);
+    // Each branch holds its own child's commit and is not merged into the
+    // parent: the child's commit is the only commit `HEAD..branch` names.
+    for (ids, tasks) |id, task| {
+        const range = try std.fmt.allocPrint(a, "HEAD..worktree/{s}", .{id});
+        defer a.free(range);
+        const unmerged = try gitOut(a, root, &.{ "git", "log", "--format=%s", range });
+        defer a.free(unmerged);
+        const subject = try std.fmt.allocPrint(a, "child: {s}", .{task});
+        defer a.free(subject);
+        try std.testing.expectEqualStrings(subject, unmerged);
+    }
 }
 
 test "PZZ-24 worktree: true branches from the parent's HEAD and removes a worktree the child left clean" {
