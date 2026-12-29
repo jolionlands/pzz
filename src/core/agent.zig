@@ -2998,6 +2998,7 @@ test "stub handshake run output done flow" {
         \\      null
         \\    .checkpoint_ms: ?i64
         \\      null
+        \\    .activity: bool = false
     ).expectEqual(run.msg);
 
     const out_ev = try stub.recv(Frame.init(5, .{
