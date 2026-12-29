@@ -1054,7 +1054,7 @@ pub fn parseForProject(
 
     // The RPC protocol has no way to carry a file, so an `@file` argument
     // is refused there.
-    if ((mode == .rpc or mode == .acp) and parsed.fileArgSlice().len > 0) return error.FileArgInRpcMode;
+    if (mode == .rpc and parsed.fileArgSlice().len > 0) return error.FileArgInRpcMode;
 
     // pi reads an `@file` into the message, and names the path when the file
     // is not there (`cli/file-processor.js`).
@@ -2353,7 +2353,7 @@ pub const help_text =
     \\                             Convert a retired pz session to a new Pi v3 file
     \\
     \\Options:
-    \\  -m, --mode <tui|interactive|print|text|json|rpc|acp>
+    \\  -m, --mode <tui|interactive|print|text|json|rpc>
     \\                             Select mode; text is an alias of print
     \\  -p, --print                 Headless print mode: process the prompt and exit
     \\      --tui                   Interactive terminal mode (the default)

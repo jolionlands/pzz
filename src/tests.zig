@@ -360,9 +360,6 @@ comptime {
     _ = @import("app/pi_auto_compact.zig");
     _ = @import("app/pi_rpc_history.zig");
     _ = @import("app/rpc_bash.zig");
-    // PZZ-17: the ACP agent's protocol layer and its `session/update` payloads.
-    _ = @import("app/acp.zig");
-    _ = @import("modes/acp_event.zig");
     _ = @import("app/rpc_images.zig");
     _ = @import("app/pi_rpc_models.zig");
     // UX-11/UX-39: pi's settings selector, its values and the file a change
