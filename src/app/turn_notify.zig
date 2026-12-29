@@ -511,15 +511,12 @@ test "PZZ-14: a control character in a title cannot end a sequence early" {
     const seq = (try kitty.note(.idle, dirty, 60_000)).?;
     // One sequence, one terminator, and no stray BEL or ESC inside it.
     try std.testing.expectEqualStrings("\x1b]777;notify;Deskfakeneeds;done\x1b\\", seq);
-    var esc: usize = 0;
-    var bel: usize = 0;
-    for (seq) |byte| switch (byte) {
-        0x1b => esc += 1,
-        0x07 => bel += 1,
-        else => {},
-    };
-    try std.testing.expectEqual(@as(usize, 1), esc);
-    try std.testing.expectEqual(@as(usize, 0), bel);
+    // Exactly two ESC bytes: the sequence's own opener and the closing ST. The
+    // title's own introducer and terminator are gone, so no stray ESC can open
+    // or end a sequence, and no BEL of its own can ring one.
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, seq, "\x1b"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, seq, "\x1b\\"));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, seq, "\x07"));
 
     var wt = Notifier.init(a);
     defer wt.deinit();
@@ -529,11 +526,12 @@ test "PZZ-14: a control character in a title cannot end a sequence early" {
     wt.sink = sinkOf(&wt_rec);
     const osc9 = (try wt.note(.idle, dirty, 60_000)).?;
     try std.testing.expectEqualStrings("\x1b]9;4;0;Deskfakeneeds\x07", osc9);
-    var wt_esc: usize = 0;
-    for (osc9) |byte| {
-        if (byte == 0x1b) wt_esc += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 1), wt_esc);
+    // One ESC, at byte 0: the sequence's own opener only. One BEL, at the last
+    // byte: the terminator only.
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, osc9, "\x1b"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, osc9, "\x07"));
+    try std.testing.expectEqual(@as(?usize, 0), std.mem.indexOfScalar(u8, osc9, 0x1b));
+    try std.testing.expectEqual(@as(?usize, osc9.len - 1), std.mem.indexOfScalar(u8, osc9, 0x07));
 }
 
 test "PZZ-14: the optional command runs without a shell and with the two words" {
