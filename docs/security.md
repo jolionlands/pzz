@@ -72,7 +72,8 @@ carries on top of it, because that is what Pi does
 reads the variables the user set — the owner's `bmcp-minimax` needs
 `MINIMAX_API_KEY` — and a server that is not careful with them sees the rest
 of the environment too. The approval gate in front of a server's tools
-(`pz mcp approve`) is what stands between a configured server and a call; a
+([the question in the TUI, or `pz mcp approve`](mcp.md#the-approval)) is what
+stands between a configured server and a call; a
 server of the BMCP route stands in for extension code that Pi runs in the
 agent's own process, with the same environment and no approval of its own.
 

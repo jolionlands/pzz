@@ -121,6 +121,30 @@ fn corpusAllocationCase(fail: std.mem.Allocator, path: []const u8) !void {
     try std.testing.expectEqual(@as(usize, 1), corpus.observations.len);
 }
 
+test "IO-29 corpus checks session locks but leaves pending buffer JSON alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try iog.realpathAlloc(a, tmp.dir, ".");
+    try iog.makePath(tmp.dir, "pi-blackhole");
+    try iog.writeFile(tmp.dir, "pi-blackhole/id-pending.json", "{}");
+    try iog.writeFile(tmp.dir, "pi-blackhole/id-pending.json.lock", "unrelated");
+    try iog.writeFile(tmp.dir, "s.jsonl", final_session);
+    const opts: corpus_mod.Options = .{ .cwd = "/work", .session_dir = root, .agent_dir = root };
+    const corpus = try corpus_mod.build(a, opts, .{});
+    try std.testing.expectEqual(@as(usize, 1), corpus.observations.len);
+    {
+        const writer = try tmp.dir.openFile(iog.get(), "s.jsonl", .{ .mode = .read_write });
+        defer writer.close(iog.get());
+        try writer.lock(iog.get(), .exclusive);
+        try std.testing.expectError(error.SessionBusy, corpus_mod.build(a, opts, .{}));
+    }
+    try iog.writeFile(tmp.dir, "s.jsonl.lock", "pending");
+    try std.testing.expectError(error.SessionBusy, corpus_mod.build(a, opts, .{}));
+}
+
 test "P17 loop final corpus scanning propagates allocation failures" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

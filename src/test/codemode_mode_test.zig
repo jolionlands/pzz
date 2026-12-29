@@ -333,7 +333,7 @@ test "CM8 mode: +codemode in defaultTools or --tools activates it" {
 /// A gate that allows everything: the mock server's tools are read, never called.
 const Approval = struct {
     gate: mcp_manager.Gate = .{ .vt = &mcp_manager.Gate.Bind(@This(), decide).vt },
-    fn decide(_: *@This(), _: []const u8, _: []const u8) !mcp_manager.Decision {
+    fn decide(_: *@This(), _: mcp_manager.Request) !mcp_manager.Decision {
         return .allow_once;
     }
 };

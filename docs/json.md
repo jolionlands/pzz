@@ -7,8 +7,25 @@ object per line, UTF-8.
 pz --mode json "summarize this repo"
 ```
 
-With no prompt, the mode reads the standard input and takes one prompt per
-line.
+A prompt on the standard input is one message, however many lines it has:
+
+```sh
+pz --mode json -p < task.md
+```
+
+`-p` asks for one turn, so pz reads the pipe to its end (4 MiB at most), sends
+it as one message and exits. A Pi profile run reads a pipe that way without
+`-p` too, as Pi does. A prompt on the command line wins, and the pipe is then
+left alone. An empty pipe prompts nothing: a Pi profile run writes the session
+header and ends, a native run fails.
+
+### One prompt per line
+
+`pz --mode json` with no prompt and no `-p` takes one prompt per line, so a
+script or a person can send the next one after reading the answer to the last.
+That holds for a native run and, in a Pi profile, for a terminal, which Pi does
+not read at all. Blank lines are skipped and a line is 64 KiB at most. A program
+that drives a conversation is better served by [RPC mode](rpc-mode.md).
 
 ## Reading a Pi stream
 

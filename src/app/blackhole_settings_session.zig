@@ -8,6 +8,51 @@ const Allocator = std.mem.Allocator;
 
 pub const entry_type = "session-config-pi-blackhole";
 
+/// Pi preserves numeric spellings as number_string. Decode only the winning
+/// layer into native settings values and give the caller ownership of nested
+/// data even when the editor closes the document immediately.
+pub fn configForLeaf(arena: Allocator, doc: *const pi.Session) !std.json.ObjectMap {
+    const config = try selectedConfig(doc.owner, doc);
+    if (config.count() == 0) return .empty;
+    const raw = try std.json.Stringify.valueAlloc(arena, Value{ .object = config }, .{});
+    defer arena.free(raw);
+    const owned = try std.json.parseFromSliceLeaky(Value, arena, raw, .{ .allocate = .alloc_always });
+    return owned.object;
+}
+
+/// Borrow the latest settings at the closest ancestor of the active leaf.
+/// Index only overrides. Ordinary sessions need no extra storage, regardless
+/// of branch length. Saved settings may target an entry on a different branch.
+fn selectedConfig(scratch: Allocator, doc: *const pi.Session) !std.json.ObjectMap {
+    var targets: std.StringHashMapUnmanaged(?std.json.ObjectMap) = .empty;
+    defer targets.deinit(scratch);
+    for (doc.entries.items) |*entry| {
+        if (!std.mem.eql(u8, entry.customType() orelse "", entry_type)) continue;
+        const data = entry.field("data") orelse return error.InvalidSessionConfig;
+        if (data != .object) return error.InvalidSessionConfig;
+        const target = data.object.get("leafId") orelse return error.InvalidSessionConfig;
+        if (target != .string) return error.InvalidSessionConfig;
+        // A malformed config matters only at the selected target. An invalid
+        // earlier record there must still fail even if a later one is valid.
+        const slot = try targets.getOrPut(scratch, target.string);
+        if (slot.found_existing and slot.value_ptr.* == null) continue;
+        slot.value_ptr.* = switch (data.object.get("config") orelse .null) {
+            .object => |values| values,
+            else => null,
+        };
+    }
+    if (targets.count() == 0) return .empty;
+    var id = Source.leaf(doc);
+    var seen: usize = 0;
+    while (id) |current| : (seen += 1) {
+        if (seen >= doc.entries.items.len) return error.InvalidSessionConfigChain;
+        if (targets.get(current)) |values| return values orelse error.InvalidSessionConfig;
+        const entry = doc.findEntry(current) orelse break;
+        id = entry.parentId();
+    }
+    return .empty;
+}
+
 /// One run's session scope. Identity follows the live session ID; an unsaved
 /// session keeps its config until its first real entry can carry it.
 pub const Source = struct {
@@ -43,7 +88,7 @@ pub const Source = struct {
     fn document(self: *Source) !?pi.Session {
         var dir = try iog.cwd().openDir(iog.get(), self.dir_path, .{});
         defer dir.close(iog.get());
-        return core.session.document.load(self.alloc, dir, self.sid.*) catch |err| switch (err) {
+        return core.session.document.loadSummary(self.alloc, dir, self.sid.*) catch |err| switch (err) {
             error.FileNotFound => null,
             else => return err,
         };
@@ -104,38 +149,7 @@ pub const Source = struct {
             return parsed.object;
         }
         const doc = if (loaded) |*value| value else return .empty;
-        var chain: std.ArrayList([]const u8) = .empty;
-        defer chain.deinit(arena);
-        var id = leaf(doc);
-        while (id) |current| {
-            if (chain.items.len > doc.entries.items.len) return error.InvalidSessionConfigChain;
-            try chain.append(arena, current);
-            const entry = doc.findEntry(current) orelse break;
-            id = entry.parentId();
-        }
-        var config: std.json.ObjectMap = .empty;
-        for (chain.items) |ancestor| {
-            var latest: ?std.json.ObjectMap = null;
-            for (doc.entries.items) |entry| {
-                if (!std.mem.eql(u8, entry.customType() orelse "", entry_type)) continue;
-                const data = entry.field("data") orelse return error.InvalidSessionConfig;
-                if (data != .object) return error.InvalidSessionConfig;
-                const target = data.object.get("leafId") orelse return error.InvalidSessionConfig;
-                if (target != .string) return error.InvalidSessionConfig;
-                if (!std.mem.eql(u8, target.string, ancestor)) continue;
-                const value = data.object.get("config") orelse return error.InvalidSessionConfig;
-                if (value != .object) return error.InvalidSessionConfig;
-                latest = value.object;
-            }
-            if (latest) |values| {
-                config = values;
-                break;
-            }
-        }
-        const raw = try std.json.Stringify.valueAlloc(arena, Value{ .object = config }, .{});
-        defer arena.free(raw);
-        const owned = try std.json.parseFromSliceLeaky(Value, arena, raw, .{ .allocate = .alloc_always });
-        return owned.object;
+        return configForLeaf(arena, doc);
     }
 
     pub fn session(self: *Source) st.Session {

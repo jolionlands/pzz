@@ -30,7 +30,7 @@
 //! read loop beside `listing.Scan`. The chunk size is shared.
 const std = @import("std");
 const iog = @import("iog");
-const secure = @import("../fs_secure.zig");
+const append_log = @import("append_log.zig");
 const listing = @import("listing.zig");
 const Allocator = std.mem.Allocator;
 
@@ -129,7 +129,7 @@ pub const Builder = struct {
     chunk: [chunk_len]u8 = undefined,
 
     pub fn open(alloc: Allocator, dir: std.Io.Dir, name: []const u8) !*Builder {
-        const file = try secure.openConfined(dir, name, .{ .mode = .read_only });
+        const file = try append_log.openView(dir, name);
         errdefer file.close(iog.get());
         const self = try Builder.start(alloc, file);
         self.owned = true;
