@@ -49227,12 +49227,13 @@ test "UX3 /changelog returns changelog text" {
     var bg_mgr = try bg.Manager.init(alloc);
     defer bg_mgr.deinit();
     var ctl_audit = RuntimeCtlAudit{ .hooks = .{} };
-    var out_buf: [4096]u8 = undefined;
-    var w_out_fbs = std.Io.Writer.fixed(&out_buf);
+    // The changelog grows with every change, so its text has no fixed size.
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
 
-    const got = try slashHelper(alloc, "/changelog", &sid, &model, &model_owned, &provider, &provider_owned, &pol, &tools_rt, &bg_mgr, null, true, &w_out_fbs, &ctl_audit);
+    const got = try slashHelper(alloc, "/changelog", &sid, &model, &model_owned, &provider, &provider_owned, &pol, &tools_rt, &bg_mgr, null, true, &out.writer, &ctl_audit);
     try std.testing.expectEqual(CmdRes.handled, got);
-    try std.testing.expect(std.mem.indexOf(u8, w_out_fbs.buffered(), "What's New") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "What's New") != null);
 
     // UX-55: a Pi-profile run prints pi's chat-container document instead
     // (`interactive-mode.js:5643-5648`), which is the whole changelog and so
