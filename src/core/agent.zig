@@ -206,6 +206,10 @@ pub const Activity = struct {
     tools: u32 = 0,
     /// Tokens of the child's latest provider request, answer included.
     tokens: u64 = 0,
+
+    /// The `tool` of a child that waits to send a failed request again. The
+    /// `detail` says when and why.
+    pub const retrying = "retry";
 };
 
 pub const Cancel = struct {
@@ -643,6 +647,11 @@ pub const ChildMode = enum {
     /// (`def|profile|model|thinking|mode|system_prompt`), so a test can see
     /// what the parent resolved.
     echo_def,
+
+    /// The prompt says what the child does, so that one workflow can have
+    /// agents that answer, fail and hang: `SAY:<text to the end of the line>`,
+    /// `DIE`, `HANG`, `REFUSE` (its model takes no such request); anything else answers `model|thinking|exclude_tools`.
+    scripted,
 
     /// The child exits when the run arrives, without a frame: the parent's
     /// stream ends before any terminal frame.

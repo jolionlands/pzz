@@ -1934,3 +1934,27 @@ A result's details are read by other programs too. Pi's row for `subagent` takes
 Prove that a new test runs: read its name in the list the test binary prints. A narrow filter also drops the tests that import a file, and with them the tests inside it. So `web_access.zig` ran in the full suite and not under `-Dtest-filter="PZZ parallel"`, and a check with the fix taken out passed because the test was not there. Register such a file in `src/tests.zig`.
 
 Run the tests with a real parent and child on Windows before an install. The change that lets a json run read its prompt from stdin asked "is stdin a terminal?" also in runs that had a prompt. The stdin of a child is its channel, a thread is reading it, and on Windows the question waits for that read: no agent started. The Linux suite was green, the Windows jobs of the workflow were skipped, and `P20-C actual parent and child` hangs there on the first try.
+
+## What the model is told, and workflows (2026-12-30)
+
+Read the whole request a run sends before you change what the model does. A capture of one "hi" was 127 KB: the prompt said Pi and pointed to Pi's documentation, two skills taught options that `subagent` refuses, and `subagent` itself said that it "has no workflows". A model that is asked for a workflow and reads that does not start one. Text that says what a tool is not teaches the model the word and closes the door.
+
+Port a package's tool and its skills together. A skill is part of the interface: when the tool is pz's, the skill of the original describes another one.
+
+Do not list part of a catalogue. The cheapest tools that fit were mouse clicks and key presses, and the model took them for all there was. List everything, or say how to search.
+
+A tool that is only declared after a search needs the search. Turning a tool `deferred` has to switch on `tool_search` in the same change.
+
+A call that the script does not wait for can still be waiting when the script ends. `log()` right before `return` was lost until the host read the calls that were left.
+
+A limit that other parts of the session share is not an error of the one that meets it. Agents of a workflow wait for a free place.
+
+Zig 0.17 has no `**` for arrays and strings.
+
+Try a feature with the real profile and the real default model before it counts as done. The unit, screen and keyboard tests of the workflow tool were green while a real workflow stood still for ten minutes: the profile's model tier pointed at a route that refused every request with tools, the retries hid it, and the strip said "Thinking".
+
+Show a wait as a wait, with its reason. Pass the server's words up through every layer, from the child to the row.
+
+Test the odd value end to end. "Return a list nested 300 deep" found text that outlived the engine it came from. The review had read past it.
+
+Check the layout of a shared file against the package that is installed, not against one file in the profile. The one saved workflow at hand had been written by hand.

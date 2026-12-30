@@ -280,6 +280,59 @@ numbers them, as in `2/3 review`, and the chat gets a line for each step
 that is done. The editor stays available, and Esc stops the step and with it
 the workflow.
 
+## Workflows
+
+A workflow is a script that gives parts of a task to several agents and
+combines their answers. Ask for one in plain words:
+
+```text
+Make a workflow that reviews my changes for bugs, speed and tests, checks
+every finding, and save it as review.
+```
+
+The model writes the script and runs it with the `workflow` tool. While it
+runs, the strip shows its name, its phase and how many agents are done, with
+the agents below by the name the script gives them:
+
+```text
+ ⠹ review · Check, 2 of 2 · 3 of 5 agents done        F6 details  Esc stop
+ ├ bug 1    6 tools · 18.2k · 21s
+ └ bug 2    4 tools · 15.9k · 20s
+```
+
+The chat keeps one entry with the phases, each agent's outcome and the start
+of the result. **Ctrl+O** shows the script and the whole result.
+
+`/workflows` lists the saved workflows and the ones of this session.
+`/workflows review` runs a saved one, and words after the name reach the
+script as `args`. Esc stops the workflow and its agents. A workflow in the
+background stops with `/subagents-stop workflow-1`.
+
+A script is JavaScript in a sandbox without files, network or imports. It
+has `agent`, `parallel`, `pipeline`, `phase`, `log`, `args`, `cwd`,
+`workflow` and the helpers `verify`, `judgePanel`, `retry`, `gate`,
+`loopUntilDry` and `completenessCheck`. pz shares these files with the
+`pi-dynamic-workflows` package. They are in `~/.pi/workflows`, or in the
+`workflows` folder of a profile of its own:
+
+| File | What it sets |
+| --- | --- |
+| `saved/<name>.json` | A saved workflow. A save over one keeps the old one as `<name>.json.bak` |
+| `projects/<project>/saved/<name>.json` | The same for one project. It comes first |
+| `model-tiers.json` | The model behind `tier`. An agent that names no model, tier or type uses `medium` |
+| `settings.json` | `defaultAgentRetries`, `defaultConcurrency`, `defaultAgentTimeoutMs`, `defaultTokenBudget`, `excludeSubagentTools` |
+
+A project's own `model-tiers.json` and `settings.json` are not read, and
+neither is `.pi/workflows` inside a project: a cloned repository could
+put its own script under a name you know.
+
+An agent works in the project folder and knows only its prompt. The options
+`isolation`, `thread` and `cwd`, and `checkpoint()`, are refused with a
+message that says what to do in their place. A model that refuses an agent's
+request is not asked again. The result says which model and which tier it was.
+
+## Workflows on the hub
+
 A call that starts or reads a workflow on the hub shows its goal, a progress
 bar and its tasks instead of JSON. Ctrl+O adds the full result.
 

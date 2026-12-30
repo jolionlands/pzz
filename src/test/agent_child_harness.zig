@@ -20,6 +20,7 @@ const Mode = enum {
     silent,
     refine,
     echo_def,
+    scripted,
     exit_on_run,
 };
 
@@ -77,6 +78,19 @@ pub fn main(init: std.process.Init) !void {
         switch (frame.msg) {
             .hello => {},
             .run => |run| {
+                if (mode == .scripted) {
+                    if (std.mem.indexOf(u8, run.prompt, "DIE") != null) return;
+                    if (std.mem.indexOf(u8, run.prompt, "HANG") != null) continue;
+                    if (std.mem.indexOf(u8, run.prompt, "REFUSE") != null) {
+                        try writeFrame(alloc, &rpc.interface, seq, .{ .err = .{
+                            .id = run.id,
+                            .code = "provider",
+                            .message = "503: {\"message\":\"No providers with tools available\",\"type\":\"invalid_request_error\"}",
+                        } });
+                        seq += 1;
+                        continue;
+                    }
+                }
                 switch (mode) {
                     .exit_on_run => return,
                     .silent => {
@@ -129,6 +143,10 @@ pub fn main(init: std.process.Init) !void {
                         }
                         const txt = switch (mode) {
                             .echo, .usage => try std.fmt.allocPrint(alloc, "echo:{s}", .{run.prompt}),
+                            .scripted => if (std.mem.indexOf(u8, run.prompt, "SAY:")) |at| blk: {
+                                const rest = run.prompt[at + "SAY:".len ..];
+                                break :blk try alloc.dupe(u8, rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len]);
+                            } else try std.fmt.allocPrint(alloc, "{s}|{s}|{s}", .{ run.model orelse "", run.thinking orelse "", run.exclude_tools orelse "" }),
                             .fd_report, .fd_report_before_close => try listOpenFdsAlloc(alloc),
                             .pgid_report => try pgidReportAlloc(alloc),
                             .refine => try refineAnswerAlloc(alloc, run.prompt),

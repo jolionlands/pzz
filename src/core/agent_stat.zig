@@ -46,12 +46,17 @@ pub const Stat = struct {
     err: []const u8 = "",
 };
 
+/// One workflow of a wait for all jobs.
+pub const FlowStat = struct { id: []const u8 = "", name: []const u8 = "", state: State = .running, agents: u32 = 0 };
+
 /// The details of a `subagent` or `bg_wait` result.
 pub const Details = struct {
     agents: []const Stat = &.{},
     /// Pi's own row for these tools takes the length of `results`, so a session
     /// that is opened there needs the list. pz's records are in `agents`.
     results: []const bool = &.{},
+    /// The workflows a wait for all jobs waited for.
+    workflows: []const FlowStat = &.{},
     /// `bg_wait` stopped waiting while these agents kept working.
     gave_up: bool = false,
 };
@@ -103,6 +108,10 @@ fn firstLine(text: []const u8) []const u8 {
 
 /// The details JSON of a result about `jobs`, owned by `alloc`.
 pub fn json(alloc: Allocator, jobs: []const *subagents.Job, gave_up: bool) Allocator.Error![]u8 {
+    return waitJson(alloc, jobs, &.{}, gave_up);
+}
+
+pub fn waitJson(alloc: Allocator, jobs: []const *subagents.Job, flows: []const FlowStat, gave_up: bool) Allocator.Error![]u8 {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const stats = try arena.allocator().alloc(Stat, jobs.len);
@@ -114,5 +123,5 @@ pub fn json(alloc: Allocator, jobs: []const *subagents.Job, gave_up: bool) Alloc
         stat.tool = "";
         stat.detail = "";
     }
-    return std.json.Stringify.valueAlloc(alloc, Details{ .agents = stats, .gave_up = gave_up }, .{});
+    return std.json.Stringify.valueAlloc(alloc, Details{ .agents = stats, .workflows = flows, .gave_up = gave_up }, .{});
 }

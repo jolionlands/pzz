@@ -113,3 +113,49 @@ pub const HostCall = struct {
     name: []const u8,
     args_json: ?[]const u8,
 };
+
+/// JavaScript cuts a text between the two halves of an emoji, and its JSON then
+/// has a half as `\ud83d`, which is no character: a strict reader refuses the
+/// whole text. Returns a copy with the replacement character in its place, or
+/// null when there is nothing to repair.
+pub fn repairedJson(a: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!?[]u8 {
+    var out: ?[]u8 = null;
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, text, i, '\\')) |at| {
+        const unit = escape(text, at) orelse {
+            i = at + 2;
+            if (i >= text.len) break;
+            continue;
+        };
+        i = at + 6;
+        if (unit < 0xD800 or unit >= 0xE000) continue;
+        if (unit < 0xDC00) if (escape(text, i)) |low| if (low >= 0xDC00 and low < 0xE000) {
+            i += 6;
+            continue;
+        };
+        if (out == null) out = try a.dupe(u8, text);
+        @memcpy(out.?[at + 2 ..][0..4], "fffd");
+    }
+    return out;
+}
+
+/// The code unit of a `\uXXXX` that starts at `at`.
+fn escape(text: []const u8, at: usize) ?u16 {
+    if (at + 6 > text.len or text[at] != '\\' or text[at + 1] != 'u') return null;
+    return std.fmt.parseInt(u16, text[at + 2 ..][0..4], 16) catch null;
+}
+
+test "CM repaired JSON: only a half of a pair is replaced" {
+    const a = std.testing.allocator;
+    for ([_][2][]const u8{
+        .{ "\"\\ud83d\"", "\"\\ufffd\"" },
+        .{ "\"\\ude00 \\uD83D\\u0041\"", "\"\\ufffd \\ufffd\\u0041\"" },
+        .{ "\"\\ud83d\\ud83d\\ude00\"", "\"\\ufffd\\ud83d\\ude00\"" },
+    }) |case| {
+        const got = (try repairedJson(a, case[0])).?;
+        defer a.free(got);
+        try std.testing.expectEqualStrings(case[1], got);
+    }
+    for ([_][]const u8{ "\"\\ud83d\\ude00\"", "\"\\\\ud83d\"", "\"plain\\n\"", "\\", "\"\\u12" }) |fine|
+        try std.testing.expect(try repairedJson(a, fine) == null);
+}

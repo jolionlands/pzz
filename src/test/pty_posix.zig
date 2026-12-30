@@ -5099,6 +5099,139 @@ test "B5-REFRESH PTY: /hub-refresh reads the hub's live catalog and reports its 
     try std.testing.expect(std.mem.indexOf(u8, cache, "qwen4-35b-a3b") != null);
 }
 
+test "WORKFLOW PTY: the model calls the tool, the chat shows the phases and the model gets the result" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    // The second request carries the tool's result, and only then does the
+    // model answer.
+    const provider_cmd =
+        "req=$(cat); " ++
+        "if printf '%s' \"$req\" | grep -q 'sum is 42'; then " ++
+        "printf 'text:it said forty-two\\nstop:done\\n'; " ++
+        "else printf '%s\\n' " ++
+        "'tool_call:call_1|workflow|{\"script\":\"export const meta = { name: `add_up`, description: `Adds two numbers`, phases: [`Add`, `Tell`] }; phase(`Add`); const n = args.a + args.b; phase(`Tell`); return `sum is ${n}`\",\"args\":{\"a\":40,\"b\":2},\"save\":true}' " ++
+        "'stop:tool'; fi";
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "go\r" },
+        .{ .wait_for = .{ .text = "it said forty-two", .timeout_ms = 30000 } },
+        .{ .snapshot = "chat" },
+        .{ .inject = "/workflows\r" },
+        .{ .wait_for = .{ .text = "In this session:", .visible = true } },
+        .{ .snapshot = "list" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", provider_cmd }, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    const chat = out.snapshots[0].grid;
+    errdefer std.debug.print("{s}\n", .{chat});
+    for ([_][]const u8{ "\u{2713} Workflow add_up  Adds two numbers", "  Add", "  Tell", "Done", "sum is 42" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, chat, part) != null);
+    try std.testing.expect(std.mem.indexOf(u8, chat, "export const") == null);
+    const list = out.snapshots[1].grid;
+    try std.testing.expect(std.mem.indexOf(u8, list, "- add_up: Adds two numbers") != null);
+    try std.testing.expect(std.mem.indexOf(u8, list, "- workflow-1 add_up \u{b7} done \u{b7} 0 agents") != null);
+}
+
+test "WORKFLOW PTY: /workflows runs a saved script live, with its phase and progress above the editor" {
+    try savedWorkflow(false);
+}
+
+test "WORKFLOW PTY: Esc stops a saved script and its agent" {
+    try savedWorkflow(true);
+}
+
+fn savedWorkflow(stop: bool) !void {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    const SlowSse = @import("pty_stream_test.zig").SlowSse;
+    var stub = SlowSse{
+        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+        .serves = if (stop) 1 else 2,
+        .words = &.{"worker-finished"},
+        .gap_ms = 10,
+        .header_delay_ms = if (stop) 5000 else 1500,
+    };
+    defer stub.server.deinit(iog.get());
+    const models = try std.fmt.allocPrint(
+        alloc,
+        "{{\"providers\":{{\"stub\":{{\"baseUrl\":\"http://127.0.0.1:{d}/v1\",\"api\":\"openai-completions\",\"apiKey\":\"test\"," ++
+            "\"models\":[{{\"id\":\"stub-1\",\"contextWindow\":32000,\"maxTokens\":4096}}]}}}}}}",
+        .{stub.port()},
+    );
+    defer alloc.free(models);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+    try tmp.dir.createDirPath(iog.get(), "profile/workflows/saved");
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/workflows/saved/survey.json", .data =
+        \\{"name":"survey","description":"Look, then judge","scriptPath":"survey.js"}
+    });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/workflows/saved/survey.js", .data =
+        \\export const meta = { name: 'survey', description: 'Look, then judge', phases: [{ title: 'Look' }, { title: 'Judge' }] }
+        \\phase('Look')
+        \\const seen = await agent(`Look at ${args}`, { label: 'look around' })
+        \\phase('Judge')
+        \\const said = await agent(`Judge: ${seen}`, { label: 'judge it', agentType: 'worker' })
+        \\return `The verdict: ${said}`
+    });
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&stub});
+    defer stub.pokeJoin(thread);
+    ux11PinScreen(110, 30);
+    defer ux11RestoreScreen();
+    const start = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "/workflows survey the docs\r" },
+        .{ .wait_for = .{ .text = "survey \u{b7} Look, 1 of 2 \u{b7} 0 of 1 agent done", .visible = true, .timeout_ms = 10000 } },
+        .{ .wait_for = .{ .text = "look around #1", .visible = true } },
+        .{ .snapshot = "live" },
+    };
+    const finish = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Judge, 2 of 2 \u{b7} 1 of 2 agents done", .visible = true, .timeout_ms = 10000 } },
+        .{ .wait_for = .{ .text = "The verdict: worker-finished", .visible = true, .timeout_ms = 10000 } },
+        .{ .snapshot = "over" },
+        .{ .inject = "\x03\x03" },
+    };
+    const halt = [_]InteractiveStep{
+        .{ .inject = "a draft" },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "was stopped before it finished", .visible = true, .timeout_ms = 10000 } },
+        .{ .snapshot = "over" },
+        .{ .inject = "\x03\x03\x03" },
+    };
+    var steps: std.ArrayListUnmanaged(InteractiveStep) = .empty;
+    defer steps.deinit(alloc);
+    try steps.appendSlice(alloc, &start);
+    try steps.appendSlice(alloc, if (stop) &halt else &finish);
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, steps.items);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Esc stop") != null);
+    const over = out.snapshots[1].grid;
+    errdefer std.debug.print("{s}\n", .{over});
+    try std.testing.expect(std.mem.indexOf(u8, over, if (stop) "a draft" else "Workflow \"survey\" finished (2 agents, ") != null);
+}
+
 test "PZZ fleet PTY live background F6 opens in a draft, inspects and follows completion" {
     try pzzLiveFleet(.background);
 }

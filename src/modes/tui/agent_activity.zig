@@ -7,6 +7,10 @@
 //!     │   Writing the answer
 //!     └ ✓ reviewer #3  Check the branch                    Done · 88.4k · 4m02s
 //!
+//! While a workflow runs, the headline is its name, phase and progress:
+//!
+//!     ⠹ review_changes · Check, 2 of 2 · 3 of 5 agents done
+//!
 //! A row copies what it shows, so it never borrows from a job. The second line
 //! of an agent goes first when the screen is short, then whole agents.
 const std = @import("std");
@@ -14,6 +18,7 @@ const iog = @import("iog");
 const agents = @import("../../core/subagents.zig");
 const agent_stat = @import("../../core/agent_stat.zig");
 const short_text = @import("../../core/short_text.zig");
+const workflow = @import("../../core/workflow.zig");
 const view = @import("agent_view.zig");
 const spinner = @import("spinner.zig");
 const wc = @import("wcwidth.zig");
@@ -119,19 +124,45 @@ pub const Activity = struct {
     /// Agents of each state, the ones without a row included.
     totals: [@typeInfo(State).@"enum".field_names.len]u16 = @splat(0),
     spin: u8 = 0,
+    flow: Flow = .{},
+
+    /// The workflow in the headline: the newest one that runs.
+    const Flow = struct {
+        name: short_text.Short(64) = .{},
+        phase: short_text.Short(60) = .{},
+        at: u8 = 0,
+        of: u8 = 0,
+        done: u32 = 0,
+        all: u32 = 0,
+    };
 
     pub fn capture(run: *agents.Run, now: i64, key: []const u8) Activity {
         var result = Activity{ .key = key };
         run.mu.lockUncancelable(iog.get());
         defer run.mu.unlock(iog.get());
         for (run.jobs.items) |job| result.add(job, now);
+        for (run.flows.items) |flow| result.lead(flow);
         return result;
+    }
+
+    pub fn lead(self: *Activity, flow: *workflow.Flow) void {
+        if (!flow.getState().live()) return;
+        flow.hold();
+        defer flow.release();
+        self.flow = .{ .name = flow.name, .of = flow.phase_count, .all = @intCast(flow.members.items.len + flow.queued) };
+        if (flow.phase != workflow.no_phase) {
+            self.flow.phase = flow.phases[flow.phase];
+            self.flow.at = flow.phase + 1;
+        }
+        for (flow.members.items) |member| self.flow.done += @intFromBool(member.job.getState().terminal());
     }
 
     pub fn add(self: *Activity, job: *agents.Job, now: i64) void {
         var live: agents.Live = undefined;
         const stat = agent_stat.of(job, &live, now);
         const finished = !stat.state.live();
+        // The chat entry of a workflow lists the agents that ended.
+        if (finished and job.flow != null) return;
         const ended = if (finished) job.ended_ms orelse job.started_ms else now;
         if (finished and (now < ended or now - ended >= recent_ms)) return;
         // Working agents first in the order they started, then the ones that
@@ -145,11 +176,13 @@ pub const Activity = struct {
         self.count = @min(self.count + 1, max_rows);
         var i = self.count - 1;
         while (i > at) : (i -= 1) self.rows[i] = self.rows[i - 1];
+        // An agent of a workflow is known by what the script calls it.
+        const own = job.flow != null and stat.title.len != 0;
         self.rows[at] = .{
             .state = stat.state,
-            .name = .from(stat.agent),
+            .name = .from(if (own) stat.title else stat.agent),
             .id = .from(view.shortId(stat.id)),
-            .title = .from(stat.title),
+            .title = .from(if (own) "" else stat.title),
             .tool = .from(stat.tool),
             .detail = .from(stat.detail),
             .tools = stat.tools,
@@ -162,7 +195,7 @@ pub const Activity = struct {
 
     /// Moves the spinner while an agent works, so an idle screen stays idle.
     pub fn step(self: *Activity, now: i64) void {
-        self.spin = if (self.running() == 0) 0 else @intCast(@mod(@divFloor(now, spin_ms), spinner.chars.len));
+        self.spin = if (self.running() == 0 and self.flow.name.len == 0) 0 else @intCast(@mod(@divFloor(now, spin_ms), spinner.chars.len));
     }
 
     fn total(self: *const Activity, state: State) usize {
@@ -190,7 +223,9 @@ pub const Activity = struct {
     /// lines and the blank row that sets it off from the chat, and it always
     /// leaves four rows of the chat.
     pub fn height(self: *const Activity, width: usize, room: usize) usize {
-        if (width < 28 or self.count == 0 or room < 5) return 0;
+        if (width < 28 or room < 5) return 0;
+        // A workflow can be between two agents: its headline stays.
+        if (self.count == 0) return if (self.flow.name.len != 0) 1 else 0;
         const short = self.count + 1;
         const tall = short + self.speaking() + 1;
         if (width >= 48 and tall <= room * 2 / 5) return tall;
@@ -219,12 +254,17 @@ pub const Activity = struct {
         const bad = self.total(.failed) + self.total(.timed_out);
         var x: usize = 1;
         var glyph: [4]u8 = undefined;
-        const mark = if (busy != 0) spinner.utf8(self.spin, &glyph) else if (bad != 0) "\u{2717}" else if (self.total(.canceled) != 0) "\u{25a0}" else "\u{2713}";
-        const head: ui.Tone = if (busy != 0) .accent else if (bad != 0) .err else if (self.total(.canceled) != 0) .warning else .success;
+        const works = busy != 0 or self.flow.name.len != 0;
+        const mark = if (works) spinner.utf8(self.spin, &glyph) else if (bad != 0) "\u{2717}" else if (self.total(.canceled) != 0) "\u{25a0}" else "\u{2713}";
+        const head: ui.Tone = if (works) .accent else if (bad != 0) .err else if (self.total(.canceled) != 0) .warning else .success;
         x += try ui.put(frame, x, y, w, mark, ui.style(head)) + 1;
 
         const keys_w = self.keysWidth(w);
         const limit = w -| (keys_w + 1);
+        if (self.flow.name.len != 0) {
+            try self.drawFlow(frame, x, y, limit);
+            return self.drawKeys(frame, w - keys_w, y, w >= 60);
+        }
         // Trouble comes first when not every count fits.
         const wide = [_]Part{
             .{ .n = busy, .said = "running", .tone = .accent_bold },
@@ -240,6 +280,22 @@ pub const Activity = struct {
             _ = try self.drawParts(frame, x, y, limit, &narrow, false);
         }
         try self.drawKeys(frame, w - keys_w, y, w >= 60);
+    }
+
+    fn drawFlow(self: *const Activity, frame: *ui.Frame, from: usize, y: usize, limit: usize) !void {
+        var x = from;
+        x += try clip(frame, x, y, limit, self.flow.name.text(), ui.style(.accent_bold));
+        var buf: [96]u8 = undefined;
+        if (self.flow.phase.len != 0) {
+            const text = if (self.flow.of > 1)
+                try std.fmt.bufPrint(&buf, " \u{b7} {s}, {d} of {d}", .{ self.flow.phase.text(), self.flow.at, self.flow.of })
+            else
+                try std.fmt.bufPrint(&buf, " \u{b7} {s}", .{self.flow.phase.text()});
+            x += try clip(frame, x, y, limit, text, ui.style(.text));
+        }
+        if (self.flow.all == 0) return;
+        const text = try std.fmt.bufPrint(&buf, " \u{b7} {d} of {d} agent{s} done", .{ self.flow.done, self.flow.all, if (self.flow.all == 1) "" else "s" });
+        if (x + wc.strwidth(text) <= limit) _ = try ui.put(frame, x, y, limit, text, ui.style(.dim));
     }
 
     fn partsWidth(parts: []const Part, noun: bool) usize {

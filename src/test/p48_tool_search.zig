@@ -595,8 +595,7 @@ fn p41Loaded(a: std.mem.Allocator, details: []const u8) ![]const []const u8 {
 }
 
 // The owner's Hub extension registers four rarely used admin tools with
-// `exposure: "deferred"` (`workflow-tools.ts:26-38`: "registered but not declared until
-// tool_search finds them"). Pi 1.4.0 then
+// `exposure: "deferred"`: registered but not declared until `tool_search` finds them. Pi 1.4.0 then
 //
 // - leaves such a tool out of the active set when it registers and when a `--tools` pattern
 //   matches it (`_isActivatedOnRegistration`, `_isDeclarable`, `agent-session.js:2927-2940`,
@@ -606,7 +605,7 @@ fn p41Loaded(a: std.mem.Allocator, details: []const u8) ![]const []const u8 {
 //   (`searchAndLoad`, `extensions/tool-search/tool.js:141-149`);
 // - hides, with `codemode.mode = "only"`, the declarations of direct tools only
 //   (`hiddenDeclarations`, `extensions/codemode/tool.js:236-240`).
-test "P41-hub-deferred: the four Hub admin tools are registered, and a request declares them only once the run names them or tool_search loads them" {
+test "P41-hub-deferred: the rarely used Hub tools are registered, and a request declares them only once the run names them or tool_search loads them" {
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -647,14 +646,17 @@ test "P41-hub-deferred: the four Hub admin tools are registered, and a request d
 
     const Case = struct { label: []const u8, defaults: ?[]const []const u8 = null, flags: pi_mode.ToolFlags = .{}, full: bool = true };
     for ([_]Case{
-        // A pattern matches the four, and Pi still leaves them inactive.
+        // A pattern matches them, and they stay inactive.
         .{ .label = "--tools read,tool_search,hub_*", .flags = .{ .tools_raw = "read,tool_search,hub_*" } },
-        // A name activates one of them, and Pi declares it.
+        // A name activates one of them, and Pi declares it. The pattern matches more that wait, so
+        // the list brings the search with it.
         .{ .label = "--tools read,hub_supervisor_config,hub_s*", .flags = .{ .tools_raw = "read,hub_supervisor_config,hub_s*" } },
         // An excluded one is not registered at all.
         .{ .label = "--exclude-tools hub_supervisor_config", .defaults = &.{"+tool_search"}, .flags = .{ .exclude_raw = "hub_supervisor_config" }, .full = false },
-        // Without `tool_search` the four stay registered and nothing loads them, as in Pi.
-        .{ .label = "no tool_search", .full = false },
+        // A profile that does not name `tool_search` gets it: they would be out of reach.
+        .{ .label = "no tool_search named", .full = false },
+        // An excluded one stays away.
+        .{ .label = "--exclude-tools tool_search", .flags = .{ .exclude_raw = "tool_search" }, .full = false },
     }) |case| {
         var selected = try pi_mode.selectTools(gpa, case.defaults, case.flags, registered);
         defer selected.deinit();
@@ -685,19 +687,21 @@ test "P41-hub-deferred: the four Hub admin tools are registered, and a request d
 
     try (@import("ohsnap"){}).snap(@src(),
         \\[]u8
-        \\  "profile declared: read bash edit write tool_search ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_cancel ~supervisor_resume ~context_read ~model_limits ~audit_calls ~subagent_spawn ~subagent_batch ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait ~subagent_stats
-        \\profile registered only: ~supervisor_list ~supervisor_config ~supervisor_resolve ~supervisor_configure
-        \\profile tool_search supervisor loaded: ~supervisor_config ~supervisor_configure ~supervisor_list ~supervisor_resolve
-        \\profile declared next, new: ~supervisor_list ~supervisor_config ~supervisor_resolve ~supervisor_configure
-        \\profile tool_search again loaded: (none)
-        \\--tools read,tool_search,hub_* declared: read tool_search ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_cancel ~supervisor_resume ~context_read ~model_limits ~audit_calls ~subagent_spawn ~subagent_batch ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait ~subagent_stats
-        \\--tools read,tool_search,hub_* registered only: ~supervisor_list ~supervisor_config ~supervisor_resolve ~supervisor_configure
-        \\--tools read,hub_supervisor_config,hub_s* declared: read ~supervisor_config ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_cancel ~supervisor_resume ~subagent_spawn ~subagent_batch ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait ~subagent_stats
-        \\--tools read,hub_supervisor_config,hub_s* registered only: ~supervisor_list ~supervisor_resolve ~supervisor_configure
-        \\--exclude-tools hub_supervisor_config declared count: 21
-        \\--exclude-tools hub_supervisor_config registered only: ~supervisor_list ~supervisor_resolve ~supervisor_configure
-        \\no tool_search declared count: 20
-        \\no tool_search registered only: ~supervisor_list ~supervisor_config ~supervisor_resolve ~supervisor_configure
+        \\  "profile declared: read bash edit write tool_search ~subagent_spawn ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait
+        \\profile registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_config ~supervisor_resolve ~supervisor_configure ~context_read ~model_limits ~audit_calls ~subagent_batch ~subagent_stats
+        \\profile tool_search supervisor loaded: ~supervisor_cancel ~supervisor_config ~supervisor_configure ~supervisor_list ~supervisor_resolve ~supervisor_resume ~supervisor_status ~supervisor_submit
+        \\profile declared next, new: ~supervisor_submit ~supervisor_status ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_config ~supervisor_resolve ~supervisor_configure
+        \\profile tool_search again loaded: ~supervisor_results
+        \\--tools read,tool_search,hub_* declared: read tool_search ~subagent_spawn ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait
+        \\--tools read,tool_search,hub_* registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_config ~supervisor_resolve ~supervisor_configure ~context_read ~model_limits ~audit_calls ~subagent_batch ~subagent_stats
+        \\--tools read,hub_supervisor_config,hub_s* declared: read ~supervisor_config ~subagent_spawn ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait tool_search
+        \\--tools read,hub_supervisor_config,hub_s* registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_resolve ~supervisor_configure ~subagent_batch ~subagent_stats
+        \\--exclude-tools hub_supervisor_config declared count: 11
+        \\--exclude-tools hub_supervisor_config registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_resolve ~supervisor_configure ~context_read ~model_limits ~audit_calls ~subagent_batch ~subagent_stats
+        \\no tool_search named declared count: 11
+        \\no tool_search named registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_config ~supervisor_resolve ~supervisor_configure ~context_read ~model_limits ~audit_calls ~subagent_batch ~subagent_stats
+        \\--exclude-tools tool_search declared count: 10
+        \\--exclude-tools tool_search registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_config ~supervisor_resolve ~supervisor_configure ~context_read ~model_limits ~audit_calls ~subagent_batch ~subagent_stats
         \\codemode only declared: codemode
         \\codemode only declared after a load: codemode ~supervisor_list ~supervisor_config"
     ).expectEqual(text.items);

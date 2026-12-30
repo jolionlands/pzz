@@ -197,13 +197,12 @@ test "CM10-COST codemode description: an unchanged registry re-renders nothing" 
     try testing.expectEqualStrings(first.description, second.description);
     try testing.expect(before_second.bytes > 0);
     try testing.expect(before_second.bytes * 10 > before_first.bytes * 9);
-    // The description is the catalogue's: sections under `Nested tools:` for the MCP tools that fit
-    // the inline budget (the render touches every one; `selectCatalog` cuts afterwards), and the
-    // declared `read` tool is rewritten instead (`tool.js:213-217,222-232`).
-    try testing.expect(std.mem.count(u8, first.description, "### `") > 0);
-    try testing.expect(std.mem.indexOf(u8, first.description, "### `read`") == null);
+    // The MCP tools do not fit the inline budget, so the description says how to find them. The
+    // render touches every one to know that.
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, first.description, "### `"));
+    try testing.expect(std.mem.endsWith(u8, first.description, codemode.unlisted_text));
     try testing.expectEqual(@as(usize, 1), first.descriptions.len);
-    try testing.expect(std.mem.endsWith(u8, first.descriptions[0].description, "resolves to a string."));
+    try testing.expect(std.mem.indexOf(u8, first.descriptions[0].description, "resolves to") == null);
     first.deinit();
     second.deinit();
 
