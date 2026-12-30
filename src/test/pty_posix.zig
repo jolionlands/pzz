@@ -5435,9 +5435,10 @@ test "TAGS PTY: /run after /model starts a real agent on the new model, with a c
         .{ .inject = "hello\r" },
         .{ .wait_for = .{ .text = "model-answered", .visible = true, .timeout_ms = 8000 } },
         .{ .inject = "/private\r" },
-        .{ .wait_for = .{ .text = "Pick one with /model.", .visible = true, .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "Pick one with", .visible = true, .timeout_ms = 8000 } },
         .{ .inject = "/run worker say hi\r" },
-        .{ .wait_for = .{ .text = "Private models: box/own:0731.", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 1200 },
+        .{ .snapshot = "refused" },
         .{ .inject = "/model box/own:0731\r" },
         .{ .sleep = 900 },
         .{ .inject = "/run worker say hi\r" },
@@ -5451,7 +5452,9 @@ test "TAGS PTY: /run after /model starts a real agent on the new model, with a c
         break :blk try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--model", "out/open" }, &steps);
     };
     defer out.deinit(alloc);
-    errdefer std.debug.print("grid:\n{s}\n", .{out.snapshots[0].grid});
+    errdefer std.debug.print("grid:\n{s}\n{s}\n", .{ out.snapshots[0].grid, out.snapshots[1].grid });
+    // `/private` says it, and `/run` says it again instead of an error's name.
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.snapshots[0].grid, "out/open is not tagged"));
     const request = stub.second_request[0..stub.second_len];
     try std.testing.expect(std.mem.indexOf(u8, request, "\"model\":\"own:0731\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, request, "say hi") != null);

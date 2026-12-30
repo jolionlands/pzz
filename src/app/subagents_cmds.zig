@@ -4031,7 +4031,12 @@ test "WORKFLOW /workflows lists and /subagents-stop ends a workflow with its age
     const args = try std.json.parseFromSliceLeaky(std.json.Value, fixture.alloc(), "{\"script\":\"export const meta = { name: 'long' }\\nreturn agent('wait', { label: 'look' })\"}", .{});
     const flow = (try flows.launch(fixture.alloc(), &run, args, .{ .background = true })).flow;
     const deadline = iog.unixMilli() + 20_000;
-    while (run.jobList().len == 0 and iog.unixMilli() < deadline) try iog.sleepNs(5 * std.time.ns_per_ms);
+    // The workflow counts its agent a moment after the run has it.
+    while (iog.unixMilli() < deadline) : (try iog.sleepNs(5 * std.time.ns_per_ms)) {
+        flow.hold();
+        defer flow.release();
+        if (flow.members.items.len != 0) break;
+    }
     const targets = try execute(ctx, .subagents_stop, "");
     try expectReply(targets, "Subagent stop targets:\n\n- workflow-1 · long · running\n  slash: /subagents-stop workflow-1");
     const seen = try execute(ctx, .workflows, "");
