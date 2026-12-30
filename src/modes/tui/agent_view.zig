@@ -962,8 +962,8 @@ test "a workflow shows its phases, its agents and how the result starts" {
     ;
     try expectRow(.{ .name = "bg_wait", .args_json = "{\"all\":true}", .details_json = waited, .result = .{ .output = "x" }, .width = 60 },
         \\● 1 workflow finished · 1 still working
-        \\├ ✓ Workflow review · done · 3 agents
-        \\└ ● Workflow long · still working · 1 agent
+        \\  ├ ✓ Workflow review · done · 3 agents
+        \\  └ ● Workflow long · still working · 1 agent
     );
     try expectRow(.{ .name = "workflow", .args_json = "{}", .result = .{ .output = "workflow: the script is empty", .is_err = true }, .width = 60 },
         \\✗ Workflow

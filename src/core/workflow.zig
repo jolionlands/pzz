@@ -714,7 +714,8 @@ const Runner = struct {
 /// What the script returned: a text as it is, anything else as readable JSON.
 fn resultText(a: Allocator, value_json: ?[]const u8) ![]const u8 {
     const raw = value_json orelse return "The script returned nothing.";
-    if (depthOf(raw) > max_depth) return raw;
+    // The text is the engine's, and the engine ends before the result is read.
+    if (depthOf(raw) > max_depth) return a.dupe(u8, raw);
     const value = try parse(Value, a, raw);
     return switch (value) {
         .string => |text| if (text.len == 0) "The script returned an empty text." else text,
