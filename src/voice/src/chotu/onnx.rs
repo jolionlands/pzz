@@ -154,15 +154,37 @@ mod tests {
     #[test]
     fn block_existing_unlisted_sidecar_before_runtime_setup() {
         use std::{fs, io::Write};
-        let name = format!("pz-chotu-sidecar-{}.bin", std::process::id());
+        // Cargo reuses a PID after a test binary exits, so the name may still
+        // exist from an earlier run. Retry until the create wins.
+        // Cargo reuses a PID after a test binary exits, so the name may still
+        // exist from an earlier run. Retry until the create wins.
+        let name = loop {
+            let name = format!(
+                "pz-chotu-sidecar-{}-{}.bin",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            );
+            match fs::File::create_new(&name) {
+                Ok(mut file) => {
+                    file.write_all(&1_f32.to_le_bytes()).unwrap();
+                    drop(file);
+                    break name;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
+                Err(e) => panic!("cannot create voice test sidecar: {e}"),
+            }
+        };
         let mut entry = nested(&[1], b"location");
         entry.extend(nested(&[2], name.as_bytes()));
         let mut tensor = vec![8, 1, 16, 1, 66, 1, b'w', 112, 1];
         tensor.extend(nested(&[13], &entry));
         let graph = model(&[7, 5], &tensor);
-        let mut file = fs::File::create_new(&name).unwrap();
-        file.write_all(&1_f32.to_le_bytes()).unwrap();
-        drop(file);
         let assets = [
             ("model".into(), graph),
             ("voice".into(), vec![0; 896]),

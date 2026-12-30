@@ -17,12 +17,29 @@ impl Fixture {
         let temp = env::temp_dir();
         #[cfg(unix)]
         let temp = temp.canonicalize().unwrap();
-        let root = temp.join(format!(
-            "pz-voice-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
+        // One name per PID and test, plus an atomic counter. Cargo reuses a
+        // PID after a test binary exits, so the name alone can already exist.
+        // Retry a create that raced an old directory still being removed; a
+        // live test never removes a directory it is still using.
+        let root = loop {
+            let candidate = temp.join(format!(
+                "pz-voice-test-{}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            match fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
+                Err(e) => panic!("cannot create voice test directory: {e}"),
+            }
+        };
         let source = root.join("models.json");
         let db = Registry::new(root.join("cache"), root.join("bin")).unwrap();
         Self { root, source, db }
