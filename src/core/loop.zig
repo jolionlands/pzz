@@ -2190,6 +2190,14 @@ pub const LoopCtx = struct {
 
     /// `_isRetryableError` + `_prepareRetry` + the final-failure branch of `_handlePostAgentRun`
     /// (`agent-session.js:787-805`, `:2248-2331`) for the response that just ended in error.
+    /// How often a failed request is sent again. A server that says it cannot
+    /// serve the request may only be short of a free provider for a moment, so
+    /// it is asked twice more. The whole budget would hide the reason for minutes.
+    fn retryBudget(self: *const LoopCtx, text: []const u8) u32 {
+        const all = self.opts.pi_retry.max_retries;
+        return if (pi_errors.refusesRequest(text)) @min(all, 2) else all;
+    }
+
     fn waitForRetry(self: *LoopCtx, delay: f64, text: []const u8) !bool {
         const cfg = self.opts.pi_retry;
         if (cfg.retry_wait) |gate| gate.begin();
@@ -2197,7 +2205,7 @@ pub const LoopCtx = struct {
             _ = gate.finish();
         };
         const shown: u64 = if (std.math.isNan(delay) or delay < 0) 0 else if (delay >= 18446744073709551615.0) std.math.maxInt(u64) else @intFromFloat(delay);
-        try self.pushRetry(.{ .start = .{ .attempt = self.retry_attempt, .max_attempts = cfg.max_retries, .delay_ms = shown, .error_message = text } });
+        try self.pushRetry(.{ .start = .{ .attempt = self.retry_attempt, .max_attempts = self.retryBudget(text), .delay_ms = shown, .error_message = text } });
         self.hist.dropFailedTail(self.response_turn);
         const sleeper = self.opts.sleeper orelse return error.MissingSleeper;
         const result = sleeper.sleep(nodeTimerMs(delay));
@@ -2209,10 +2217,10 @@ pub const LoopCtx = struct {
     fn retryAfterError(self: *LoopCtx) !RetryNext {
         const cfg = self.opts.pi_retry;
         const text: []const u8 = self.resp_err_text orelse "";
-        const retryable = text.len != 0 and pi_errors.isRetryable(text) and !pi_errors.isOverflowText(text) and !pi_errors.refusesRequest(text);
+        const retryable = text.len != 0 and pi_errors.isRetryable(text) and !pi_errors.isOverflowText(text);
         if (retryable and cfg.enabled) {
             self.retry_attempt += 1;
-            if (self.retry_attempt > cfg.max_retries) {
+            if (self.retry_attempt > self.retryBudget(text)) {
                 // Keep the completed attempt count for the final failure notice below.
                 self.retry_attempt -= 1;
             } else {

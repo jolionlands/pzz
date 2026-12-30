@@ -831,6 +831,20 @@ test "PZZ activity a new tool ends the text before it" {
     try std.testing.expectEqualStrings("b.zig", now.detail.text());
 }
 
+test "RETRY the wait before a retry is shown until it is over" {
+    var job = subagents.Job{ .id = "", .agent_id = "", .prompt = "", .request_id = "" };
+    job.replying.store(true, .release);
+    job.updateLive(.{ .tool = rpc.Activity.retrying, .detail = "in 4s: busy" });
+    try std.testing.expect(!job.replying.load(.acquire));
+    try std.testing.expectEqualStrings("in 4s: busy", job.liveCopy().detail.text());
+    job.updateLive(.{});
+    try std.testing.expectEqualStrings("", job.liveCopy().tool.text());
+    // Usage without a tool leaves the tool that runs alone.
+    job.updateLive(.{ .tool = "read", .detail = "a.zig", .tools = 1 });
+    job.updateLive(.{ .tokens = 5 });
+    try std.testing.expectEqualStrings("read", job.liveCopy().tool.text());
+}
+
 test "PZZ activity a tool result carries the record its chat row is drawn from" {
     const alloc = std.testing.allocator;
     const agent_stat = @import("agent_stat.zig");

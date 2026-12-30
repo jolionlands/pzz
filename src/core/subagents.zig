@@ -579,6 +579,12 @@ pub const Job = struct {
         if (now.tool.len != 0) {
             self.live.tool.set(now.tool);
             self.live.detail.set(now.detail);
+            // Text of an answer that broke off is over.
+            if (std.mem.eql(u8, now.tool, rpc.Activity.retrying)) self.replying.store(false, .release);
+        } else if (std.mem.eql(u8, self.live.tool.text(), rpc.Activity.retrying)) {
+            // The wait is over, and the child thinks again.
+            self.live.tool.set("");
+            self.live.detail.set("");
         }
         if (now.tokens != 0) self.live.tokens = now.tokens;
     }
@@ -2211,27 +2217,29 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
     var arena = std.heap.ArenaAllocator.init(ctx.alloc);
     defer arena.deinit();
     const a = arena.allocator();
-    var flows: std.ArrayListUnmanaged(*workflow.Flow) = .empty;
+    var flows: std.ArrayListUnmanaged(WaitedFlow) = .empty;
     for (try run.snapshotFlows(a)) |flow| {
         if (!flow.background or flow.collected.load(.acquire)) continue;
-        if (!try workflow.wait(flow, started +| parsed.timeout_ms, ctx.cancel)) all.timed_out = true;
-        try flows.append(a, flow);
+        // One answer for the text, the row and the mark: the flow can end between two looks.
+        const over = try workflow.wait(flow, started +| parsed.timeout_ms, ctx.cancel);
+        if (!over) all.timed_out = true;
+        try flows.append(a, .{ .flow = flow, .over = over });
     }
     all.elapsed_ms = iog.unixMilli() - started;
     const text = try bgWaitAllText(ctx.alloc, all, flows.items);
     errdefer ctx.alloc.free(text);
     const stats = try a.alloc(agent_stat.FlowStat, flows.items.len);
-    for (stats, flows.items) |*stat, flow| {
-        const seen = try workflow.record(a, flow, iog.unixMilli());
-        stat.* = .{ .id = seen.id, .name = seen.name, .agents = @intCast(seen.agents.len), .state = switch (seen.state) {
-            .running => .running,
+    for (stats, flows.items) |*stat, waited| {
+        const seen = try workflow.record(a, waited.flow, iog.unixMilli());
+        stat.* = .{ .id = seen.id, .name = seen.name, .agents = @intCast(seen.agents.len), .state = if (!waited.over) .running else switch (seen.state) {
+            .running => unreachable,
             .done => .done,
             .failed => .failed,
             .stopped => .canceled,
         } };
     }
     const details = try agent_stat.waitJson(ctx.alloc, all.jobs, stats, all.timed_out);
-    for (flows.items, stats) |flow, stat| if (!stat.state.live()) flow.collected.store(true, .release);
+    for (flows.items) |waited| if (waited.over) waited.flow.collected.store(true, .release);
     return .{ .text = text, .details_json = details };
 }
 
@@ -2282,7 +2290,10 @@ fn bgWaitJobText(alloc: Allocator, job: *Job) ![]u8 {
     return out.toOwnedSlice(alloc);
 }
 
-fn bgWaitAllText(alloc: Allocator, all: WaitAllResult, flows: []const *workflow.Flow) ![]u8 {
+/// A workflow a wait for all looked at, and whether it was over then.
+const WaitedFlow = struct { flow: *workflow.Flow, over: bool };
+
+fn bgWaitAllText(alloc: Allocator, all: WaitAllResult, flows: []const WaitedFlow) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(alloc);
     const elapsed = try formatDuration(alloc, @intCast(@max(0, all.elapsed_ms)));
@@ -2297,8 +2308,9 @@ fn bgWaitAllText(alloc: Allocator, all: WaitAllResult, flows: []const *workflow.
     }
     const limit = all_answer_bytes / @max(1, all.jobs.len + flows.len);
     for (all.jobs) |job| try appendWaitResult(alloc, &out, job, limit);
-    for (flows) |flow| {
-        const said = if (flow.getState().live()) "It still works." else flow.result;
+    for (flows) |waited| {
+        const flow = waited.flow;
+        const said = if (waited.over) flow.result else "It still works.";
         var end = @min(said.len, limit);
         while (end > 0 and end < said.len and (said[end] & 0xc0) == 0x80) end -= 1;
         try out.print(alloc, "\n\n{s}: {s}", .{ flow.id.text(), said[0..end] });

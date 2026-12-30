@@ -696,10 +696,16 @@ const EventWriter = struct {
         try self.channel.send(.{ .out = .{ .id = self.id, .kind = .activity, .text = out.buffered() } });
     }
 
+    /// The turn when its last request failed: the reason, and what was used.
+    fn failed(self: *EventWriter) ?Turn {
+        const why = self.collector.takeFailure() orelse return null;
+        return .{ .text = why, .failed = true, .usage = self.collector.spent() };
+    }
+
     fn finish(self: *EventWriter) !Turn {
         if (self.failure) |err| return err;
         if (self.line.items.len != 0) try self.accept(self.line.items);
-        if (self.collector.takeFailure()) |why| return .{ .text = why, .failed = true };
+        if (self.failed()) |turn| return turn;
         return Turn.take(self.collector.alloc, try self.collector.finish());
     }
 };
@@ -772,7 +778,7 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
             };
             defer hooks_state.deinit();
             const sid = runtime.execWithRunHooks(alloc, run_cmd, null, &out.writer, hooks_state.runHooks()) catch |err| {
-                if (out.failure == null) if (out.collector.takeFailure()) |why| return .{ .text = why, .failed = true };
+                if (out.failure == null) if (out.failed()) |turn| return turn;
                 return .{ .err = @errorName(out.failure orelse err) };
             };
             alloc.free(sid);
@@ -915,6 +921,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
         var answer: std.ArrayListUnmanaged(u8) = .fromOwnedSlice(turn.text);
         defer answer.deinit(turn_alloc);
         if (turn.err orelse if (turn.failed) answer.items else null) |message| {
+            channel.send(.{ .usage = .{ .id = req.id, .usage = turn.usage } }) catch |e| dieOn("send the usage frame", e);
             channel.sendError(req.id, "child_failed", message) catch |e| dieOn("report a failed run", e);
             continue;
         }
@@ -930,6 +937,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
             };
             defer turn_alloc.free(steered.text);
             if (steered.err orelse if (steered.failed) steered.text else null) |message_text| {
+                channel.send(.{ .usage = .{ .id = req.id, .usage = steered.usage } }) catch |e| dieOn("send the usage frame", e);
                 channel.sendError(req.id, "child_failed", message_text) catch |e| dieOn("report a failed steer", e);
                 break;
             }
@@ -1550,11 +1558,11 @@ test "PZZ activity a child reports its tools and tokens only to a parent that as
 test "RETRY a child whose last request failed passes on what the server said, and a later answer clears it" {
     const a = std.testing.allocator;
     const refusal = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"stopReason\":\"error\",\"errorMessage\":\"503: no lane\"}}\n";
-    const answer = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"fine\"}],\"stopReason\":\"stop\"}}\n";
-    for ([_]struct { records: []const u8, failed: bool, text: []const u8 }{
+    const answer = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"fine\"}],\"stopReason\":\"stop\",\"usage\":{\"input\":7}}}\n";
+    for ([_]struct { records: []const u8, failed: bool, text: []const u8, used: u64 = 0 }{
         .{ .records = refusal, .failed = true, .text = "503: no lane" },
-        .{ .records = refusal ++ answer, .failed = false, .text = "fine" },
-        .{ .records = answer ++ refusal, .failed = true, .text = "503: no lane" },
+        .{ .records = refusal ++ answer, .failed = false, .text = "fine", .used = 7 },
+        .{ .records = answer ++ refusal, .failed = true, .text = "503: no lane", .used = 7 },
         .{ .records = "{\"type\":\"provider\",\"event\":{\"err\":\"500 down\"}}\n", .failed = true, .text = "500 down" },
     }) |case| {
         var buf: [4096]u8 = undefined;
@@ -1566,6 +1574,7 @@ test "RETRY a child whose last request failed passes on what the server said, an
         const turn = try stream.finish();
         defer a.free(turn.text);
         try std.testing.expectEqual(case.failed, turn.failed);
+        try std.testing.expectEqual(case.used, turn.usage.input);
         try std.testing.expectEqualStrings(case.text, turn.text);
     }
 }

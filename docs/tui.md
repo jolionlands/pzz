@@ -322,7 +322,8 @@ has `agent`, `parallel`, `pipeline`, `phase`, `log`, `args`, `cwd`,
 | `model-tiers.json` | The model behind `tier`. An agent that names no model, tier or type uses `medium` |
 | `settings.json` | `defaultAgentRetries`, `defaultConcurrency`, `defaultAgentTimeoutMs`, `defaultTokenBudget`, `excludeSubagentTools` |
 
-pz does not read `.pi/workflows` inside a project: a cloned repository could
+A project's own `model-tiers.json` and `settings.json` are not read, and
+neither is `.pi/workflows` inside a project: a cloned repository could
 put its own script under a name you know.
 
 An agent works in the project folder and knows only its prompt. The options

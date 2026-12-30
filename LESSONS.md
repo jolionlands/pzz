@@ -1950,3 +1950,11 @@ A call that the script does not wait for can still be waiting when the script en
 A limit that other parts of the session share is not an error of the one that meets it. Agents of a workflow wait for a free place.
 
 Zig 0.17 has no `**` for arrays and strings.
+
+Try a feature with the real profile and the real default model before it counts as done. The unit, screen and keyboard tests of the workflow tool were green while a real workflow stood still for ten minutes: the profile's model tier pointed at a route that refused every request with tools, the retries hid it, and the strip said "Thinking".
+
+Show a wait as a wait, with its reason. Pass the server's words up through every layer, from the child to the row.
+
+Test the odd value end to end. "Return a list nested 300 deep" found text that outlived the engine it came from. The review had read past it.
+
+Check the layout of a shared file against the package that is installed, not against one file in the profile. The one saved workflow at hand had been written by hand.

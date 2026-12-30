@@ -13,7 +13,9 @@ All notable changes to this project will be documented in this file.
 
 ### Failed requests
 
-- A request that the server says it cannot serve (`invalid_request_error`) fails at once with the reason. A hub answers 503 that way when no provider of a model takes tools, and pz asked eight more times over two minutes.
+- A request that the server says it cannot serve (`invalid_request_error`) is sent twice more within six seconds, then fails with the reason. A hub answers 503 that way when no provider of a model takes tools, and pz asked for the whole retry budget, eight times over two minutes.
+- An agent whose last request failed passes on what the server said, with what it used. It could come back as done with an empty answer.
+- `codemode` no longer ends with "Sandbox bridge broken" when a script returns a text that was cut in the middle of an emoji.
 - The strip says when an agent waits to ask again, for how long and why. It said "Thinking".
 
 ### What the model is told

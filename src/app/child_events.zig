@@ -106,9 +106,19 @@ pub const Collector = struct {
             if (field(ev, "text") == null and field(ev, "tool_call") == null) return;
             break :blk null;
         } else return;
-        const next = if (why) |text| try self.alloc.dupe(u8, text[0..@min(text.len, 4096)]) else null;
+        const next = if (why) |text| blk: {
+            var end = @min(text.len, 4096);
+            while (end > 0 and end < text.len and (text[end] & 0xC0) == 0x80) end -= 1;
+            break :blk try self.alloc.dupe(u8, text[0..end]);
+        } else null;
         if (self.failure) |old| self.alloc.free(old);
         self.failure = next;
+    }
+
+    /// What the run used so far, the request that is open included.
+    pub fn spent(self: *Collector) agent.Usage {
+        flushPending(&self.usage, &self.pending);
+        return self.usage;
     }
 
     /// The failure the run ended with, now the caller's.

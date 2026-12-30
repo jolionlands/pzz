@@ -278,7 +278,9 @@ test "WORKFLOW Esc in the foreground, a runaway script and the agent limit end t
     try testing.expect(std.mem.endsWith(u8, kept.text, "The agents that finished said:\n\none:\nfirst"));
     const loop = try fx.call("while (true) { try { await agent('SAY:x') } catch {} }", ",\"maxAgents\":1");
     defer loop.deinit(testing.allocator);
-    try testing.expect(std.mem.indexOf(u8, loop.text, "kept calling agent() after it was refused") != null);
+    try testing.expect(std.mem.indexOf(u8, loop.text, "kept calling agent() after it was refused, so it was ended. The last reason: The workflow reached its limit of 1 agents") != null);
+    // One mistake in many calls is that mistake, not a flood.
+    try fx.refuse("return parallel(Array.from({ length: 90 }, (_, i) => () => agent('SAY:' + i, { agentType: 'reviwer' })))", "reviwer");
     // An agent nobody waits for does not outlive the script.
     try fx.expect("agent('HANG'); await agent('SAY:x'); return 'done'", "", "done");
     for (fx.run.jobList()) |job| try testing.expect(job.getState().terminal());

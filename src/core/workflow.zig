@@ -425,6 +425,8 @@ const Runner = struct {
     begun: std.AutoHashMapUnmanaged(u64, void) = .empty,
     started: usize = 0,
     refused: usize = 0,
+    /// The text of `error.KeptAsking`.
+    why: []const u8 = "",
     meta: Meta = .{},
     /// What one pass over the calls needs. A script can run for hours, so
     /// nothing of a pass stays.
@@ -453,14 +455,14 @@ const Runner = struct {
         while (true) {
             if (engine.drain() != .awaiting_call) {
                 // What the script said right before its end still counts.
-                for (engine.calls.items) |call| _ = self.note(call) catch |err| return ended(err);
+                for (engine.calls.items) |call| _ = self.note(call) catch |err| return self.ended(err);
                 for (engine.outputItems()) |item| switch (item) {
                     .text, .console => |text| try self.flow.addLog(self.run.alloc, text),
                     .image => {},
                 };
                 break;
             }
-            if (self.serve(&engine) catch |err| return ended(err)) continue;
+            if (self.serve(&engine) catch |err| return self.ended(err)) continue;
             if (self.isCanceled()) return .{ .state = .stopped, .text = stopped_text };
             iog.sleepNs(poll_ns) catch {};
         }
@@ -475,9 +477,9 @@ const Runner = struct {
     }
 
     /// The run a fault of the script ends, or the error itself.
-    fn ended(err: anyerror) !End {
+    fn ended(self: *const Runner, err: anyerror) !End {
         return switch (err) {
-            error.KeptAsking => .{ .state = .failed, .text = "The script kept calling agent() after it was refused, so it was ended." },
+            error.KeptAsking => .{ .state = .failed, .text = self.why },
             error.BadName => .{ .state = .failed, .text = "Nothing was saved or run: `save` needs a meta.name without spaces and path characters." },
             else => err,
         };
@@ -533,9 +535,14 @@ const Runner = struct {
             };
             if (refusal) |reply| {
                 self.refused += 1;
-                if (self.refused > max_refusals) return error.KeptAsking;
+                if (self.refused > max_refusals) {
+                    self.why = try std.fmt.allocPrint(self.req.arena.allocator(), "The script kept calling agent() after it was refused, so it was ended. The last reason: {s}", .{reply.@"error"});
+                    return error.KeptAsking;
+                }
                 try self.answer(engine, call.id, reply);
-                news = true;
+                // The script hears of it before the next call is looked at: one
+                // mistake in a wide parallel() ends it here.
+                return true;
             } else i += 1;
         }
         self.flow.hold();

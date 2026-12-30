@@ -29,9 +29,10 @@ pub fn isRetryable(text: []const u8) bool {
 }
 /// Whether the server says that the request itself cannot be served: an error
 /// body of the type `invalid_request_error`, whatever its status. A hub answers
-/// 503 that way when no provider of a model takes tools. The same request gets
-/// the same answer, so a retry only hides the reason. pz's own rule, on top of
-/// Pi's table. A rate limit (429) and a timeout (408) stay with the table.
+/// 503 that way when no provider of a model takes tools. The same request
+/// mostly gets the same answer, so it is not worth the whole retry budget. pz's
+/// own rule, on top of Pi's table. A rate limit (429) and a timeout (408) stay
+/// with the table.
 pub fn refusesRequest(text: []const u8) bool {
     // `503: {...}`, or the same behind the word of whoever passes it on.
     const head = text[0 .. std.mem.indexOfScalar(u8, text, '{') orelse return false];
@@ -67,7 +68,7 @@ fn field(text: []const u8, key: []const u8) ?[]const u8 {
     return null;
 }
 
-test "RETRY a request the server cannot serve is not retried, and its reason is one line" {
+test "RETRY a request the server cannot serve is told apart from a busy server, and its reason is one line" {
     const hub = "503: {\"message\":\"No providers with tools / function calling capability available\",\"type\":\"invalid_request_error\",\"details\":{\"lanes\":[{\"lane\":\"a/b\"}]}}";
     // Pi's table sees the 503 only.
     try std.testing.expect(isRetryable(hub));
