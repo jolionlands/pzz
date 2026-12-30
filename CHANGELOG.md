@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Goals
+
+- `/goal <text>` sets what you want in the end. pz works on it turn after turn by itself until the model shows that it is reached, or says what it needs from you.
+- A row above the editor shows the goal, its turn and the time. `/goal pause`, `resume`, `edit` and `clear` control it, also while a turn runs. Esc pauses it at once.
+- A failed turn, two turns without a tool call and 100 turns pause it, so it cannot run in circles unseen.
+- The goal is saved with the session and survives closing pz. An opened session shows it paused.
+
 ### Workflows
 
 - Ask for a workflow and pz runs one. The model writes a script that hands parts of the task to agents and combines their answers, and the new `workflow` tool runs it: phases, up to 16 agents at a time, answers checked against a schema, retries, and scripts saved by name. Scripts of the `pi-dynamic-workflows` package run too, except for what pz cannot do, which is refused with the way around it.

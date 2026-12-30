@@ -174,6 +174,7 @@ const pi_model_choice = @import("pi_model_choice.zig");
 /// P18: the owner's `pi-spark` 0.23.1 package, native.
 const spark = @import("spark.zig");
 const core = @import("../core.zig");
+const pi_errors = @import("../core/pi_errors.zig");
 const core_worktree = @import("../core/worktree.zig");
 /// P20 part B: the nineteen commands of the owner's `pi-subagents` 0.73.1
 /// package, native.
@@ -6493,6 +6494,7 @@ fn execWithIoTuiHooksOwned(
             fresh_session = false;
             persisted_selection = try session_view.selection(alloc, saved, null);
             restored_plan = try tools_rt.plan.restoreSelected(saved, core.session.document.leaf(saved));
+            tools_rt.goal = try core.goal.Control.restored(tools_rt.goal.alloc, saved, core.session.document.leaf(saved));
             if (!run_cmd.model_set) if (persisted_selection.model) |model| {
                 run_cmd.cfg.model = model;
             };
@@ -8424,7 +8426,7 @@ fn runTui(
     else
         run_cmd.thinking;
     var popts = thinking.toProviderOpts();
-    var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .catalog = model_catalog, .models = &registry };
+    var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .goal = &tools_rt.goal, .catalog = model_catalog, .models = &registry };
     selection_refs.presence = &presence;
     selection_refs.memory = tui_hooks.memory;
     selection_refs.attachment = &pasted_image;
@@ -8547,6 +8549,7 @@ fn runTui(
         try warn_file.interface.flush();
     }
     try syncPlanUi(&ui, &tools_rt.plan);
+    try syncGoalUi(&ui, &tools_rt.goal);
 
     // Set terminal title (OSC 0): pi's `updateTerminalTitle` on a Pi-profile
     // run, pz's own cwd title natively. The helper skips a repeat, so this
@@ -8972,6 +8975,10 @@ fn runTui(
         var next_presence_scan: i64 = 0;
         var next_fleet_scan: i64 = 0;
         var test_events_processed: usize = 0;
+        // What the goal has to know about the turn that runs.
+        var goal_tail: core.goal.Tail = .{};
+        var goal_from: i64 = 0;
+        var goal_own = false;
         while (true) {
             if (try foreground.poll(alloc)) |reply| {
                 defer alloc.free(reply.text);
@@ -9061,6 +9068,25 @@ fn runTui(
             })) {
                 retried_overflow = false;
                 ui.panels.run_state = .streaming;
+                try ui.draw(out);
+            }
+            // Nothing else runs or waits, and nothing is open on the screen.
+            if (tools_rt.goal.due() and !live_turn.isBusy() and !foreground.busy() and settings_turn.current == null and pending.total() == 0 and
+                tools_rt.plan.mode() != .plan and ui.ov == null and !dictation.active() and !voice_models.active())
+            {
+                goal_tail = .{};
+                goal_from = iog.unixMilli();
+                goal_own = try startGoalTurn(alloc, &ui, &tools_rt.goal, &live_turn, &live_tctx, .{
+                    .sid = sid.*,
+                    .model = model,
+                    .provider_label = provider_label,
+                    .provider_opts = popts,
+                    .system_prompt = sys_prompt,
+                });
+                if (goal_own) {
+                    retried_overflow = false;
+                    ui.panels.run_state = .streaming;
+                }
                 try ui.draw(out);
             }
             if (builtin.is_test) if (tui_hooks.test_hooks) |hooks| {
@@ -9332,7 +9358,7 @@ fn runTui(
                                         try ui.tr.infoText(reason);
                                     } else if (center_presence.samePathText(cwd_path, project)) {
                                         try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
-                                        if (startFreshSession(alloc, sid, run_cmd.profile != null, &tools_rt.plan, &ui, session_dir_path, &pasted_image)) |_| {
+                                        if (startFreshSession(alloc, sid, run_cmd.profile != null, &tools_rt.plan, &tools_rt.goal, &ui, session_dir_path, &pasted_image)) |_| {
                                             try showNewSessionFolder(&ui, cwd_path);
                                             try setTerminalTitle(alloc, out, run_cmd.profile != null, ui.panels.session_name, safe_cwd.text, &title_name);
                                             try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .ok, null, &.{});
@@ -10074,6 +10100,21 @@ fn runTui(
                         ui.picker = null;
                         try ui.updatePreview();
                         try runStartupCmd(alloc, &ui, pol.allowsCmd("startup"), home, contextOpts(&run_cmd), resource_cmds.skills, startup_details);
+                        try ui.draw(out);
+                        continue;
+                    };
+                    // `/goal` answers while a turn runs too: a goal is set or paused at any time.
+                    if (pre orelse alternate) |prompt| if (std.mem.eql(u8, slashCommandName(prompt) orelse "", "goal")) {
+                        defer if (pre) |text| alloc.free(text);
+                        ui.ed.clear();
+                        ui.picker = null;
+                        const busy = live_turn.isBusy() or settings_turn.current != null;
+                        if (pol.allowsCmd("goal")) {
+                            try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, slashArgument(prompt), busy);
+                            // A running turn writes the session. Its end saves the goal.
+                            if (!busy) try tools_rt.goal.save(store, sid.*, iog.unixMilli());
+                        } else try ui.tr.infoText("blocked by policy: /goal");
+                        try ui.updatePreview();
                         try ui.draw(out);
                         continue;
                     };
@@ -10883,7 +10924,9 @@ fn runTui(
                         // call's input with the result; pz's two provider
                         // events are paired by the call id.
                         switch (pev) {
+                            .text => |text| goal_tail.add(text),
                             .tool_call => |tc| {
+                                goal_tail.tool();
                                 _ = files_tracker.noteCall(tc.id, tc.name, tc.args) catch false;
                             },
                             .tool_result => |tr| {
@@ -10906,6 +10949,26 @@ fn runTui(
                         // retry decision and subsequent B2 qualification.
                         if (!retry_overflow) settings_turn.finishJoined(&live_turn);
                         try finishPlanUi(&ui, &tools_rt.plan, done.err_name == null);
+                        // A turn that is sent again after a compaction has not ended yet.
+                        if (!retry_overflow) {
+                            const stopped = live_turn.cancel_flag.canceled.load(.acquire);
+                            const failed = done.err_name != null or live_turn.last_stop == .err;
+                            const change = tools_rt.goal.finish(.{
+                                .end = if (stopped) .stopped else if (failed) .failed else .done,
+                                .own = goal_own,
+                                .tools = goal_tail.tools,
+                                .ms = if (goal_own) @intCast(@max(0, iog.unixMilli() - goal_from)) else 0,
+                                .text = if (!failed or stopped) goal_tail.said() else if (live_turn.last_err) |why| pi_errors.saidText(why) else done.err_name orelse "The turn failed.",
+                            });
+                            goal_own = false;
+                            goal_tail = .{};
+                            try tools_rt.goal.save(store, sid.*, iog.unixMilli());
+                            try syncGoalUi(&ui, &tools_rt.goal);
+                            if (try tools_rt.goal.news(alloc, change)) |text| {
+                                defer alloc.free(text);
+                                try infoTextSafe(alloc, &ui, text);
+                            }
+                        }
                         var compact_out: AutoCompactOutcome = .skipped;
                         const surface = ManualSurface{
                             .reader = &reader,
@@ -10968,6 +11031,12 @@ fn runTui(
                             if (compact_out != .stopped and compact_out != .interrupted) try done.reportError(&ui);
                         }
 
+                        // Esc during a compaction stops the goal too. Else the next turn starts the same one.
+                        if (compact_out == .interrupted and tools_rt.goal.due()) {
+                            tools_rt.goal.pause("You stopped it.");
+                            try tools_rt.goal.save(store, sid.*, iog.unixMilli());
+                            try syncGoalUi(&ui, &tools_rt.goal);
+                        }
                         const completion = done.afterCompaction(compact_out);
                         if (try finishPending(&ui, input_mode, &pending, completion)) {
                             ui.panels.run_state = .idle;
@@ -12050,7 +12119,7 @@ fn newRpcSession(
             try core.session.document.startChild(alloc, dir, next, &doc);
         }
     }
-    try resetPlanSelection(alloc, control, null);
+    try resetPlanSelection(alloc, control, null, null);
     alloc.free(sid.*);
     sid.* = next;
     return !private and !has_parent;
@@ -13858,6 +13927,92 @@ fn syncPlanUi(ui: *tui_harness.Ui, control: *core.plan_control.Control) !void {
     try syncPlanStateUi(ui, &state);
 }
 
+/// The row above the editor while a goal is not reached.
+fn syncGoalUi(ui: *tui_harness.Ui, goal: *const core.goal.Control) !void {
+    if (!goal.has() or goal.state == .reached) return ui.panels.setGoal(.{});
+    var buf: [64]u8 = undefined;
+    try ui.panels.setGoal(.{
+        .head = switch (goal.state) {
+            .active, .reached => "\u{25ce} Goal",
+            .paused => "\u{25ce} Goal paused",
+            .blocked => "\u{25ce} Goal needs you",
+        },
+        .text = goal.text[0 .. std.mem.indexOfAny(u8, goal.text, "\r\n") orelse goal.text.len],
+        .tail = if (goal.state == .paused) "/goal resume" else if (goal.turns == 0) "" else if (goal.ms == 0)
+            try std.fmt.bufPrint(&buf, "turn {d}", .{goal.turns})
+        else
+            try std.fmt.bufPrint(&buf, "turn {d} \u{b7} {f}", .{ goal.turns, core.goal.Span{ .ms = goal.ms } }),
+    });
+}
+
+/// `/goal` and its words. What it answers goes to the chat.
+fn goalCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal.Control, plan: *const core.plan_control.Control, arg: []const u8, busy: bool) !void {
+    const Word = enum { pause, stop, @"resume", clear, edit };
+    const word = std.meta.stringToEnum(Word, arg) orelse {
+        if (arg.len == 0) {
+            const text = try goal.status(alloc);
+            defer alloc.free(text);
+            return infoTextSafe(alloc, ui, text);
+        }
+        goal.set(arg) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.TooLong => return ui.tr.infoText("The goal is longer than 8 KB. Put the details into a file and name it in the goal."),
+        };
+        const text = try std.fmt.allocPrint(alloc, "\u{25ce} Goal set: {s}\n{s}", .{ goal.text, if (plan.mode() == .plan)
+            "Plan mode is on. The goal starts when you leave it."
+        else if (busy)
+            "It starts when this turn ends. Esc pauses it."
+        else
+            "pz works on it until it is reached. Esc pauses it." });
+        defer alloc.free(text);
+        try infoTextSafe(alloc, ui, text);
+        return syncGoalUi(ui, goal);
+    };
+    if (!goal.has()) return ui.tr.infoText("No goal is set. /goal <what you want in the end> sets one.");
+    switch (word) {
+        .pause, .stop => if (goal.state != .active) try ui.tr.infoText("The goal is not being worked on.") else {
+            goal.pause("You paused it.");
+            try ui.tr.infoText(if (busy) "Goal paused. This turn still ends. /goal resume goes on." else "Goal paused. /goal resume goes on.");
+        },
+        .@"resume" => if (goal.state == .active) try ui.tr.infoText("The goal is being worked on.") else {
+            goal.goOn();
+            try ui.tr.infoText("Going on with the goal.");
+        },
+        .clear => {
+            goal.clear();
+            try ui.tr.infoText("Goal dropped.");
+        },
+        .edit => {
+            const line = try std.mem.concat(alloc, u8, &.{ "/goal ", goal.text });
+            defer alloc.free(line);
+            try ui.ed.setText(line);
+        },
+    }
+    try syncGoalUi(ui, goal);
+}
+
+/// Starts the goal's next turn. A start that fails pauses the goal.
+fn startGoalTurn(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal.Control, live: *LiveTurn, turn: *TurnCtx, opts: TurnCtx.TurnOpts) !bool {
+    const message = try goal.nextMessage();
+    defer alloc.free(message);
+    var own = opts;
+    own.start = .{ .custom = .{ .custom_type = core.goal.message_type, .text = message, .display = false } };
+    live.start(turn, own) catch |err| {
+        const why = try report.inlineMsg(alloc, err);
+        defer alloc.free(why);
+        goal.pause(why);
+        try syncGoalUi(ui, goal);
+        const text = (try goal.news(alloc, .failed)).?;
+        defer alloc.free(text);
+        try infoTextSafe(alloc, ui, text);
+        return false;
+    };
+    var buf: [40]u8 = undefined;
+    if (goal.turns > 1) try ui.tr.infoText(try std.fmt.bufPrint(&buf, "\u{25ce} Goal, turn {d}", .{goal.turns}));
+    try syncGoalUi(ui, goal);
+    return true;
+}
+
 fn finishPlanUi(ui: *tui_harness.Ui, control: *core.plan_control.Control, success: bool) !void {
     const completed = success and std.mem.startsWith(u8, ui.panels.plan_label, "plan ") and control.mode() == .normal;
     try syncPlanUi(ui, control);
@@ -13930,6 +14085,10 @@ fn handleSlashCommandWithStore(
     // startup panel's facts); any other path says where it works.
     if (std.mem.eql(u8, cmd, "startup")) {
         try out.writeAll("Open /startup in the interactive composer.\n");
+        return .handled;
+    }
+    if (std.mem.eql(u8, cmd, "goal")) {
+        try out.writeAll("Set a /goal in the interactive composer.\n");
         return .handled;
     }
 
@@ -14376,7 +14535,7 @@ fn handleSlashCommandWithStore(
                 return .handled;
             }
             try runtimeCtlAudit(ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
-            startFreshSession(alloc, sid, pi_layout, &tools_rt.plan, if (resume_view) |view| view.ui else null, if (no_session) null else session_dir_path, if (resume_view) |view| view.refs.attachment else null) catch |err| {
+            startFreshSession(alloc, sid, pi_layout, &tools_rt.plan, &tools_rt.goal, if (resume_view) |view| view.ui else null, if (no_session) null else session_dir_path, if (resume_view) |view| view.refs.attachment else null) catch |err| {
                 const msg = try report.cli(alloc, "new session", err);
                 defer alloc.free(msg);
                 try out.writeAll(msg);
@@ -17848,6 +18007,7 @@ const SelectionRefs = struct {
     thinking: *args_mod.ThinkingLevel,
     opts: *core.providers.Opts,
     plan: ?*core.plan_control.Control = null,
+    goal: ?*core.goal.Control = null,
     /// The model catalog the footer reads its facts from: a Pi profile's
     /// models.json, or null on a native run.
     catalog: ?*const models_json.Registry = null,
@@ -17890,13 +18050,16 @@ const SelectionRefs = struct {
 const PreparedPlanSelection = struct {
     control: *core.plan_control.Control,
     candidate: core.plan_control.PreparedRestore,
+    goal: ?struct { control: *core.goal.Control, candidate: core.goal.Control } = null,
 
     fn deinit(self: *PreparedPlanSelection) void {
         self.candidate.deinit();
+        if (self.goal) |*goal| goal.candidate.deinit();
     }
 
     fn accept(self: *PreparedPlanSelection) void {
         self.control.acceptPrepared(&self.candidate);
+        if (self.goal) |*goal| std.mem.swap(core.goal.Control, goal.control, &goal.candidate);
     }
 };
 
@@ -17906,14 +18069,21 @@ fn preparePlanSelection(refs: ?SelectionRefs, doc: *const core.session.pi_format
     var candidate = try control.prepareSelected(doc, core.session.document.leaf(doc));
     errdefer candidate.deinit();
     if (ui) |view| try syncPlanStateUi(view, &candidate.state);
-    return .{ .control = control, .candidate = candidate };
+    const owner = refs.?.goal orelse return .{ .control = control, .candidate = candidate };
+    var goal = try core.goal.Control.restored(owner.alloc, doc, core.session.document.leaf(doc));
+    errdefer goal.deinit();
+    if (ui) |view| try syncGoalUi(view, &goal);
+    return .{ .control = control, .candidate = candidate, .goal = .{ .control = owner, .candidate = goal } };
 }
 
-fn resetPlanSelection(alloc: std.mem.Allocator, control: *core.plan_control.Control, ui: ?*tui_harness.Ui) !void {
+/// A new session has neither plan nor goal.
+fn resetPlanSelection(alloc: std.mem.Allocator, control: *core.plan_control.Control, goal: ?*core.goal.Control, ui: ?*tui_harness.Ui) !void {
     var prepared = core.plan_control.PreparedRestore{ .state = core.plan.State.init(alloc), .found = false };
     defer prepared.deinit();
     if (ui) |view| try syncPlanStateUi(view, &prepared.state);
+    if (ui) |view| try view.panels.setGoal(.{});
     control.acceptPrepared(&prepared);
+    if (goal) |owner| owner.deinit();
 }
 
 /// `/undo [n]` as the installed pi-undo plugin runs it: parse, refuse while the
@@ -26907,6 +27077,7 @@ fn startFreshSession(
     sid: *([]u8),
     pi_layout: bool,
     plan: *core.plan_control.Control,
+    goal: ?*core.goal.Control,
     ui: ?*tui_harness.Ui,
     session_dir: ?[]const u8,
     attachment: ?*PasteImage,
@@ -26919,7 +27090,7 @@ fn startFreshSession(
         try core.session.document.ensureStarted(alloc, dir, sid.*);
         try core.session.document.createEmpty(alloc, dir, next);
     }
-    try resetPlanSelection(alloc, plan, ui);
+    try resetPlanSelection(alloc, plan, goal, ui);
     if (ui) |view| try resetNewSessionView(view, next, attachment);
     alloc.free(sid.*);
     sid.* = next;

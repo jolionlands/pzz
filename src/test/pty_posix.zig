@@ -5232,6 +5232,111 @@ fn savedWorkflow(stop: bool) !void {
     try std.testing.expect(std.mem.indexOf(u8, over, if (stop) "a draft" else "Workflow \"survey\" finished (2 agents, ") != null);
 }
 
+/// A profile whose model works on a goal: its first turn only starts, and the
+/// second one shows that the goal is reached.
+const goal_provider =
+    "req=$(cat); " ++
+    "if printf '%s' \"$req\" | grep -q 'This is turn 2'; then " ++
+    "printf 'text:All checked. \\ntext:GOAL REACHED: it says forty-two\\nstop:done\\n'; " ++
+    "elif printf '%s' \"$req\" | grep -q 'The user set a goal'; then " ++
+    "sleep 1; printf 'text:I made a start\\nstop:done\\n'; " ++
+    "else printf 'text:plain answer\\nstop:done\\n'; fi";
+
+test "GOAL PTY: a goal starts the next turn by itself until the model shows that it is reached" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "/goal\r" },
+        .{ .wait_for = .{ .text = "No goal is set.", .visible = true } },
+        .{ .inject = "/goal Make it say forty-two\r" },
+        .{ .wait_for = .{ .text = "Goal  Make it say forty-two", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "keepdraft" },
+        .{ .wait_for = .{ .text = "Goal, turn 2", .visible = true, .timeout_ms = 10000 } },
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 10000 } },
+        .{ .sleep = 700 },
+        .{ .snapshot = "reached" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider }, &steps);
+    defer out.deinit(alloc);
+    const grid = out.snapshots[0].grid;
+    errdefer std.debug.print("{s}\n", .{grid});
+    for ([_][]const u8{ "\u{25ce} Goal set: Make it say forty-two", "I made a start", "\u{25ce} Goal, turn 2", "\u{2713} Goal reached \u{b7} 2 turns \u{b7} ", "it says forty-two", "keepdraft" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, grid, part) != null);
+    // It ends there, and the row above the editor is gone.
+    for ([_][]const u8{ "turn 3", "Goal  Make it" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, grid, part) == null);
+}
+
+test "GOAL PTY: Esc pauses a goal, it is still there in the opened session, and it goes on when told" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const first = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "plain answer", .timeout_ms = 10000 } },
+        .{ .inject = "/goal Make it say forty-two\r" },
+        .{ .wait_for = .{ .text = "Goal  Make it say forty-two", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 300 },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "Goal paused: You stopped it.", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 1500 },
+        .{ .snapshot = "paused" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    {
+        var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--provider-cmd", goal_provider }, &first);
+        defer out.deinit(alloc);
+        const grid = out.snapshots[0].grid;
+        errdefer std.debug.print("{s}\n", .{grid});
+        try std.testing.expect(std.mem.indexOf(u8, grid, "\u{25ce} Goal paused  Make it say forty-two") != null);
+        try std.testing.expect(std.mem.indexOf(u8, grid, "Goal, turn 2") == null);
+    }
+    const again = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Goal paused  Make it say forty-two", .visible = true, .timeout_ms = 15000 } },
+        .{ .sleep = 1500 },
+        .{ .snapshot = "opened" },
+        .{ .inject = "/goal resume\r" },
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 12000 } },
+        .{ .snapshot = "reached" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--continue", "--provider-cmd", goal_provider }, &again);
+    defer out.deinit(alloc);
+    errdefer for (out.snapshots) |shot| std.debug.print("{s}\n", .{shot.grid});
+    // Opening a session starts no work.
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Goal, turn") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "it says forty-two") != null);
+}
+
 test "PZZ fleet PTY live background F6 opens in a draft, inspects and follows completion" {
     try pzzLiveFleet(.background);
 }

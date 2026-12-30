@@ -219,6 +219,46 @@ the command runs stays available for editing. Pasted control characters are
 part of the paste. If the 8 MiB input buffer fills, pz stops the command so
 you can review the pending input.
 
+## Goals
+
+A goal is what you want in the end. pz works on it turn after turn, without
+a new message from you, until it is reached:
+
+```text
+/goal Make every test of the parser green and explain each fix in FIXES.md
+```
+
+A row above the editor shows the goal, its turn and the time it took:
+
+```text
+ ◎ Goal  Make every test of the parser green and explain…     turn 4 · 12m
+```
+
+| Command | Action |
+| --- | --- |
+| `/goal <text>` | Set the goal and start. It takes the place of an earlier one |
+| `/goal` | Show the goal, its state and what comes next |
+| `/goal pause` | Stop after this turn. Esc stops at once |
+| `/goal resume` | Go on |
+| `/goal edit` | Put the goal into the editor |
+| `/goal clear` | Drop it |
+
+You can write messages in between. They are answered first, and then the work
+on the goal goes on.
+
+The model ends the goal itself. It has to check every part with its tools and
+then write a last line, `GOAL REACHED:` with the proof. When only you can help,
+it writes `GOAL BLOCKED:` with what it needs. Answer in the chat, and the goal
+goes on.
+
+pz pauses a goal when a turn fails, when two turns in a row use no tool, and
+after 100 turns. `/goal resume` goes on from there. In Plan mode a goal waits
+until you leave the mode.
+
+The goal is part of the session. Open the session again and the goal is there,
+paused: opening a session starts no work. `/tree`, `/fork` and `/undo` take the
+goal of the point you go to, and `/new` starts without one.
+
 ## Watching subagents
 
 With subagents enabled, start a worker by name. For example, if your
