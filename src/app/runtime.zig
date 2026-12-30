@@ -5522,6 +5522,117 @@ fn pluginEnvLookupOwned(_: ?*const anyopaque, alloc: std.mem.Allocator, name: []
     return envz.lookupOwned(alloc, name);
 }
 
+/// Brings the chat rows of `subagent` calls up to their jobs. True when a row
+/// changed. A row that is up to date costs one lookup a scan.
+fn followAgents(alloc: std.mem.Allocator, tr: *tui_transcript.Transcript, run: *core.subagents.Run) !bool {
+    const jobs = try run.snapshotJobs(alloc);
+    defer alloc.free(jobs);
+    var changed = false;
+    for (jobs, 0..) |job, n| {
+        if (job.call_id.len == 0) continue;
+        const state = core.agent_stat.stateOf(job);
+        const row: tui_transcript.AgentRow = if (state.live()) .working else if (state == .done) .done else .failed;
+        // Some providers count their calls from one again in every reply. A
+        // call that has not returned belongs to the newest job of its id.
+        const newest = for (jobs[n + 1 ..]) |later| {
+            if (std.mem.eql(u8, later.call_id, job.call_id)) break false;
+        } else true;
+        const at = tr.agentRow(job.call_id, job.id, job.started_ms, newest) orelse continue;
+        if (tr.agentState(at) == row) continue;
+        const details = try core.agent_stat.json(alloc, &.{job}, false);
+        defer alloc.free(details);
+        try tr.followAgent(at, job.id, row, details);
+        changed = true;
+    }
+    return changed;
+}
+
+test "PZZ agent rows follow their own job after a resume and when call ids repeat" {
+    const alloc = std.testing.allocator;
+    var harness = subagents_cmds.Harness{};
+    var run = core.subagents.Run.init(alloc, harness.spawner(), subagents_cmds.test_policy_hash);
+    defer run.deinit();
+    const Fixture = struct {
+        fn add(owner: *core.subagents.Run, id: []const u8, title: []const u8) !*core.subagents.Job {
+            const job = try alloc.create(core.subagents.Job);
+            errdefer alloc.destroy(job);
+            job.* = .{ .id = "", .agent_id = "", .prompt = "", .request_id = "", .background = true, .started_ms = iog.unixMilli(), .title = .from(title) };
+            errdefer {
+                alloc.free(job.id);
+                alloc.free(job.agent_id);
+                alloc.free(job.call_id);
+            }
+            job.id = try alloc.dupe(u8, id);
+            job.agent_id = try alloc.dupe(u8, "scout");
+            // The Google route names the first call of every reply like this.
+            job.call_id = try alloc.dupe(u8, "google_call_1");
+            try owner.jobs.append(alloc, job);
+            return job;
+        }
+        fn call(tr: *tui_transcript.Transcript, name: []const u8) !void {
+            try tr.append(.{ .tool_call = .{ .id = "google_call_1", .name = name, .args = "{\"agent\":\"scout\",\"task\":\"Look\"}" } });
+        }
+        fn result(tr: *tui_transcript.Transcript, job: *core.subagents.Job) !void {
+            const details = try core.agent_stat.json(alloc, &.{job}, false);
+            defer alloc.free(details);
+            try tr.append(.{ .tool_result = .{ .id = "google_call_1", .output = "Async: scout", .details_json = details } });
+        }
+        fn expect(tr: *tui_transcript.Transcript, at: usize, want: []const u8) !void {
+            const got = tr.blocks.items[at].text();
+            if (std.mem.indexOf(u8, got, want) == null) {
+                std.debug.print("row {d}: {s}\n", .{ at, got });
+                return error.WrongRow;
+            }
+        }
+    };
+    var tr = tui_transcript.Transcript.init(alloc);
+    defer tr.deinit();
+    tr.pi = true;
+    try Fixture.call(&tr, "subagent");
+    const first = try Fixture.add(&run, "subagent-1", "First task");
+    try Fixture.result(&tr, first);
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    first.started_ms -= 10_000;
+    // The second reply's call is drawn before its job exists. The job of the
+    // first reply has the same call id and must not take the row.
+    try Fixture.call(&tr, "subagent");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, 1, "\u{25cf} scout  Look\n  \u{2514} Working");
+    const second = try Fixture.add(&run, "subagent-2", "Second task");
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, 0, "scout #1  First task\n  \u{2514} Working in the background");
+    try Fixture.expect(&tr, 1, "scout #2  Second task\n  \u{2514} Working in the background");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+    try Fixture.result(&tr, second);
+    // A later call of another tool under the same id is not an agent's row.
+    try Fixture.call(&tr, "read");
+    first.ended_ms = first.started_ms + 5_000;
+    first.state.store(@backingInt(core.subagents.JobState.done), .release);
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, 0, "scout #1  First task\n  \u{2514} Done \u{b7} 5s");
+    try Fixture.expect(&tr, 1, "Working in the background");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+
+    // `/resume` draws the saved rows again; the jobs of this run still work.
+    var again = tui_transcript.Transcript.init(alloc);
+    defer again.deinit();
+    again.pi = true;
+    for ([_]*core.subagents.Job{ first, second }) |job| {
+        try Fixture.call(&again, "subagent");
+        try Fixture.result(&again, job);
+    }
+    try std.testing.expect(try followAgents(alloc, &again, &run));
+    try Fixture.expect(&again, 0, "Done \u{b7} 5s");
+    try Fixture.expect(&again, 1, "scout #2  Second task\n  \u{2514} Working in the background");
+    // `/new` leaves no rows to follow.
+    var empty = tui_transcript.Transcript.init(alloc);
+    defer empty.deinit();
+    empty.pi = true;
+    try std.testing.expect(!try followAgents(alloc, &empty, &run));
+    second.ended_ms = second.started_ms;
+    second.state.store(@backingInt(core.subagents.JobState.canceled), .release);
+}
+
 /// Row P09: the session store the run writes to, with the activity capture
 /// watching the events.
 ///
@@ -8471,6 +8582,7 @@ fn runTui(
     }
 
     var foreground: subagents_cmds.Foreground = .{};
+    defer foreground.deinit();
     var initial_live_prompt: ?[]u8 = null;
     defer if (initial_live_prompt) |text| alloc.free(text);
     if (run_cmd.prompt) |prompt| {
@@ -8854,10 +8966,13 @@ fn runTui(
                     next.add(job, iog.unixMilli());
                 }
                 if (foreground.job != null) next.stop_key = bindings.label(.stop_turn);
-                if (!std.meta.eql(ui.agents, next)) {
-                    ui.agents = next;
-                    if (ui.ov == null) try ui.draw(out);
+                next.step(iog.unixMilli());
+                var changed = !std.meta.eql(ui.agents, next);
+                ui.agents = next;
+                if (tools_rt.subagents) |run| {
+                    if (try followAgents(alloc, &ui.tr, run)) changed = true;
                 }
+                if (changed and ui.ov == null) try ui.draw(out);
             }
             try presence.select(sid.*);
             if (presence.lease) |*lease| try lease.setTerminalTitle(title_name orelse "");
@@ -14307,11 +14422,12 @@ fn handleSlashCommandWithStore(
             // command runs. Only a Pi-profile run has a catalog.
             var sub_ctx = subagents_cmds.Ctx.fromGlobals(alloc);
             if (resume_view) |view| {
-                if (kind == .run and view.interactive) {
-                    if (view.new_session_busy) {
+                if ((kind == .run or kind == .prompt_workflow) and view.interactive) {
+                    if (kind == .run and view.new_session_busy) {
                         try writeTextLine(alloc, out, "Finish the active turn and queued messages before starting /run.\n", .{});
                         return .handled;
                     }
+                    sub_ctx.busy = view.new_session_busy;
                     sub_ctx.foreground = view.foreground;
                 }
                 if (kind == .subagents_fleet) sub_ctx.fleet_controls = fleetControls(pol);
@@ -18420,6 +18536,8 @@ fn pickWebSelect(ctx: PanelCtx, tag: []const u8, picked: ?[]const u8) !void {
     const web = web_access_cmds.Ctx.fromGlobals(ctx.alloc);
     if (std.mem.eql(u8, tag, web_select_tag)) {
         const store = web.store orelse return closeOverlay(ctx);
+        store.enter();
+        defer store.leave();
         // `results.find((r) => r.id.startsWith(match[1]))`: no match, no second question.
         const record = web_access_cmds.recordWithPrefix(store, chosen) orelse return closeOverlay(ctx);
         const title = try web_access_cmds.actionTitle(ctx.alloc, record.id);

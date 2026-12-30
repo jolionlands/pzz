@@ -5431,15 +5431,54 @@ test "PZZ fleet narrow activity keeps urgency, timeout and remainder intact" {
         var out = TestBuf.init(&raw);
         try ui.draw(&out);
         vs.feed(out.view());
-        for ([_][]const u8{ "F6  1 timed out  +2", "3s left", "timed out helper", "draft" }) |needle| {
+        for ([_][]const u8{ "1 timed out +2", "F6", "3s left", "\u{2717} helper #3", "Timed out", "draft" }) |needle| {
             _ = try uxj11Find(vs, a, needle);
         }
         ui.agents.stop_key = "Esc";
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "F6 Esc stop 1 timed out +2");
+        _ = try uxj11Find(vs, a, "1 timed out");
+        _ = try uxj11Find(vs, a, "F6 Esc stop");
         _ = try uxj11Find(vs, a, "draft");
+    }
+}
+
+test "PZZ agents strip gives up second lines, then agents, before it crowds the chat" {
+    const a = std.testing.allocator;
+    var worker: core.subagents.Job = .{
+        .id = @constCast("subagent-1"),
+        .agent_id = @constCast("scout"),
+        .title = .from("Survey the 2026 KV cache papers and the ways they compress what they keep"),
+        .prompt = "",
+        .request_id = "",
+        .started_ms = 0,
+        .timeout_ms = 1_800_000,
+        .background = true,
+        .live = .{ .tool = .from("fetch_content"), .detail = .from("https://arxiv.org/html/2612.15818"), .tools = 1 },
+    };
+    var strip: AgentActivity = .{};
+    for (0..7) |_| strip.add(&worker, 70_000);
+    // Seven work, five have a row, all seven are counted.
+    try std.testing.expectEqual(@as(usize, 7), strip.running());
+    try std.testing.expectEqual(@as(usize, 12), strip.height(100, 40));
+    try std.testing.expectEqual(@as(usize, 6), strip.height(100, 20));
+    try std.testing.expectEqual(@as(usize, 6), strip.height(40, 40));
+    try std.testing.expectEqual(@as(usize, 2), strip.height(100, 6));
+    try std.testing.expectEqual(@as(usize, 0), strip.height(27, 40));
+    // At rest nothing moves, so an idle screen is not drawn again.
+    var idle: AgentActivity = .{};
+    idle.step(12_345);
+    try std.testing.expect(std.meta.eql(idle, AgentActivity{}));
+
+    for ([_]usize{ 28, 44, 60, 100, 160 }) |w| {
+        var frm = try frame.Frame.init(a, w, 12);
+        defer frm.deinit(a);
+        try strip.draw(&frm, 0, strip.height(w, 40));
+        try std.testing.expect(findAsciiSeqInFrame(&frm, "scout") != null);
+        try std.testing.expect(findAsciiSeqInFrame(&frm, "1m10s") != null);
+        try std.testing.expectEqual(w >= 48, findAsciiSeqInFrame(&frm, "Fetching arxiv.org/html/2612.15818") != null);
+        try std.testing.expectEqual(w >= 60, findAsciiSeqInFrame(&frm, "F6 details") != null);
     }
 }
 
@@ -5540,12 +5579,13 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         var worker: core.subagents.Job = .{
             .id = @constCast("subagent-21"),
             .agent_id = @constCast("worker"),
-            .model = @constCast("test-model"),
-            .prompt = @constCast("private task"),
+            .title = .from("Read the parser"),
+            .prompt = @constCast("Read the parser\nprivate detail"),
             .request_id = "",
             .started_ms = 10_000,
-            .timeout_ms = 30_000,
+            .timeout_ms = 300_000,
             .background = true,
+            .live = .{ .tool = .from("read"), .detail = .from("src/parser.zig"), .tools = 12, .tokens = 45_231 },
         };
         var old = core.subagents.Job{
             .id = @constCast("subagent-19"),
@@ -5558,23 +5598,28 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         old.state.store(@backingInt(core.subagents.JobState.err), .release);
         ui.agents.add(&old, 14_000);
         ui.agents.add(&worker, 14_000);
-        try std.testing.expectEqual(room - 3, ui.transcriptHeight());
+        // A blank row, the headline, a row an agent, and what the working one does.
+        try std.testing.expectEqual(room - 5, ui.transcriptHeight());
         var raw: [65536]u8 = undefined;
         var out = TestBuf.init(&raw);
         try ui.draw(&out);
         vs.feed(out.view());
-        for ([_][]const u8{ "F6 fleet", "1 running", "1 failed", "worker #21 BG  4s  26s left", "test-model", "scout", "pending-message", "keep this draft" }) |needle| {
+        for ([_][]const u8{
+            "1 agent running \u{b7} 1 failed", "F6 details",            "worker #21  Read the parser",
+            "12 tools \u{b7} 45.2k \u{b7} 4s",     "Reading src/parser.zig", "\u{2717} scout #19",
+            "Failed \u{b7} 7s",                 "pending-message",       "keep this draft",
+        }) |needle| {
             _ = try uxj11Find(vs, a, needle);
         }
-        try std.testing.expect(std.mem.indexOf(u8, out.view(), "private task") == null);
+        try std.testing.expect(std.mem.indexOf(u8, out.view(), "private detail") == null);
         worker.replying.store(true, .release);
         ui.agents = .{};
         ui.agents.add(&worker, 15_000);
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "replying worker");
-        _ = try uxj11Find(vs, a, "1 running");
+        _ = try uxj11Find(vs, a, "Writing the answer");
+        _ = try uxj11Find(vs, a, "1 agent running");
         _ = try uxj11Find(vs, a, "keep this draft");
         old.timed_out = true;
         ui.agents = .{};
@@ -5582,15 +5627,15 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "1 timed out");
-        _ = try uxj11Find(vs, a, "timed out scout");
+        _ = try uxj11Find(vs, a, "1 agent timed out");
+        _ = try uxj11Find(vs, a, "\u{2717} scout #19");
         worker.stop_requested.store(true, .release);
         ui.agents = .{};
         ui.agents.add(&worker, 15_000);
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "stopping");
+        _ = try uxj11Find(vs, a, "Stopping");
         worker.ended_ms = 16_000;
         worker.state.store(@backingInt(core.subagents.JobState.canceled), .release);
         ui.agents = .{};
@@ -5598,7 +5643,7 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "1 canceled");
+        _ = try uxj11Find(vs, a, "1 agent stopped");
         ui.agents = .{};
         ui.agents.add(&worker, 26_000);
         try std.testing.expectEqual(room, ui.transcriptHeight());
@@ -5609,7 +5654,7 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         for (0..24) |y| {
             const row = try vs.rowText(a, y);
             defer a.free(row);
-            try std.testing.expect(std.mem.indexOf(u8, row, "F6 fleet") == null);
+            try std.testing.expect(std.mem.indexOf(u8, row, "F6 details") == null);
         }
     }
 }
