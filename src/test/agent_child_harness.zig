@@ -81,7 +81,7 @@ pub fn main(init: std.process.Init) !void {
                 if (mode == .scripted) {
                     if (std.mem.indexOf(u8, run.prompt, "DIE") != null) return;
                     if (std.mem.indexOf(u8, run.prompt, "HANG") != null) continue;
-                    if (std.mem.indexOf(u8, run.prompt, "REFUSE") != null) {
+                    if (std.mem.indexOf(u8, run.prompt, "REFUSE") != null or std.mem.endsWith(u8, run.model orelse "", "/refuses")) {
                         try writeFrame(alloc, &rpc.interface, seq, .{ .err = .{
                             .id = run.id,
                             .code = "provider",

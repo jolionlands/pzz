@@ -845,6 +845,8 @@ const NativeRoute = struct {
     /// The selected Pi profile's `auth.json`: the credentials pi reads for a
     /// provider id (`pi_auth.zig`). Null outside a Pi profile run.
     pi_auth: ?*PiAuth = null,
+    /// Keeps a private session on private models.
+    lock: *const core.model_tags.Lock = &core.model_tags.process,
 
     fn init(alloc: std.mem.Allocator, runtime: *NativeProviderRuntime, ready: *bool, registry: *const models_json.Registry, hooks: core.providers.auth.Hooks, api_key: ?[]const u8, el: ?*event_loop.EventLoop, provider: []const u8, model: []const u8, missing: *core.providers.Provider) !NativeRoute {
         const provider_copy = try alloc.dupe(u8, resolveProviderForModel(provider, model));
@@ -863,6 +865,22 @@ const NativeRoute = struct {
         if (self.cli_credential) |credential| self.alloc.free(credential.provider);
         self.alloc.free(self.current_provider);
         self.alloc.free(self.current_model);
+    }
+
+    /// Where a request for `model` really goes, the way `selectMode` picks it:
+    /// the provider and the id it is called with.
+    fn destination(self: *const NativeRoute, provider_name: []const u8, model: []const u8) core.providers.model_id.Target {
+        const provider = resolveProviderForModel(provider_name, model);
+        if (self.prepared_hub != null and hubnames.isHub(provider)) return .{ .provider = provider, .id = model };
+        if (resolveCustomSelection(self.registry, provider, model)) |sel| return .{ .provider = sel.entry.name, .id = sel.model_id };
+        return .{ .provider = provider, .id = models_json.parseModelSpec(model).id };
+    }
+
+    /// The same for the model a turn names, which can be a reference with the
+    /// provider in it (`model_id.IdProvider`).
+    fn turnModel(self: *const NativeRoute, provider: []const u8, model: []const u8) core.providers.model_id.Target {
+        const named = core.providers.model_id.target(self.registry.models, provider, model);
+        return self.destination(named.provider orelse provider, named.id);
     }
 
     fn select(self: *NativeRoute, provider_name: []const u8, model: []const u8) !void {
@@ -979,6 +997,14 @@ const NativeRoute = struct {
                 if (hubTurnMissing(prepared, req.model)) |id| return missingModelStream(self.alloc, id, prepared.file_only);
                 next = try hubRequest(req, prepared);
             }
+        }
+        // The last check before anything leaves pz: every request of this
+        // process to a model comes through here.
+        if (self.lock.isOn()) {
+            var scratch = std.heap.ArenaAllocator.init(self.alloc);
+            defer scratch.deinit();
+            const to = self.destination(provider_name, next.model);
+            if (try self.lock.blocks(scratch.allocator(), to.provider orelse "", to.id)) |why| return textStream(self.alloc, why);
         }
         try self.select(provider_name, next.model);
         return if (self.ready.*) self.runtime.providerPtr().start(next) else self.missing.start(next);
@@ -1997,6 +2023,13 @@ const MissingProviderStream = struct {
 /// that names it (the start's own line), then the stop. It owns the line.
 fn missingModelStream(alloc: std.mem.Allocator, id: []const u8, file_only: bool) !*core.providers.Stream {
     const msg = try hubMissingText(alloc, id, file_only);
+    defer alloc.free(msg);
+    return textStream(alloc, msg);
+}
+
+/// A turn that fails with `text` and sends nothing.
+fn textStream(alloc: std.mem.Allocator, text: []const u8) !*core.providers.Stream {
+    const msg = try alloc.dupe(u8, text);
     errdefer alloc.free(msg);
     const stream = try alloc.create(MissingProviderStream);
     stream.* = .{ .alloc = alloc, .msg = msg, .owned = true };
@@ -6219,6 +6252,12 @@ fn execWithIoTuiHooksOwned(
         .cwd = subagents_cwd,
         .agent_dir = if (run_cmd.profile) |*profile| profile.profile_dir else null,
     };
+    // One lock for the process: a run inside this one keeps it as it is.
+    if (publish_session) {
+        core.model_tags.process.agent_dir = if (run_cmd.profile) |*profile| profile.profile_dir else null;
+        core.model_tags.process.set(run_cmd.private);
+    }
+    subagents_run.lock = &core.model_tags.process;
     // The children run in this run's profile, or native when it is native.
     subagents_run.child_profile = if (run_cmd.profile) |*profile| .{ .dir = profile.profile_dir } else .native;
     // §6 R-15: the package applies its watchdog launch rules to every launch
@@ -6545,6 +6584,7 @@ fn execWithIoTuiHooksOwned(
             persisted_selection = try session_view.selection(alloc, saved, null);
             restored_plan = try tools_rt.plan.restoreSelected(saved, core.session.document.leaf(saved));
             tools_rt.goal = try core.goal.Control.restored(tools_rt.goal.alloc, saved, core.session.document.leaf(saved));
+            if (publish_session) core.model_tags.process.opened(core.model_tags.marked(saved));
             if (!run_cmd.model_set) if (persisted_selection.model) |model| {
                 run_cmd.cfg.model = model;
             };
@@ -6801,6 +6841,9 @@ fn execWithIoTuiHooksOwned(
         // (`ctx.model.inputLimits.images.resize`).
         if (tools_rt.pi != null) tools_rt.pi.?.image_resize = native_route.?.imageResize();
     }
+
+    // Each turn of a screen or RPC run says it again (`TurnCtx`).
+    try setAgentsModel(&subagents_run, if (native_route) |*route| route else null, run_cmd.cfg.provider, resolveDefault(run_cmd.cfg.model));
 
     var model_auth: NativeModelAuth = .{
         .registry = &registry,
@@ -18124,6 +18167,7 @@ const SelectionRefs = struct {
     opts: *core.providers.Opts,
     plan: ?*core.plan_control.Control = null,
     goal: ?*core.goal.Control = null,
+    lock: ?*core.model_tags.Lock = null,
     /// The model catalog the footer reads its facts from: a Pi profile's
     /// models.json, or null on a native run.
     catalog: ?*const models_json.Registry = null,
@@ -18167,6 +18211,7 @@ const PreparedPlanSelection = struct {
     control: *core.plan_control.Control,
     candidate: core.plan_control.PreparedRestore,
     goal: ?struct { control: *core.goal.Control, candidate: core.goal.Control } = null,
+    lock: ?struct { control: *core.model_tags.Lock, marked: bool } = null,
 
     fn deinit(self: *PreparedPlanSelection) void {
         self.candidate.deinit();
@@ -18176,6 +18221,7 @@ const PreparedPlanSelection = struct {
     fn accept(self: *PreparedPlanSelection) void {
         self.control.acceptPrepared(&self.candidate);
         if (self.goal) |*goal| std.mem.swap(core.goal.Control, goal.control, &goal.candidate);
+        if (self.lock) |lock| lock.control.opened(lock.marked);
     }
 };
 
@@ -18185,11 +18231,14 @@ fn preparePlanSelection(refs: ?SelectionRefs, doc: *const core.session.pi_format
     var candidate = try control.prepareSelected(doc, core.session.document.leaf(doc));
     errdefer candidate.deinit();
     if (ui) |view| try syncPlanStateUi(view, &candidate.state);
-    const owner = refs.?.goal orelse return .{ .control = control, .candidate = candidate };
+    var out: PreparedPlanSelection = .{ .control = control, .candidate = candidate };
+    if (refs.?.lock) |lock| out.lock = .{ .control = lock, .marked = core.model_tags.marked(doc) };
+    const owner = refs.?.goal orelse return out;
     var goal = try core.goal.Control.restored(owner.alloc, doc, core.session.document.leaf(doc));
     errdefer goal.deinit();
     if (ui) |view| try syncGoalUi(view, &goal);
-    return .{ .control = control, .candidate = candidate, .goal = .{ .control = owner, .candidate = goal } };
+    out.goal = .{ .control = owner, .candidate = goal };
+    return out;
 }
 
 /// A new session has neither plan nor goal.
@@ -32589,6 +32638,12 @@ const PiBlockImages = struct {
     }
 };
 
+/// Agents that name no model run on the one of the turn that starts them.
+fn setAgentsModel(run: *core.subagents.Run, route: ?*const NativeRoute, provider: []const u8, model: []const u8) !void {
+    const own: core.providers.model_id.Target = if (route) |r| r.turnModel(provider, model) else .{ .provider = provider, .id = model };
+    try run.setOwnModel(own.provider orelse provider, own.id);
+}
+
 const TurnCtx = struct {
     alloc: std.mem.Allocator,
     provider: *core.providers.Provider,
@@ -32851,6 +32906,7 @@ const TurnCtx = struct {
             .cancel = cancel,
         };
         defer memory_hooks.deinit();
+        if (self.tools_rt.subagents) |agents| try setAgentsModel(agents, self.native_route, opts.provider_label, opts.model);
         const loop_result = core.loop.run(.{
             .alloc = self.alloc,
             .sid = opts.sid,

@@ -740,6 +740,7 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
     try argv.append(alloc, task);
     try argv.append(alloc, "--no-session");
     try profileArgs(alloc, &argv, req);
+    if (req.private) try argv.append(alloc, "--private");
     if (req.model) |name| {
         try argv.append(alloc, "--model");
         try argv.append(alloc, name);

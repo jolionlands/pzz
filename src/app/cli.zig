@@ -412,6 +412,8 @@ pub const Run = struct {
     use_theme: ?[]const u8 = null,
     /// `--no-themes`.
     no_themes: bool = false,
+    /// `--private`.
+    private: bool = false,
     /// `--worktree <name>`: the pz worktree the run starts in (P27). The
     /// runtime enters it before anything snapshots the cwd.
     worktree: ?[]const u8 = null,
@@ -1247,6 +1249,7 @@ pub fn parseForProject(
             .theme_paths = theme_paths,
             .use_theme = parsed.use_theme,
             .no_themes = parsed.no_themes,
+            .private = parsed.private,
             .worktree = parsed.worktree,
             .preset = parsed.preset,
             .prompt_templates = prompt_templates,
@@ -2429,6 +2432,7 @@ pub const help_text =
     \\  --no-mcp                       Disable built-in MCP support: no servers connect and no MCP tools
     \\      --skill <PATH>          Load a skill file or directory (can be used multiple times)
     \\  -ns, --no-skills            Disable skill discovery and loading
+    \\      --private               Use only models with the tag "private" in model-tags.json
     \\      --prompt-template <PATH>
     \\                             Load a prompt template file or directory (can be used
     \\                             multiple times)

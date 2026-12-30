@@ -88,7 +88,7 @@ pub fn of(job: *subagents.Job, live: *subagents.Live, now_ms: i64) Stat {
         .title = job.title.text(),
         .state = state,
         .background = job.isBackground(),
-        .model = job.model orelse "",
+        .model = job.model() orelse "",
         .tool = live.tool.text(),
         .detail = live.detail.text(),
         .tools = live.tools,

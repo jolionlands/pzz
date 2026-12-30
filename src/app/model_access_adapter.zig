@@ -5,6 +5,7 @@
 const std = @import("std");
 const models_json = @import("../core/providers/models_json.zig");
 const model_access = @import("../core/tools/model_access.zig");
+const model_tags = @import("../core/model_tags.zig");
 pub const ModelInfo = model_access.ModelInfo;
 pub const Auth = model_access.Auth;
 pub const Backend = struct {
@@ -20,6 +21,7 @@ pub const Adapter = struct {
     access: model_access.Access = .{},
     backend: Backend,
     current_model: ?ModelInfo = null,
+    lock: *const model_tags.Lock = &model_tags.process,
     pub fn init(alloc: std.mem.Allocator, registry: *const models_json.Registry, builtins: []const ModelInfo, backend: Backend) !Adapter {
         const arena = try alloc.create(std.heap.ArenaAllocator);
         errdefer alloc.destroy(arena);
@@ -82,6 +84,8 @@ pub const Adapter = struct {
         };
         var scratch = std.heap.ArenaAllocator.init(self.alloc);
         defer scratch.deinit();
+        // A tool that calls a model on its own gets no key for it.
+        if (try self.lock.blocks(scratch.allocator(), model.provider, model.id) != null) return error.PrivateSession;
         const resolved = try self.backend.resolve_fn(self.backend.context, scratch.allocator(), model);
         return copyAuth(alloc, resolved);
     }

@@ -49,6 +49,8 @@ const tools = @import("tools.zig");
 const fs_secure = @import("fs_secure.zig");
 const agent_defs = @import("subagent_agents.zig");
 const agent_stat = @import("agent_stat.zig");
+const model_tags = @import("model_tags.zig");
+const pi_errors = @import("pi_errors.zig");
 const workflow = @import("workflow.zig");
 const short_text = @import("short_text.zig");
 
@@ -94,7 +96,7 @@ pub const subagent_schema_json =
     \\"agent":{"description":"Agent name from {action:\"list\"}.","type":"string"},
     \\"task":{"description":"The task the child works on; requires agent.","type":"string"},
     \\"action":{"description":"Only \"list\": the agents this session can run. Do not combine with agent or task.","type":"string","enum":["list"]},
-    \\"model":{"description":"Child model provider/id; bare id only if unique. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default.","type":"string"},
+    \\"model":{"description":"Leave it out to run on your own model. Otherwise tags from {action:\"list\"}, such as \"private\", or a provider/id. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default.","type":"string"},
     \\"async":{"description":"Run in the background (default false). Use bg_wait with the returned id to collect the answer.","type":"boolean"},
     \\"timeoutMs":{"minimum":1,"description":"Run deadline in milliseconds, default and maximum 1800000.","type":"integer"},
     \\"toolBudget":{"type":"object","properties":{"soft":{"type":"integer","minimum":1},"hard":{"type":"integer","minimum":1},"block":{"anyOf":[{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},{"type":"string","enum":["*"]}]}},"required":["hard"],"additionalProperties":false,"description":"soft <= hard; after hard block read/grep/find/ls or '*' for all."},
@@ -441,8 +443,12 @@ pub const Job = struct {
     id: []u8,
     /// The agent id the child runs under.
     agent_id: []u8,
-    /// The model the child runs on, when the caller named one.
-    model: ?[]u8 = null,
+    /// The models the child may run on, in order (`model_tags.zig`). They do
+    /// not change; `model_at` moves on when one refuses the request.
+    models: []?[]u8 = &.{},
+    model_at: std.atomic.Value(u32) = .init(0),
+    /// The session is private, and so is the child.
+    private: bool = false,
     /// The task the child works on.
     prompt: []u8,
     /// The resolved definition the child plays (see `SubagentArgs`).
@@ -608,6 +614,13 @@ pub const Job = struct {
         self.output.appendSlice(alloc, text) catch {};
     }
 
+    /// Whether the child did nothing yet: no tool, no text, no answer.
+    fn untouched(self: *Job) bool {
+        self.output_mu.lockUncancelable(iog.get());
+        defer self.output_mu.unlock(iog.get());
+        return self.live.tools == 0 and self.output.items.len == 0 and self.usage.output == 0;
+    }
+
     /// Adds the usage the child reported (`usage` frames); live while it runs.
     pub fn addUsage(self: *Job, u: rpc.Usage) void {
         self.output_mu.lockUncancelable(iog.get());
@@ -648,10 +661,17 @@ pub const Job = struct {
         return alloc.dupe(u8, self.output.items);
     }
 
+    /// The model the child runs on now. Null when nobody knows it.
+    pub fn model(self: *const Job) ?[]const u8 {
+        const at = self.model_at.load(.acquire);
+        return if (at < self.models.len) self.models[at] else null;
+    }
+
     fn deinit(self: *Job, alloc: Allocator) void {
         alloc.free(self.id);
         alloc.free(self.agent_id);
-        if (self.model) |model| alloc.free(model);
+        for (self.models) |one| if (one) |name| alloc.free(name);
+        alloc.free(self.models);
         alloc.free(self.call_id);
         alloc.free(self.prompt);
         if (self.system_prompt) |text| alloc.free(text);
@@ -955,6 +975,10 @@ pub const Run = struct {
     /// child is a process of its own and does not see the parent's
     /// `--pi-profile`.
     child_profile: ChildProfile = .default,
+    /// The session's current model as `provider/id`, or empty. Guarded by `mu`.
+    own_model: []u8 = &.{},
+    /// Keeps the session on private models. Null never does.
+    lock: ?*const model_tags.Lock = null,
     /// What the root's own provider calls have used so far; the `usageBudget`
     /// of a call is checked against this plus the children's usage. Null
     /// counts the children alone.
@@ -1031,6 +1055,7 @@ pub const Run = struct {
         self.flows.deinit(self.alloc);
         if (self.child_watchdog) |seam| if (seam.deinit_fn) |release| release(seam.context);
         self.child_watchdog = null;
+        self.alloc.free(self.own_model);
         if (self.pending_rule) |verdict| self.alloc.free(verdict.text);
         if (self.rules) |rules| if (rules.deinit_fn) |release| release(self.alloc, rules.context);
         self.* = undefined;
@@ -1412,7 +1437,57 @@ pub const Run = struct {
         return self.usageBlockLocked(alloc, ub);
     }
 
-    fn newJob(self: *Run, args: SubagentArgs, background: bool, cancel: ?*tools.CancelSrc) !*Job {
+    /// The model of the session's turns, which agents without another one use.
+    pub fn setOwnModel(self: *Run, provider: []const u8, id: []const u8) Allocator.Error!void {
+        const next = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ provider, id });
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        self.alloc.free(self.own_model);
+        self.own_model = next;
+    }
+
+    fn ownModel(self: *Run, a: Allocator) Allocator.Error![]const u8 {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        return a.dupe(u8, self.own_model);
+    }
+
+    /// What `{action:"list"}` says about models.
+    fn modelsText(self: *Run, a: Allocator, dirs: AgentDirs) ![]const u8 {
+        const tags = model_tags.read(a, dirs.agent_dir) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return std.fmt.allocPrint(a, "\n\n{s} cannot be read ({s}).", .{ model_tags.file_name, @errorName(err) }),
+        };
+        return model_tags.describe(a, tags, try self.ownModel(a), if (self.lock) |lock| lock.isOn() else false);
+    }
+
+    /// The models a new agent may run on. A refusal is kept for the answer,
+    /// like the block of a launch rule.
+    fn chooseModels(self: *Run, a: Allocator, asked: ?[]const u8, locked: bool) ![]const ?[]const u8 {
+        const dir = if (self.agent_dirs) |dirs| dirs.agent_dir else null;
+        const why = if (model_tags.read(a, dir)) |tags| switch (try model_tags.choose(a, tags, .{ .own = try self.ownModel(a), .model = asked, .locked = locked })) {
+            .models => |list| return list,
+            .refused => |text| text,
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => try std.fmt.allocPrint(a, "{s} cannot be read ({s}).", .{ model_tags.file_name, @errorName(err) }),
+        };
+        self.dropRuleVerdict();
+        const text = try self.alloc.dupe(u8, why);
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        self.pending_rule = .{ .blocked = true, .text = text };
+        return error.LaunchRuleBlocked;
+    }
+
+    fn newJob(self: *Run, asked: SubagentArgs, background: bool, cancel: ?*tools.CancelSrc) !*Job {
+        var scratch = std.heap.ArenaAllocator.init(self.alloc);
+        defer scratch.deinit();
+        const locked = if (self.lock) |lock| lock.isOn() else false;
+        const models = try self.chooseModels(scratch.allocator(), asked.model, locked);
+        // The rules see the model the agent starts on.
+        var args = asked;
+        args.model = models[0];
         // §6 R-15: the package checks its launch rules before the child starts
         // (`rules.js:55-64`), so the block leaves no job behind.
         try self.checkRules(args);
@@ -1484,7 +1559,12 @@ pub const Run = struct {
         job.call_id = try self.alloc.dupe(u8, args.call_id);
         job.prompt = try self.alloc.dupe(u8, args.task);
         job.request_id = try self.alloc.dupe(u8, "subagent-0");
-        if (args.model) |model| job.model = try self.alloc.dupe(u8, model);
+        job.private = locked;
+        job.models = try self.alloc.alloc(?[]u8, models.len);
+        for (job.models) |*slot| slot.* = null;
+        for (job.models, models) |*slot, name| if (name) |text| {
+            slot.* = try self.alloc.dupe(u8, text);
+        };
         if (args.system_prompt) |text| job.system_prompt = try self.alloc.dupe(u8, text);
         if (args.system_prompt_mode) |text| job.system_prompt_mode = try self.alloc.dupe(u8, text);
         if (args.thinking) |text| job.thinking = try self.alloc.dupe(u8, text);
@@ -1719,8 +1799,11 @@ const WorkerCtx = struct {
 fn workerMain(ctx: *WorkerCtx) void {
     defer ctx.run.alloc.destroy(ctx);
     var control = Control{ .run = ctx.run, .job = ctx.job };
-    drive(ctx.run, ctx.job, &control);
+    while (drive(ctx.run, ctx.job, &control) == .next_model) {}
 }
+
+/// Whether the agent's run is over, or starts again on the next model.
+const Drive = enum { over, next_model };
 
 /// What the child did, before it is copied out of the child's arena.
 const Outcome = struct {
@@ -1764,7 +1847,8 @@ pub fn requestFor(profile: ChildProfile, job: *const Job) rpc.Request {
         .id = job.request_id,
         .prompt = job.prompt,
         .profile = job.agent_id,
-        .model = job.model,
+        .model = job.model(),
+        .private = job.private,
         .system_prompt = job.system_prompt,
         .system_prompt_mode = job.system_prompt_mode,
         .thinking = job.thinking,
@@ -1789,72 +1873,91 @@ pub fn requestFor(profile: ChildProfile, job: *const Job) rpc.Request {
 /// The child is killed when this returns: `ChildProc.deinit` closes the pipes,
 /// kills the process group (on Windows the job object kills the tree) and
 /// waits for it. That is the cleanup on cancel, on stop and on exit.
-fn drive(run: *Run, job: *Job, control: *Control) void {
-    defer control.freePending();
+///
+/// A model that refuses the request hands the job to the next one with the same
+/// tags. Nothing was done by then: the refusal is the answer to a first request.
+fn drive(run: *Run, job: *Job, control: *Control) Drive {
     if (control.isCanceled()) {
+        control.freePending();
         job.closeSteering(run.alloc);
         job.publish(.canceled);
-        return;
+        return .over;
     }
     const deadline = job.started_ms +| job.timeout_ms;
     if (iog.unixMilli() >= deadline) {
+        control.freePending();
         job.finishErr(run.alloc, error.Timeout);
-        return;
+        return .over;
     }
     var child = run.spawner.spawn(run.alloc, job.agent_id, run.policy_hash) catch |err| {
+        control.freePending();
         job.finishErr(run.alloc, err);
-        return;
+        return .over;
     };
+    const outcome = attempt(run, job, control, &child, deadline);
+    const at = job.model_at.load(.acquire);
+    if (outcome.state == .err and at + 1 < job.models.len and !control.isCanceled() and
+        pi_errors.refusesRequest(outcome.message) and job.untouched())
+    {
+        child.deinit();
+        job.model_at.store(at + 1, .release);
+        return .next_model;
+    }
+    settle(run, job, control, &child, outcome, deadline);
+    return .over;
+}
 
+/// Ends the job with what its child did.
+fn settle(run: *Run, job: *Job, control: *Control, child: *rpc.ChildProc, result: Outcome, deadline: i64) void {
+    var outcome = result;
     // The answer is copied out of the child's arena, the child is killed, and
     // only then does the job publish its terminal state: a waiter that sees
     // the state knows that the child is gone.
-    var outcome: Outcome = .{ .state = .err, .code = "child_failed", .message = "the child agent failed" };
-    defer {
-        var text: ?[]u8 = null;
-        var message: ?[]u8 = null;
-        // The RPC error code can borrow the stub. Classify it before deinit.
-        job.timed_out = outcome.state == .err and std.mem.eql(u8, outcome.code, "child_timeout");
-        switch (outcome.state) {
-            .done => text = run.alloc.dupe(u8, outcome.text) catch |err| blk: {
-                outcome = failedOutcome(err);
-                message = run.alloc.dupe(u8, "Cannot save the child answer (out of memory).") catch null;
-                break :blk null;
-            },
-            .canceled => {},
-            else => message = std.fmt.allocPrint(run.alloc, "{s}: {s}", .{ outcome.code, outcome.message }) catch null,
-        }
-        job.closeSteering(run.alloc);
-        control.freePending();
-        job.clearPreview(run.alloc);
-        child.deinit();
-        // §6 R-07: the child is gone, so its own watchdog gets the boundary
-        // (`register-child.js:104-114`) before the job publishes its state.
-        if ((text != null or (outcome.state == .err and !job.timed_out)) and
-            !control.isCanceled() and iog.unixMilli() < deadline)
-        {
-            run.boundaryChildWatchdog(job);
-        }
-        if (text) |answer| {
-            job.result = answer;
-            // The package's output contract runs on a child that finished
-            // (`execution.js:1471-1494`): the file the child wrote is read
-            // back, or the answer is saved, and the display gets the
-            // reference.
-            applyOutput(run.alloc, job, answer);
-            job.publish(.done);
-        } else if (message) |why| {
-            job.err_msg = why;
-            job.publish(.err);
-        } else {
-            job.publish(outcome.state);
-        }
+    var text: ?[]u8 = null;
+    var message: ?[]u8 = null;
+    // The RPC error code can borrow the stub. Classify it before deinit.
+    job.timed_out = outcome.state == .err and std.mem.eql(u8, outcome.code, "child_timeout");
+    switch (outcome.state) {
+        .done => text = run.alloc.dupe(u8, outcome.text) catch |err| blk: {
+            outcome = failedOutcome(err);
+            message = run.alloc.dupe(u8, "Cannot save the child answer (out of memory).") catch null;
+            break :blk null;
+        },
+        .canceled => {},
+        else => message = std.fmt.allocPrint(run.alloc, "{s}: {s}", .{ outcome.code, outcome.message }) catch null,
     }
+    job.closeSteering(run.alloc);
+    control.freePending();
+    job.clearPreview(run.alloc);
+    child.deinit();
+    // §6 R-07: the child is gone, so its own watchdog gets the boundary
+    // (`register-child.js:104-114`) before the job publishes its state.
+    if ((text != null or (outcome.state == .err and !job.timed_out)) and
+        !control.isCanceled() and iog.unixMilli() < deadline)
+    {
+        run.boundaryChildWatchdog(job);
+    }
+    if (text) |answer| {
+        job.result = answer;
+        // The package's output contract runs on a child that finished
+        // (`execution.js:1471-1494`): the file the child wrote is read
+        // back, or the answer is saved, and the display gets the
+        // reference.
+        applyOutput(run.alloc, job, answer);
+        job.publish(.done);
+    } else if (message) |why| {
+        job.err_msg = why;
+        job.publish(.err);
+    } else {
+        job.publish(outcome.state);
+    }
+}
 
-    _ = child.connectControlled(deadline, &control.control) catch |err| {
-        outcome = if (err == error.Canceled) .{ .state = .canceled } else failedOutcome(err);
-        return;
-    };
+/// One run of the child on the job's current model. The outcome borrows from
+/// the child.
+fn attempt(run: *Run, job: *Job, control: *Control, child: *rpc.ChildProc, deadline: i64) Outcome {
+    _ = child.connectControlled(deadline, &control.control) catch |err|
+        return if (err == error.Canceled) .{ .state = .canceled } else failedOutcome(err);
 
     var sink = ProgressSink{ .job = job, .alloc = run.alloc };
     var ps = rpc.ProgressStream.init(&child.stub, job.agent_id, &sink.cb);
@@ -1866,24 +1969,15 @@ fn drive(run: *Run, job: *Job, control: *Control) void {
         deadline,
         &ps,
         &control.control,
-    ) catch |err| {
-        outcome = failedOutcome(err);
-        return;
-    };
+    ) catch |err| return failedOutcome(err);
 
-    if (res.err) |rpc_err| {
-        outcome = .{ .state = .err, .code = rpc_err.code, .message = rpc_err.message };
-        return;
-    }
-    const done = res.done orelse {
-        outcome = .{ .state = .err, .code = "child_no_result", .message = "the child agent sent no terminal frame" };
-        return;
+    if (res.err) |rpc_err| return .{ .state = .err, .code = rpc_err.code, .message = rpc_err.message };
+    const done = res.done orelse return .{ .state = .err, .code = "child_no_result", .message = "the child agent sent no terminal frame" };
+    return switch (done.stop) {
+        .done => .{ .state = .done, .text = if (res.out) |out| out.text else "" },
+        .canceled => .{ .state = .canceled },
+        .err => .{ .state = .err, .code = "child_error", .message = "the child agent stopped with an error" },
     };
-    switch (done.stop) {
-        .done => outcome = .{ .state = .done, .text = if (res.out) |out| out.text else "" },
-        .canceled => outcome = .{ .state = .canceled },
-        .err => outcome = .{ .state = .err, .code = "child_error", .message = "the child agent stopped with an error" },
-    }
 }
 
 /// Records what the child writes while it works.
@@ -2120,7 +2214,7 @@ fn executeList(ctx: *const plugin.Ctx, run: *Run, args: Value) anyerror!plugin.O
     defer scratch.deinit();
     const found = try agent_defs.discover(scratch.allocator(), dirs.cwd, dirs.agent_dir);
     const text = try agent_defs.listText(scratch.allocator(), found);
-    return .{ .text = try ctx.alloc.dupe(u8, text) };
+    return .{ .text = try std.mem.concat(ctx.alloc, u8, &.{ text, try run.modelsText(scratch.allocator(), dirs) }) };
 }
 
 /// Why a child did not start: the package's own refusal for a launch the rules

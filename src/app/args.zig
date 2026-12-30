@@ -225,6 +225,8 @@ pub const Parsed = struct {
     use_theme: ?[]const u8 = null,
     /// `--no-themes`: theme discovery is off.
     no_themes: bool = false,
+    /// `--private`: only models tagged "private" get a request.
+    private: bool = false,
     /// `--worktree <name>`: the pz worktree the run starts in (P27, the owner's
     /// `pi-worktree` 1.3.3 package). The runtime resolves and enters it; the
     /// name itself is the package's own argument, which the inventory did not
@@ -739,6 +741,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         theme,
         use_theme,
         no_themes,
+        private,
         worktree,
         preset,
         print_metadata,
@@ -821,6 +824,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         .{ "--theme", .theme },
         .{ "--use-theme", .use_theme },
         .{ "--no-themes", .no_themes },
+        .{ "--private", .private },
         .{ "--worktree", .worktree },
         .{ "--preset", .preset },
         .{ "--print-metadata", .print_metadata },
@@ -1139,6 +1143,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
                     if (out.use_theme != null) return error.DuplicateUseTheme;
                     out.use_theme = val;
                 },
+                .private => out.private = true,
                 .no_themes => {
                     if (out.no_themes) return error.DuplicateNoThemes;
                     out.no_themes = true;

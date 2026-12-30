@@ -175,11 +175,13 @@ test "WORKFLOW what pz cannot do is refused with the way around it, and errors n
     try fx.expect("return [budget.total, budget.remaining() > 1e9, typeof process.cwd()]", "", "\"string\"");
 }
 
-test "WORKFLOW agents get the profile's tier, their own type and no tools to start more" {
+test "WORKFLOW agents get the session's model, a tier, their own type and no tools to start more" {
     var fx: Fixture = undefined;
     try fx.init();
     defer fx.deinit();
+    // A tier is used when a script names it, and not before.
     try fx.dirs.write("agent/workflows/model-tiers.json", "{\"tiers\":{\"medium\":\"acme/m\",\"big\":\"acme/b\"}}");
+    try fx.run.setOwnModel("hub", "box/qwen");
     try fx.dirs.write("agent/workflows/settings.json", "{\"defaultAgentRetries\":0,\"excludeSubagentTools\":[\"subagent\",\"hub_spawn\"],\"persistAgentSessions\":false}");
     try fx.dirs.write("agent/agents/typed.md", "---\nname: typed\ndescription: Typed\nmodel: acme/own\nthinking: low\n---\nYou are typed.\n");
     try fx.expect(
@@ -188,7 +190,7 @@ test "WORKFLOW agents get the profile's tier, their own type and no tools to sta
         \\  () => agent('three', { model: 'acme/x' }), () => agent('four', { agentType: 'typed' }),
         \\])).join('\n')
     , "",
-        \\acme/m||workflow,subagent,hub_spawn
+        \\hub/box/qwen||workflow,subagent,hub_spawn
         \\acme/b|high|workflow,subagent,hub_spawn
         \\acme/x||workflow,subagent,hub_spawn
         \\acme/own|low|workflow,subagent,hub_spawn
@@ -361,11 +363,50 @@ test "WORKFLOW a model that refuses is not asked again, and the result says whic
     try fx.init();
     defer fx.deinit();
     try fx.dirs.write("agent/workflows/model-tiers.json", "{\"tiers\":{\"medium\":\"acme/m\"}}");
-    const out = try fx.call("return await agent('REFUSE', { label: 'look' })", ",\"agentRetries\":3");
+    const out = try fx.call("return await agent('REFUSE', { label: 'look', tier: 'medium' })", ",\"agentRetries\":3");
     defer out.deinit(testing.allocator);
     errdefer std.debug.print("got: {s}\n", .{out.text});
     try testing.expectEqual(@as(u64, 1), fx.run.spawnCount());
     try testing.expect(std.mem.indexOf(u8, out.text, "- look gave no answer: acme/m refused the request: No providers with tools available. It is the \"medium\" tier of workflows/model-tiers.json. agent() takes another one as `model`.") != null);
+}
+
+test "TAGS a tagged agent takes the next model when one refuses, and a private session has no other" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.dirs.write("agent/model-tags.json",
+        \\{"tags":{"private":["hub/box/qwen","hub/shed/deep"],"fast":["hub/refuses","hub/flash"],"gone":["hub/refuses","other/refuses"]}}
+    );
+    var lock: @import("model_tags.zig").Lock = .{};
+    fx.run.lock = &lock;
+    try fx.run.setOwnModel("hub", "big");
+    // Each of the five agents counts once, also the one that changed its model.
+    try fx.expect(
+        \\return (await parallel([() => agent('one'), () => agent('two', { model: 'fast' }), () => agent('three', { model: 'private' }),
+        \\  () => agent('four', { model: 'hub/flash:low' })])).map((said) => said.split('|')[0]).join('\n')
+    , "", "hub/big\nhub/flash\nhub/box/qwen\nhub/flash:low");
+    try testing.expectEqualStrings("hub/flash", fx.run.jobList()[1].model().?);
+    const gone = try fx.call("return await agent('five', { label: 'five', model: 'gone' })", ",\"agentRetries\":0");
+    defer gone.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, gone.text, "- five gave no answer: other/refuses refused the request: No providers with tools available.") != null);
+    try testing.expectEqual(@as(u64, 5), fx.run.spawnCount());
+    // Private: the own model is not, and nothing starts.
+    lock.set(true);
+    try fx.refuse("return agent('six')", "This session is private, and hub/big is not tagged \"private\". Private models: hub/box/qwen, hub/shed/deep.");
+    try fx.refuse("return agent('seven', { model: 'fast' })", "No model in model-tags.json has the tags: fast, private.");
+    try fx.refuse("return agent('eight', { model: 'hub/flash' })", "hub/flash is not tagged");
+    try testing.expectEqual(@as(u64, 5), fx.run.spawnCount());
+    try fx.run.setOwnModel("hub", "shed/deep");
+    try fx.expect("return Promise.all([agent('nine'), agent('ten', { model: 'private' })].map(async (p) => (await p).split('|')[0]))", "", "hub/shed/deep");
+    for (fx.run.jobList()[5..]) |job| {
+        try testing.expectEqualStrings("hub/shed/deep", job.model().?);
+        // The child gets the lock as well.
+        try testing.expect(subagents.requestFor(fx.run.child_profile, job).private);
+    }
+    try testing.expect(!subagents.requestFor(fx.run.child_profile, fx.run.jobList()[0]).private);
+    // A file that cannot be read starts nothing.
+    try fx.dirs.write("agent/model-tags.json", "{\"tags\":");
+    try fx.refuse("return agent('eleven')", "model-tags.json cannot be read");
 }
 
 test "WORKFLOW the helpers count votes, scores and rounds" {

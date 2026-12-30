@@ -28,7 +28,8 @@ pub const Settings = struct {
 };
 
 /// The profile's `workflows/model-tiers.json`: the model a `tier` stands for.
-/// An agent that names neither model, tier nor type takes `medium`.
+/// An agent that names no tier does not use the file: it runs on the session's
+/// own model (`model_tags.zig`).
 pub const Tiers = struct { tiers: std.json.ArrayHashMap([]const u8) = .{} };
 
 pub const Saved = struct { name: []const u8, description: []const u8 = "", script: []const u8 };

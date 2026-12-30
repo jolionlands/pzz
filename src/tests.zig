@@ -104,6 +104,7 @@ comptime {
     _ = @import("core/workflow.zig");
     _ = @import("core/codemode/types.zig");
     _ = @import("core/goal.zig");
+    _ = @import("core/model_tags.zig");
     _ = @import("core/workflow_store.zig");
     _ = @import("core/workflow_test.zig");
     _ = @import("modes/tui/agent_view.zig");
