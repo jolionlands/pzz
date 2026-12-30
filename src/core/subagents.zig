@@ -1367,6 +1367,14 @@ pub const Run = struct {
         return self.spawn_count;
     }
 
+    /// Whether an agent or a workflow works in the background.
+    pub fn works(self: *Run) bool {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        for (self.flows.items) |flow| if (flow.background and flow.getState().live()) return true;
+        return self.activeAsyncLocked() != 0;
+    }
+
     /// The background children running now: the slots the package's
     /// `getActiveAsyncCapacitySnapshot` counts as `used`.
     pub fn activeAsync(self: *Run) u64 {

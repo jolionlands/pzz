@@ -238,12 +238,14 @@ A row above the editor shows the goal, its turn and the time it took:
 | --- | --- |
 | `/goal <text>` | Set the goal and start. It takes the place of an earlier one |
 | `/goal` | Show the goal, its state and what comes next |
-| `/goal pause` | Stop after this turn. Esc stops at once |
+| `/goal pause` or `/goal stop` | Stop after this turn. Esc stops at once |
 | `/goal resume` | Go on |
 | `/goal edit` | Put the goal into the editor |
 | `/goal clear` | Drop it |
 
-`pz "/goal <text>"` starts pz with a goal.
+`pz "/goal <text>"` starts pz with a goal. A goal has up to 8 KB. Put more
+into a file and name it: files and pictures of a message do not go into a goal.
+Goals work on the screen only, not with `-p` or over RPC.
 
 You can write messages in between. They are answered first, and then the work
 on the goal goes on.
@@ -252,6 +254,9 @@ The model ends the goal itself. It has to check every part with its tools and
 then write a last line, `GOAL REACHED:` with the proof. When only you can help,
 it writes `GOAL BLOCKED:` with what it needs. Answer in the chat, and the goal
 goes on.
+
+A turn that ends to wait for agents in the background is not asked to go on
+before they are done.
 
 pz pauses a goal when a turn fails, when two turns in a row use no tool, and
 after 100 turns. `/goal resume` goes on from there. In Plan mode a goal waits

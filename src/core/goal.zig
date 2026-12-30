@@ -35,8 +35,8 @@ pub const State = enum { active, paused, blocked, reached };
 /// How a turn ended, for the goal.
 pub const Turn = struct {
     end: enum { done, failed, stopped } = .done,
-    /// Whether the goal started it. Else the person did.
-    own: bool = false,
+    /// Who started it. A watchdog's notice is nobody's answer.
+    from: enum { goal, person, notice } = .person,
     tools: u32 = 0,
     ms: u64 = 0,
     /// The end of the last answer, or the reason of a failure.
@@ -69,6 +69,8 @@ pub const Control = struct {
     idle: u32 = 0,
     /// The state differs from the saved one.
     unsaved: bool = false,
+    /// Saves that failed in a row.
+    failures: u32 = 0,
 
     pub fn deinit(self: *Control) void {
         self.alloc.free(self.text);
@@ -79,9 +81,11 @@ pub const Control = struct {
         return self.text.len != 0;
     }
 
-    /// Whether the next turn is the goal's.
-    pub fn due(self: *const Control) bool {
-        return self.has() and self.state == .active;
+    /// Whether the next turn is the goal's. `busy` is whether agents of the
+    /// session still work: a turn that ended to wait for them is not asked again
+    /// before they are done.
+    pub fn due(self: *const Control, busy: bool) bool {
+        return self.has() and self.state == .active and !(busy and self.idle != 0);
     }
 
     pub fn set(self: *Control, text: []const u8) error{ OutOfMemory, TooLong }!void {
@@ -117,10 +121,10 @@ pub const Control = struct {
     pub fn finish(self: *Control, turn: Turn) Change {
         if (!self.has()) return .none;
         // An answer to what the goal waits for lets it go on.
-        const answered = self.state == .blocked and !turn.own and turn.end == .done;
+        const answered = self.state == .blocked and turn.from == .person and turn.end == .done;
         if (self.state != .active and !answered) return .none;
         self.unsaved = true;
-        self.ms +|= turn.ms;
+        if (self.turns != 0) self.ms +|= turn.ms;
         if (answered) self.goOn();
         switch (turn.end) {
             .stopped => {
@@ -133,12 +137,15 @@ pub const Control = struct {
             },
             .done => {},
         }
+        // The goal was set while the turn ran: the model has not seen it, and what
+        // it says is about another one.
+        if (self.turns == 0) return .none;
         if (verdict(turn.text)) |said| {
             self.state = if (said.reached) .reached else .blocked;
             self.note.set(said.why);
             return if (said.reached) .reached else .blocked;
         }
-        if (!turn.own) return .none;
+        if (turn.from != .goal) return .none;
         self.idle = if (turn.tools == 0) self.idle + 1 else 0;
         if (self.idle >= idle_limit) {
             self.pause("The last two turns used no tool, so nothing moved.");
@@ -154,7 +161,7 @@ pub const Control = struct {
     /// The message of the next turn, owned by the caller. The whole goal goes
     /// into each one: a compaction may have taken the first.
     pub fn nextMessage(self: *Control) Allocator.Error![]u8 {
-        std.debug.assert(self.due());
+        std.debug.assert(self.due(false));
         self.turns += 1;
         self.unsaved = true;
         if (self.turns == 1) return std.fmt.allocPrint(self.alloc,
@@ -185,7 +192,8 @@ pub const Control = struct {
 
     // -- the session ---------------------------------------------------------
 
-    /// Saves the goal when it changed. Call it while no turn writes.
+    /// Saves the goal when it changed. Call it while no turn writes. After an
+    /// error it is still unsaved, and the next call tries again.
     pub fn save(self: *Control, store: *session.SessionStore, sid: []const u8, at_ms: i64) !void {
         if (!self.unsaved) return;
         const record: Record = if (!self.has()) .{} else .{
@@ -202,8 +210,10 @@ pub const Control = struct {
         };
         const json = try std.json.Stringify.valueAlloc(self.alloc, record, .{});
         defer self.alloc.free(json);
+        errdefer self.failures +|= 1;
         try store.append(sid, .{ .at_ms = at_ms, .custom = &.{.{ .custom_type = entry_type, .data_json = json }} });
         self.unsaved = false;
+        self.failures = 0;
     }
 
     /// The goal of the branch that ends at `leaf`, or none. An active one is
@@ -289,8 +299,8 @@ pub const Span = struct {
 const Verdict = struct { reached: bool, why: []const u8 };
 
 /// The last of the two marks in an answer. It starts a line, or follows the end
-/// of a sentence. Models put Markdown around it, and a sentence about the mark
-/// ("I will end with GOAL REACHED: ...") is none.
+/// of a sentence. Models put Markdown and a tick around it. A sentence about the
+/// mark ("I will write: GOAL REACHED: ...") is none, and neither is "not yet".
 fn verdict(text: []const u8) ?Verdict {
     const dressing = " \t\r*_#>`-";
     var found: ?Verdict = null;
@@ -300,7 +310,10 @@ fn verdict(text: []const u8) ?Verdict {
         while (std.mem.indexOfPos(u8, line, from, "GOAL ")) |at| {
             from = at + "GOAL ".len;
             const before = std.mem.trimEnd(u8, line[0..at], dressing);
-            if (before.len != 0 and std.mem.indexOfScalar(u8, ".!?:;)", before[before.len - 1]) == null) continue;
+            const words = for (before) |c| {
+                if (std.ascii.isAlphanumeric(c)) break true;
+            } else false;
+            if (words and std.mem.indexOfScalar(u8, ".!?)", before[before.len - 1]) == null) continue;
             const reached = std.mem.startsWith(u8, line[from..], "REACHED");
             if (!reached and !std.mem.startsWith(u8, line[from..], "BLOCKED")) continue;
             const rest = std.mem.trimStart(u8, line[from + "REACHED".len ..], "*_` ");
@@ -308,10 +321,18 @@ fn verdict(text: []const u8) ?Verdict {
             const why = undressed(if (rest.len == 0) rest else rest[1..]);
             // The template itself is no verdict.
             if (std.mem.startsWith(u8, why, "<what")) continue;
+            if (reached and denies(why)) continue;
             found = .{ .reached = reached, .why = why };
         }
     }
     return found;
+}
+
+/// "Not yet, two tests fail" is no proof.
+fn denies(why: []const u8) bool {
+    if (std.ascii.startsWithIgnoreCase(why, "not ")) return true;
+    if (!std.ascii.startsWithIgnoreCase(why, "no")) return false;
+    return why.len == 2 or std.mem.indexOfScalar(u8, ",.:;!", why[2]) != null;
 }
 
 /// A text without the half of a Markdown pair that the cut left at its start or
@@ -359,18 +380,18 @@ const testing = std.testing;
 test "GOAL a goal goes on until the model shows that it is reached" {
     var goal: Control = .{ .alloc = testing.allocator };
     defer goal.deinit();
-    try testing.expect(!goal.due());
+    try testing.expect(!goal.due(false));
     try goal.set("  Make the tests green \n");
     const first = try goal.nextMessage();
     defer testing.allocator.free(first);
     try testing.expect(std.mem.indexOf(u8, first, "<goal>\nMake the tests green\n</goal>") != null);
-    try testing.expectEqual(Change.none, goal.finish(.{ .own = true, .tools = 3, .ms = 61_000, .text = "I fixed one. I will end with GOAL REACHED: when all pass." }));
-    try testing.expect(goal.due());
+    try testing.expectEqual(Change.none, goal.finish(.{ .from = .goal, .tools = 3, .ms = 61_000, .text = "I fixed one. I will end with GOAL REACHED: when all pass." }));
+    try testing.expect(goal.due(false));
     const second = try goal.nextMessage();
     defer testing.allocator.free(second);
     try testing.expect(std.mem.startsWith(u8, second, "Go on with the goal. This is turn 2.\n\n<goal>\nMake the tests green\n</goal>"));
-    try testing.expectEqual(Change.reached, goal.finish(.{ .own = true, .tools = 1, .ms = 1_000, .text = "All run.\n\n**GOAL REACHED:** 12 of 12 tests pass\n" }));
-    try testing.expect(!goal.due());
+    try testing.expectEqual(Change.reached, goal.finish(.{ .from = .goal, .tools = 1, .ms = 1_000, .text = "All run.\n\n**GOAL REACHED:** 12 of 12 tests pass\n" }));
+    try testing.expect(!goal.due(false));
     const news = (try goal.news(testing.allocator, .reached)).?;
     defer testing.allocator.free(news);
     try testing.expectEqualStrings("\u{2713} Goal reached \u{b7} 2 turns \u{b7} 1m\n12 of 12 tests pass", news);
@@ -380,27 +401,84 @@ test "GOAL Esc, a failure, turns without a tool and the limit pause it, and an a
     var goal: Control = .{ .alloc = testing.allocator };
     defer goal.deinit();
     try goal.set("x");
-    try testing.expectEqual(Change.stopped, goal.finish(.{ .own = true, .end = .stopped }));
+    testing.allocator.free(try goal.nextMessage());
+    try testing.expectEqual(Change.stopped, goal.finish(.{ .from = .goal, .end = .stopped }));
     // A paused goal stays paused, whatever is talked about.
     try testing.expectEqual(Change.none, goal.finish(.{ .tools = 2, .text = "GOAL REACHED: no" }));
     try testing.expectEqual(State.paused, goal.state);
     goal.goOn();
-    try testing.expectEqual(Change.failed, goal.finish(.{ .own = true, .end = .failed, .text = "no lane" }));
+    try testing.expectEqual(Change.failed, goal.finish(.{ .from = .goal, .end = .failed, .text = "no lane" }));
     try testing.expectEqualStrings("no lane", goal.note.text());
     goal.goOn();
-    try testing.expectEqual(Change.none, goal.finish(.{ .own = true, .text = "thinking" }));
+    try testing.expectEqual(Change.none, goal.finish(.{ .from = .goal, .text = "thinking" }));
     const nudge = try goal.nextMessage();
     defer testing.allocator.free(nudge);
-    try testing.expect(goal.turns == 1 or std.mem.indexOf(u8, nudge, "used no tool") != null);
-    try testing.expectEqual(Change.idle, goal.finish(.{ .own = true, .text = "still thinking" }));
+    try testing.expect(std.mem.indexOf(u8, nudge, "Your last turn used no tool") != null);
+    try testing.expectEqual(Change.idle, goal.finish(.{ .from = .goal, .text = "still thinking" }));
     goal.goOn();
-    try testing.expectEqual(Change.blocked, goal.finish(.{ .own = true, .tools = 1, .text = "GOAL BLOCKED: the password of the test server" }));
-    try testing.expect(!goal.due());
-    try testing.expectEqual(Change.none, goal.finish(.{ .own = false, .text = "Thanks, I have it." }));
-    try testing.expect(goal.due());
+    try testing.expectEqual(Change.blocked, goal.finish(.{ .from = .goal, .tools = 1, .text = "GOAL BLOCKED: the password of the test server" }));
+    try testing.expect(!goal.due(false));
+    try testing.expectEqual(Change.none, goal.finish(.{ .text = "Thanks, I have it." }));
+    try testing.expect(goal.due(false));
     goal.turns = goal.since + turn_limit;
-    try testing.expectEqual(Change.limit, goal.finish(.{ .own = true, .tools = 1 }));
-    try testing.expect(!goal.due());
+    try testing.expectEqual(Change.limit, goal.finish(.{ .from = .goal, .tools = 1 }));
+    try testing.expect(!goal.due(false));
+}
+
+test "GOAL a goal that is set while another one's turn runs is not judged by that turn" {
+    var goal: Control = .{ .alloc = testing.allocator };
+    defer goal.deinit();
+    try goal.set("first");
+    testing.allocator.free(try goal.nextMessage());
+    try goal.set("second");
+    try testing.expectEqual(Change.none, goal.finish(.{ .from = .goal, .tools = 0, .ms = 9_000, .text = "GOAL REACHED: the first one" }));
+    try testing.expect(goal.due(false) and goal.idle == 0 and goal.ms == 0);
+    // Esc was pressed for the goal that stands there.
+    try testing.expectEqual(Change.stopped, goal.finish(.{ .from = .goal, .end = .stopped }));
+}
+
+test "GOAL a notice is no answer, and agents that work are waited for" {
+    var goal: Control = .{ .alloc = testing.allocator };
+    defer goal.deinit();
+    try goal.set("x");
+    testing.allocator.free(try goal.nextMessage());
+    try testing.expectEqual(Change.blocked, goal.finish(.{ .from = .goal, .text = "GOAL BLOCKED: a key" }));
+    try testing.expectEqual(Change.none, goal.finish(.{ .from = .notice, .text = "seen" }));
+    try testing.expectEqual(State.blocked, goal.state);
+    try testing.expectEqual(Change.none, goal.finish(.{ .text = "here it is" }));
+    try testing.expect(goal.due(true));
+    // The turn started agents and ended to wait for them.
+    try testing.expectEqual(Change.none, goal.finish(.{ .from = .goal, .text = "They work." }));
+    try testing.expect(!goal.due(true) and goal.due(false));
+}
+
+test "GOAL a save that fails leaves the goal unsaved, and the next one takes it" {
+    const Flaky = struct {
+        store: session.SessionStore = .{ .vt = &.{ .append = append, .replay = undefined, .deinit = undefined } },
+        busy: bool = true,
+        saved: usize = 0,
+
+        fn append(store: *session.SessionStore, _: []const u8, ev: session.Event) anyerror!void {
+            const self: *@This() = @fieldParentPtr("store", store);
+            if (self.busy) return error.SessionBusy;
+            try testing.expectEqualStrings(entry_type, ev.custom.?[0].custom_type);
+            try testing.expectEqualStrings("{\"state\":\"active\",\"goal\":\"x\",\"note\":\"\",\"turns\":0,\"ms\":0}", ev.custom.?[0].data_json);
+            self.saved += 1;
+        }
+    };
+    var goal: Control = .{ .alloc = testing.allocator };
+    defer goal.deinit();
+    try goal.set("x");
+    var flaky: Flaky = .{};
+    for (1..3) |n| {
+        try testing.expectError(error.SessionBusy, goal.save(&flaky.store, "s", 1));
+        try testing.expect(goal.unsaved and goal.failures == n);
+    }
+    flaky.busy = false;
+    try goal.save(&flaky.store, "s", 1);
+    // Nothing changed, so nothing is written.
+    try goal.save(&flaky.store, "s", 1);
+    try testing.expect(!goal.unsaved and goal.failures == 0 and flaky.saved == 1);
 }
 
 test "GOAL a session keeps the goal of its branch, and an opened one waits" {
@@ -421,13 +499,13 @@ test "GOAL a session keeps the goal of its branch, and an opened one waits" {
         defer goal.deinit();
         try testing.expectEqualStrings(case.goal, goal.text);
         try testing.expectEqual(case.state, goal.state);
-        try testing.expect(!goal.due() and !goal.unsaved);
+        try testing.expect(!goal.due(false) and !goal.unsaved);
     }
     try testing.expectError(error.UnknownEntry, Control.restored(alloc, &doc, "zz"));
 }
 
 test "GOAL the marks are read with Markdown around them, and the template is none" {
-    for ([_][]const u8{ "GOAL REACHED", "> GOAL REACHED: ok", "### GOAL REACHED: ok", "`GOAL REACHED: ok`", "**GOAL REACHED**: ok", "All checked. GOAL REACHED: ok", "Done! **GOAL REACHED:** ok", "GOAL BLOCKED: a\nGOAL REACHED: ok" }) |text|
+    for ([_][]const u8{ "GOAL REACHED", "> GOAL REACHED: ok", "### GOAL REACHED: ok", "`GOAL REACHED: ok`", "**GOAL REACHED**: ok", "All checked. GOAL REACHED: ok", "Done! **GOAL REACHED:** ok", "\u{2705} GOAL REACHED: ok", "GOAL REACHED: no failing test is left", "GOAL BLOCKED: a\nGOAL REACHED: ok" }) |text|
         try testing.expect(verdict(text).?.reached);
     for ([_][2][]const u8{
         .{ "- GOAL BLOCKED: a key  ", "a key" },
@@ -436,7 +514,7 @@ test "GOAL the marks are read with Markdown around them, and the template is non
         .{ "**GOAL REACHED: `a` and `b` pass**", "`a` and `b` pass" },
         .{ "**GOAL REACHED:** done", "done" },
     }) |case| try testing.expectEqualStrings(case[1], verdict(case[0]).?.why);
-    for ([_][]const u8{ "", "goal reached: small letters", "The GOAL REACHED: line", "I will end with GOAL REACHED: when all pass.", "GOAL REACHEDX", "`GOAL REACHED: <what proves it>`", "GOAL REACHED soon" }) |text|
+    for ([_][]const u8{ "", "goal reached: small letters", "The GOAL REACHED: line", "I will end with GOAL REACHED: when all pass.", "When all pass I will write: GOAL REACHED: all green", "GOAL REACHED: not yet, two tests fail", "GOAL REACHED: No, one is red", "GOAL REACHEDX", "`GOAL REACHED: <what proves it>`", "GOAL REACHED soon" }) |text|
         try testing.expect(verdict(text) == null);
 }
 

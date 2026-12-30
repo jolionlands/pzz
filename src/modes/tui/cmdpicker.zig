@@ -112,7 +112,7 @@ pub const readfiles_desc = "Open file browser as a floating overlay (optional: /
 pub const spark_preset_desc = "Switch model preset";
 
 /// `/startup`: pz's own command, in both pickers.
-pub const goal_desc = "Set a goal and keep working until it is reached";
+pub const goal_desc = "Keep working until a goal is reached";
 const goal_hint = "[text | pause | resume | edit | clear]";
 pub const startup_desc = "Show the full startup help and loaded resources";
 
@@ -1280,7 +1280,7 @@ test "update empty prefix returns all" {
     };
     try oh.snap(@src(),
         \\modes.tui.cmdpicker.test.update empty prefix returns all.Snap
-        \\  .n: u8 = 40
+        \\  .n: u8 = 41
         \\  .sel: u8 = 0
     ).expectEqual(Snap{
         .n = cp.n,
@@ -1357,8 +1357,8 @@ test "up wraps to bottom" {
     };
     try oh.snap(@src(),
         \\modes.tui.cmdpicker.test.up wraps to bottom.Snap
-        \\  .sel: usize = 39
-        \\  .scroll: u8 = 35
+        \\  .sel: usize = 40
+        \\  .scroll: u8 = 36
     ).expectEqual(Snap{
         .sel = cp.sel,
         .scroll = cp.scroll,
@@ -2044,7 +2044,7 @@ test "P27 the Pi picker lists the pi-worktree commands only when the profile has
     try std.testing.expectEqualSlices(bool, &.{ true, true, true, true }, &found);
     // An empty query lists pi's whole table including the extension's rows.
     const all = Picker.updatePiWith("", .{ .worktree = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 34), all.n);
+    try std.testing.expectEqual(@as(u8, 35), all.n);
     try std.testing.expectEqualStrings("worktree-list", pi_cmds[all.matches[all.n - 1]].name);
 
     // A native pz run has the four commands in its own picker.

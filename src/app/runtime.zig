@@ -6914,6 +6914,8 @@ fn execWithIoTuiHooksOwned(
                 pi_info.header = .{ .id = sid, .timestamp = &pi_stamp, .cwd = pi_cwd_owned orelse "" };
             }
         }
+        // Nothing starts the next turn there, so the words would only reach the model.
+        if (run_cmd.mode != .tui) if (run_cmd.prompt) |text| if (std.mem.eql(u8, slashCommandName(text) orelse "", "goal")) return error.GoalNeedsScreen;
         switch (run_cmd.mode) {
             .print => try runPrint(
                 alloc,
@@ -8649,7 +8651,7 @@ fn runTui(
         if (init_goal) {
             if (pol.allowsCmd("goal")) {
                 try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, slashArgument(prompt), false);
-                try tools_rt.goal.save(store, sid.*, iog.unixMilli());
+                if (run_cmd.fileArgSlice().len != 0) try ui.tr.infoText("The files go with your next message. Name them in the goal, and the model reads them.");
             } else try ui.tr.infoText("blocked by policy: /goal");
         }
         const cmd: CmdRes = if (init_refusal != null or init_startup or init_goal) .handled else if (init_expanded != null) .unhandled else try handleSlashCommandWithStore(
@@ -8819,6 +8821,8 @@ fn runTui(
         // UXJ-14: the MCP status row (`connecting`, the check line, or the
     // failures) lives across the run and is driven by the frame tick.
     var mcp_status = McpStatusRow{};
+    // Runs after the last turn is joined: what was set while it ran is not lost.
+    defer saveGoalAtExit(alloc, &tools_rt.goal, store, sid);
     var live_turn = try LiveTurn.init(alloc);
         defer live_turn.deinit();
         live_turn.watchdog = audit_hooks.watchdog_messages;
@@ -8987,7 +8991,8 @@ fn runTui(
         // What the goal has to know about the turn that runs.
         var goal_tail: core.goal.Tail = .{};
         var goal_from: i64 = 0;
-        var goal_own = false;
+        var goal_save_at: i64 = 0;
+        var turn_from: @FieldType(core.goal.Turn, "from") = .person;
         while (true) {
             if (try foreground.poll(alloc)) |reply| {
                 defer alloc.free(reply.text);
@@ -9075,24 +9080,37 @@ fn runTui(
                 .provider_opts = popts,
                 .system_prompt = sys_prompt,
             })) {
+                turn_from = .notice;
                 retried_overflow = false;
                 ui.panels.run_state = .streaming;
                 try ui.draw(out);
             }
+            // The one place that saves the goal: no turn writes now. Another pz can hold the session
+            // for a moment, so a failure is tried again, and said once.
+            if (tools_rt.goal.unsaved and !live_turn.isBusy() and settings_turn.current == null and core.loop.RequestClock.now() >= goal_save_at) {
+                tools_rt.goal.save(store, sid.*, iog.unixMilli()) catch |err| {
+                    goal_save_at = core.loop.RequestClock.now() +| 1000;
+                    if (tools_rt.goal.failures == 5) {
+                        try noteSessionWriteErr(&ui, @errorName(err));
+                        try ui.draw(out);
+                    }
+                };
+            }
             // Nothing else runs or waits, and nothing is open on the screen.
-            if (tools_rt.goal.due() and !live_turn.isBusy() and !foreground.busy() and settings_turn.current == null and pending.total() == 0 and
+            if (tools_rt.goal.due(if (tools_rt.subagents) |run| run.works() else false) and !live_turn.isBusy() and !foreground.busy() and settings_turn.current == null and pending.total() == 0 and
                 tools_rt.plan.mode() != .plan and ui.ov == null and !dictation.active() and !voice_models.active())
             {
                 goal_tail = .{};
                 goal_from = iog.unixMilli();
-                goal_own = try startGoalTurn(alloc, &ui, &tools_rt.goal, &live_turn, &live_tctx, .{
+                const started = try startGoalTurn(alloc, &ui, &tools_rt.goal, &live_turn, &live_tctx, .{
                     .sid = sid.*,
                     .model = model,
                     .provider_label = provider_label,
                     .provider_opts = popts,
                     .system_prompt = sys_prompt,
                 });
-                if (goal_own) {
+                if (started) {
+                    turn_from = .goal;
                     retried_overflow = false;
                     ui.panels.run_state = .streaming;
                 }
@@ -10120,8 +10138,7 @@ fn runTui(
                         const busy = live_turn.isBusy() or settings_turn.current != null;
                         if (pol.allowsCmd("goal")) {
                             try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, slashArgument(prompt), busy);
-                            // A running turn writes the session. Its end saves the goal.
-                            if (!busy) try tools_rt.goal.save(store, sid.*, iog.unixMilli());
+                            if (pasted_image.part != null) try ui.tr.infoText("The picture goes with your next message.");
                         } else try ui.tr.infoText("blocked by policy: /goal");
                         try ui.updatePreview();
                         try ui.draw(out);
@@ -10958,26 +10975,7 @@ fn runTui(
                         // retry decision and subsequent B2 qualification.
                         if (!retry_overflow) settings_turn.finishJoined(&live_turn);
                         try finishPlanUi(&ui, &tools_rt.plan, done.err_name == null);
-                        // A turn that is sent again after a compaction has not ended yet.
-                        if (!retry_overflow) {
-                            const stopped = live_turn.cancel_flag.canceled.load(.acquire);
-                            const failed = done.err_name != null or live_turn.last_stop == .err;
-                            const change = tools_rt.goal.finish(.{
-                                .end = if (stopped) .stopped else if (failed) .failed else .done,
-                                .own = goal_own,
-                                .tools = goal_tail.tools,
-                                .ms = if (goal_own) @intCast(@max(0, iog.unixMilli() - goal_from)) else 0,
-                                .text = if (!failed or stopped) goal_tail.said() else if (live_turn.last_err) |why| pi_errors.saidText(why) else done.err_name orelse "The turn failed.",
-                            });
-                            goal_own = false;
-                            goal_tail = .{};
-                            try tools_rt.goal.save(store, sid.*, iog.unixMilli());
-                            try syncGoalUi(&ui, &tools_rt.goal);
-                            if (try tools_rt.goal.news(alloc, change)) |text| {
-                                defer alloc.free(text);
-                                try infoTextSafe(alloc, &ui, text);
-                            }
-                        }
+                        const goal_ms: u64 = if (turn_from == .goal) @intCast(@max(0, iog.unixMilli() - goal_from)) else 0;
                         var compact_out: AutoCompactOutcome = .skipped;
                         const surface = ManualSurface{
                             .reader = &reader,
@@ -11040,11 +11038,26 @@ fn runTui(
                             if (compact_out != .stopped and compact_out != .interrupted) try done.reportError(&ui);
                         }
 
-                        // Esc during a compaction stops the goal too. Else the next turn starts the same one.
-                        if (compact_out == .interrupted and tools_rt.goal.due()) {
-                            tools_rt.goal.pause("You stopped it.");
-                            try tools_rt.goal.save(store, sid.*, iog.unixMilli());
+                        {
+                            // A turn that is sent again after a compaction does not come here.
+                            const stopped = live_turn.cancel_flag.canceled.load(.acquire);
+                            const failed = done.err_name != null or live_turn.last_stop == .err;
+                            const change = tools_rt.goal.finish(.{
+                                .end = if (stopped) .stopped else if (failed) .failed else .done,
+                                .from = turn_from,
+                                .tools = goal_tail.tools,
+                                .ms = goal_ms,
+                                .text = if (!failed or stopped) goal_tail.said() else if (live_turn.last_err) |why| pi_errors.saidText(why) else done.err_name orelse "The turn failed.",
+                            });
+                            turn_from = .person;
+                            goal_tail = .{};
+                            // The next turn would start the same compaction again.
+                            if (compact_out == .interrupted and tools_rt.goal.due(false)) tools_rt.goal.pause("A compaction was stopped.");
                             try syncGoalUi(&ui, &tools_rt.goal);
+                            if (try tools_rt.goal.news(alloc, change)) |text| {
+                                defer alloc.free(text);
+                                try infoTextSafe(alloc, &ui, text);
+                            }
                         }
                         const completion = done.afterCompaction(compact_out);
                         if (try finishPending(&ui, input_mode, &pending, completion)) {
@@ -13954,38 +13967,54 @@ fn syncGoalUi(ui: *tui_harness.Ui, goal: *const core.goal.Control) !void {
     });
 }
 
+fn saveGoalAtExit(alloc: std.mem.Allocator, goal: *core.goal.Control, store: *core.session.SessionStore, sid: *const []u8) void {
+    goal.save(store, sid.*, iog.unixMilli()) catch |err| {
+        const note = report.cli(alloc, "save the goal", err) catch return;
+        defer alloc.free(note);
+        // The screen is gone. When this fails too there is nobody left to tell.
+        iog.stderrWrite(note) catch return;
+    };
+}
+
 /// `/goal` and its words. What it answers goes to the chat.
-fn goalCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal.Control, plan: *const core.plan_control.Control, arg: []const u8, busy: bool) !void {
-    const Word = enum { pause, stop, @"resume", clear, edit };
-    const word = std.meta.stringToEnum(Word, arg) orelse {
-        if (arg.len == 0) {
-            const text = try goal.status(alloc);
-            defer alloc.free(text);
-            return infoTextSafe(alloc, ui, text);
-        }
+fn goalCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal.Control, plan: *const core.plan_control.Control, raw: []const u8, busy: bool) !void {
+    const Word = enum { status, pause, stop, @"resume", clear, edit };
+    const arg = std.mem.trim(u8, raw, " \t\r\n");
+    var low: [8]u8 = undefined;
+    const said = if (arg.len <= low.len) std.ascii.lowerString(&low, arg) else arg;
+    const word: ?Word = if (arg.len == 0) .status else std.meta.stringToEnum(Word, said);
+    const next = if (plan.mode() == .plan) "Plan mode is on. The goal starts when you leave it." else if (busy) "It starts when this turn ends. Esc pauses it." else "pz works on it until it is reached. Esc pauses it.";
+    if (word == null) {
         goal.set(arg) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.TooLong => return ui.tr.infoText("The goal is longer than 8 KB. Put the details into a file and name it in the goal."),
+            error.TooLong => {
+                const line = try std.mem.concat(alloc, u8, &.{ "/goal ", arg });
+                defer alloc.free(line);
+                try ui.ed.setText(line);
+                return ui.tr.infoText("The goal is longer than 8 KB. Put the details into a file and name it in the goal.");
+            },
         };
-        const text = try std.fmt.allocPrint(alloc, "\u{25b8} Goal set: {s}\n{s}", .{ goal.text, if (plan.mode() == .plan)
-            "Plan mode is on. The goal starts when you leave it."
-        else if (busy)
-            "It starts when this turn ends. Esc pauses it."
-        else
-            "pz works on it until it is reached. Esc pauses it." });
+        const text = try std.fmt.allocPrint(alloc, "\u{25b8} Goal set: {s}\n{s}", .{ goal.text, next });
         defer alloc.free(text);
         try infoTextSafe(alloc, ui, text);
         return syncGoalUi(ui, goal);
-    };
-    if (!goal.has()) return ui.tr.infoText("No goal is set. /goal <what you want in the end> sets one.");
-    switch (word) {
+    }
+    if (!goal.has() and word != .status) return ui.tr.infoText("No goal is set. /goal <what you want in the end> sets one.");
+    switch (word.?) {
+        .status => {
+            const text = try goal.status(alloc);
+            defer alloc.free(text);
+            try infoTextSafe(alloc, ui, text);
+        },
         .pause, .stop => if (goal.state != .active) try ui.tr.infoText("The goal is not being worked on.") else {
             goal.pause("You paused it.");
             try ui.tr.infoText(if (busy) "Goal paused. This turn still ends. /goal resume goes on." else "Goal paused. /goal resume goes on.");
         },
         .@"resume" => if (goal.state == .active) try ui.tr.infoText("The goal is being worked on.") else {
             goal.goOn();
-            try ui.tr.infoText("Going on with the goal.");
+            const text = try std.fmt.allocPrint(alloc, "Going on with the goal. {s}", .{next});
+            defer alloc.free(text);
+            try ui.tr.infoText(text);
         },
         .clear => {
             goal.clear();
@@ -14094,10 +14123,6 @@ fn handleSlashCommandWithStore(
     // startup panel's facts); any other path says where it works.
     if (std.mem.eql(u8, cmd, "startup")) {
         try out.writeAll("Open /startup in the interactive composer.\n");
-        return .handled;
-    }
-    if (std.mem.eql(u8, cmd, "goal")) {
-        try out.writeAll("Set a /goal in the interactive composer.\n");
         return .handled;
     }
 
@@ -14349,6 +14374,7 @@ fn handleSlashCommandWithStore(
             const rows: usize = if (resume_view) |view| view.ui.transcriptHeight() else 0;
             try writeSlashHelp(out, width, rows);
         },
+        .goal => try out.writeAll("Set a /goal in the interactive composer.\n"),
         .voice => try out.writeAll("Use /voice for models, /voice record to dictate or /voice key to change the shortcut in the interactive composer.\n"),
         .quit, .exit => return .quit,
         .session => {
@@ -16970,6 +16996,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "tree", .desc = "Navigate the session's branches" },
     .{ .name = "undo", .usage = "[n]", .desc = "Rewind user turns and restore the prompt" },
     .{ .name = "plan", .usage = "[on|off|execute|stay|refine]", .desc = "Control read-only planning" },
+    .{ .name = "goal", .usage = "[text|pause|resume|edit|clear]", .desc = "Keep working until a goal is reached" },
     .{ .name = "plan:status", .desc = "Show plan steps and execution progress" },
     // P27: the four commands of the owner's `pi-worktree` 1.3.3 package, listed
     // in a run that publishes them (a native run, or a Pi-profile run whose
@@ -19716,7 +19743,7 @@ fn reservedLocalAction(text: []const u8) bool {
     const name = localDraftCommand(text) orelse return false;
     const cmd = resources.slash_cmd_map.get(name) orelse return false;
     return switch (cmd) {
-        .clone, .import, .trust, .llama, .voice => true,
+        .clone, .import, .trust, .llama, .voice, .goal => true,
         else => false,
     };
 }
