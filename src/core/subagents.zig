@@ -1492,7 +1492,7 @@ pub const Run = struct {
             };
             // A blocked one is left out. Its text is the answer when no other
             // model is there; the warning of a later one is not worth a word.
-            const keep = first == null or (out.items.len == 0 and first.?.blocked and !verdict.blocked);
+            const keep = out.items.len == 0 and (first == null or (first.?.blocked and !verdict.blocked));
             if (!verdict.blocked) try out.append(a, name);
             if (keep) {
                 if (first) |old| self.alloc.free(old.text);
@@ -2515,7 +2515,7 @@ test "PZZ fleet closing a worker inbox frees queued and in-flight steering befor
     try std.testing.expectEqualStrings("short", control.takeSteer().?);
     job.closeSteering(a);
     control.freeSent();
-    try std.testing.expect(control.pending == null);
+    try std.testing.expect(control.sent.items.len == 0);
     try std.testing.expectEqual(@as(usize, 0), job.steer_queue.capacity);
     try std.testing.expectEqual(@as(usize, 0), job.steer_bytes);
     try std.testing.expectEqual(JobState.running, job.getState());

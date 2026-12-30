@@ -1554,6 +1554,28 @@ test "P20-C a launch rule with action warn still launches and tells the user why
     try std.testing.expectEqual(@as(usize, 1), run.jobList().len);
 }
 
+test "TAGS a warning is about the model the agent starts on, not about the next one" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workerAgent();
+    try fixture.write("agent/model-tags.json", "{\"tags\":{\"good\":[\"hub/flash\",\"acme/m2\"],\"bad\":[\"acme/m2\",\"hub/flash\"]}}");
+    try rulesSettings(&fixture, "warn");
+    var harness = cmds.Harness{ .mode = .echo };
+    var run = subagents.Run.init(fixture.alloc(), harness.spawner(), cmds.test_policy_hash);
+    defer run.deinit();
+    const ctx = fixture.ctx();
+    run.agent_dirs = .{ .cwd = ctx.cwd, .agent_dir = ctx.agent_dir };
+    cmds.installLaunchRules(fixture.alloc(), ctx.cwd, ctx.agent_dir, &run);
+    for ([_][]const u8{ "good", "bad" }) |tag| {
+        _ = try run.spawnBackground(.{ .agent = "worker", .task = "go", .model = tag, .background = true });
+        const verdict = run.takeRuleVerdict();
+        defer if (verdict) |found| fixture.alloc().free(found.text);
+        try std.testing.expectEqual(std.mem.eql(u8, tag, "bad"), verdict != null);
+        // A warning takes no model away.
+        try std.testing.expectEqual(@as(usize, 2), run.jobList()[run.jobList().len - 1].models.len);
+    }
+}
+
 test "TAGS a launch rule judges the models behind a tag, and /run says why a private session starts nothing" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

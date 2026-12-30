@@ -12662,6 +12662,9 @@ fn runRpc(
     };
     var shell_task: ?*RpcBash = null;
     defer if (shell_task) |task| task.deinit();
+    // What the loop could not save, for example a session another pz holds. It
+    // runs after the turn is joined.
+    defer savePrivateAtExit(alloc, store, sid);
     defer turn.deinit();
     // A late file probe cannot distinguish a fresh selection from a
     // previously opened document that disappeared during startup.
@@ -12671,8 +12674,6 @@ fn runRpc(
     } else null;
     var fresh_document = !no_session and launch.fresh_session;
 
-    // What the loop could not save, for example a session another pz holds.
-    defer savePrivateAtExit(alloc, store, sid);
     while (true) {
         const busy = turn.active();
         // A fork or a new session is private from its start, not from its
