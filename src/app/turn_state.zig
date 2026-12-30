@@ -1,5 +1,4 @@
-//! Shared turn state a machine protocol run owns (`--mode rpc`, and a future
-//! ACP agent mode).
+//! Shared turn state a machine protocol run owns (`--mode rpc` today).
 //!
 //! `runRpc` (`runtime.zig`) used to declare this run-level state inline in its
 //! prelude in a fixed order, with a `defer` after each piece and with pointers
