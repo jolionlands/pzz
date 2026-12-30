@@ -5275,7 +5275,7 @@ test "GOAL PTY: a goal starts the next turn by itself until the model shows that
     defer out.deinit(alloc);
     const grid = out.snapshots[0].grid;
     errdefer std.debug.print("{s}\n", .{grid});
-    for ([_][]const u8{ "\u{25ce} Goal set: Make it say forty-two", "I made a start", "\u{25ce} Goal, turn 2", "\u{2713} Goal reached \u{b7} 2 turns \u{b7} ", "it says forty-two", "keepdraft" }) |part|
+    for ([_][]const u8{ "\u{25b8} Goal set: Make it say forty-two", "I made a start", "\u{25b8} Goal, turn 2", "\u{2713} Goal reached \u{b7} 2 turns \u{b7} ", "it says forty-two", "keepdraft" }) |part|
         try std.testing.expect(std.mem.indexOf(u8, grid, part) != null);
     // It ends there, and the row above the editor is gone.
     for ([_][]const u8{ "turn 3", "Goal  Make it" }) |part|
@@ -5340,7 +5340,7 @@ test "GOAL PTY: Esc pauses a goal, it is still there in the opened session, and 
         defer out.deinit(alloc);
         const grid = out.snapshots[0].grid;
         errdefer std.debug.print("{s}\n", .{grid});
-        try std.testing.expect(std.mem.indexOf(u8, grid, "\u{25ce} Goal paused  Make it say forty-two") != null);
+        try std.testing.expect(std.mem.indexOf(u8, grid, "\u{25b8} Goal paused  Make it say forty-two") != null);
         try std.testing.expect(std.mem.indexOf(u8, grid, "Goal, turn 2") == null);
     }
     const again = [_]InteractiveStep{

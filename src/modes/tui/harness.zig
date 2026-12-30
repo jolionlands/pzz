@@ -3996,33 +3996,36 @@ test "GOAL the row above the editor names the goal, keeps the chat and leaves wi
             var vs = try vscreen_mod.VScreen.init(a, w, 16);
             defer vs.deinit();
             try ui.ed.insertSlice("draft");
-            try ui.panels.setGoal(.{ .head = "\u{25ce} Goal", .text = "Make every test of the parser green and say why", .tail = "turn 4 \u{b7} 12m" });
+            try ui.panels.setGoal(.{ .head = "\u{25b8} Goal", .text = "Make every test of the parser green and say why", .tail = "turn 4 \u{b7} 12m" });
             var raw: [65536]u8 = undefined;
             var out = TestBuf.init(&raw);
             try ui.draw(&out);
             vs.feed(out.view());
-            const row = try uxj11Find(vs, a, "\u{25ce} Goal  Make every");
+            const row = try uxj11Find(vs, a, "\u{25b8} Goal  Make every");
             const draft = try uxj11Find(vs, a, "draft");
             try std.testing.expect(row.y < draft.y);
+            const line = try vs.rowText(a, row.y);
+            defer a.free(line);
+            try std.testing.expectEqual(w < 110, std.mem.indexOf(u8, line, "\u{2026}") != null);
             if (w >= 60) try std.testing.expectEqual(row.y, (try uxj11Find(vs, a, "turn 4 \u{b7} 12m")).y);
             // With a plan the goal is the row next to the editor.
             try ui.panels.setPlan("plan 0/1", "1. inspect");
             out.clear();
             try ui.draw(&out);
             vs.feed(out.view());
-            try std.testing.expect((try uxj11Find(vs, a, "1. inspect")).y < (try uxj11Find(vs, a, "\u{25ce} Goal")).y);
+            try std.testing.expect((try uxj11Find(vs, a, "1. inspect")).y < (try uxj11Find(vs, a, "\u{25b8} Goal")).y);
             try ui.panels.setPlan("", "");
             try ui.panels.setGoal(.{});
             out.clear();
             try ui.draw(&out);
             vs.feed(out.view());
-            try std.testing.expectError(error.TestUnexpectedResult, uxj11Find(vs, a, "\u{25ce} Goal"));
+            try std.testing.expectError(error.TestUnexpectedResult, uxj11Find(vs, a, "\u{25b8} Goal"));
         }
     }
     // A short terminal gives its rows to the chat and the editor.
     var small = try Ui.init(a, 40, 6, "m", "p");
     defer small.deinit();
-    try small.panels.setGoal(.{ .head = "\u{25ce} Goal", .text = "x" });
+    try small.panels.setGoal(.{ .head = "\u{25b8} Goal", .text = "x" });
     try std.testing.expectEqual(@as(usize, 0), small.panels.planHeight(6));
     try std.testing.expectEqual(@as(usize, 1), small.panels.planHeight(7));
 }

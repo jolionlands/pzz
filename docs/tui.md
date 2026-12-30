@@ -231,7 +231,7 @@ a new message from you, until it is reached:
 A row above the editor shows the goal, its turn and the time it took:
 
 ```text
- ◎ Goal  Make every test of the parser green and explain…     turn 4 · 12m
+ ▸ Goal  Make every test of the parser green and explain…     turn 4 · 12m
 ```
 
 | Command | Action |

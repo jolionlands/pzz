@@ -13942,9 +13942,9 @@ fn syncGoalUi(ui: *tui_harness.Ui, goal: *const core.goal.Control) !void {
     var buf: [64]u8 = undefined;
     try ui.panels.setGoal(.{
         .head = switch (goal.state) {
-            .active, .reached => "\u{25ce} Goal",
-            .paused => "\u{25ce} Goal paused",
-            .blocked => "\u{25ce} Goal needs you",
+            .active, .reached => "\u{25b8} Goal",
+            .paused => "\u{25b8} Goal paused",
+            .blocked => "\u{25b8} Goal needs you",
         },
         .text = goal.text[0 .. std.mem.indexOfAny(u8, goal.text, "\r\n") orelse goal.text.len],
         .tail = if (goal.state == .paused) "/goal resume" else if (goal.turns == 0) "" else if (goal.ms == 0)
@@ -13967,7 +13967,7 @@ fn goalCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal.C
             error.OutOfMemory => return error.OutOfMemory,
             error.TooLong => return ui.tr.infoText("The goal is longer than 8 KB. Put the details into a file and name it in the goal."),
         };
-        const text = try std.fmt.allocPrint(alloc, "\u{25ce} Goal set: {s}\n{s}", .{ goal.text, if (plan.mode() == .plan)
+        const text = try std.fmt.allocPrint(alloc, "\u{25b8} Goal set: {s}\n{s}", .{ goal.text, if (plan.mode() == .plan)
             "Plan mode is on. The goal starts when you leave it."
         else if (busy)
             "It starts when this turn ends. Esc pauses it."
@@ -14017,7 +14017,7 @@ fn startGoalTurn(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal
         return false;
     };
     var buf: [40]u8 = undefined;
-    if (goal.turns > 1) try ui.tr.infoText(try std.fmt.bufPrint(&buf, "\u{25ce} Goal, turn {d}", .{goal.turns}));
+    if (goal.turns > 1) try ui.tr.infoText(try std.fmt.bufPrint(&buf, "\u{25b8} Goal, turn {d}", .{goal.turns}));
     try syncGoalUi(ui, goal);
     return true;
 }

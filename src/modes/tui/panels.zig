@@ -510,7 +510,7 @@ pub const Panels = struct {
         }
     }
 
-    ///  ◎ Goal  Make the tests green                             turn 4 · 12m
+    ///  ▸ Goal  Make the tests green                             turn 4 · 12m
     fn renderGoal(self: *const Panels, frm: *frame.Frame, left: usize, x_end: usize, y: usize) RenderError!void {
         const quiet = theme.get().style(.dim, .{});
         const tail = std.unicode.utf8CountCodepoints(self.goal.tail) catch self.goal.tail.len;
@@ -519,7 +519,15 @@ pub const Panels = struct {
         var x = left + 1;
         try writePart(frm, left, &x, right, y, self.goal.head, .{ .fg = theme.get().accent, .bold = true });
         x += 2;
-        try writePart(frm, left, &x, right -| 2, y, self.goal.text, .{});
+        const room = (right -| 2) -| x;
+        const shown = try clipCols(self.goal.text, room);
+        if (shown.len == self.goal.text.len) {
+            try writePart(frm, left, &x, right, y, shown, .{});
+        } else if (room > 1) {
+            const cut = std.mem.trimEnd(u8, try clipCols(self.goal.text, room - 1), " ");
+            try writePart(frm, left, &x, right, y, cut, .{});
+            try writePart(frm, left, &x, right, y, "\u{2026}", .{});
+        }
         if (right == x_end) return;
         x = right;
         try writePart(frm, left, &x, x_end, y, self.goal.tail, quiet);
