@@ -256,7 +256,7 @@ it writes `GOAL BLOCKED:` with what it needs. Answer in the chat, and the goal
 goes on.
 
 A turn that ends to wait for agents in the background is not asked to go on
-before they are done.
+before they are done. The row says so, and `/goal resume` goes on without them.
 
 pz pauses a goal when a turn fails, when two turns in a row use no tool, and
 after 100 turns. `/goal resume` goes on from there. In Plan mode a goal waits

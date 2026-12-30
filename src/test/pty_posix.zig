@@ -5284,7 +5284,7 @@ test "GOAL PTY: a goal starts the next turn by itself until the model shows that
 
 /// A model that answers by the number of its request, so that a test can talk in
 /// between. `answers` are the lines of a `case`.
-fn talkingGoal(answers: []const u8, steps: []const InteractiveStep) !InteractiveOut {
+fn talkingGoal(answers: []const u8, steps: []const InteractiveStep, saved: ?*std.ArrayListUnmanaged(u8)) !InteractiveOut {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5301,11 +5301,28 @@ fn talkingGoal(answers: []const u8, steps: []const InteractiveStep) !Interactive
     defer ux11RestoreScreen();
     const provider_cmd = try std.fmt.allocPrint(alloc, "cat >/dev/null; echo x >> {s}/n; case $(wc -l < {s}/n | tr -d ' ') in {s} *) printf 'text:extra turn\\nstop:done\\n';; esac", .{ home, home, answers });
     defer alloc.free(provider_cmd);
-    return runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--provider-cmd", provider_cmd }, steps);
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--provider-cmd", provider_cmd }, steps);
+    errdefer out.deinit(alloc);
+    // The session files, one after another.
+    if (saved) |list| {
+        var dir = try tmp.dir.openDir(iog.get(), "profile/sessions", .{ .iterate = true });
+        defer dir.close(iog.get());
+        var walk = try dir.walk(alloc);
+        defer walk.deinit();
+        while (try walk.next(iog.get())) |entry| {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".jsonl")) continue;
+            const text = try dir.readFileAlloc(iog.get(), entry.path, alloc, .limited(1 << 20));
+            defer alloc.free(text);
+            try list.appendSlice(alloc, text);
+        }
+    }
+    return out;
 }
 
 test "GOAL PTY: words in between are answered, an answer lets a blocked goal go on, and /new has none" {
     const alloc = std.testing.allocator;
+    var saved: std.ArrayListUnmanaged(u8) = .empty;
+    defer saved.deinit(alloc);
     var out = try talkingGoal(
         "1) sleep 2; printf 'text:one step\\nstop:done\\n';; " ++
             "2) printf 'text:It is noon\\nstop:done\\n';; " ++
@@ -5338,6 +5355,7 @@ test "GOAL PTY: words in between are answered, an answer lets a blocked goal go 
             .{ .inject = "\x03\x03\x03" },
             .{ .sleep = 900 },
         },
+        &saved,
     );
     defer out.deinit(alloc);
     errdefer for (out.snapshots) |shot| std.debug.print("== {s}\n{s}\n", .{ shot.label, shot.grid });
@@ -5347,13 +5365,45 @@ test "GOAL PTY: words in between are answered, an answer lets a blocked goal go 
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Thanks") == null);
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "Thanks for the key") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[2].grid, "Goal paused  Second") == null);
+    // The goal of a turn stands before the message that waited for its end.
+    const turn = std.mem.indexOf(u8, saved.items, "\"state\":\"active\",\"goal\":\"Open the box\",\"note\":\"\",\"turns\":1") orelse return error.TurnNotSaved;
+    const waited = std.mem.indexOf(u8, saved.items, "what time is it") orelse return error.MessageNotSaved;
+    try std.testing.expect(turn < waited);
+}
+
+test "GOAL PTY: a goal that is set while a turn runs survives leaving pz at once" {
+    const alloc = std.testing.allocator;
+    var saved: std.ArrayListUnmanaged(u8) = .empty;
+    defer saved.deinit(alloc);
+    var out = try talkingGoal(
+        "1) printf 'text:hello there\\nstop:done\\n';; " ++
+            "2) sleep 20; printf 'text:late\\nstop:done\\n';;",
+        &.{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "hi\r" },
+            .{ .wait_for = .{ .text = "hello there", .visible = true, .timeout_ms = 10000 } },
+            .{ .inject = "take your time\r" },
+            .{ .wait_for = .{ .text = "escape to stop", .visible = true, .timeout_ms = 8000 } },
+            // The text stands below the command.
+            .{ .inject = "\x1b[200~/goal\nOnly while it runs\x1b[201~" },
+            .{ .sleep = 300 },
+            .{ .inject = "\r" },
+            .{ .wait_for = .{ .text = "Goal set: Only while it runs", .visible = true, .timeout_ms = 8000 } },
+            .{ .snapshot = "set" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 1500 },
+        },
+        &saved,
+    );
+    defer out.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, saved.items, "\"goal\":\"Only while it runs\"") != null);
 }
 
 test "GOAL PTY: a goal is changed, paused and dropped while a turn runs" {
     const alloc = std.testing.allocator;
     var out = try talkingGoal(
-        "1) sleep 2; printf 'text:GOAL REACHED: the first\\nstop:done\\n';; " ++
-            "2) sleep 2; printf 'text:a step\\nstop:done\\n';;",
+        "1) sleep 5; printf 'text:GOAL REACHED: the first\\nstop:done\\n';; " ++
+            "2) sleep 4; printf 'text:a step\\nstop:done\\n';;",
         &.{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/goal First\r" },
@@ -5364,7 +5414,7 @@ test "GOAL PTY: a goal is changed, paused and dropped while a turn runs" {
             .{ .wait_for = .{ .text = "Goal set: First and second", .visible = true } },
             .{ .wait_for = .{ .text = "It starts when this turn ends.", .visible = true } },
             // The turn of the first goal ends, and the second one gets its own.
-            .{ .wait_for = .{ .text = "GOAL REACHED: the first", .visible = true, .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "GOAL REACHED: the first", .visible = true, .timeout_ms = 15000 } },
             .{ .sleep = 500 },
             .{ .inject = "/goal Pause\r" },
             .{ .wait_for = .{ .text = "This turn still ends.", .visible = true } },
@@ -5377,6 +5427,7 @@ test "GOAL PTY: a goal is changed, paused and dropped while a turn runs" {
             .{ .inject = "\x03\x03\x03" },
             .{ .sleep = 900 },
         },
+        null,
     );
     defer out.deinit(alloc);
     errdefer for (out.snapshots) |shot| std.debug.print("== {s}\n{s}\n", .{ shot.label, shot.grid });
@@ -5407,8 +5458,14 @@ test "GOAL PTY: a goal on the command line starts the work" {
         .{ .inject = "\x03\x03" },
         .{ .sleep = 500 },
     };
-    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider, "/goal Make it say forty-two" }, &steps);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "cwd/spec.md", .data = "forty-two\n" });
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider, "@spec.md", "/goal Make it say forty-two" }, &steps);
     defer out.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "The files go with your next message.") != null);
+    // Print mode has nobody to start the next turn.
+    const refused = [_]InteractiveStep{ .{ .wait_for = .{ .text = "a goal works on the screen only", .timeout_ms = 10000 } }, .{ .sleep = 200 } };
+    var printed = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider, "-p", "/goal Make it say forty-two" }, &refused);
+    defer printed.deinit(alloc);
 }
 
 test "GOAL PTY: Esc pauses a goal, it is still there in the opened session, and it goes on when told" {

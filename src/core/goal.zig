@@ -88,6 +88,10 @@ pub const Control = struct {
         return self.has() and self.state == .active and !(busy and self.idle != 0);
     }
 
+    pub fn firstLine(self: *const Control) []const u8 {
+        return self.text[0 .. std.mem.indexOfAny(u8, self.text, "\r\n") orelse self.text.len];
+    }
+
     pub fn set(self: *Control, text: []const u8) error{ OutOfMemory, TooLong }!void {
         const wanted = std.mem.trim(u8, text, " \t\r\n");
         std.debug.assert(wanted.len != 0);

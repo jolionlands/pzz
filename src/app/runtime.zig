@@ -5663,6 +5663,54 @@ test "PZZ agent rows follow their own job after a resume and when call ids repea
     second.state.store(@backingInt(core.subagents.JobState.canceled), .release);
 }
 
+test "GOAL the words of /goal are read on its line and below it, and nothing typed is lost" {
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "/goal", "" },              .{ "/goal  \n", "" },            .{ " /goal a b \n", "a b" },
+        .{ "/goal\nfirst\nsecond", "first\nsecond" }, .{ "/goals a", null }, .{ "say /goal a", null },
+    }) |case| {
+        const got = goalLine(case[0]);
+        if (case[1]) |want| try std.testing.expectEqualStrings(want, got.?) else try std.testing.expect(got == null);
+    }
+    const alloc = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(alloc, 80, 24, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    var plan = core.plan_control.Control.init(alloc);
+    defer plan.deinit();
+    var goal: core.goal.Control = .{ .alloc = alloc };
+    defer goal.deinit();
+    const Say = struct {
+        fn last(view: *tui_harness.Ui, want: []const u8) !void {
+            const got = view.tr.blocks.items[view.tr.blocks.items.len - 1].text();
+            errdefer std.debug.print("got: {s}\n", .{got});
+            try std.testing.expect(std.mem.startsWith(u8, got, want));
+        }
+    };
+    try goalCommand(alloc, &ui, &goal, &plan, " \n", false);
+    try Say.last(&ui, "No goal is set.");
+    try goalCommand(alloc, &ui, &goal, &plan, "clear", false);
+    try Say.last(&ui, "No goal is set.");
+    const long: [core.goal.max_text + 1]u8 = @splat('x');
+    try goalCommand(alloc, &ui, &goal, &plan, &long, false);
+    try Say.last(&ui, "The goal is longer than 8 KB.");
+    try std.testing.expect(!goal.has());
+    try std.testing.expectEqual("/goal ".len + long.len, ui.ed.text().len);
+    try goalCommand(alloc, &ui, &goal, &plan, "Make it work\nand fast", false);
+    try std.testing.expectEqualStrings("Make it work", ui.panels.goal.text);
+    try goalCommand(alloc, &ui, &goal, &plan, "PAUSE\n", false);
+    try std.testing.expectEqualStrings("Make it work\nand fast", goal.text);
+    try std.testing.expectEqual(core.goal.State.paused, goal.state);
+    try goalCommand(alloc, &ui, &goal, &plan, "resume", true);
+    try Say.last(&ui, "Going on with the goal. It starts when this turn ends.");
+    // It ended a turn to wait for agents. The person does not want to wait.
+    goal.idle = 1;
+    try goalCommand(alloc, &ui, &goal, &plan, "resume", false);
+    try std.testing.expect(goal.due(true));
+    try goalCommand(alloc, &ui, &goal, &plan, "clear", false);
+    try std.testing.expectEqual(@as(usize, 0), ui.panels.goal.head.len);
+    try std.testing.expect(goal.unsaved);
+}
+
 /// Row P09: the session store the run writes to, with the activity capture
 /// watching the events.
 ///
@@ -6915,7 +6963,7 @@ fn execWithIoTuiHooksOwned(
             }
         }
         // Nothing starts the next turn there, so the words would only reach the model.
-        if (run_cmd.mode != .tui) if (run_cmd.prompt) |text| if (std.mem.eql(u8, slashCommandName(text) orelse "", "goal")) return error.GoalNeedsScreen;
+        if (run_cmd.mode != .tui) if (run_cmd.prompt) |text| if (goalLine(text) != null) return error.GoalNeedsScreen;
         switch (run_cmd.mode) {
             .print => try runPrint(
                 alloc,
@@ -8646,11 +8694,11 @@ fn runTui(
             std.mem.eql(u8, slashCommandName(prompt) orelse "", "startup");
         if (init_startup) try runStartupCmd(alloc, &ui, pol.allowsCmd("startup"), home, contextOpts(&run_cmd), resource_cmds.skills, startup_details);
         // `pz "/goal ..."`: the loop below starts the work.
-        const init_goal = init_refusal == null and init_expanded == null and is_tty and
-            std.mem.eql(u8, slashCommandName(prompt) orelse "", "goal");
-        if (init_goal) {
+        const init_words = if (init_refusal == null and init_expanded == null and is_tty) goalLine(prompt) else null;
+        const init_goal = init_words != null;
+        if (init_words) |words| {
             if (pol.allowsCmd("goal")) {
-                try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, slashArgument(prompt), false);
+                try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, words, false);
                 if (run_cmd.fileArgSlice().len != 0) try ui.tr.infoText("The files go with your next message. Name them in the goal, and the model reads them.");
             } else try ui.tr.infoText("blocked by policy: /goal");
         }
@@ -8992,6 +9040,7 @@ fn runTui(
         var goal_tail: core.goal.Tail = .{};
         var goal_from: i64 = 0;
         var goal_save_at: i64 = 0;
+        var goal_held = false;
         var turn_from: @FieldType(core.goal.Turn, "from") = .person;
         while (true) {
             if (try foreground.poll(alloc)) |reply| {
@@ -9085,19 +9134,20 @@ fn runTui(
                 ui.panels.run_state = .streaming;
                 try ui.draw(out);
             }
-            // The one place that saves the goal: no turn writes now. Another pz can hold the session
-            // for a moment, so a failure is tried again, and said once.
+            // What a command changed, and what could not be saved: no turn writes now.
             if (tools_rt.goal.unsaved and !live_turn.isBusy() and settings_turn.current == null and core.loop.RequestClock.now() >= goal_save_at) {
-                tools_rt.goal.save(store, sid.*, iog.unixMilli()) catch |err| {
-                    goal_save_at = core.loop.RequestClock.now() +| 1000;
-                    if (tools_rt.goal.failures == 5) {
-                        try noteSessionWriteErr(&ui, @errorName(err));
-                        try ui.draw(out);
-                    }
-                };
+                if (try saveGoal(&ui, &tools_rt.goal, store, sid.*, &goal_save_at)) try ui.draw(out);
+            }
+            const agents_work = tools_rt.goal.has() and (if (tools_rt.subagents) |run| run.works() else false);
+            const held = !live_turn.isBusy() and tools_rt.goal.due(false) and !tools_rt.goal.due(agents_work);
+            if (held != goal_held) {
+                goal_held = held;
+                try syncGoalUi(&ui, &tools_rt.goal);
+                if (held) try ui.panels.setGoal(.{ .head = "\u{25b8} Goal", .text = tools_rt.goal.firstLine(), .tail = "waits for the agents" });
+                try ui.draw(out);
             }
             // Nothing else runs or waits, and nothing is open on the screen.
-            if (tools_rt.goal.due(if (tools_rt.subagents) |run| run.works() else false) and !live_turn.isBusy() and !foreground.busy() and settings_turn.current == null and pending.total() == 0 and
+            if (tools_rt.goal.due(agents_work) and !live_turn.isBusy() and !foreground.busy() and settings_turn.current == null and pending.total() == 0 and
                 tools_rt.plan.mode() != .plan and ui.ov == null and !dictation.active() and !voice_models.active())
             {
                 goal_tail = .{};
@@ -10131,13 +10181,13 @@ fn runTui(
                         continue;
                     };
                     // `/goal` answers while a turn runs too: a goal is set or paused at any time.
-                    if (pre orelse alternate) |prompt| if (std.mem.eql(u8, slashCommandName(prompt) orelse "", "goal")) {
+                    if (pre orelse alternate) |prompt| if (goalLine(prompt)) |words| {
                         defer if (pre) |text| alloc.free(text);
                         ui.ed.clear();
                         ui.picker = null;
                         const busy = live_turn.isBusy() or settings_turn.current != null;
                         if (pol.allowsCmd("goal")) {
-                            try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, slashArgument(prompt), busy);
+                            try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, words, busy);
                             if (pasted_image.part != null) try ui.tr.infoText("The picture goes with your next message.");
                         } else try ui.tr.infoText("blocked by policy: /goal");
                         try ui.updatePreview();
@@ -11053,6 +11103,8 @@ fn runTui(
                             goal_tail = .{};
                             // The next turn would start the same compaction again.
                             if (compact_out == .interrupted and tools_rt.goal.due(false)) tools_rt.goal.pause("A compaction was stopped.");
+                            // Before a queued message starts: its turn comes after this state.
+                            if (tools_rt.goal.unsaved) _ = try saveGoal(&ui, &tools_rt.goal, store, sid.*, &goal_save_at);
                             try syncGoalUi(&ui, &tools_rt.goal);
                             if (try tools_rt.goal.news(alloc, change)) |text| {
                                 defer alloc.free(text);
@@ -13959,12 +14011,35 @@ fn syncGoalUi(ui: *tui_harness.Ui, goal: *const core.goal.Control) !void {
             .paused => "\u{25b8} Goal paused",
             .blocked => "\u{25b8} Goal needs you",
         },
-        .text = goal.text[0 .. std.mem.indexOfAny(u8, goal.text, "\r\n") orelse goal.text.len],
+        .text = goal.firstLine(),
         .tail = if (goal.state == .paused) "/goal resume" else if (goal.turns == 0) "" else if (goal.ms == 0)
             try std.fmt.bufPrint(&buf, "turn {d}", .{goal.turns})
         else
             try std.fmt.bufPrint(&buf, "turn {d} \u{b7} {f}", .{ goal.turns, core.goal.Span{ .ms = goal.ms } }),
     });
+}
+
+/// The words behind `/goal`, on its line or below it. Null for any other text.
+fn goalLine(text: []const u8) ?[]const u8 {
+    const blank = " \t\r\n";
+    const body = std.mem.trim(u8, text, blank);
+    if (!std.mem.startsWith(u8, body, "/goal")) return null;
+    const rest = body["/goal".len..];
+    if (rest.len != 0 and std.mem.indexOfScalar(u8, blank, rest[0]) == null) return null;
+    return std.mem.trimStart(u8, rest, blank);
+}
+
+/// Saves the goal while no turn writes. Another pz can hold the session for a
+/// moment, so a failure is tried again from `again` on, and said once. Returns
+/// whether it was said now.
+fn saveGoal(ui: *tui_harness.Ui, goal: *core.goal.Control, store: *core.session.SessionStore, sid: []const u8, again: *i64) !bool {
+    goal.save(store, sid, iog.unixMilli()) catch |err| {
+        again.* = core.loop.RequestClock.now() +| 1000;
+        if (goal.failures != 5) return false;
+        try noteSessionWriteErr(ui, @errorName(err));
+        return true;
+    };
+    return false;
 }
 
 fn saveGoalAtExit(alloc: std.mem.Allocator, goal: *core.goal.Control, store: *core.session.SessionStore, sid: *const []u8) void {
@@ -14010,7 +14085,8 @@ fn goalCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal.C
             goal.pause("You paused it.");
             try ui.tr.infoText(if (busy) "Goal paused. This turn still ends. /goal resume goes on." else "Goal paused. /goal resume goes on.");
         },
-        .@"resume" => if (goal.state == .active) try ui.tr.infoText("The goal is being worked on.") else {
+        // One that waits for agents goes on without them.
+        .@"resume" => if (goal.state == .active and goal.idle == 0) try ui.tr.infoText("The goal is being worked on.") else {
             goal.goOn();
             const text = try std.fmt.allocPrint(alloc, "Going on with the goal. {s}", .{next});
             defer alloc.free(text);
