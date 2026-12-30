@@ -363,6 +363,13 @@ pub fn selectTools(
     const waiting = for (registry.items) |name| {
         if (deferredTool(name) and !contains(names.items, name)) break true;
     } else false;
+    // A list that matches such a tool (`--tools read,hub_*`, or an agent's `tools`) means it, so
+    // it brings the search with it.
+    var reach = allow_list;
+    if (waiting and !contains(registry.items, builtin_tools.tool_search.tool_name) and allowedBy(null, excluded_list, builtin_tools.tool_search.tool_name)) {
+        try registry.append(a, builtin_tools.tool_search.tool_name);
+        if (allow_list) |list| reach = try std.mem.concat(a, []const u8, &.{ list, &.{builtin_tools.tool_search.tool_name} });
+    }
     if ((flags.deferred_mcp_tools or waiting) and contains(registry.items, builtin_tools.tool_search.tool_name)) {
         if (!contains(names.items, builtin_tools.tool_search.tool_name)) {
             try names.append(a, builtin_tools.tool_search.tool_name);
@@ -402,7 +409,7 @@ pub fn selectTools(
             .order = active,
             .deferred = try inactive.toOwnedSlice(a),
             .interactive_ask = can_ask,
-            .allow = allow_list,
+            .allow = reach,
             .exclude = excluded_list,
             // The `pi-apply-patch` extension is loaded when its tool is part of the
             // registered set the selection above works over. Its gate, not the selection,

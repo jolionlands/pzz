@@ -5184,6 +5184,9 @@ fn savedWorkflow(stop: bool) !void {
     defer alloc.free(models);
     try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
     try tmp.dir.createDirPath(iog.get(), "profile/workflows/saved");
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/workflows/saved/survey.json", .data =
+        \\{"name":"survey","description":"Look, then judge","scriptPath":"survey.js"}
+    });
     try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/workflows/saved/survey.js", .data =
         \\export const meta = { name: 'survey', description: 'Look, then judge', phases: [{ title: 'Look' }, { title: 'Judge' }] }
         \\phase('Look')

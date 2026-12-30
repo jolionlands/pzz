@@ -20,6 +20,9 @@ const agent_stat = @import("agent_stat.zig");
 const short_text = @import("short_text.zig");
 const engine_mod = @import("codemode/engine.zig");
 const types = @import("codemode/types.zig");
+const store = @import("workflow_store.zig");
+const hub_tool = @import("tools/hub_tool.zig");
+const pi_errors = @import("pi_errors.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -28,10 +31,16 @@ const Dir = std.Io.Dir;
 
 pub const tool_name = "workflow";
 
-const max_script_bytes = 256 * 1024;
+const max_script_bytes = store.max_script_bytes;
 const max_result_bytes = 48 * 1024;
 const max_phases = 24;
 const max_log_lines = 40;
+/// How deep a value of a script or of a call may nest. The JSON writer of a
+/// safe build stops the process at 256.
+const max_depth = 100;
+/// How often a script may ask for an agent that is refused before it is ended:
+/// one that catches the error in a loop would go on for ever.
+const max_refusals = 64;
 const default_concurrency = 4;
 const max_concurrency = 16;
 const default_max_agents = 200;
@@ -58,6 +67,8 @@ pub const Flow = struct {
     id: short_text.Short(24) = .{},
     call_id: []u8 = &.{},
     background: bool = false,
+    /// `bg_wait` handed the result over: a wait for all does not repeat it.
+    collected: std.atomic.Value(bool) = .init(false),
     started_ms: i64 = 0,
     /// Read after the state is acquired as ended, like the result.
     ended_ms: i64 = 0,
@@ -227,7 +238,8 @@ const Meta = struct {
 
 /// The script as the engine runs it: no fence, and `export const meta` as a
 /// plain constant that reports itself once it is evaluated.
-const Source = union(enum) { code: []const u8, wrong: []const u8 };
+const Source = union(enum) { code: Prepared, wrong: []const u8 };
+const Prepared = struct { text: []const u8, has_meta: bool = false };
 
 fn prepare(a: Allocator, raw: []const u8) Allocator.Error!Source {
     var text = std.mem.trim(u8, raw, " \t\r\n\u{feff}");
@@ -239,30 +251,30 @@ fn prepare(a: Allocator, raw: []const u8) Allocator.Error!Source {
     if (text.len == 0) return .{ .wrong = "the script is empty" };
     if (text.len > max_script_bytes) return .{ .wrong = "the script is longer than 256 KB" };
     const word = "export const meta";
-    const at = std.mem.indexOf(u8, text, word) orelse {
-        if (exports(text)) return .{ .wrong = export_text };
-        return .{ .code = text };
-    };
+    const at = lineStart(text, word) orelse return .{ .code = .{ .text = text } };
     const rest = text[at + word.len ..];
-    if (exports(text[0..at]) or exports(rest)) return .{ .wrong = export_text };
     const open = std.mem.indexOfScalar(u8, rest, '{') orelse return .{ .wrong = meta_text };
-    if (std.mem.trim(u8, rest[0..open], " \t\r\n").len != 1) return .{ .wrong = meta_text };
+    if (!std.mem.eql(u8, std.mem.trim(u8, rest[0..open], " \t\r\n"), "=")) return .{ .wrong = meta_text };
     const close = objectEnd(rest[open..]) orelse return .{ .wrong = meta_text };
     const end = open + close;
-    return .{ .code = try std.fmt.allocPrint(a, "{s}const meta{s};__wf_meta(meta);{s}", .{ text[0..at], rest[0..end], rest[end..] }) };
+    return .{ .code = .{
+        .text = try std.fmt.allocPrint(a, "{s}const meta{s};__wf_meta(meta);{s}", .{ text[0..at], rest[0..end], rest[end..] }),
+        .has_meta = true,
+    } };
 }
 
 const export_text = "the only export is `export const meta = { name, description, phases }`; write the rest as plain statements and end with `return`";
 const meta_text = "the script starts with `export const meta = { name: '...', description: '...' }`";
 
-/// Whether a line of `text` starts with `export` or `import`.
-fn exports(text: []const u8) bool {
+/// Where a line of `text` starts with `word`.
+fn lineStart(text: []const u8, word: []const u8) ?usize {
+    var at: usize = 0;
     var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
+    while (lines.next()) |line| : (at += line.len + 1) {
         const said = std.mem.trimStart(u8, line, " \t");
-        if (std.mem.startsWith(u8, said, "export ") or std.mem.startsWith(u8, said, "import ")) return true;
+        if (std.mem.startsWith(u8, said, word)) return at + (line.len - said.len);
     }
-    return false;
+    return null;
 }
 
 /// The end (exclusive) of the object literal `text` starts with: braces inside
@@ -314,86 +326,10 @@ fn assemble(a: Allocator, cfg: Config, script: []const u8) Allocator.Error!struc
     return .{ .code = try std.mem.concat(a, u8, &.{ lib, "\n", script }), .lines = std.mem.count(u8, lib, "\n") + 1 };
 }
 
-// ---------------------------------------------------------------------------
-// Saved workflows and the profile's settings
-// ---------------------------------------------------------------------------
-
-/// The profile's `workflows/settings.json`, as far as pz acts on it.
-const Settings = struct {
-    defaultAgentRetries: ?u32 = null,
-    defaultConcurrency: ?u32 = null,
-    /// Tools an agent of a workflow does not get.
-    excludeSubagentTools: []const []const u8 = &.{ "subagent", "bg_wait" },
-};
-
-/// The profile's `workflows/model-tiers.json`: the model a `tier` stands for.
-/// An agent that names neither model, tier nor type takes `medium`.
-const Tiers = struct { tiers: std.json.ArrayHashMap([]const u8) = .{} };
-
-fn readJson(comptime T: type, a: Allocator, dir: ?[]const u8, file: []const u8) !T {
-    const root = dir orelse return .{};
-    const path = try std.fs.path.join(a, &.{ root, "workflows", file });
-    const bytes = iog.cwd().readFileAlloc(iog.get(), path, a, .limited(1024 * 1024)) catch |err| switch (err) {
-        error.FileNotFound => return .{},
-        else => return err,
-    };
-    return std.json.parseFromSliceLeaky(T, a, bytes, .{ .ignore_unknown_fields = true });
-}
-
-pub fn validName(name: []const u8) bool {
-    if (name.len == 0 or name.len > 64) return false;
-    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return false;
-    return true;
-}
-
-fn savedDir(a: Allocator, dirs: subagents.AgentDirs) Allocator.Error!?[]const u8 {
-    return try std.fs.path.join(a, &.{ dirs.agent_dir orelse return null, "workflows", "saved" });
-}
-
-pub const Saved = struct { name: []const u8, description: []const u8 };
-
-/// The saved workflows of the profile, sorted by name.
-pub fn listSaved(a: Allocator, dirs: subagents.AgentDirs) ![]Saved {
-    var out: std.ArrayListUnmanaged(Saved) = .empty;
-    const root = (try savedDir(a, dirs)) orelse return &.{};
-    var dir = iog.cwd().openDir(iog.get(), root, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound, error.NotDir => return &.{},
-        else => return err,
-    };
-    defer dir.close(iog.get());
-    var it = dir.iterate();
-    while (try it.next(iog.get())) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".js")) continue;
-        const name = entry.name[0 .. entry.name.len - 3];
-        if (!validName(name)) continue;
-        const about = try std.fmt.allocPrint(a, "{s}.json", .{name});
-        const Head = struct { description: []const u8 = "" };
-        const head: Head = if (dir.readFileAlloc(iog.get(), about, a, .limited(1024 * 1024))) |bytes|
-            std.json.parseFromSliceLeaky(Head, a, bytes, .{ .ignore_unknown_fields = true }) catch .{}
-        else |_|
-            .{};
-        try out.append(a, .{ .name = try a.dupe(u8, name), .description = head.description });
-    }
-    std.mem.sort(Saved, out.items, {}, struct {
-        fn less(_: void, left: Saved, right: Saved) bool {
-            return std.mem.order(u8, left.name, right.name) == .lt;
-        }
-    }.less);
-    return out.items;
-}
-
-fn loadSaved(a: Allocator, dirs: subagents.AgentDirs, name: []const u8) !?[]const u8 {
-    if (!validName(name)) return null;
-    const root = (try savedDir(a, dirs)) orelse return null;
-    const path = try std.fmt.allocPrint(a, "{s}{c}{s}.js", .{ root, std.fs.path.sep, name });
-    return iog.cwd().readFileAlloc(iog.get(), path, a, .limited(max_script_bytes)) catch |err| switch (err) {
-        error.FileNotFound => null,
-        else => err,
-    };
-}
+pub const listSaved = store.list;
 
 fn unknownSaved(a: Allocator, dirs: subagents.AgentDirs, name: []const u8) ![]const u8 {
-    const known = try listSaved(a, dirs);
+    const known = try store.list(a, dirs);
     var out: std.ArrayListUnmanaged(u8) = .empty;
     try out.print(a, "No saved workflow is named \"{s}\". ", .{name});
     if (known.len == 0) {
@@ -406,18 +342,48 @@ fn unknownSaved(a: Allocator, dirs: subagents.AgentDirs, name: []const u8) ![]co
     return out.items;
 }
 
-/// Keeps a script under its own name, in the package's layout.
-fn save(a: Allocator, dirs: subagents.AgentDirs, meta: Meta, script: []const u8) ![]const u8 {
-    if (!validName(meta.name)) return error.BadName;
-    const root = (try savedDir(a, dirs)) orelse return error.NoProfile;
-    try iog.cwd().createDirPath(iog.get(), root);
-    var dir = try iog.cwd().openDir(iog.get(), root, .{});
-    defer dir.close(iog.get());
-    const file = try std.fmt.allocPrint(a, "{s}.js", .{meta.name});
-    const about = try std.json.Stringify.valueAlloc(a, .{ .name = meta.name, .description = meta.description, .scriptPath = file }, .{ .whitespace = .indent_2 });
-    try dir.writeFile(iog.get(), .{ .sub_path = file, .data = script });
-    try dir.writeFile(iog.get(), .{ .sub_path = try std.fmt.allocPrint(a, "{s}.json", .{meta.name}), .data = about });
-    return std.fs.path.join(a, &.{ root, file });
+// ---------------------------------------------------------------------------
+// JSON from a script or a model
+// ---------------------------------------------------------------------------
+
+fn parse(comptime T: type, a: Allocator, text: []const u8) !T {
+    return std.json.parseFromSliceLeaky(T, a, try types.repairedJson(a, text) orelse text, .{ .ignore_unknown_fields = true });
+}
+
+fn tooDeep(value: Value, left: usize) bool {
+    switch (value) {
+        .array => |list| {
+            if (left == 0) return true;
+            for (list.items) |item| if (tooDeep(item, left - 1)) return true;
+        },
+        .object => |map| {
+            if (left == 0) return true;
+            for (map.values()) |item| if (tooDeep(item, left - 1)) return true;
+        },
+        else => {},
+    }
+    return false;
+}
+
+/// How deep the lists and objects of a JSON text nest.
+fn depthOf(text: []const u8) usize {
+    var depth: usize = 0;
+    var most: usize = 0;
+    var quoted = false;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) switch (text[i]) {
+        '"' => quoted = !quoted,
+        '\\' => i += 1,
+        '[', '{' => if (!quoted) {
+            depth += 1;
+            most = @max(most, depth);
+        },
+        ']', '}' => if (!quoted) {
+            depth -|= 1;
+        },
+        else => {},
+    };
+    return most;
 }
 
 // ---------------------------------------------------------------------------
@@ -433,13 +399,20 @@ const Request = struct {
     source: []const u8,
     save: bool = false,
     cfg: Config,
-    tiers: Tiers,
+    tiers: store.Tiers,
     exclude: []const u8,
     concurrency: usize,
     max_agents: usize,
 };
 
-const Slot = struct { call: f64, job: *subagents.Job };
+const stopped_text = "The workflow was stopped before it finished.";
+
+const Slot = struct {
+    call: f64,
+    job: *subagents.Job,
+    /// The tier that chose the model, in the run's arena. Empty for none.
+    tier: []const u8 = "",
+};
 
 const Runner = struct {
     run: *subagents.Run,
@@ -451,7 +424,11 @@ const Runner = struct {
     /// The agent calls that already have a slot.
     begun: std.AutoHashMapUnmanaged(u64, void) = .empty,
     started: usize = 0,
+    refused: usize = 0,
     meta: Meta = .{},
+    /// What one pass over the calls needs. A script can run for hours, so
+    /// nothing of a pass stays.
+    scratch: std.heap.ArenaAllocator,
 
     fn isCanceled(self: *Runner) bool {
         if (self.flow.stop_requested.load(.acquire)) return true;
@@ -476,22 +453,39 @@ const Runner = struct {
         while (true) {
             if (engine.drain() != .awaiting_call) {
                 // What the script said right before its end still counts.
-                for (engine.calls.items) |call| _ = try self.note(call);
+                for (engine.calls.items) |call| _ = self.note(call) catch |err| return ended(err);
+                for (engine.outputItems()) |item| switch (item) {
+                    .text, .console => |text| try self.flow.addLog(self.run.alloc, text),
+                    .image => {},
+                };
                 break;
             }
-            if (try self.serve(&engine)) continue;
-            if (self.isCanceled()) return .{ .state = .stopped, .text = "The workflow was stopped before it finished." };
+            if (self.serve(&engine) catch |err| return ended(err)) continue;
+            if (self.isCanceled()) return .{ .state = .stopped, .text = stopped_text };
             iog.sleepNs(poll_ns) catch {};
         }
         const report = engine.report();
         if (report.ok) return .{ .state = .done, .text = try resultText(a, report.value_json) };
         const why = report.failure orelse return .{ .state = .failed, .text = "The script ended without a result." };
-        if (why.kind == .aborted or self.isCanceled()) return .{ .state = .stopped, .text = "The workflow was stopped before it finished." };
-        return .{ .state = .failed, .text = try ownLines(a, why.stack orelse why.message, ready.lines) };
+        if (why.kind == .aborted or self.isCanceled()) return .{ .state = .stopped, .text = stopped_text };
+        const text = try ownLines(a, why.stack orelse why.message, ready.lines);
+        const module = lineStart(self.req.script, "import ") != null or lineStart(self.req.script, "export ") != null;
+        if (module and std.mem.indexOf(u8, text, "SyntaxError") != null) return .{ .state = .failed, .text = try std.fmt.allocPrint(a, "{s}\n{s}.", .{ text, export_text }) };
+        return .{ .state = .failed, .text = text };
+    }
+
+    /// The run a fault of the script ends, or the error itself.
+    fn ended(err: anyerror) !End {
+        return switch (err) {
+            error.KeptAsking => .{ .state = .failed, .text = "The script kept calling agent() after it was refused, so it was ended." },
+            error.BadName => .{ .state = .failed, .text = "Nothing was saved or run: `save` needs a meta.name without spaces and path characters." },
+            else => err,
+        };
     }
 
     /// Answers what can be answered now. True when the script has news.
     fn serve(self: *Runner, engine: *Engine) !bool {
+        _ = self.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
         var news = false;
         var i: usize = 0;
         while (i < engine.calls.items.len) {
@@ -512,7 +506,7 @@ const Runner = struct {
                 continue;
             }
             _ = self.slots.swapRemove(i);
-            try self.answer(engine, slot.call, try self.replyOf(slot.job));
+            try self.answer(engine, slot.call, try self.replyOf(slot));
             news = true;
         }
         var waiting: u32 = 0;
@@ -538,6 +532,8 @@ const Runner = struct {
                 else => return err,
             };
             if (refusal) |reply| {
+                self.refused += 1;
+                if (self.refused > max_refusals) return error.KeptAsking;
                 try self.answer(engine, call.id, reply);
                 news = true;
             } else i += 1;
@@ -548,7 +544,7 @@ const Runner = struct {
         return news;
     }
 
-    const Reply = struct { ok: bool, text: []const u8 = "", @"error": []const u8 = "", fatal: bool = false, stopped: bool = false, tokens: u64 = 0 };
+    const Reply = struct { ok: bool, text: []const u8 = "", @"error": []const u8 = "", fatal: bool = false, final: bool = false, tokens: u64 = 0 };
 
     fn answer(self: *Runner, engine: *Engine, id: f64, reply: Reply) !void {
         _ = self.begun.remove(@bitCast(id));
@@ -564,42 +560,51 @@ const Runner = struct {
     /// What the script says about itself: a line for the log, the phase it is
     /// in, its `meta`. False for any other call.
     fn note(self: *Runner, call: HostCall) !bool {
-        const a = self.req.arena.allocator();
-        const given: Value = if (call.args_json) |text| try std.json.parseFromSliceLeaky(Value, a, text, .{}) else .null;
+        const a = self.scratch.allocator();
+        const given: Value = if (call.args_json) |text| try parse(Value, a, text) else .null;
         if (std.mem.eql(u8, call.name, "__wf_log")) {
             if (given == .string) try self.flow.addLog(self.run.alloc, given.string);
         } else if (std.mem.eql(u8, call.name, "__wf_phase")) {
             if (given == .string) self.flow.enterPhase(given.string);
         } else if (std.mem.eql(u8, call.name, "__wf_meta")) {
-            try self.declare(a, given);
+            try self.declare(given);
         } else return false;
         return true;
     }
 
     /// The calls that need no agent.
     fn quick(self: *Runner, engine: *Engine, call: HostCall) !void {
-        const a = self.req.arena.allocator();
-        const given: Value = if (call.args_json) |text| try std.json.parseFromSliceLeaky(Value, a, text, .{}) else .null;
+        const a = self.scratch.allocator();
+        const given: Value = if (call.args_json) |text| try parse(Value, a, text) else .null;
         if (!try self.note(call) and std.mem.eql(u8, call.name, "__wf_saved")) {
             const name = if (given == .string) given.string else "";
             const Found = struct { ok: bool, script: []const u8 = "", @"error": []const u8 = "" };
-            const found: Found = if (try loadSaved(a, self.req.dirs, name)) |raw| switch (try prepare(a, raw)) {
-                .code => |code| .{ .ok = true, .script = code },
+            const saved = store.load(a, self.req.dirs, name) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return self.settleSaved(engine, call.id, Found{ .ok = false, .@"error" = try std.fmt.allocPrint(a, "The saved workflow \"{s}\" cannot be read ({s})", .{ name, @errorName(err) }) }),
+            };
+            const found: Found = if (saved) |one| switch (try prepare(a, one.script)) {
+                .code => |code| .{ .ok = true, .script = code.text },
                 .wrong => |why| .{ .ok = false, .@"error" = try std.fmt.allocPrint(a, "The saved workflow \"{s}\" cannot run: {s}", .{ name, why }) },
             } else .{ .ok = false, .@"error" = try unknownSaved(a, self.req.dirs, name) };
-            const text = try std.json.Stringify.valueAlloc(a, found, .{});
-            return engine.settle(call.id, true, text, null);
+            return self.settleSaved(engine, call.id, found);
         }
         return engine.settle(call.id, true, "null", null);
     }
 
-    /// The script's `meta`: the names the screen shows. A nested workflow has
-    /// one too, and the outer one keeps its name.
-    fn declare(self: *Runner, a: Allocator, given: Value) !void {
-        if (given != .object or self.meta.name.len != 0) return;
+    fn settleSaved(self: *Runner, engine: *Engine, id: f64, found: anytype) !void {
+        return engine.settle(id, true, try std.json.Stringify.valueAlloc(self.scratch.allocator(), found, .{}), null);
+    }
+
+    /// The script's `meta`: the names the screen shows, and the name it is
+    /// saved under. A nested script reports none.
+    fn declare(self: *Runner, given: Value) !void {
+        const a = self.req.arena.allocator();
         const name = stringOf(given, "name") orelse "";
         const about = stringOf(given, "description") orelse "";
+        if (self.req.save and !store.validName(name)) return error.BadName;
         self.meta = .{ .name = try a.dupe(u8, name), .description = try a.dupe(u8, about) };
+        if (given != .object) return;
         self.flow.hold();
         defer self.flow.release();
         if (name.len != 0) self.flow.name.set(name);
@@ -614,7 +619,7 @@ const Runner = struct {
 
     /// Starts the agent of a call. Returns the answer when it does not start.
     fn begin(self: *Runner, call: HostCall) !?Reply {
-        const a = self.req.arena.allocator();
+        const a = self.scratch.allocator();
         const Asked = struct {
             prompt: []const u8,
             label: []const u8 = "",
@@ -625,7 +630,7 @@ const Runner = struct {
             thinking: ?[]const u8 = null,
             timeoutMs: ?f64 = null,
         };
-        const asked = std.json.parseFromSliceLeaky(Asked, a, call.args_json orelse "{}", .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        const asked = parse(Asked, a, call.args_json orelse "{}") catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return .{ .ok = false, .fatal = true, .@"error" = "agent(): model, tier, agentType and thinking are names, timeoutMs is a number" },
         };
@@ -642,13 +647,19 @@ const Runner = struct {
         if (asked.timeoutMs) |ms| if (ms >= 1 and ms <= @as(f64, @floatFromInt(subagents.max_run_timeout_ms))) {
             args.timeout_ms = @intFromFloat(ms);
         };
-        if (args.model == null) if (asked.tier) |tier| {
-            args.model = self.req.tiers.tiers.map.get(tier) orelse
-                return .{ .ok = false, .fatal = true, .@"error" = try std.fmt.allocPrint(a, "agent(): there is no model tier \"{s}\" in workflows/model-tiers.json", .{tier}) };
+        var tier: []const u8 = "";
+        if (args.model == null) if (asked.tier) |wanted| {
+            // The key of the map lives as long as the request.
+            tier = if (self.req.tiers.tiers.map.getEntry(wanted)) |entry| entry.key_ptr.* else "";
+            args.model = self.req.tiers.tiers.map.get(wanted) orelse
+                return .{ .ok = false, .fatal = true, .@"error" = try std.fmt.allocPrint(a, "agent(): there is no model tier \"{s}\" in workflows/model-tiers.json", .{wanted}) };
         };
         if (asked.agentType != null) {
             if (try subagents.resolveArgs(a, self.req.dirs, &args)) |refusal| return .{ .ok = false, .fatal = true, .@"error" = refusal };
-        } else if (args.model == null) args.model = self.req.tiers.tiers.map.get("medium");
+        } else if (args.model == null) if (self.req.tiers.tiers.map.get("medium")) |model| {
+            args.model = model;
+            tier = "medium";
+        };
         if (asked.thinking) |level| args.thinking = level;
         // An agent does its own part: it does not start more of them.
         args.exclude_tools = if (args.exclude_tools) |own| try std.fmt.allocPrint(a, "{s},{s}", .{ own, self.req.exclude }) else self.req.exclude;
@@ -658,7 +669,7 @@ const Runner = struct {
             return .{ .ok = false, .fatal = true, .@"error" = text };
         };
         self.started += 1;
-        try self.slots.append(self.run.alloc, .{ .call = call.id, .job = job });
+        try self.slots.append(self.run.alloc, .{ .call = call.id, .job = job, .tier = tier });
         try self.begun.put(self.run.alloc, @bitCast(call.id), {});
         self.flow.hold();
         defer self.flow.release();
@@ -667,15 +678,24 @@ const Runner = struct {
         return null;
     }
 
-    fn replyOf(self: *Runner, job: *subagents.Job) !Reply {
-        const a = self.req.arena.allocator();
-        const live = job.liveCopy();
-        const tokens = live.tokens;
-        return switch (job.getState()) {
-            .done => .{ .ok = true, .text = job.result orelse "", .tokens = tokens },
-            .canceled => .{ .ok = false, .@"error" = "it was stopped", .stopped = true, .fatal = self.isCanceled(), .tokens = tokens },
-            else => .{ .ok = false, .@"error" = if (job.timed_out) "it ran out of time" else try a.dupe(u8, job.err_msg orelse "it failed"), .tokens = tokens },
-        };
+    fn replyOf(self: *Runner, slot: Slot) !Reply {
+        const a = self.scratch.allocator();
+        const job = slot.job;
+        const used = job.usageSnapshot();
+        const tokens = used.input +| used.output +| used.cache_read +| used.cache_write;
+        switch (job.getState()) {
+            .done => return .{ .ok = true, .text = job.result orelse "", .tokens = tokens },
+            // An agent the person stopped is not started again.
+            .canceled => return .{ .ok = false, .@"error" = "it was stopped", .final = true, .fatal = self.isCanceled(), .tokens = tokens },
+            else => {},
+        }
+        if (job.timed_out) return .{ .ok = false, .@"error" = "it ran out of time", .tokens = tokens };
+        const raw = job.err_msg orelse "it failed";
+        if (!pi_errors.refusesRequest(raw)) return .{ .ok = false, .@"error" = try a.dupe(u8, raw), .tokens = tokens };
+        // The same request is refused again, so the script gets to know now.
+        const model = job.model orelse "the model";
+        const chosen = if (slot.tier.len == 0) "" else try std.fmt.allocPrint(a, " It is the \"{s}\" tier of workflows/model-tiers.json.", .{slot.tier});
+        return .{ .ok = false, .final = true, .tokens = tokens, .@"error" = try std.fmt.allocPrint(a, "{s} refused the request: {s}.{s} agent() takes another one as `model`.", .{ model, std.mem.trimEnd(u8, pi_errors.saidText(raw), "."), chosen }) };
     }
 
     /// A script can return while agents it did not wait for still work.
@@ -694,7 +714,8 @@ const Runner = struct {
 /// What the script returned: a text as it is, anything else as readable JSON.
 fn resultText(a: Allocator, value_json: ?[]const u8) ![]const u8 {
     const raw = value_json orelse return "The script returned nothing.";
-    const value = try std.json.parseFromSliceLeaky(Value, a, raw, .{});
+    if (depthOf(raw) > max_depth) return raw;
+    const value = try parse(Value, a, raw);
     return switch (value) {
         .string => |text| if (text.len == 0) "The script returned an empty text." else text,
         .null => "The script returned null.",
@@ -737,9 +758,17 @@ fn drive(run: *subagents.Run, flow: *Flow, req: *Request, cancel: ?*tools.Cancel
         req.arena.deinit();
         run.alloc.destroy(req);
     }
-    var runner = Runner{ .run = run, .flow = flow, .req = req, .outer = cancel };
-    const end: Runner.End = runner.go() catch |err| .{ .state = .failed, .text = @errorName(err) };
-    flow.result = finalText(run.alloc, flow, &runner, end) catch &.{};
+    var runner = Runner{ .run = run, .flow = flow, .req = req, .outer = cancel, .scratch = .init(run.alloc) };
+    defer runner.scratch.deinit();
+    var end: Runner.End = runner.go() catch |err| if (runner.isCanceled())
+        .{ .state = .stopped, .text = stopped_text }
+    else
+        .{ .state = .failed, .text = @errorName(err) };
+    flow.result = finalText(run.alloc, flow, &runner, end) catch |err| blk: {
+        // The result is lost, so the run did not succeed.
+        end.state = .failed;
+        break :blk run.alloc.dupe(u8, @errorName(err)) catch &.{};
+    };
     flow.ended_ms = iog.unixMilli();
     flow.state.store(@backingInt(end.state), .release);
 }
@@ -775,16 +804,35 @@ fn finalText(alloc: Allocator, flow: *Flow, runner: *Runner, end: Runner.End) ![
             for (flow.log.items) |line| try out.print(a, "\n- {s}", .{line});
         }
     }
+    if (end.state != .done) try keptAnswers(a, &out, flow);
     if (runner.req.save and end.state == .done) {
-        if (save(a, runner.req.dirs, runner.meta, runner.req.source)) |path| {
-            try out.print(a, "\n\nSaved as {s}. Run it again with {{\"name\":\"{s}\"}} or /workflows {s}.", .{ path, runner.meta.name, runner.meta.name });
+        if (store.save(a, runner.req.dirs, .{ .name = runner.meta.name, .description = runner.meta.description, .script = runner.req.source })) |written| {
+            try out.print(a, "\n\nSaved as {s}. Run it again with {{\"name\":\"{s}\"}} or /workflows {s}.", .{ written.path, runner.meta.name, runner.meta.name });
+            if (written.replaced) try out.print(a, " The one it replaces is in {s}.bak.", .{std.fs.path.basename(written.path)});
         } else |err| switch (err) {
-            error.BadName => try out.appendSlice(a, "\n\nNot saved: meta.name must be letters, digits, - or _."),
             error.NoProfile => try out.appendSlice(a, "\n\nNot saved: this run has no profile folder."),
             else => try out.print(a, "\n\nNot saved: {s}.", .{@errorName(err)}),
         }
     }
     return alloc.dupe(u8, out.items);
+}
+
+/// The answers of a run that did not reach its end. They are paid for.
+fn keptAnswers(a: Allocator, out: *std.ArrayListUnmanaged(u8), flow: *Flow) !void {
+    flow.hold();
+    defer flow.release();
+    var done: usize = 0;
+    for (flow.members.items) |member| done += @intFromBool(member.job.getState() == .done);
+    if (done == 0) return;
+    const each = max_result_bytes / 2 / done;
+    try out.appendSlice(a, "\n\nThe agents that finished said:");
+    for (flow.members.items) |member| {
+        if (member.job.getState() != .done) continue;
+        const said = member.job.result orelse "";
+        var end = @min(said.len, each);
+        while (end > 0 and end < said.len and (said[end] & 0xC0) == 0x80) end -= 1;
+        try out.print(a, "\n\n{s}:\n{s}{s}", .{ member.job.title.text(), said[0..end], if (end < said.len) "\u{2026}" else "" });
+    }
 }
 
 pub const Launch = union(enum) { flow: *Flow, refused: []const u8 };
@@ -834,29 +882,53 @@ fn fill(a: Allocator, req: *Request, args: Value) !?[]const u8 {
     const name = stringOf(args, "name");
     if (script == null and name == null) return "pass `script`, or the `name` of a saved workflow";
     if (script != null and name != null) return "pass either `script` or `name`, not both";
-    const raw = if (script) |text| try a.dupe(u8, text) else (try loadSaved(a, req.dirs, name.?)) orelse return try unknownSaved(a, req.dirs, name.?);
+    const known = [_][]const u8{ "script", "name", "args", "save", "background", "concurrency", "maxAgents", "agentRetries", "agentTimeoutMs", "tokenBudget" };
+    for (args.object.keys()) |key| {
+        for (known) |one| {
+            if (std.mem.eql(u8, key, one)) break;
+        } else return try std.fmt.allocPrint(a, "there is no `{s}`. It takes script or name, args, save, background and concurrency", .{key});
+    }
+    const raw = if (script) |text| try a.dupe(u8, text) else blk: {
+        const saved = store.load(a, req.dirs, name.?) catch |err| return try std.fmt.allocPrint(a, "the saved workflow \"{s}\" cannot be read ({s})", .{ name.?, @errorName(err) });
+        break :blk (saved orelse return try unknownSaved(a, req.dirs, name.?)).script;
+    };
+    if (args.object.get("save")) |flag| req.save = flag == .bool and flag.bool;
     req.source = raw;
     req.script = switch (try prepare(a, raw)) {
-        .code => |code| code,
+        .code => |code| blk: {
+            if (req.save and !code.has_meta) return "`save` needs `export const meta = { name: '...', description: '...' }` in the script";
+            break :blk code.text;
+        },
         .wrong => |why| return why,
     };
-    const settings = readJson(Settings, a, req.dirs.agent_dir, "settings.json") catch |err|
+    const settings = store.read(store.Settings, a, req.dirs, "settings.json") catch |err|
         return try std.fmt.allocPrint(a, "the profile's workflows/settings.json cannot be read ({s})", .{@errorName(err)});
-    req.tiers = readJson(Tiers, a, req.dirs.agent_dir, "model-tiers.json") catch |err|
+    req.tiers = store.read(store.Tiers, a, req.dirs, "model-tiers.json") catch |err|
         return try std.fmt.allocPrint(a, "the profile's workflows/model-tiers.json cannot be read ({s})", .{@errorName(err)});
     var exclude: std.ArrayListUnmanaged(u8) = .empty;
     try exclude.appendSlice(a, tool_name);
-    for (settings.excludeSubagentTools) |tool| try exclude.print(a, ",{s}", .{tool});
+    if (settings.excludeSubagentTools) |own| {
+        for (own) |tool| try exclude.print(a, ",{s}", .{tool});
+    } else {
+        // Every tool that starts an agent, here or on the hub.
+        try exclude.appendSlice(a, ",subagent,bg_wait");
+        for ([_][]const u8{ "subagent_spawn", "subagent_batch", "subagent_send", "supervisor_submit" }) |remote|
+            try exclude.print(a, ",{s}", .{hub_tool.definitionFor(remote).?.public_name});
+    }
     req.exclude = exclude.items;
-    if (args.object.get("save")) |flag| req.save = flag == .bool and flag.bool;
-    req.cfg = .{ .cwd = try a.dupe(u8, req.dirs.cwd), .agentRetries = @min(settings.defaultAgentRetries orelse 1, 5) };
+    req.cfg = .{ .cwd = try a.dupe(u8, req.dirs.cwd), .agentRetries = @min(settings.defaultAgentRetries orelse 1, 5), .tokenBudget = settings.defaultTokenBudget };
+    if (settings.defaultAgentTimeoutMs) |n| req.cfg.agentTimeoutMs = @intCast(std.math.clamp(n, 1, @as(u64, subagents.max_run_timeout_ms)));
     if (args.object.get("args")) |given| {
+        if (tooDeep(given, max_depth)) return "`args` is nested too deep";
         const text = try std.json.Stringify.valueAlloc(a, given, .{});
         var own = try std.json.parseFromSliceLeaky(Value, a, text, .{});
         // Some models write the object as a text.
         if (own == .string) {
             const inner = std.mem.trim(u8, own.string, " \t\r\n");
-            if (inner.len > 1 and (inner[0] == '{' or inner[0] == '[')) own = std.json.parseFromSliceLeaky(Value, a, inner, .{}) catch own;
+            if (inner.len > 1 and (inner[0] == '{' or inner[0] == '[')) {
+                if (depthOf(inner) > max_depth) return "`args` is nested too deep";
+                own = std.json.parseFromSliceLeaky(Value, a, inner, .{}) catch own;
+            }
         }
         req.cfg.args = own;
     }

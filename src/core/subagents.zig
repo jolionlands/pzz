@@ -2182,6 +2182,7 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
             else
                 try std.fmt.allocPrint(ctx.alloc, "{s} still works. Call bg_wait again for its result.", .{id});
             errdefer ctx.alloc.free(text);
+            if (over) flow.collected.store(true, .release);
             return .{ .text = text, .details_json = try workflow.json(ctx.alloc, flow), .is_err = over and flow.getState() != .done };
         }
         const waited = run.waitControlled(id, parsed.timeout_ms, ctx.cancel) catch |err| {
@@ -2198,7 +2199,7 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
         errdefer ctx.alloc.free(text);
         return .{ .text = text, .details_json = try agent_stat.json(ctx.alloc, &.{waited.job}, waited.timed_out) };
     }
-    const all = run.waitAllControlled(parsed.timeout_ms, ctx.cancel) catch |err| {
+    var all = run.waitAllControlled(parsed.timeout_ms, ctx.cancel) catch |err| {
         if (err == error.Canceled) return err;
         return .{
             .text = try std.fmt.allocPrint(ctx.alloc, "bg_wait: the background work of this run could not be waited for ({s}).", .{@errorName(err)}),
@@ -2206,20 +2207,32 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
         };
     };
     defer run.alloc.free(all.jobs);
-    var text = try bgWaitAllText(ctx.alloc, all);
-    errdefer ctx.alloc.free(text);
     // The workflows that run in the background are jobs to wait for as well.
-    const flows = try run.snapshotFlows(ctx.alloc);
-    defer ctx.alloc.free(flows);
-    for (flows) |flow| {
-        if (!flow.background) continue;
-        const over = try workflow.wait(flow, started +| parsed.timeout_ms, ctx.cancel);
-        const more = if (over) flow.result else "It still works. Call bg_wait again for its result.";
-        const joined = try std.fmt.allocPrint(ctx.alloc, "{s}\n\n{s}: {s}", .{ text, flow.id.text(), more });
-        ctx.alloc.free(text);
-        text = joined;
+    var arena = std.heap.ArenaAllocator.init(ctx.alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var flows: std.ArrayListUnmanaged(*workflow.Flow) = .empty;
+    for (try run.snapshotFlows(a)) |flow| {
+        if (!flow.background or flow.collected.load(.acquire)) continue;
+        if (!try workflow.wait(flow, started +| parsed.timeout_ms, ctx.cancel)) all.timed_out = true;
+        try flows.append(a, flow);
     }
-    return .{ .text = text, .details_json = try agent_stat.json(ctx.alloc, all.jobs, all.timed_out) };
+    all.elapsed_ms = iog.unixMilli() - started;
+    const text = try bgWaitAllText(ctx.alloc, all, flows.items);
+    errdefer ctx.alloc.free(text);
+    const stats = try a.alloc(agent_stat.FlowStat, flows.items.len);
+    for (stats, flows.items) |*stat, flow| {
+        const seen = try workflow.record(a, flow, iog.unixMilli());
+        stat.* = .{ .id = seen.id, .name = seen.name, .agents = @intCast(seen.agents.len), .state = switch (seen.state) {
+            .running => .running,
+            .done => .done,
+            .failed => .failed,
+            .stopped => .canceled,
+        } };
+    }
+    const details = try agent_stat.waitJson(ctx.alloc, all.jobs, stats, all.timed_out);
+    for (flows.items, stats) |flow, stat| if (!stat.state.live()) flow.collected.store(true, .release);
+    return .{ .text = text, .details_json = details };
 }
 
 // A single wait returns the full result. All-job waits share an answer
@@ -2269,7 +2282,7 @@ fn bgWaitJobText(alloc: Allocator, job: *Job) ![]u8 {
     return out.toOwnedSlice(alloc);
 }
 
-fn bgWaitAllText(alloc: Allocator, all: WaitAllResult) ![]u8 {
+fn bgWaitAllText(alloc: Allocator, all: WaitAllResult, flows: []const *workflow.Flow) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(alloc);
     const elapsed = try formatDuration(alloc, @intCast(@max(0, all.elapsed_ms)));
@@ -2279,11 +2292,18 @@ fn bgWaitAllText(alloc: Allocator, all: WaitAllResult) ![]u8 {
     } else {
         const summary = try terminalSummary(alloc, all.jobs);
         defer alloc.free(summary);
-        try out.print(alloc, "Waited {s} for {d} async run(s).", .{ elapsed, all.jobs.len });
+        try out.print(alloc, "Waited {s} for {d} async run(s).", .{ elapsed, all.jobs.len + flows.len });
         if (summary.len != 0) try out.print(alloc, " Outcome: {s}.", .{summary});
     }
-    const limit = all_answer_bytes / @max(1, all.jobs.len);
+    const limit = all_answer_bytes / @max(1, all.jobs.len + flows.len);
     for (all.jobs) |job| try appendWaitResult(alloc, &out, job, limit);
+    for (flows) |flow| {
+        const said = if (flow.getState().live()) "It still works." else flow.result;
+        var end = @min(said.len, limit);
+        while (end > 0 and end < said.len and (said[end] & 0xc0) == 0x80) end -= 1;
+        try out.print(alloc, "\n\n{s}: {s}", .{ flow.id.text(), said[0..end] });
+        if (end < said.len) try out.print(alloc, "\n[Truncated. Get the full result with bg_wait({{ id: \"{s}\" }}).]", .{flow.id.text()});
+    }
     return out.toOwnedSlice(alloc);
 }
 
@@ -2361,7 +2381,7 @@ test "PZZ fleet all-job waits clip text on UTF-8 boundaries and respect file-onl
     };
     job.publish(.done);
     var jobs = [_]*Job{&job};
-    const clipped = try bgWaitAllText(a, .{ .jobs = &jobs, .finished = 1, .elapsed_ms = 40, .timed_out = false });
+    const clipped = try bgWaitAllText(a, .{ .jobs = &jobs, .finished = 1, .elapsed_ms = 40, .timed_out = false }, &.{});
     defer a.free(clipped);
     try std.testing.expect(std.unicode.utf8ValidateSlice(clipped));
     try std.testing.expect(std.mem.indexOf(u8, clipped, "bg_wait({ id: \"subagent-5\" })") != null);

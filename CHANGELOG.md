@@ -11,6 +11,11 @@ All notable changes to this project will be documented in this file.
 - `/workflows` lists saved workflows and the ones of the session. `/workflows <name> [args]` runs a saved one.
 - `bg_wait` waits for a workflow in the background, and `/subagents-stop workflow-1` stops it.
 
+### Failed requests
+
+- A request that the server says it cannot serve (`invalid_request_error`) fails at once with the reason. A hub answers 503 that way when no provider of a model takes tools, and pz asked eight more times over two minutes.
+- The strip says when an agent waits to ask again, for how long and why. It said "Thinking".
+
 ### What the model is told
 
 - The model is told that it works in pz. The prompt said Pi, and pointed to Pi's documentation of extensions and commands that pz does not run.

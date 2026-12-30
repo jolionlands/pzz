@@ -157,7 +157,7 @@ fn details(a: Allocator, raw: ?[]const u8) Allocator.Error!?agent_stat.Details {
         // Another program's record of this tool: the row reads the call.
         else => return null,
     };
-    return if (parsed.agents.len == 0) null else parsed;
+    return if (parsed.agents.len == 0 and parsed.workflows.len == 0) null else parsed;
 }
 
 /// The id of the job a `subagent` result is about.
@@ -165,12 +165,13 @@ pub fn jobId(alloc: Allocator, raw: ?[]const u8) Allocator.Error!?short_text.Sho
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const known = (try details(arena.allocator(), raw)) orelse return null;
+    if (known.agents.len == 0) return null;
     return .from(known.agents[0].id);
 }
 
 fn agentRow(r: *Row, a: Args, root: ?Value) !void {
     const known = try details(r.a, a.details_json);
-    const stat: Stat = if (known) |d| d.agents[0] else .{
+    const stat: Stat = if (known != null and known.?.agents.len != 0) known.?.agents[0] else .{
         .agent = string(root, "agent") orelse "agent",
         .title = try titled(r.a, string(root, "task") orelse ""),
         .model = string(root, "model") orelse "",
@@ -254,11 +255,16 @@ fn waitRow(r: *Row, a: Args, root: ?Value) !void {
     for (d.agents) |s| {
         if (s.state.live()) working += 1 else if (s.state != .done) bad += 1;
     }
-    const over = d.agents.len - working;
+    for (d.workflows) |s| {
+        if (s.state.live()) working += 1 else if (s.state != .done) bad += 1;
+    }
+    const total = d.agents.len + d.workflows.len;
+    const noun = if (d.workflows.len == 0) "agent" else if (d.agents.len == 0) "workflow" else "run";
+    const over = total - working;
     const mark: Mark = if (bad != 0) markOf(.failed) else if (working != 0) .{ .glyph = "\u{25cf}", .role = .path } else markOf(.done);
     try r.put(mark.glyph, mark.role);
     if (over != 0) {
-        try r.print(" {d} agent{s} finished", .{ over, plural(over) }, .title);
+        try r.print(" {d} {s}{s} finished", .{ over, noun, plural(over) }, .title);
         if (bad != 0) try r.print(" \u{b7} {d} without an answer", .{bad}, .err);
     }
     if (working != 0) {
@@ -268,7 +274,7 @@ fn waitRow(r: *Row, a: Args, root: ?Value) !void {
     const shown = if (a.expanded) d.agents.len else @min(d.agents.len, tree_rows);
     for (d.agents[0..shown], 1..) |s, n| {
         try r.next();
-        try branch(r, n == d.agents.len);
+        try branch(r, n == total);
         const face_mark = markOf(s.state);
         try r.put(face_mark.glyph, face_mark.role);
         try r.put(" ", null);
@@ -278,6 +284,15 @@ fn waitRow(r: *Row, a: Args, root: ?Value) !void {
         const spent = try spentAlloc(r.a, s);
         const tail = if (s.state == .done) spent else try std.fmt.allocPrint(r.a, " \u{b7} {s}{s}", .{ if (s.state.live()) "still working" else ended(s.state), spent });
         try r.putBefore(s.title, .output, tail, if (s.state == .failed or s.state == .timed_out) .err else .dim);
+    }
+    for (d.workflows, 1..) |s, n| {
+        try r.next();
+        try branch(r, n == d.workflows.len and shown == d.agents.len);
+        const mark_of = markOf(s.state);
+        try r.put(mark_of.glyph, mark_of.role);
+        try r.put(" Workflow ", .title);
+        const tail = try std.fmt.allocPrint(r.a, " \u{b7} {s} \u{b7} {d} agent{s}", .{ if (s.state.live()) "still working" else if (s.state == .done) "done" else ended(s.state), s.agents, plural(s.agents) });
+        try r.putBefore(s.name, .path, tail, if (s.state == .failed) .err else .dim);
     }
     try more(r, d.agents.len - shown, "agent");
     if (a.expanded) return answer(r, res, res.output, true);
@@ -324,8 +339,9 @@ fn flowMark(state: flows.FlowState) Mark {
 ///         ✓ check · 3 tools · 9.8k tokens · 21s
 ///       Done · 3 agents · 41.2k tokens · 31m25s
 fn flowRow(r: *Row, a: Args, root: ?Value, known: ?flows.Record) !void {
-    const refused = if (a.result) |res| res.is_err and known == null else false;
-    const flow = known orelse flows.Record{ .name = string(root, "name") orelse "", .state = if (refused) .failed else .running };
+    // A refusal has no record, and neither has the result of another program.
+    const plain: flows.FlowState = if (a.result) |res| (if (res.is_err) .failed else .done) else .running;
+    const flow = known orelse flows.Record{ .name = string(root, "name") orelse "", .state = plain };
     const mark = flowMark(flow.state);
     try r.put(mark.glyph, mark.role);
     try r.put(" Workflow", .title);
@@ -696,6 +712,7 @@ const verbs = std.StaticStringMap(Verb).initComptime(.{
     .{ "todo_read", Verb{ .said = "Checking its plan", .detail = false } },
     .{ "subagent", Verb{ .said = "Asking" } },
     .{ "bg_wait", Verb{ .said = "Waiting for its agents", .detail = false } },
+    .{ "retry", Verb{ .said = "Trying again" } },
 });
 
 /// What a running agent does, as one short sentence.
@@ -934,6 +951,19 @@ test "a workflow shows its phases, its agents and how the result starts" {
         \\    ✓ check · 1 tool · 9.8k tokens · 21s
         \\  Done · 2 agents · 9.8k tokens · 31m25s
         \\    Fine.
+    );
+    // The result of Pi's package has no record of pz's, and it is over.
+    try expectRow(.{ .name = "workflow", .args_json = "{}", .result = .{ .output = "All good." }, .width = 60 },
+        \\✓ Workflow
+        \\    All good.
+    );
+    const waited =
+        \\{"agents":[],"workflows":[{"id":"workflow-1","name":"review","state":"done","agents":3},{"id":"workflow-2","name":"long","state":"running","agents":1}],"results":[],"gave_up":true}
+    ;
+    try expectRow(.{ .name = "bg_wait", .args_json = "{\"all\":true}", .details_json = waited, .result = .{ .output = "x" }, .width = 60 },
+        \\● 1 workflow finished · 1 still working
+        \\├ ✓ Workflow review · done · 3 agents
+        \\└ ● Workflow long · still working · 1 agent
     );
     try expectRow(.{ .name = "workflow", .args_json = "{}", .result = .{ .output = "workflow: the script is empty", .is_err = true }, .width = 60 },
         \\✗ Workflow

@@ -27,6 +27,62 @@ pub fn finish_reason_error(reason: []const u8, buf: []u8) error{NoSpaceLeft}![]c
 pub fn isRetryable(text: []const u8) bool {
     return !matchesAny(&non_retryable, text) and matchesAny(&retryable, text);
 }
+/// Whether the server says that the request itself cannot be served: an error
+/// body of the type `invalid_request_error`, whatever its status. A hub answers
+/// 503 that way when no provider of a model takes tools. The same request gets
+/// the same answer, so a retry only hides the reason. pz's own rule, on top of
+/// Pi's table. A rate limit (429) and a timeout (408) stay with the table.
+pub fn refusesRequest(text: []const u8) bool {
+    // `503: {...}`, or the same behind the word of whoever passes it on.
+    const head = text[0 .. std.mem.indexOfScalar(u8, text, '{') orelse return false];
+    if (std.mem.indexOf(u8, head, "429") != null or std.mem.indexOf(u8, head, "408") != null) return false;
+    return std.mem.eql(u8, field(text, "\"type\"") orelse return false, "invalid_request_error");
+}
+
+/// What the server said, out of an error text that holds its JSON body: the
+/// `message`, or the start of the text. A slice of `text`, for one line.
+pub fn saidText(text: []const u8) []const u8 {
+    const said = field(text, "\"message\"") orelse text;
+    const line = said[0 .. std.mem.indexOfAny(u8, said, "\r\n") orelse said.len];
+    var end = @min(line.len, 200);
+    while (end > 0 and end < line.len and (line[end] & 0xC0) == 0x80) end -= 1;
+    return line[0..end];
+}
+
+/// The string value behind the first `key` that has one, still escaped.
+fn field(text: []const u8, key: []const u8) ?[]const u8 {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, key)) |at| {
+        from = at + key.len;
+        const rest = std.mem.trimStart(u8, text[from..], " \t\r\n");
+        if (rest.len == 0 or rest[0] != ':') continue;
+        const value = std.mem.trimStart(u8, rest[1..], " \t\r\n");
+        if (value.len == 0 or value[0] != '"') continue;
+        var end: usize = 1;
+        while (end < value.len and value[end] != '"') : (end += 1) {
+            if (value[end] == '\\') end += 1;
+        }
+        return value[1..@min(end, value.len)];
+    }
+    return null;
+}
+
+test "RETRY a request the server cannot serve is not retried, and its reason is one line" {
+    const hub = "503: {\"message\":\"No providers with tools / function calling capability available\",\"type\":\"invalid_request_error\",\"details\":{\"lanes\":[{\"lane\":\"a/b\"}]}}";
+    // Pi's table sees the 503 only.
+    try std.testing.expect(isRetryable(hub));
+    try std.testing.expect(refusesRequest(hub));
+    try std.testing.expectEqualStrings("No providers with tools / function calling capability available", saidText(hub));
+    try std.testing.expect(refusesRequest("500 {\"error\": {\"type\" : \"invalid_request_error\"}}"));
+    try std.testing.expect(!refusesRequest("503: {\"message\":\"invalid_request_error\",\"type\":\"api_error\"}"));
+    try std.testing.expect(refusesRequest("child_failed: " ++ hub));
+    try std.testing.expect(!refusesRequest("child_failed: 429: {\"type\":\"invalid_request_error\"}"));
+    try std.testing.expect(!refusesRequest("429: {\"type\":\"invalid_request_error\"}"));
+    try std.testing.expect(!refusesRequest("503 Service Unavailable"));
+    try std.testing.expectEqualStrings("503 Service Unavailable", saidText("503 Service Unavailable\nmore"));
+    try std.testing.expectEqualStrings("cut", saidText("{\"message\":\"cut"));
+}
+
 /// The error-text half of Pi 1.4.0's `isContextOverflow` (pi-ai
 /// `utils/overflow.js:118-143`) without the provider: the shared overflow table
 /// and the non-overflow exclusions. The bodyless 400/413 text belongs to the

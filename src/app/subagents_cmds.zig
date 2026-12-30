@@ -2631,8 +2631,15 @@ fn stopCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     if (ctx.run) |run| {
         const jobs = try run.snapshotJobs(a);
         defer a.free(jobs);
+        for (try run.snapshotFlows(a)) |flow| {
+            if (!flow.getState().live()) continue;
+            if (targets == 0) try out.appendSlice(a, "Subagent stop targets:\n");
+            targets += 1;
+            try out.print(a, "\n- {s} · {s} · running", .{ flow.id.text(), flow.nameNow().text() });
+            try out.print(a, "\n  slash: /subagents-stop {s}", .{flow.id.text()});
+        }
         for (jobs) |job| {
-            if (job.getState().terminal()) continue;
+            if (job.getState().terminal() or job.flow != null) continue;
             if (targets == 0) try out.appendSlice(a, "Subagent stop targets:\n");
             targets += 1;
             try out.print(a, "\n- {s} · {s} · running", .{ job.id, job.agent_id });
@@ -3987,6 +3994,33 @@ test "P20B /subagents-stop stops a running job and answers its own targets when 
     // With nothing running the package's message is the answer.
     const idle = try execute(ctx, .subagents_stop, "");
     try expectReply(idle, "No active current-session async runs or scheduled subagent runs to stop.");
+}
+
+test "WORKFLOW /workflows lists and /subagents-stop ends a workflow with its agent" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var harness = Harness{ .mode = .silent };
+    var run = subagents.Run.init(fixture.alloc(), harness.spawner(), test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    run.agent_dirs = .{ .cwd = ctx.cwd, .agent_dir = ctx.agent_dir };
+    try expectReply(try execute(ctx, .workflows, ""), "No workflow is saved yet. Ask for one in plain words, for example \"make a workflow that reviews my changes, and save it\".");
+    try expectReply(try execute(ctx, .workflows, "nope"), "workflow: No saved workflow is named \"nope\". None is saved yet: pass `script`, and `save: true` to keep it.");
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, fixture.alloc(), "{\"script\":\"export const meta = { name: 'long' }\\nreturn agent('wait', { label: 'look' })\"}", .{});
+    const flow = (try flows.launch(fixture.alloc(), &run, args, .{ .background = true })).flow;
+    const deadline = iog.unixMilli() + 20_000;
+    while (run.jobList().len == 0 and iog.unixMilli() < deadline) try iog.sleepNs(5 * std.time.ns_per_ms);
+    const targets = try execute(ctx, .subagents_stop, "");
+    try expectReply(targets, "Subagent stop targets:\n\n- workflow-1 · long · running\n  slash: /subagents-stop workflow-1");
+    const seen = try execute(ctx, .workflows, "");
+    try std.testing.expect(std.mem.startsWith(u8, seen.text, "In this session:\n- workflow-1 long \u{b7} working \u{b7} 1 agent \u{b7} "));
+    try std.testing.expect(std.mem.endsWith(u8, seen.text, " \u{b7} stop: /subagents-stop workflow-1"));
+    try expectReply(try execute(ctx, .subagents_stop, "workflow-1"), "Stopping the workflow and its agents.");
+    try std.testing.expect(try flows.wait(flow, deadline, null));
+    try std.testing.expectEqual(flows.FlowState.stopped, flow.getState());
+    try std.testing.expect(run.jobList()[0].getState().terminal());
+    try expectReply(try execute(ctx, .subagents_stop, "workflow-1"), "That workflow has already ended.");
 }
 
 test "P20B /subagents-steer hands the message to the child" {

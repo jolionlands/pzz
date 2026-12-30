@@ -1,7 +1,9 @@
 // What a workflow script can use, on top of the codemode sandbox. The host half
 // is `workflow.zig`; it answers `__wf_agent`, `__wf_phase`, `__wf_log` and
-// `__wf_saved`. `__CFG__` is replaced by a JSON string literal.
-{
+// `__wf_saved`. `__CFG__` is replaced by a JSON string literal. A strict function
+// keeps the names in here apart from the script's own.
+(() => {
+	"use strict";
 	const host = { agent: __wf_agent, phase: __wf_phase, log: __wf_log, saved: __wf_saved };
 	const cfg = JSON.parse(__CFG__);
 	let current = "";
@@ -41,6 +43,10 @@
 		}
 		if (Array.isArray(schema.enum) && !schema.enum.some((option) => JSON.stringify(option) === JSON.stringify(value))) return at + " must be one of " + JSON.stringify(schema.enum);
 		if (schema.const !== undefined && JSON.stringify(schema.const) !== JSON.stringify(value)) return at + " must be " + JSON.stringify(schema.const);
+		if (typeof value === "number") {
+			if (value < schema.minimum) return at + " must be at least " + schema.minimum;
+			if (value > schema.maximum) return at + " must be at most " + schema.maximum;
+		}
 		if (type === "object") {
 			for (const key of schema.required || []) if (!Object.hasOwn(value, key)) return at + "." + key + " is missing";
 			const known = schema.properties || {};
@@ -51,6 +57,7 @@
 		}
 		if (type === "array") {
 			if (value.length < (schema.minItems || 0)) return at + " needs at least " + schema.minItems + " items";
+			if (value.length > schema.maxItems) return at + " takes at most " + schema.maxItems + " items";
 			for (let i = 0; i < value.length; i++) {
 				const wrong = mismatch(schema.items, value[i], at + "[" + i + "]");
 				if (wrong) return wrong;
@@ -76,11 +83,16 @@
 		return { wrong: "the answer is not JSON" };
 	}
 
+	const optionNames = ["label", "phase", "schema", "model", "tier", "agentType", "timeoutMs", "thinking", "effort", "retries", "isolation", "thread", "cwd"];
+
 	async function agent(prompt, options = {}) {
 		if (typeof prompt !== "string" || !prompt.trim()) throw new TypeError("agent(prompt, options): the prompt is the agent's whole task and must not be empty");
 		if (options === null || typeof options !== "object") throw new TypeError("agent(prompt, options): options must be an object");
 		for (const key of ["isolation", "thread", "cwd"]) {
 			if (options[key]) throw fatal("agent(): pz has no `" + key + "` option. Every agent works in the project folder and starts with only its prompt; put what it needs to know into the prompt.");
+		}
+		for (const key of Object.keys(options)) {
+			if (!optionNames.includes(key) && options[key]) throw fatal("agent(): there is no `" + key + "` option. It takes " + optionNames.slice(0, 7).join(", ") + ". An `agentType` brings its own tools and instructions.");
 		}
 		const number = ++started;
 		const label = String(options.label || "agent " + number);
@@ -104,8 +116,7 @@
 			spent += reply.tokens || 0;
 			if (reply.fatal) throw fatal(reply.error);
 			if (!reply.ok) {
-				// An agent the person stopped is not started again.
-				if (!reply.stopped && failed++ < failures) continue;
+				if (!reply.final && failed++ < failures) continue;
 				log(label + " gave no answer: " + reply.error);
 				return null;
 			}
@@ -194,7 +205,7 @@
 			)
 		).filter(Boolean);
 		const realCount = votes.filter((vote) => vote.real).length;
-		return { real: votes.length > 0 && realCount / votes.length > threshold, realCount, total: votes.length, votes };
+		return { real: votes.length > 0 && realCount / votes.length >= threshold, realCount, total: votes.length, votes };
 	}
 
 	const scoreSchema = { type: "object", properties: { score: { type: "number" }, reason: { type: "string" } }, required: ["score"] };
@@ -215,19 +226,19 @@
 		});
 	}
 
-	let depth = 0;
+	const third = () => {
+		throw fatal("workflow(): a workflow that another one started cannot start a third");
+	};
 	async function workflow(name, childArgs) {
 		if (typeof name !== "string") throw new TypeError("workflow(name, args) takes the name of a saved workflow");
-		if (depth > 0) throw fatal("workflow(): a workflow that another one started cannot start a third");
 		const found = await host.saved(name);
 		if (!found.ok) throw fatal(found.error);
 		const AsyncFunction = (async () => {}).constructor;
 		const before = current;
-		depth++;
 		try {
-			return await new AsyncFunction("args", found.script)(childArgs);
+			// Its own `meta` names nothing here, and it starts no further one.
+			return await new AsyncFunction("args", "workflow", "__wf_meta", found.script)(childArgs, third, () => {});
 		} finally {
-			depth--;
 			current = before;
 		}
 	}
@@ -239,4 +250,4 @@
 	const budget = Object.freeze({ total: cfg.tokenBudget || null, spent: () => spent, remaining: () => (cfg.tokenBudget ? Math.max(0, cfg.tokenBudget - spent) : Infinity) });
 	const given = { agent, parallel, pipeline, phase, log, retry, gate, loopUntilDry, verify, judgePanel, completenessCheck, workflow, checkpoint, budget, args: cfg.args, cwd: cfg.cwd, process: Object.freeze({ cwd: () => cfg.cwd }) };
 	for (const key of Object.keys(given)) Object.defineProperty(globalThis, key, { value: given[key], enumerable: true });
-}
+})();

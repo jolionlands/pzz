@@ -81,6 +81,15 @@ pub fn main(init: std.process.Init) !void {
                 if (mode == .scripted) {
                     if (std.mem.indexOf(u8, run.prompt, "DIE") != null) return;
                     if (std.mem.indexOf(u8, run.prompt, "HANG") != null) continue;
+                    if (std.mem.indexOf(u8, run.prompt, "REFUSE") != null) {
+                        try writeFrame(alloc, &rpc.interface, seq, .{ .err = .{
+                            .id = run.id,
+                            .code = "provider",
+                            .message = "503: {\"message\":\"No providers with tools available\",\"type\":\"invalid_request_error\"}",
+                        } });
+                        seq += 1;
+                        continue;
+                    }
                 }
                 switch (mode) {
                     .exit_on_run => return,

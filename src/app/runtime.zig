@@ -5641,6 +5641,18 @@ test "PZZ agent rows follow their own job after a resume and when call ids repea
     try std.testing.expect(try followAgents(alloc, &again, &run));
     try Fixture.expect(&again, 0, "Done \u{b7} 5s");
     try Fixture.expect(&again, 1, "scout #2  Second task\n  \u{2514} Working in the background");
+    // A workflow's row follows its phases and agents, by the same call id.
+    const flow = try run.addFlow(.{ .name = .from("review"), .phase_count = 1, .phase = 0, .started_ms = iog.unixMilli() }, "wf_call");
+    flow.phases[0] = .from("Look");
+    try tr.append(.{ .tool_call = .{ .id = "wf_call", .name = "workflow", .args = "{\"script\":\"x\"}" } });
+    const at = tr.blocks.items.len - 1;
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, at, "\u{25cf} Workflow review\n  Look");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+    try flow.members.append(alloc, .{ .job = second, .phase = 0 });
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, at, "  Look\n    \u{25cf} Second task");
+    flow.state.store(@backingInt(core.workflow.FlowState.done), .release);
     // `/new` leaves no rows to follow.
     var empty = tui_transcript.Transcript.init(alloc);
     defer empty.deinit();
@@ -51276,8 +51288,8 @@ test "CA1F-entry runtime preparation raw HOME agrees with prompt consumer" {
             commands.skills.len,
             core_skill.findByName(commands.skills, "raw-home") != null,
             core_skill.findByName(commands.skills, "os-home") != null,
-            std.mem.indexOf(u8, prompt, "<name>raw-home</name>") != null,
-            std.mem.indexOf(u8, prompt, "<name>os-home</name>") != null,
+            std.mem.indexOf(u8, prompt, "\n- raw-home (") != null,
+            std.mem.indexOf(u8, prompt, "\n- os-home (") != null,
         });
         defer a.free(summary);
         switch (case.selection) {
@@ -55556,8 +55568,8 @@ test "D2 Pi prompt: a run names an installed Pi of another version once, to the 
         try std.testing.expectEqualStrings("Warning: installed Pi is 1.5.0, pz was checked against Pi " ++ pi_context.mirrored_version ++ ": the profile files and the session format it shares with Pi may have changed", line);
     }
     try std.testing.expectEqual(@as(usize, 1), seen);
-    // The documentation block still points into the install; the warning itself is not prompt text.
-    try std.testing.expect(std.mem.indexOf(u8, text, "C:\\ad\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\README.md") != null);
+    // Neither the install nor the warning is prompt text.
+    try std.testing.expect(std.mem.indexOf(u8, text, "pi-coding-agent") == null);
     try std.testing.expect(std.mem.indexOf(u8, text, "installed Pi") == null);
 }
 

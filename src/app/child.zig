@@ -34,6 +34,7 @@ const events = @import("child_events.zig");
 const budget_mod = @import("../core/subagent_budget.zig");
 const agent_defs = @import("../core/subagent_agents.zig");
 const short_text = @import("../core/short_text.zig");
+const pi_errors = @import("../core/pi_errors.zig");
 
 const agent = core.agent;
 const policy = core.policy;
@@ -542,8 +543,11 @@ const LiveHooks = struct {
 
 /// What a turn of the child produced.
 const Turn = struct {
-    /// Owned by the caller. The first answer can become the steer buffer.
+    /// Owned by the caller. The first answer can become the steer buffer. What
+    /// the server said, when `failed`.
     text: []u8 = "",
+    /// The run ended with a failed model request: there is no answer.
+    failed: bool = false,
     /// The provider usage the turn's responses reported.
     usage: agent.Usage = .{},
     /// Why the turn failed, when it failed.
@@ -668,6 +672,15 @@ const EventWriter = struct {
             self.doing.tool.set(start.name);
             self.doing.detail.set(try events.toolDetail(arena.allocator(), start.args));
             self.doing.tools +|= 1;
+        } else if (events.retryWait(record)) |wait| {
+            // A wait of minutes must not read as thinking.
+            var said: [240]u8 = undefined;
+            self.doing.tool.set(agent.Activity.retrying);
+            self.doing.detail.set(std.fmt.bufPrint(&said, "in {d}s: {s}", .{ @divFloor(@max(0, wait.delay_ms) +| 999, 1000), pi_errors.saidText(wait.reason) }) catch pi_errors.saidText(wait.reason));
+        } else if (events.retryOver(record)) {
+            if (!std.mem.eql(u8, self.doing.tool.text(), agent.Activity.retrying)) return;
+            self.doing.tool.set("");
+            self.doing.detail.set("");
         } else if (events.requestTokens(record)) |tokens| {
             if (tokens == self.doing.tokens) return;
             self.doing.tokens = tokens;
@@ -686,6 +699,7 @@ const EventWriter = struct {
     fn finish(self: *EventWriter) !Turn {
         if (self.failure) |err| return err;
         if (self.line.items.len != 0) try self.accept(self.line.items);
+        if (self.collector.takeFailure()) |why| return .{ .text = why, .failed = true };
         return Turn.take(self.collector.alloc, try self.collector.finish());
     }
 };
@@ -758,6 +772,7 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
             };
             defer hooks_state.deinit();
             const sid = runtime.execWithRunHooks(alloc, run_cmd, null, &out.writer, hooks_state.runHooks()) catch |err| {
+                if (out.failure == null) if (out.collector.takeFailure()) |why| return .{ .text = why, .failed = true };
                 return .{ .err = @errorName(out.failure orelse err) };
             };
             alloc.free(sid);
@@ -899,7 +914,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
         };
         var answer: std.ArrayListUnmanaged(u8) = .fromOwnedSlice(turn.text);
         defer answer.deinit(turn_alloc);
-        if (turn.err) |message| {
+        if (turn.err orelse if (turn.failed) answer.items else null) |message| {
             channel.sendError(req.id, "child_failed", message) catch |e| dieOn("report a failed run", e);
             continue;
         }
@@ -914,7 +929,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
                 break;
             };
             defer turn_alloc.free(steered.text);
-            if (steered.err) |message_text| {
+            if (steered.err orelse if (steered.failed) steered.text else null) |message_text| {
                 channel.sendError(req.id, "child_failed", message_text) catch |e| dieOn("report a failed steer", e);
                 break;
             }
@@ -1530,6 +1545,51 @@ test "PZZ activity a child reports its tools and tokens only to a parent that as
         }
         try std.testing.expect(lines.next() == null);
     }
+}
+
+test "RETRY a child whose last request failed passes on what the server said, and a later answer clears it" {
+    const a = std.testing.allocator;
+    const refusal = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"stopReason\":\"error\",\"errorMessage\":\"503: no lane\"}}\n";
+    const answer = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"fine\"}],\"stopReason\":\"stop\"}}\n";
+    for ([_]struct { records: []const u8, failed: bool, text: []const u8 }{
+        .{ .records = refusal, .failed = true, .text = "503: no lane" },
+        .{ .records = refusal ++ answer, .failed = false, .text = "fine" },
+        .{ .records = answer ++ refusal, .failed = true, .text = "503: no lane" },
+        .{ .records = "{\"type\":\"provider\",\"event\":{\"err\":\"500 down\"}}\n", .failed = true, .text = "500 down" },
+    }) |case| {
+        var buf: [4096]u8 = undefined;
+        var w = iog.writerFixed(&buf);
+        var ch = Channel{ .alloc = a, .writer = &w };
+        var stream = EventWriter.init(a, &ch, "r");
+        defer stream.deinit();
+        try stream.writer.writeAll(case.records);
+        const turn = try stream.finish();
+        defer a.free(turn.text);
+        try std.testing.expectEqual(case.failed, turn.failed);
+        try std.testing.expectEqualStrings(case.text, turn.text);
+    }
+}
+
+test "RETRY a child that waits to ask again says so, with the reason" {
+    const a = std.testing.allocator;
+    var buf: [8192]u8 = undefined;
+    var w = iog.writerFixed(&buf);
+    var ch = Channel{ .alloc = a, .writer = &w };
+    var stream = EventWriter.init(a, &ch, "r");
+    defer stream.deinit();
+    stream.report = true;
+    try stream.writer.writeAll("{\"type\":\"auto_retry_end\",\"success\":true,\"attempt\":1}\n" ++
+        "{\"type\":\"auto_retry_start\",\"attempt\":2,\"maxAttempts\":8,\"delayMs\":3200,\"errorMessage\":\"503: {\\\"message\\\":\\\"All lanes are busy\\\",\\\"type\\\":\\\"api_error\\\"}\"}\n" ++
+        "{\"type\":\"auto_retry_end\",\"success\":true,\"attempt\":2}\n");
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, w.buffered(), "\n"), '\n');
+    for ([_]agent.Activity{ .{ .tool = agent.Activity.retrying, .detail = "in 4s: All lanes are busy" }, .{} }) |expected| {
+        const frame = try agent.decodeSlice(a, lines.next() orelse return error.MissingFrame);
+        defer frame.deinit();
+        const got = try std.json.parseFromSlice(agent.Activity, a, frame.value.msg.out.text, .{});
+        defer got.deinit();
+        try std.testing.expectEqualDeep(expected, got.value);
+    }
+    try std.testing.expect(lines.next() == null);
 }
 
 test "PZZ fleet broken preview sink propagates the original error" {

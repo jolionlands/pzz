@@ -648,7 +648,8 @@ test "P41-hub-deferred: the rarely used Hub tools are registered, and a request 
     for ([_]Case{
         // A pattern matches them, and they stay inactive.
         .{ .label = "--tools read,tool_search,hub_*", .flags = .{ .tools_raw = "read,tool_search,hub_*" } },
-        // A name activates one of them, and Pi declares it.
+        // A name activates one of them, and Pi declares it. The pattern matches more that wait, so
+        // the list brings the search with it.
         .{ .label = "--tools read,hub_supervisor_config,hub_s*", .flags = .{ .tools_raw = "read,hub_supervisor_config,hub_s*" } },
         // An excluded one is not registered at all.
         .{ .label = "--exclude-tools hub_supervisor_config", .defaults = &.{"+tool_search"}, .flags = .{ .exclude_raw = "hub_supervisor_config" }, .full = false },
@@ -693,7 +694,7 @@ test "P41-hub-deferred: the rarely used Hub tools are registered, and a request 
         \\profile tool_search again loaded: ~supervisor_results
         \\--tools read,tool_search,hub_* declared: read tool_search ~subagent_spawn ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait
         \\--tools read,tool_search,hub_* registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_config ~supervisor_resolve ~supervisor_configure ~context_read ~model_limits ~audit_calls ~subagent_batch ~subagent_stats
-        \\--tools read,hub_supervisor_config,hub_s* declared: read ~supervisor_config ~subagent_spawn ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait
+        \\--tools read,hub_supervisor_config,hub_s* declared: read ~supervisor_config ~subagent_spawn ~subagent_status ~subagent_results ~subagent_send ~subagent_cancel ~subagent_wait tool_search
         \\--tools read,hub_supervisor_config,hub_s* registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_resolve ~supervisor_configure ~subagent_batch ~subagent_stats
         \\--exclude-tools hub_supervisor_config declared count: 11
         \\--exclude-tools hub_supervisor_config registered only: ~supervisor_submit ~supervisor_status ~supervisor_results ~supervisor_list ~supervisor_cancel ~supervisor_resume ~supervisor_resolve ~supervisor_configure ~context_read ~model_limits ~audit_calls ~subagent_batch ~subagent_stats

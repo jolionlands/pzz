@@ -4,6 +4,7 @@ const std = @import("std");
 const iog = @import("iog");
 const subagents = @import("subagents.zig");
 const workflow = @import("workflow.zig");
+const store = @import("workflow_store.zig");
 const agent_defs = @import("subagent_agents.zig");
 const plugin = @import("tools/plugin.zig");
 const rpc = @import("agent.zig");
@@ -150,8 +151,9 @@ test "WORKFLOW what pz cannot do is refused with the way around it, and errors n
     try fx.refuse("return parallel([() => agent('SAY:x', { isolation: 'worktree' })])", "pz has no `isolation` option");
     try fx.refuse("await checkpoint('go on?')", "Ask the user in the chat first");
     try fx.refuse("return agent('')", "must not be empty");
-    try fx.refuse("import fs from 'fs'\nreturn 1", "workflow: the only export is");
-    try fx.refuse("export const meta = {}\nexport default async () => 1", "workflow: the only export is");
+    try fx.refuse("import fs from 'fs'\nreturn 1", "the only export is `export const meta");
+    try fx.refuse("export const meta = {}\nexport default async () => 1", "the only export is `export const meta");
+    try fx.refuse("return agent('SAY:x', { tools: ['read'] })", "agent(): there is no `tools` option. It takes label, phase, schema, model, tier, agentType, timeoutMs.");
     try fx.refuse("export const meta = makeMeta()", "workflow: the script starts with");
     try fx.refuse("", "workflow: the script is empty");
     try fx.refuse("export const meta = { name: 'x' }\n\nconst a = 1\nnope(a)", "script line 4");
@@ -163,6 +165,11 @@ test "WORKFLOW what pz cannot do is refused with the way around it, and errors n
     const none = try fx.raw("{}");
     defer none.deinit(testing.allocator);
     try testing.expectEqualStrings("workflow: pass `script`, or the `name` of a saved workflow", none.text);
+    const typo = try fx.call("return 1", ",\"async\":true");
+    defer typo.deinit(testing.allocator);
+    try testing.expectEqualStrings("workflow: there is no `async`. It takes script or name, args, save, background and concurrency", typo.text);
+    // A line of a prompt that starts like a module is a prompt.
+    try fx.expect("return `Do this:\nexport the numbers\nimport nothing`.length", "", "42");
     // A fence and a missing meta are no reason to fail.
     try fx.expect("```js\nreturn 'fenced'\n```", "", "fenced");
     try fx.expect("return [budget.total, budget.remaining() > 1e9, typeof process.cwd()]", "", "\"string\"");
@@ -222,7 +229,12 @@ test "WORKFLOW no more agents work at once than asked, and a stop ends them all"
     const late = try subagents.executeBgWait(&ctx, all.value);
     defer late.deinit(testing.allocator);
     try testing.expect(std.mem.startsWith(u8, late.text, "Waited "));
-    try testing.expect(std.mem.indexOf(u8, late.text, "for 0 async run(s).") != null);
+    try testing.expect(std.mem.indexOf(u8, late.text, "for 1 async run(s).") != null);
+    try testing.expect(std.mem.indexOf(u8, late.details_json.?, "\"workflows\":[{\"id\":\"workflow-1\",\"name\":\"long\",\"state\":\"canceled\",\"agents\":2}]") != null);
+    // Its result was handed over: the next wait for all does not repeat it.
+    const next = try subagents.executeBgWait(&ctx, all.value);
+    defer next.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, next.text, "workflow-1") == null);
     try testing.expect(std.mem.indexOf(u8, late.text, "workflow-1: Workflow \"long\" was stopped (2 agents, ") != null);
     try testing.expectEqual(workflow.FlowState.stopped, flow.getState());
     for (fx.run.jobList()) |job| try testing.expect(job.getState().terminal());
@@ -259,6 +271,14 @@ test "WORKFLOW Esc in the foreground, a runaway script and the agent limit end t
     defer out.deinit(testing.allocator);
     try testing.expect(out.is_err);
     try testing.expect(std.mem.indexOf(u8, out.text, "reached its limit of 2 agents") != null);
+    // What an agent said before the script failed is not lost.
+    const kept = try fx.call("await agent('SAY:first', { label: 'one' }); throw new Error('own')", "");
+    defer kept.deinit(testing.allocator);
+    try testing.expect(kept.is_err);
+    try testing.expect(std.mem.endsWith(u8, kept.text, "The agents that finished said:\n\none:\nfirst"));
+    const loop = try fx.call("while (true) { try { await agent('SAY:x') } catch {} }", ",\"maxAgents\":1");
+    defer loop.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, loop.text, "kept calling agent() after it was refused") != null);
     // An agent nobody waits for does not outlive the script.
     try fx.expect("agent('HANG'); await agent('SAY:x'); return 'done'", "", "done");
     for (fx.run.jobList()) |job| try testing.expect(job.getState().terminal());
@@ -289,9 +309,59 @@ test "WORKFLOW a script is saved under its name, listed, run again and used by a
     defer unknown.deinit(testing.allocator);
     try testing.expect(unknown.is_err);
     try testing.expectEqualStrings("workflow: No saved workflow is named \"../greet\". Saved: greet.", unknown.text);
-    const bad = try fx.call("export const meta = { name: 'no good' }\nreturn 1", ",\"save\":true");
+    // The name of a script that is only used is not the name to save under.
+    const spawned = fx.run.spawnCount();
+    const nameless = try fx.call("return workflow('greet', { who: 'x' })", ",\"save\":true");
+    defer nameless.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, nameless.text, "`save` needs `export const meta") != null);
+    const bad = try fx.call("export const meta = { name: 'no good' }\nreturn agent('SAY:x')", ",\"save\":true");
     defer bad.deinit(testing.allocator);
-    try testing.expect(std.mem.indexOf(u8, bad.text, "Not saved: meta.name must be") != null);
+    try testing.expect(bad.is_err and std.mem.indexOf(u8, bad.text, "Nothing was saved or run") != null);
+    try testing.expectEqual(spawned, fx.run.spawnCount());
+    const outer = try fx.call("export const meta = { name: 'outer' }\nreturn (await pipeline(['a', 'b'], (who) => workflow('greet', { who }))).join('+')", ",\"save\":true");
+    defer outer.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, outer.text, "hello a+hello b") != null);
+    const kept = (try store.load(arena.allocator(), fx.run.agent_dirs.?, "greet")).?;
+    try testing.expect(std.mem.indexOf(u8, kept.script, "SAY:hello") != null);
+    try fx.refuse("return workflow('outer')", "cannot start a third");
+    const replaced = try fx.call("export const meta = { name: 'greet' }\nreturn 2", ",\"save\":true");
+    defer replaced.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, replaced.text, "The one it replaces is in greet.json.bak.") != null);
+}
+
+test "WORKFLOW half an emoji, a deep value, the script's own names and console.log do not end a run" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const out = try fx.call(
+        \\const half = '\u{1F600}'.slice(0, 1)
+        \\log(`cut ${half}`); console.log('said', 1)
+        \\const said = await agent(`SAY:got ${half}`, { label: `l${half}` })
+        \\return `end ${half} ${said}`
+    , "");
+    defer out.deinit(testing.allocator);
+    errdefer std.debug.print("got: {s}\n", .{out.text});
+    try testing.expect(!out.is_err);
+    try testing.expect(std.mem.indexOf(u8, out.text, "end \u{fffd} got \u{fffd}") != null);
+    try testing.expect(std.mem.indexOf(u8, out.text, "- cut \u{fffd}") != null);
+    try testing.expect(std.mem.indexOf(u8, out.text, "said") != null);
+    try fx.expect("let x = 0; for (let i = 0; i < 300; i++) x = [x]; return x", "", "[[[[");
+    const deep = try fx.call("return args", ",\"args\":" ++ ("[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "[[[[[[[[[[" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]]]]]]]]]]" ++ "]"));
+    defer deep.deinit(testing.allocator);
+    try testing.expectEqualStrings("workflow: `args` is nested too deep", deep.text);
+    try fx.expect("function readJson() { return 'mine' }\nfunction log() { return 'own' }\nconst v = await agent('SAY:{\"a\":1}', { schema: { type: 'object' } })\nreturn [readJson(), log(), v.a].join()", "", "mine,own,1");
+}
+
+test "WORKFLOW a model that refuses is not asked again, and the result says which tier it was" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.dirs.write("agent/workflows/model-tiers.json", "{\"tiers\":{\"medium\":\"acme/m\"}}");
+    const out = try fx.call("return await agent('REFUSE', { label: 'look' })", ",\"agentRetries\":3");
+    defer out.deinit(testing.allocator);
+    errdefer std.debug.print("got: {s}\n", .{out.text});
+    try testing.expectEqual(@as(u64, 1), fx.run.spawnCount());
+    try testing.expect(std.mem.indexOf(u8, out.text, "- look gave no answer: acme/m refused the request: No providers with tools available. It is the \"medium\" tier of workflows/model-tiers.json. agent() takes another one as `model`.") != null);
 }
 
 test "WORKFLOW the helpers count votes, scores and rounds" {
@@ -299,7 +369,7 @@ test "WORKFLOW the helpers count votes, scores and rounds" {
     try fx.init();
     defer fx.deinit();
     try fx.expect(
-        \\const v = await verify('SAY:{"real": true, "reason": "seen"}', { reviewers: 2 })
+        \\const v = await verify('SAY:{"real": true, "reason": "seen"}', { reviewers: 2, threshold: 1 })
         \\const best = await judgePanel(['SAY:{"score": 3}', 'SAY:{"score": 8}'], { judges: 1 })
         \\const g = await gate(async (hint, n) => n, (n) => ({ ok: n === 2, feedback: 'more' }))
         \\const all = await loopUntilDry({ round: async (i) => (i < 2 ? [i, 0] : []) })

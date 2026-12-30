@@ -69,10 +69,14 @@ pub const Collector = struct {
     usage: agent.Usage = .{},
     pending: agent.Usage = .{},
     track_calls: bool = true,
+    /// What the server said when the latest request failed. A later answer
+    /// clears it.
+    failure: ?[]u8 = null,
 
     pub fn deinit(self: *Collector) void {
         self.text.deinit(self.alloc);
         if (self.pi_text) |t| self.alloc.free(t);
+        if (self.failure) |t| self.alloc.free(t);
         for (self.calls.items) |call| self.alloc.free(call.name);
         self.calls.deinit(self.alloc);
     }
@@ -85,7 +89,32 @@ pub const Collector = struct {
         };
         errdefer doc.deinit();
         try one(self.alloc, doc.value, &self.text, &self.pi_text, if (self.track_calls) &self.calls else null, &self.usage, &self.pending);
+        try self.noteFailure(doc.value);
         return doc;
+    }
+
+    fn noteFailure(self: *Collector, v: std.json.Value) std.mem.Allocator.Error!void {
+        const typ = string(v, "type") orelse return;
+        const why: ?[]const u8 = if (std.mem.eql(u8, typ, "message_end")) blk: {
+            const msg = field(v, "message") orelse return;
+            if (!std.mem.eql(u8, string(msg, "role") orelse return, "assistant")) return;
+            if (!std.mem.eql(u8, string(msg, "stopReason") orelse "", "error")) break :blk null;
+            break :blk string(msg, "errorMessage") orelse "The model's answer ended with an error.";
+        } else if (std.mem.eql(u8, typ, "provider")) blk: {
+            const ev = field(v, "event") orelse return;
+            if (string(ev, "err")) |text| break :blk text;
+            if (field(ev, "text") == null and field(ev, "tool_call") == null) return;
+            break :blk null;
+        } else return;
+        const next = if (why) |text| try self.alloc.dupe(u8, text[0..@min(text.len, 4096)]) else null;
+        if (self.failure) |old| self.alloc.free(old);
+        self.failure = next;
+    }
+
+    /// The failure the run ended with, now the caller's.
+    pub fn takeFailure(self: *Collector) ?[]u8 {
+        defer self.failure = null;
+        return self.failure;
     }
 
     pub fn finish(self: *Collector) ParseError!Parsed {
@@ -127,6 +156,21 @@ pub fn toolStart(v: std.json.Value) ?ToolStart {
     if (!std.mem.eql(u8, typ, "provider")) return null;
     const call = field(field(v, "event") orelse return null, "tool_call") orelse return null;
     return .{ .name = string(call, "name") orelse return null, .args = field(call, "args") };
+}
+
+/// The wait a record announces before the same request goes out again.
+pub const RetryWait = struct { delay_ms: i64, reason: []const u8 };
+
+pub fn retryWait(v: std.json.Value) ?RetryWait {
+    const typ = string(v, "type") orelse return null;
+    if (!std.mem.eql(u8, typ, "auto_retry_start")) return null;
+    const delay = field(v, "delayMs") orelse return null;
+    return .{ .delay_ms = if (delay == .integer) delay.integer else 0, .reason = string(v, "errorMessage") orelse "" };
+}
+
+/// Whether a record ends such a wait for good, with an answer or without.
+pub fn retryOver(v: std.json.Value) bool {
+    return std.mem.eql(u8, string(v, "type") orelse return false, "auto_retry_end");
 }
 
 /// The tokens of the provider request a record closes: what it read, cached or

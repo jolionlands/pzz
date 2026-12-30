@@ -2209,7 +2209,7 @@ pub const LoopCtx = struct {
     fn retryAfterError(self: *LoopCtx) !RetryNext {
         const cfg = self.opts.pi_retry;
         const text: []const u8 = self.resp_err_text orelse "";
-        const retryable = text.len != 0 and pi_errors.isRetryable(text) and !pi_errors.isOverflowText(text);
+        const retryable = text.len != 0 and pi_errors.isRetryable(text) and !pi_errors.isOverflowText(text) and !pi_errors.refusesRequest(text);
         if (retryable and cfg.enabled) {
             self.retry_attempt += 1;
             if (self.retry_attempt > cfg.max_retries) {

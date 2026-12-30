@@ -850,7 +850,7 @@ test "PZZ activity a tool result carries the record its chat row is drawn from" 
     defer alloc.free(text);
     try std.testing.expectEqualStrings(
         "{\"agents\":[{\"agent\":\"scout\",\"id\":\"subagent-4\",\"title\":\"Survey\",\"state\":\"failed\",\"background\":false,\"model\":\"\"," ++
-            "\"tool\":\"\",\"detail\":\"\",\"tools\":2,\"tokens\":1250,\"ms\":72400,\"err\":\"child_failed: no lane\"}],\"results\":[],\"gave_up\":false}",
+            "\"tool\":\"\",\"detail\":\"\",\"tools\":2,\"tokens\":1250,\"ms\":72400,\"err\":\"child_failed: no lane\"}],\"results\":[],\"workflows\":[],\"gave_up\":false}",
         text,
     );
 }

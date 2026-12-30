@@ -311,17 +311,24 @@ background stops with `/subagents-stop workflow-1`.
 A script is JavaScript in a sandbox without files, network or imports. It
 has `agent`, `parallel`, `pipeline`, `phase`, `log`, `args`, `cwd`,
 `workflow` and the helpers `verify`, `judgePanel`, `retry`, `gate`,
-`loopUntilDry` and `completenessCheck`. pz reads these files of a profile:
+`loopUntilDry` and `completenessCheck`. pz shares these files with the
+`pi-dynamic-workflows` package. They are in `~/.pi/workflows`, or in the
+`workflows` folder of a profile of its own:
 
 | File | What it sets |
 | --- | --- |
-| `workflows/saved/<name>.js` and `.json` | A saved workflow |
-| `workflows/model-tiers.json` | The model behind `tier`. An agent that names no model, tier or type uses `medium` |
-| `workflows/settings.json` | `defaultAgentRetries`, `defaultConcurrency`, `excludeSubagentTools` |
+| `saved/<name>.json` | A saved workflow. A save over one keeps the old one as `<name>.json.bak` |
+| `projects/<project>/saved/<name>.json` | The same for one project. It comes first |
+| `model-tiers.json` | The model behind `tier`. An agent that names no model, tier or type uses `medium` |
+| `settings.json` | `defaultAgentRetries`, `defaultConcurrency`, `defaultAgentTimeoutMs`, `defaultTokenBudget`, `excludeSubagentTools` |
+
+pz does not read `.pi/workflows` inside a project: a cloned repository could
+put its own script under a name you know.
 
 An agent works in the project folder and knows only its prompt. The options
 `isolation`, `thread` and `cwd`, and `checkpoint()`, are refused with a
-message that says what to do in their place.
+message that says what to do in their place. A model that refuses an agent's
+request is not asked again. The result says which model and which tier it was.
 
 ## Workflows on the hub
 
