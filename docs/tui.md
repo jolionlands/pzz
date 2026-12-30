@@ -327,6 +327,57 @@ numbers them, as in `2/3 review`, and the chat gets a line for each step
 that is done. The editor stays available, and Esc stops the step and with it
 the workflow.
 
+## Models of agents
+
+An agent runs on the model of your session, also after `/model`. It takes
+another one when you, the model or the agent's definition names it.
+
+Nobody has to know the ids. Tag models in the profile's `model-tags.json`, the
+best one first:
+
+```json
+{
+  "tags": {
+    "private": ["hub/box/qwen", "hub/shed/deep"],
+    "fast": ["hub/flash", "hub/box/qwen"],
+    "strong": ["hub/big"]
+  }
+}
+```
+
+Write a model as `provider/id`, with the two names that `pz --list-models`
+shows. The tag names are yours; only `private` means something to pz.
+
+A tag works wherever a model does: in plain words ("use fast agents for this"),
+as `model: fast` in an agent's definition, and as `model` of the `subagent` tool
+and of `agent()` in a workflow. `private strong` asks for both tags.
+
+Your session's own model comes first when it has the tags, then the others in
+the order of the file. When a model refuses the request, the agent starts again
+on the next one. It never takes a model without the tags.
+
+### Private sessions
+
+```text
+/private
+```
+
+keeps the session on models with the tag `private`, and the footer says so. pz
+checks it before each request, for your own turns, for summaries and for agents.
+A model without the tag gets nothing: the turn or the agent fails and says why.
+
+- `/private off` ends it. Nothing else does: not `/undo`, `/tree` or `/new`.
+- `pz --private` starts that way. A private session is private again when you
+  open it later.
+- Agents that were already working keep their model. pz says how many there are.
+- Web, MCP and shell tools can still reach other services. Take those away with
+  `--exclude-tools` when that matters.
+- What an earlier turn sent stays sent.
+
+Tag only models that really run where you want your text to be. An id that a hub
+can send to any host is not private, however it is called. When the file is
+missing or broken, no model is private, and a private session sends nothing.
+
 ## Workflows
 
 A workflow is a script that gives parts of a task to several agents and
@@ -366,7 +417,7 @@ has `agent`, `parallel`, `pipeline`, `phase`, `log`, `args`, `cwd`,
 | --- | --- |
 | `saved/<name>.json` | A saved workflow. A save over one keeps the old one as `<name>.json.bak` |
 | `projects/<project>/saved/<name>.json` | The same for one project. It comes first |
-| `model-tiers.json` | The model behind `tier`. An agent that names no model, tier or type uses `medium` |
+| `model-tiers.json` | The model behind `tier`. An agent that names no tier does not use it |
 | `settings.json` | `defaultAgentRetries`, `defaultConcurrency`, `defaultAgentTimeoutMs`, `defaultTokenBudget`, `excludeSubagentTools` |
 
 A project's own `model-tiers.json` and `settings.json` are not read, and

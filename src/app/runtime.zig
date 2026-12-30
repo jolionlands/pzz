@@ -1018,6 +1018,24 @@ const NativeRoute = struct {
     }
 };
 
+/// `--provider-cmd` behind the lock of a private session.
+const LockedProgram = struct {
+    provider: core.providers.Provider = .{ .vt = &core.providers.Provider.Bind(@This(), start).vt },
+    alloc: std.mem.Allocator,
+    inner: *core.providers.Provider,
+    label: []const u8,
+    lock: *const core.model_tags.Lock = &core.model_tags.process,
+
+    fn start(self: *LockedProgram, req: core.providers.Request) !*core.providers.Stream {
+        if (self.lock.isOn()) {
+            var scratch = std.heap.ArenaAllocator.init(self.alloc);
+            defer scratch.deinit();
+            if (try self.lock.blocks(scratch.allocator(), req.provider orelse self.label, req.model)) |why| return textStream(self.alloc, why);
+        }
+        return self.inner.start(req);
+    }
+};
+
 /// The built-in Google provider, over the credential pz finds for it: the
 /// stored key in auth.json, else GOOGLE_API_KEY or GEMINI_API_KEY.
 fn initGoogleProvider(alloc: std.mem.Allocator, hooks: core.providers.auth.Hooks) !core.providers.google.Client {
@@ -6884,6 +6902,10 @@ fn execWithIoTuiHooksOwned(
     // A provider is called with the id of the model the session names: pz
     // names a model "provider/id" when it selects one, and a provider is
     // called with the id alone, the way pi calls it.
+    // A program that stands for the provider (`--provider-cmd`) has no route
+    // to check the lock on the way out.
+    var locked_program: LockedProgram = .{ .alloc = alloc, .inner = provider, .label = run_cmd.cfg.provider };
+    if (run_cmd.cfg.provider_cmd != null) provider = &locked_program.provider;
     var id_provider = core.providers.model_id.IdProvider.init(provider, registry.models);
     provider = &id_provider.provider;
 
@@ -7232,6 +7254,7 @@ fn runPrint(
         .cancel = audit_hooks.run_hooks.cancel,
     };
     defer memory_hooks.deinit();
+    if (publish_session) try core.model_tags.process.save(store, sid, iog.unixMilli());
     const loop_result = core.loop.run(.{
         .alloc = alloc,
         .sid = sid,
@@ -8521,7 +8544,7 @@ fn runTui(
     else
         run_cmd.thinking;
     var popts = thinking.toProviderOpts();
-    var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .goal = &tools_rt.goal, .catalog = model_catalog, .models = &registry };
+    var selection_refs = SelectionRefs{ .lock = &core.model_tags.process, .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .goal = &tools_rt.goal, .catalog = model_catalog, .models = &registry };
     selection_refs.presence = &presence;
     selection_refs.memory = tui_hooks.memory;
     selection_refs.attachment = &pasted_image;
@@ -8645,6 +8668,7 @@ fn runTui(
     }
     try syncPlanUi(&ui, &tools_rt.plan);
     try syncGoalUi(&ui, &tools_rt.goal);
+    ui.panels.private = core.model_tags.process.isOn();
 
     // Set terminal title (OSC 0): pi's `updateTerminalTitle` on a Pi-profile
     // run, pz's own cwd title natively. The helper skips a repeat, so this
@@ -8916,6 +8940,7 @@ fn runTui(
     var mcp_status = McpStatusRow{};
     // Runs after the last turn is joined: what was set while it ran is not lost.
     defer saveGoalAtExit(alloc, &tools_rt.goal, store, sid);
+    defer savePrivateAtExit(alloc, store, sid);
     var live_turn = try LiveTurn.init(alloc);
         defer live_turn.deinit();
         live_turn.watchdog = audit_hooks.watchdog_messages;
@@ -9085,6 +9110,7 @@ fn runTui(
         var goal_tail: core.goal.Tail = .{};
         var goal_from: i64 = 0;
         var goal_save_at: i64 = 0;
+        var private_save_at: i64 = 0;
         var goal_held = false;
         var turn_from: @FieldType(core.goal.Turn, "from") = .person;
         while (true) {
@@ -9182,6 +9208,18 @@ fn runTui(
             // What a command changed, and what could not be saved: no turn writes now.
             if (tools_rt.goal.unsaved and !live_turn.isBusy() and settings_turn.current == null and core.loop.RequestClock.now() >= goal_save_at) {
                 if (try saveGoal(&ui, &tools_rt.goal, store, sid.*, &goal_save_at)) try ui.draw(out);
+            }
+            // The same for the lock; a session that was opened can turn it on.
+            if (ui.panels.private != core.model_tags.process.isOn()) {
+                ui.panels.private = !ui.panels.private;
+                try ui.draw(out);
+            }
+            if (core.model_tags.process.unsaved() and !live_turn.isBusy() and settings_turn.current == null and core.loop.RequestClock.now() >= private_save_at) {
+                core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| {
+                    if (private_save_at == 0) try noteSessionWriteErr(&ui, @errorName(err));
+                    private_save_at = core.loop.RequestClock.now() +| 1000;
+                    try ui.draw(out);
+                };
             }
             const agents_work = tools_rt.goal.has() and (if (tools_rt.subagents) |run| run.works() else false);
             const held = !live_turn.isBusy() and tools_rt.goal.due(false) and !tools_rt.goal.due(agents_work);
@@ -10237,6 +10275,18 @@ fn runTui(
                             goal_held = false;
                             if (pasted_image.part != null) try ui.tr.infoText("The picture goes with your next message.");
                         } else try ui.tr.infoText("blocked by policy: /goal");
+                        try ui.updatePreview();
+                        try ui.draw(out);
+                        continue;
+                    };
+                    if (pre orelse alternate) |prompt| if (std.mem.eql(u8, slashCommandName(prompt) orelse "", "private")) {
+                        defer if (pre) |text| alloc.free(text);
+                        const own: core.providers.model_id.Target = if (native_rt) |route| route.turnModel(provider_label, model) else .{ .provider = provider_label, .id = model };
+                        ui.ed.clear();
+                        ui.picker = null;
+                        if (pol.allowsCmd("private")) {
+                            try privateCommand(alloc, &ui, &core.model_tags.process, tools_rt.subagents, own, slashArgument(prompt));
+                        } else try ui.tr.infoText("blocked by policy: /private");
                         try ui.updatePreview();
                         try ui.draw(out);
                         continue;
@@ -12515,7 +12565,7 @@ fn runRpc(
             std.log.err("could not finish the session error stream: {s}", .{@errorName(err)});
         };
     };
-    const selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
+    const selection_refs = SelectionRefs{ .lock = &core.model_tags.process, .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
     const approval_bind = try loadApprovalBindAlloc(alloc, home);
@@ -14089,6 +14139,39 @@ fn saveGoal(ui: *tui_harness.Ui, goal: *core.goal.Control, store: *core.session.
     return false;
 }
 
+fn savePrivateAtExit(alloc: std.mem.Allocator, store: *core.session.SessionStore, sid: *const []u8) void {
+    core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| {
+        const note = report.cli(alloc, "save that the session is private", err) catch return;
+        defer alloc.free(note);
+        // The screen is gone. When this fails too there is nobody left to tell.
+        iog.stderrWrite(note) catch return;
+    };
+}
+
+/// `/private` and its word. What it answers goes to the chat. `own` is the
+/// model of the session as `provider/id`.
+fn privateCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, lock: *core.model_tags.Lock, agents: ?*core.subagents.Run, own: core.providers.model_id.Target, raw: []const u8) !void {
+    const word = std.mem.trim(u8, raw, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(word, "off")) {
+        const was = lock.isOn();
+        lock.set(false);
+        ui.panels.private = false;
+        return ui.tr.infoText(if (was) "This session is not private any more. Every model can get requests." else "This session is not private.");
+    }
+    const ask = std.ascii.eqlIgnoreCase(word, "status");
+    if (!ask and word.len != 0 and !std.ascii.eqlIgnoreCase(word, "on")) return ui.tr.infoText("Usage: /private [on|off|status]");
+    if (ask and !lock.isOn()) return ui.tr.infoText("This session is not private. /private keeps it on models with the tag \"private\".");
+    lock.set(true);
+    ui.panels.private = true;
+    var scratch = std.heap.ArenaAllocator.init(alloc);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    try ui.tr.infoText("This session is private: only models with the tag \"private\" get requests, from you and from agents. Web, MCP and shell tools can still reach other services. /private off ends it.");
+    if (try lock.blocks(a, own.provider orelse "", own.id)) |why| try ui.tr.infoText(try std.fmt.allocPrint(a, "{s} Pick one with /model.", .{why}));
+    const outside = if (agents) |run| run.openAgents() else 0;
+    if (outside != 0) try ui.tr.infoText(try std.fmt.allocPrint(a, "{d} {s} started before this and still can use another model. /subagents shows and stops them.", .{ outside, if (outside == 1) "agent" else "agents" }));
+}
+
 fn saveGoalAtExit(alloc: std.mem.Allocator, goal: *core.goal.Control, store: *core.session.SessionStore, sid: *const []u8) void {
     goal.save(store, sid.*, iog.unixMilli()) catch |err| {
         const note = report.cli(alloc, "save the goal", err) catch return;
@@ -14498,6 +14581,7 @@ fn handleSlashCommandWithStore(
             try writeSlashHelp(out, width, rows);
         },
         .goal => try out.writeAll("Set a /goal in the interactive composer.\n"),
+        .private => try out.writeAll("Use /private in the interactive composer, or start pz with --private.\n"),
         .voice => try out.writeAll("Use /voice for models, /voice record to dictate or /voice key to change the shortcut in the interactive composer.\n"),
         .quit, .exit => return .quit,
         .session => {
@@ -17120,6 +17204,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "undo", .usage = "[n]", .desc = "Rewind user turns and restore the prompt" },
     .{ .name = "plan", .usage = "[on|off|execute|stay|refine]", .desc = "Control read-only planning" },
     .{ .name = "goal", .usage = "[text|pause|resume|edit|clear]", .desc = "Keep working until a goal is reached" },
+    .{ .name = "private", .usage = "[on|off|status]", .desc = "Keep the session on private models" },
     .{ .name = "plan:status", .desc = "Show plan steps and execution progress" },
     // P27: the four commands of the owner's `pi-worktree` 1.3.3 package, listed
     // in a run that publishes them (a native run, or a Pi-profile run whose
@@ -18249,6 +18334,7 @@ fn resetPlanSelection(alloc: std.mem.Allocator, control: *core.plan_control.Cont
     if (ui) |view| try view.panels.setGoal(.{});
     control.acceptPrepared(&prepared);
     if (goal) |owner| owner.deinit();
+    core.model_tags.process.opened(false);
 }
 
 /// `/undo [n]` as the installed pi-undo plugin runs it: parse, refuse while the
@@ -19872,7 +19958,7 @@ fn reservedLocalAction(text: []const u8) bool {
     const name = localDraftCommand(text) orelse return false;
     const cmd = resources.slash_cmd_map.get(name) orelse return false;
     return switch (cmd) {
-        .clone, .import, .trust, .llama, .voice, .goal => true,
+        .clone, .import, .trust, .llama, .voice, .goal, .private => true,
         else => false,
     };
 }
@@ -32906,6 +32992,7 @@ const TurnCtx = struct {
             .cancel = cancel,
         };
         defer memory_hooks.deinit();
+        if (publish_session) try core.model_tags.process.save(self.store, opts.sid, iog.unixMilli());
         if (self.tools_rt.subagents) |agents| try setAgentsModel(agents, self.native_route, opts.provider_label, opts.model);
         const loop_result = core.loop.run(.{
             .alloc = self.alloc,
@@ -50097,7 +50184,8 @@ test "native Plan and goal history restores Undo tree fork and RPC selections at
         \\{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"user","content":"second question"}}
         \\{"type":"custom","id":"p2","parentId":"u2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pi-plan","data":{"mode":"plan","steps":[{"step":2,"text":"Second branch task","completed":false}]}}
         \\{"type":"custom","id":"g2","parentId":"p2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-goal","data":{"state":"blocked","goal":"Second goal","note":"a key","turns":3,"ms":1000}}
-        \\{"type":"message","id":"a2","parentId":"g2","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"second answer"}]}}
+        \\{"type":"custom","id":"l2","parentId":"g2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-private","data":{"on":true}}
+        \\{"type":"message","id":"a2","parentId":"l2","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"second answer"}]}}
         \\
     });
     const path = try iog.realpathAlloc(alloc, tmp.dir, ".");
@@ -50117,6 +50205,8 @@ test "native Plan and goal history restores Undo tree fork and RPC selections at
             try std.testing.expect(!own.due(false));
         }
     };
+    // Only the second branch says it, and only the person takes it back.
+    var lock: core.model_tags.Lock = .{};
     var model: []const u8 = "m";
     var provider: []const u8 = "p";
     var model_owned: ?[]u8 = null;
@@ -50125,10 +50215,11 @@ test "native Plan and goal history restores Undo tree fork and RPC selections at
     defer if (provider_owned) |text| alloc.free(text);
     var thinking: args_mod.ThinkingLevel = .off;
     var opts = thinking.toProviderOpts();
-    const refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &opts, .plan = &control, .goal = &goal };
+    const refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &opts, .plan = &control, .goal = &goal, .lock = &lock };
     try restoreSelection(alloc, path, false, "source", refs, &ui);
     try std.testing.expectEqual(core.plan.Mode.plan, control.mode());
     try Goal.expect(&goal, &ui, "Second goal", .blocked);
+    try std.testing.expect(lock.isOn() and !lock.unsaved());
     try ui.ed.setText("unsent draft");
     const CancelNavigation = struct {
         fn check(_: *anyopaque) !bool {
@@ -50161,6 +50252,8 @@ test "native Plan and goal history restores Undo tree fork and RPC selections at
     defer alloc.free(active_sid);
     try forkActiveSession(alloc, &ui, path, false, &active_sid, true, "u2", refs);
     try std.testing.expect(!std.mem.eql(u8, "source", active_sid));
+    // The new session has no word of it yet, and gets it before its next turn.
+    try std.testing.expect(lock.isOn());
     try std.testing.expectEqualStrings(active_sid, ui.panels.session_id);
     try Goal.expect(&goal, &ui, "First goal", .paused);
     var state = try control.snapshot();

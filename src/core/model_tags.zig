@@ -153,26 +153,27 @@ pub const Lock = struct {
     on: std.atomic.Value(bool) = .init(false),
     /// The profile's folder. Lives as long as the lock.
     agent_dir: ?[]const u8 = null,
-    /// What the file of the open session says. The main thread's.
-    noted: bool = false,
+    /// What the file of the open session says.
+    noted: std.atomic.Value(bool) = .init(false),
 
     /// Another session is open. It can lock pz, and never opens the lock: only
     /// the person does.
     pub fn opened(self: *Lock, is_marked: bool) void {
-        self.noted = is_marked;
+        self.noted.store(is_marked, .release);
         if (is_marked) self.set(true);
     }
 
     pub fn unsaved(self: *const Lock) bool {
-        return self.isOn() != self.noted;
+        return self.isOn() != self.noted.load(.acquire);
     }
 
-    /// Writes the lock into the open session.
+    /// Writes the lock into the open session. The caller is the one that writes
+    /// the session now: the turn while it runs, else the main thread.
     pub fn save(self: *Lock, store: *session.SessionStore, sid: []const u8, at_ms: i64) !void {
         if (!self.unsaved()) return;
         const on = self.isOn();
         try store.append(sid, .{ .at_ms = at_ms, .custom = &.{.{ .custom_type = entry_type, .data_json = if (on) "{\"on\":true}" else "{\"on\":false}" }} });
-        self.noted = on;
+        self.noted.store(on, .release);
     }
 
     pub fn set(self: *Lock, on: bool) void {
@@ -277,6 +278,39 @@ test "TAGS the lock reads the file for each request and fails closed" {
     try testing.expect(try lock.blocks(a, "hub", "box/qwen") != null);
     lock.set(false);
     try testing.expect(try lock.blocks(a, "hub", "big") == null);
+}
+
+test "TAGS the session's file keeps the lock, and its last word counts on every branch" {
+    const alloc = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const head = "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"2026-10-20T00:00:00.000Z\",\"cwd\":\"C:/work\"}\n";
+    const word = "{{\"type\":\"custom\",\"id\":\"e{d}\",\"parentId\":null,\"timestamp\":\"2026-10-20T00:00:00.000Z\",\"customType\":\"{s}\",\"data\":{s}}}\n";
+    for ([_]struct { []const []const u8, bool }{
+        .{ &.{}, false },
+        .{ &.{"{\"on\":true}"}, true },
+        .{ &.{ "{\"on\":true}", "{\"on\":false}" }, false },
+        .{ &.{ "{\"on\":false}", "{\"on\":true}" }, true },
+        // What this pz cannot read keeps it closed.
+        .{ &.{"{\"on\":\"later\"}"}, true },
+        .{ &.{"[]"}, true },
+    }) |case| {
+        var text: std.ArrayListUnmanaged(u8) = .empty;
+        defer text.deinit(alloc);
+        try text.appendSlice(alloc, head);
+        for (case[0], 0..) |data, i| try text.print(alloc, word, .{ i, entry_type, data });
+        try text.print(alloc, word, .{ 99, "other", "{\"on\":true}" });
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "s.jsonl", .data = text.items });
+        var doc = try session.document.load(alloc, tmp.dir, "s");
+        defer doc.deinit();
+        errdefer std.debug.print("{s}\n", .{text.items});
+        try testing.expectEqual(case[1], marked(&doc));
+        var lock: Lock = .{};
+        lock.set(true);
+        lock.opened(marked(&doc));
+        try testing.expect(lock.isOn());
+        try testing.expectEqual(!case[1], lock.unsaved());
+    }
 }
 
 test "TAGS the agent list names the own model, the tags and the lock" {

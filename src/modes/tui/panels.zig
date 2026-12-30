@@ -50,6 +50,8 @@ pub const Panels = struct {
     provider: std.ArrayListUnmanaged(u8) = .empty,
     last_err: std.ArrayListUnmanaged(u8) = .empty,
     plan_label: []u8 = &.{},
+    /// The session stays on private models: the footer says so.
+    private: bool = false,
     plan_widget: []u8 = &.{},
     /// The row of `/goal` above the editor. Without a head there is none.
     goal: Goal = .{},
@@ -804,6 +806,10 @@ pub const Panels = struct {
         var parts = FooterParts{};
 
         // pz's plan-mode label leads the line; pi has no such field.
+        if (self.private) {
+            parts.push("private", .{ .fg = theme.get().accent });
+            parts.push("  ", dim_st);
+        }
         if (self.plan_label.len != 0) {
             parts.push(self.plan_label, .{ .fg = theme.get().accent });
             parts.push("  ", dim_st);
@@ -825,6 +831,10 @@ pub const Panels = struct {
         var bare_used: usize = 0;
         var bare = FooterParts{};
         if (!keep_meter) {
+            if (self.private) {
+                bare.push("private", .{ .fg = theme.get().accent });
+                bare.push("  ", dim_st);
+            }
             if (self.plan_label.len != 0) {
                 bare.push(self.plan_label, .{ .fg = theme.get().accent });
                 bare.push("  ", dim_st);

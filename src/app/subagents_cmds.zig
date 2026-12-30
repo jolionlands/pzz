@@ -4014,6 +4014,7 @@ test "WORKFLOW /workflows lists and /subagents-stop ends a workflow with its age
     const targets = try execute(ctx, .subagents_stop, "");
     try expectReply(targets, "Subagent stop targets:\n\n- workflow-1 · long · running\n  slash: /subagents-stop workflow-1");
     const seen = try execute(ctx, .workflows, "");
+    errdefer std.debug.print("got: {s}\n", .{seen.text});
     try std.testing.expect(std.mem.startsWith(u8, seen.text, "In this session:\n- workflow-1 long \u{b7} working \u{b7} 1 agent \u{b7} "));
     try std.testing.expect(std.mem.endsWith(u8, seen.text, " \u{b7} stop: /subagents-stop workflow-1"));
     try expectReply(try execute(ctx, .subagents_stop, "workflow-1"), "Stopping the workflow and its agents.");

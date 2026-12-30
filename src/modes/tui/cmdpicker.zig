@@ -113,6 +113,7 @@ pub const spark_preset_desc = "Switch model preset";
 
 /// `/startup`: pz's own command, in both pickers.
 pub const goal_desc = "Keep working until a goal is reached";
+pub const private_desc = "Keep the session on private models";
 const goal_hint = "[text | pause | resume | edit | clear]";
 pub const startup_desc = "Show the full startup help and loaded resources";
 
@@ -161,6 +162,7 @@ pub const cmds = [_]Cmd{
     .{ .name = "share", .desc = "Share session via a Radius artifact or a GitHub gist" },
     .{ .name = "startup", .desc = startup_desc },
     .{ .name = "goal", .hint = goal_hint, .desc = goal_desc },
+    .{ .name = "private", .hint = "[on | off | status]", .desc = private_desc },
     .{ .name = "thinking", .desc = "Set thinking level" },
     .{ .name = "tools", .desc = "Set/show tools" },
     .{ .name = "tree", .desc = "Session tree" },
@@ -233,6 +235,7 @@ pub const pi_cmds = [_]Cmd{
     // startup condenses into a few lines.
     .{ .name = "startup", .desc = startup_desc },
     .{ .name = "goal", .hint = goal_hint, .desc = goal_desc },
+    .{ .name = "private", .hint = "[on | off | status]", .desc = private_desc },
     .{ .name = "voice", .desc = "Voice models, playback and dictation (/voice key)" },
     // P19: the one command of the owner's `pi-files-widget-overlay` 0.6.2
     // package. Like the other extension rows it comes after pi's own and only
@@ -2005,7 +2008,7 @@ test "UX09 pi-profile slash picker includes PZ keyboard settings after the Pi co
         "import",   "share",     "bug",     "copy",     "name",          "session",
         "changelog", "hotkeys",  "fork",    "clone",    "trust",         "login",
         "logout",   "new",       "compact", "resume",   "reload",        "quit",
-        "llama",    "mcp",      "keys",      "image",       "startup", "goal", "voice",
+        "llama",    "mcp",      "keys",      "image",       "startup", "goal", "private", "voice",
     };
     for (want, 0..) |name, i| {
         try std.testing.expectEqualStrings(name, pi_cmds[cp.matches[i]].name);
@@ -2261,7 +2264,7 @@ test "CMDPICK both plugins append pi's plugin commands to pi's own list" {
         "import",   "share",     "bug",     "copy",     "name",          "session",
         "changelog", "hotkeys",  "fork",    "clone",    "trust",         "login",
         "logout",   "new",       "compact", "resume",   "reload",        "quit",
-        "llama",    "mcp",      "keys",      "image",       "startup", "goal", "voice", "plan",    "plan:status", "undo",
+        "llama",    "mcp",      "keys",      "image",       "startup", "goal", "private", "voice", "plan",    "plan:status", "undo",
     };
     for (want, 0..) |name, i| try std.testing.expectEqualStrings(name, pi_all_cmds[both.matches[i]].name);
     // Only the loaded plugin's commands appear.

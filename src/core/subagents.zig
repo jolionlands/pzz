@@ -1437,6 +1437,15 @@ pub const Run = struct {
         return self.usageBlockLocked(alloc, ub);
     }
 
+    /// Agents that still work and were started before the session was private.
+    pub fn openAgents(self: *Run) usize {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        var count: usize = 0;
+        for (self.jobs.items) |job| count += @intFromBool(!job.private and !job.getState().terminal());
+        return count;
+    }
+
     /// The model of the session's turns, which agents without another one use.
     pub fn setOwnModel(self: *Run, provider: []const u8, id: []const u8) Allocator.Error!void {
         const next = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ provider, id });

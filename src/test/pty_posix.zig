@@ -5399,6 +5399,85 @@ test "GOAL PTY: a goal that is set while a turn runs survives leaving pz at once
     try std.testing.expect(std.mem.indexOf(u8, saved.items, "\"goal\":\"Only while it runs\"") != null);
 }
 
+test "TAGS PTY: a private session sends nothing outside, says so, and stays private when it is opened again" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    // Two providers on one server: only the second one is tagged. It answers
+    // two requests, so one that got past the lock takes the last answer away.
+    const SlowSse = @import("pty_stream_test.zig").SlowSse;
+    var stub = SlowSse{
+        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+        .serves = 2,
+        .words = &.{"model-answered"},
+        .gap_ms = 10,
+    };
+    defer stub.server.deinit(iog.get());
+    const models = try std.fmt.allocPrint(alloc,
+        \\{{"providers":{{"out":{{"baseUrl":"http://127.0.0.1:{d}/v1","api":"openai-completions","apiKey":"k","models":[{{"id":"open"}}]}},
+        \\"box":{{"baseUrl":"http://127.0.0.1:{d}/v1","api":"openai-completions","apiKey":"k","models":[{{"id":"own"}}]}}}}}}
+    , .{ stub.port(), stub.port() });
+    defer alloc.free(models);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/model-tags.json", .data = "{\"tags\":{\"private\":[\"box/own\"]}}" });
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&stub});
+    defer stub.pokeJoin(thread);
+    ux11PinScreen(110, 44);
+    defer ux11RestoreScreen();
+    const inside = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "model-answered", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var own = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--private", "--model", "box/own" }, &inside);
+    defer own.deinit(alloc);
+    const locked = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "/private\r" },
+        .{ .wait_for = .{ .text = "out/open is not tagged", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "my secret\r" },
+        .{ .wait_for = .{ .text = "Private models: box/own.", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 600 },
+        .{ .snapshot = "locked" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--model", "out/open" }, &locked);
+    defer out.deinit(alloc);
+    // The footer says it, before the meter.
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "private  \u{25b1}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "model-answered") == null);
+    // Opened again without the word, it is locked before the first request.
+    const again = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "private  \u{25b1}", .visible = true, .timeout_ms = 15000 } },
+        .{ .inject = "/new\r" },
+        .{ .sleep = 700 },
+        .{ .inject = "and now\r" },
+        .{ .wait_for = .{ .text = "This session is private, and out/open is not tagged", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "/private off\r" },
+        .{ .wait_for = .{ .text = "not private any more", .visible = true, .timeout_ms = 8000 } },
+        .{ .snapshot = "opened" },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "model-answered", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var second = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--model", "out/open", "--continue" }, &again);
+    defer second.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, second.snapshots[0].grid, "private  \u{25b1}") == null);
+}
+
 test "GOAL PTY: a goal is changed, paused and dropped while a turn runs" {
     const alloc = std.testing.allocator;
     var out = try talkingGoal(
