@@ -1,93 +1,124 @@
-//! At most three job summaries above the editor. Names and models are
-//! immutable for the lifetime of Run. Never copy prompts or output here.
+//! The agents of the session, live above the editor:
+//!
+//!     ⠹ 2 agents running · 1 done                          F6 details  Esc stop
+//!     ├ scout #1  Survey the 2026 KV cache papers   12 tools · 45.2k · 1m10s
+//!     │   Fetching arxiv.org/html/2612.15818
+//!     ├ scout #2  Compare the transform codings      8 tools · 31.0k · 1m08s
+//!     │   Writing the answer
+//!     └ ✓ reviewer #3  Check the branch                    Done · 88.4k · 4m02s
+//!
+//! A row copies what it shows, so it never borrows from a job. The second line
+//! of an agent goes first when the screen is short, then whole agents.
 const std = @import("std");
 const iog = @import("iog");
 const agents = @import("../../core/subagents.zig");
+const agent_stat = @import("../../core/agent_stat.zig");
+const short_text = @import("../../core/short_text.zig");
+const view = @import("agent_view.zig");
+const spinner = @import("spinner.zig");
+const wc = @import("wcwidth.zig");
 const ui = @import("subagents_ui.zig");
 
-const max_rows = 3;
+const State = agent_stat.State;
+const max_rows = 5;
+/// How long a finished agent stays.
 const recent_ms = 10_000;
+/// From here on the time that is left matters more than the time spent.
+const urgent_s = 60;
+const spin_ms = 125;
 
-const State = enum {
-    running,
-    replying,
-    finishing,
-    stopping,
-    done,
-    failed,
-    timed_out,
-    canceled,
-
-    fn label(self: State) []const u8 {
-        return if (self == .timed_out) "timed out" else @tagName(self);
-    }
-
-    fn tone(self: State) ui.Tone {
-        return switch (self) {
-            .running, .replying, .finishing => .accent,
-            .stopping, .canceled => .warning,
-            .done => .success,
-            .failed, .timed_out => .err,
-        };
-    }
-};
+fn tone(state: State) ui.Tone {
+    return switch (state) {
+        .running, .replying, .finishing => .accent,
+        .stopping, .canceled => .warning,
+        .done => .success,
+        .failed, .timed_out => .err,
+    };
+}
 
 const Row = struct {
     state: State = .running,
-    name: []const u8 = "",
-    id: []const u8 = "",
-    model: []const u8 = "",
-    background: bool = false,
+    name: short_text.Short(40) = .{},
+    id: short_text.Short(12) = .{},
+    title: short_text.Short(160) = .{},
+    tool: short_text.Short(48) = .{},
+    detail: short_text.Short(200) = .{},
+    tools: u32 = 0,
+    tokens: u64 = 0,
     elapsed_s: u64 = 0,
     left_s: u64 = 0,
     ended_ms: i64 = 0,
 
-    fn draw(self: Row, frame: *ui.Frame, y: usize) !void {
+    fn urgent(self: *const Row) bool {
+        return self.state.live() and self.left_s <= urgent_s;
+    }
+
+    /// Right of the row: how it ended, what it took, or how long it has left.
+    fn spent(self: *const Row, buf: []u8, w: usize) []const u8 {
+        var out = std.Io.Writer.fixed(buf);
+        self.writeSpent(&out, w) catch {};
+        return out.buffered();
+    }
+
+    fn writeSpent(self: *const Row, out: *std.Io.Writer, w: usize) !void {
+        if (self.urgent()) return out.print("{f} left", .{ui.Duration{ .seconds = self.left_s }});
+        if (!self.state.live()) {
+            try out.writeAll(view.ended(self.state));
+            if (w < 36) return;
+            try out.writeAll(" \u{b7} ");
+        } else if (w >= 72 and self.tools != 0) {
+            try out.print("{d} tool{s} \u{b7} ", .{ self.tools, if (self.tools == 1) "" else "s" });
+        }
+        if (w >= 56 and self.tokens != 0) try out.print("{f} \u{b7} ", .{view.Count{ .n = self.tokens }});
+        try out.print("{f}", .{ui.Duration{ .seconds = self.elapsed_s }});
+    }
+
+    fn draw(self: *const Row, frame: *ui.Frame, y: usize, last: bool, two: bool) !void {
         const w = frame.w;
-        const live = self.state == .running or self.state == .replying or self.state == .finishing;
-        const tone: ui.Tone = if (live and self.left_s <= 30) .warning else self.state.tone();
-        const status = ui.style(tone);
         const dim = ui.style(.dim);
         var x: usize = 1;
-        x += try ui.put(frame, x, y, w, self.state.label(), status);
-        x = @max(x + 1, 10);
-        var buf: [96]u8 = undefined;
-        const elapsed = ui.Duration{ .seconds = self.elapsed_s };
-        const remaining = ui.Duration{ .seconds = self.left_s };
-        const clock = if (live and w >= 48)
-            try std.fmt.bufPrint(&buf, "{f}  {f} left", .{ elapsed, remaining })
-        else if (live and self.left_s <= 30)
-            try std.fmt.bufPrint(&buf, "{f} left", .{remaining})
-        else
-            try std.fmt.bufPrint(&buf, "{f}", .{elapsed});
-        const number = if (std.mem.startsWith(u8, self.id, "subagent-")) self.id["subagent-".len..] else self.id;
-        // During the last 30 seconds prefer the ID and the countdown
-        // to a mode tag that would push the name off a narrow screen.
-        const gap = if (live and self.left_s <= 30 and w < 32) " " else if (self.background) " BG  " else " FG  ";
-        const end = w -| (clock.len + gap.len);
-        const show_id = number.len > 0 and end >= x + 6 + 2 + number.len;
-        const name_end = @min(x + 24, if (show_id) end - (number.len + 2) else end);
-        x += try ui.put(frame, x, y, name_end, self.name, ui.style(.bold));
-        if (show_id) {
-            x += try ui.put(frame, x, y, end, " #", dim);
-            x += try ui.put(frame, x, y, end, number, dim);
+        x += try ui.put(frame, x, y, w, if (last) "\u{2514} " else "\u{251c} ", dim);
+        const alert = self.urgent() or !self.state.live();
+        if (!self.state.live() or self.state == .stopping) {
+            x += try ui.put(frame, x, y, w, view.markOf(self.state).glyph, ui.style(tone(self.state)));
+            x += 1;
         }
-        x += try ui.put(frame, x, y, w, gap, dim);
-        x += try ui.put(frame, x, y, w, clock, if (tone == .warning) status else dim);
-        if (self.model.len > 0) _ = try ui.put(frame, x + 2, y, w, self.model, dim);
+        var buf: [96]u8 = undefined;
+        const right = self.spent(&buf, w);
+        const right_at = w -| (wc.strwidth(right) + 1);
+        const limit = right_at -| 1;
+        x += try ui.put(frame, x, y, limit, self.name.text(), ui.style(.bold));
+        if (self.id.len != 0 and x + 2 + self.id.len <= limit) {
+            x += try ui.put(frame, x, y, limit, " #", dim);
+            x += try ui.put(frame, x, y, limit, self.id.text(), dim);
+        }
+        // One line has room for the task or for what the agent does with it.
+        if (self.title.len != 0) _ = try clip(frame, x + 2, y, limit, self.title.text(), ui.style(.text));
+        _ = try ui.put(frame, @max(right_at, x + 1), y, w, right, if (alert) ui.style(if (self.urgent()) .warning else tone(self.state)) else dim);
+        if (!two) return;
+        if (!last) _ = try ui.put(frame, 1, y + 1, w, "\u{2502}", dim);
+        var said: [view.doing_len]u8 = undefined;
+        _ = try clip(frame, 5, y + 1, w -| 1, view.doing(&said, self.state, self.tool.text(), self.detail.text()), ui.style(.muted));
     }
 };
+
+/// Writes `text` before column `limit`, ending in an ellipsis when it is cut.
+fn clip(frame: *ui.Frame, x: usize, y: usize, limit: usize, text: []const u8, style: ui.Style) !usize {
+    if (x + 3 > limit) return 0;
+    if (wc.strwidth(text) <= limit - x) return ui.put(frame, x, y, limit, text, style);
+    const kept = std.mem.trimEnd(u8, text[0..ui.prefixFitting(text, limit - x - 1)], " ");
+    const n = try ui.put(frame, x, y, limit, kept, style);
+    return n + try ui.put(frame, x + n, y, limit, "\u{2026}", style);
+}
 
 pub const Activity = struct {
     key: []const u8 = "F6",
     stop_key: ?[]const u8 = null,
     rows: [max_rows]Row = @splat(.{}),
     count: usize = 0,
-    running: usize = 0,
-    done: usize = 0,
-    failed: usize = 0,
-    timed_out: usize = 0,
-    canceled: usize = 0,
+    /// Agents of each state, the ones without a row included.
+    totals: [@typeInfo(State).@"enum".field_names.len]u16 = @splat(0),
+    spin: u8 = 0,
 
     pub fn capture(run: *agents.Run, now: i64, key: []const u8) Activity {
         var result = Activity{ .key = key };
@@ -97,26 +128,16 @@ pub const Activity = struct {
         return result;
     }
 
-    pub fn add(self: *Activity, job: *const agents.Job, now: i64) void {
-        const phase = job.getState();
-        const finished = phase.terminal();
+    pub fn add(self: *Activity, job: *agents.Job, now: i64) void {
+        var live: agents.Live = undefined;
+        const stat = agent_stat.of(job, &live, now);
+        const finished = !stat.state.live();
         const ended = if (finished) job.ended_ms orelse job.started_ms else now;
         if (finished and (now < ended or now - ended >= recent_ms)) return;
-        const state: State = switch (phase) {
-            .running => if (job.stop_requested.load(.acquire)) .stopping else if (job.steer_closed.load(.acquire)) .finishing else if (job.replying.load(.acquire)) .replying else .running,
-            .done => .done,
-            .err => if (job.timed_out) .timed_out else .failed,
-            .canceled => .canceled,
-        };
-        var at = self.running;
-        switch (state) {
-            .running, .replying, .finishing, .stopping => self.running += 1,
-            .done => self.done += 1,
-            .failed => self.failed += 1,
-            .timed_out => self.timed_out += 1,
-            .canceled => self.canceled += 1,
-        }
-        // Active jobs first, then the most recently settled jobs.
+        // Working agents first in the order they started, then the ones that
+        // ended last.
+        var at = self.running();
+        self.totals[@backingInt(stat.state)] +|= 1;
         if (finished) {
             while (at < self.count and self.rows[at].ended_ms > ended) at += 1;
         }
@@ -124,62 +145,158 @@ pub const Activity = struct {
         self.count = @min(self.count + 1, max_rows);
         var i = self.count - 1;
         while (i > at) : (i -= 1) self.rows[i] = self.rows[i - 1];
-        const elapsed = @max(0, ended - job.started_ms);
         self.rows[at] = .{
-            .state = state,
-            .name = job.agent_id,
-            .id = job.id,
-            .model = job.model orelse "",
-            .background = job.isBackground(),
-            .elapsed_s = @intCast(@divFloor(elapsed, 1000)),
-            .left_s = if (finished) 0 else @intCast(@divFloor(@max(0, job.timeout_ms - elapsed) + 999, 1000)),
+            .state = stat.state,
+            .name = .from(stat.agent),
+            .id = .from(view.shortId(stat.id)),
+            .title = .from(stat.title),
+            .tool = .from(stat.tool),
+            .detail = .from(stat.detail),
+            .tools = stat.tools,
+            .tokens = stat.tokens,
+            .elapsed_s = stat.ms / 1000,
+            .left_s = if (finished) 0 else @intCast(@divFloor(@max(0, job.timeout_ms - @as(i64, @intCast(stat.ms))) + 999, 1000)),
             .ended_ms = if (finished) ended else 0,
         };
     }
 
+    /// Moves the spinner while an agent works, so an idle screen stays idle.
+    pub fn step(self: *Activity, now: i64) void {
+        self.spin = if (self.running() == 0) 0 else @intCast(@mod(@divFloor(now, spin_ms), spinner.chars.len));
+    }
+
+    fn total(self: *const Activity, state: State) usize {
+        return self.totals[@backingInt(state)];
+    }
+
+    pub fn running(self: *const Activity) usize {
+        return self.total(.running) + self.total(.replying) + self.total(.finishing) + self.total(.stopping);
+    }
+
+    fn all(self: *const Activity) usize {
+        var n: usize = 0;
+        for (self.totals) |part| n += part;
+        return n;
+    }
+
+    /// Rows with a second line: an agent that works says what it does.
+    fn speaking(self: *const Activity) usize {
+        var n: usize = 0;
+        for (self.rows[0..self.count]) |row| n += @intFromBool(row.state.live());
+        return n;
+    }
+
+    /// The strip never takes more than two fifths of the room for its second
+    /// lines and the blank row that sets it off from the chat, and it always
+    /// leaves four rows of the chat.
     pub fn height(self: *const Activity, width: usize, room: usize) usize {
         if (width < 28 or self.count == 0 or room < 5) return 0;
-        return @min(room - 4, self.count + 1);
+        const short = self.count + 1;
+        const tall = short + self.speaking() + 1;
+        if (width >= 48 and tall <= room * 2 / 5) return tall;
+        return @min(room - 4, short);
     }
 
     pub fn draw(self: *const Activity, frame: *ui.Frame, y: usize, h: usize) !void {
         if (h == 0) return;
+        const two = h > self.count + 1;
+        const top = if (two) y + 1 else y;
+        try self.drawHead(frame, top);
+        const shown = if (two) self.count else @min(self.count, h - 1);
+        var line = top + 1;
+        for (self.rows[0..shown], 1..) |*row, n| {
+            const tall = two and row.state.live();
+            try row.draw(frame, line, n == shown, tall);
+            line += if (tall) 2 else 1;
+        }
+    }
+
+    const Part = struct { n: usize, said: []const u8, tone: ui.Tone };
+
+    fn drawHead(self: *const Activity, frame: *ui.Frame, y: usize) !void {
         const w = frame.w;
-        const compact = w < 36 and self.stop_key != null and self.key.len != 0;
-        var x: usize = if (compact) 0 else 1 + try ui.put(frame, 1, y, w, "Agents", ui.style(.accent_bold));
-        if (self.key.len != 0) {
-            x += try ui.put(frame, x + 1, y, w, self.key, ui.style(.bold)) + 1;
-            if (w >= 36 and (self.stop_key == null or w >= 42)) x += try ui.put(frame, x, y, w, " fleet", ui.style(.dim));
+        const busy = self.running();
+        const bad = self.total(.failed) + self.total(.timed_out);
+        var x: usize = 1;
+        var glyph: [4]u8 = undefined;
+        const mark = if (busy != 0) spinner.utf8(self.spin, &glyph) else if (bad != 0) "\u{2717}" else if (self.total(.canceled) != 0) "\u{25a0}" else "\u{2713}";
+        const head: ui.Tone = if (busy != 0) .accent else if (bad != 0) .err else if (self.total(.canceled) != 0) .warning else .success;
+        x += try ui.put(frame, x, y, w, mark, ui.style(head)) + 1;
+
+        const keys_w = self.keysWidth(w);
+        const limit = w -| (keys_w + 1);
+        // Trouble comes first when not every count fits.
+        const wide = [_]Part{
+            .{ .n = busy, .said = "running", .tone = .accent_bold },
+            .{ .n = self.total(.timed_out), .said = "timed out", .tone = .err },
+            .{ .n = self.total(.failed), .said = "failed", .tone = .err },
+            .{ .n = self.total(.canceled), .said = "stopped", .tone = .warning },
+            .{ .n = self.total(.done), .said = "done", .tone = .success },
+        };
+        const narrow = [_]Part{ wide[1], wide[2], wide[0], wide[3], wide[4] };
+        if (x + partsWidth(&wide, true) <= limit) {
+            _ = try self.drawParts(frame, x, y, limit, &wide, true);
+        } else {
+            _ = try self.drawParts(frame, x, y, limit, &narrow, false);
         }
-        if (self.stop_key) |key| {
-            const gap: usize = if (compact) 1 else 2;
-            if (x + gap + key.len + " stop".len <= w) {
-                x += try ui.put(frame, x + gap, y, w, key, ui.style(.bold)) + gap;
-                x += try ui.put(frame, x, y, w, " stop", ui.style(.dim));
-            }
+        try self.drawKeys(frame, w - keys_w, y, w >= 60);
+    }
+
+    fn partsWidth(parts: []const Part, noun: bool) usize {
+        var n: usize = 0;
+        for (parts) |part| {
+            if (part.n == 0) continue;
+            if (n != 0) n += 3 else if (noun) n += if (part.n == 1) "agent ".len else "agents ".len;
+            n += std.fmt.count("{d} {s}", .{ part.n, part.said });
         }
-        // A partial count like "1 tim" hides the outcome. Put failures
-        // first and summarize the remaining jobs only if the total fits.
-        var remaining = self.running + self.timed_out + self.failed + self.canceled + self.done;
+        return n;
+    }
+
+    fn drawParts(self: *const Activity, frame: *ui.Frame, from: usize, y: usize, limit: usize, parts: []const Part, noun: bool) !usize {
+        var x = from;
+        var left = self.all();
         var buf: [48]u8 = undefined;
-        for ([_]struct { n: usize, status: State }{
-            .{ .n = self.timed_out, .status = .timed_out },
-            .{ .n = self.failed, .status = .failed },
-            .{ .n = self.running, .status = .running },
-            .{ .n = self.canceled, .status = .canceled },
-            .{ .n = self.done, .status = .done },
-        }) |entry| {
-            if (entry.n == 0) continue;
-            const gap = if (compact) " " else "  ";
-            const text = try std.fmt.bufPrint(&buf, "{s}{d} {s}", .{ gap, entry.n, entry.status.label() });
-            if (x + text.len > w) {
-                const more = try std.fmt.bufPrint(&buf, "{s}+{d}", .{ gap, remaining });
-                if (x + more.len <= w) _ = try ui.put(frame, x, y, w, more, ui.style(.dim));
+        for (parts) |part| {
+            if (part.n == 0) continue;
+            const first = x == from;
+            const gap = if (first) "" else " \u{b7} ";
+            const text = try std.fmt.bufPrint(&buf, "{d} {s}{s}", .{ part.n, if (!first or !noun) "" else if (part.n == 1) "agent " else "agents ", part.said });
+            if (x + wc.strwidth(gap) + text.len > limit) {
+                // What does not fit is still counted.
+                const more = try std.fmt.bufPrint(&buf, "{s}+{d}", .{ if (first) "" else " ", left });
+                if (x + more.len <= limit) x += try ui.put(frame, x, y, limit, more, ui.style(.dim));
                 break;
             }
-            x += try ui.put(frame, x, y, w, text, ui.style(entry.status.tone()));
-            remaining -= entry.n;
+            x += try ui.put(frame, x, y, limit, gap, ui.style(.dim));
+            x += try ui.put(frame, x, y, limit, text, ui.style(part.tone));
+            left -= part.n;
         }
-        for (self.rows[0 .. h - 1], 1..) |row, i| try row.draw(frame, y + i);
+        return x;
+    }
+
+    const open_said = " details";
+    const stop_said = " stop";
+
+    /// The keys keep their names on a narrow screen and lose what they do,
+    /// except for the one that stops an agent.
+    fn keysWidth(self: *const Activity, w: usize) usize {
+        var n: usize = 0;
+        if (self.key.len != 0) n += self.key.len + if (w >= 60) open_said.len else 0;
+        if (self.stop_key) |key| n += key.len + stop_said.len + if (n != 0) @as(usize, if (w >= 60) 2 else 1) else 0;
+        return n + 1;
+    }
+
+    fn drawKeys(self: *const Activity, frame: *ui.Frame, from: usize, y: usize, wide: bool) !void {
+        var x = from;
+        const w = frame.w;
+        if (self.key.len != 0) {
+            x += try ui.put(frame, x, y, w, self.key, ui.style(.bold));
+            if (wide) x += try ui.put(frame, x, y, w, open_said, ui.style(.dim));
+        }
+        if (self.stop_key) |key| {
+            if (x != from) x += if (wide) 2 else 1;
+            x += try ui.put(frame, x, y, w, key, ui.style(.bold));
+            _ = try ui.put(frame, x, y, w, stop_said, ui.style(.dim));
+        }
     }
 };

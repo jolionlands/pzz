@@ -349,6 +349,8 @@ pub const Confirm = struct {
 
 pub const Ctx = struct {
     alloc: Allocator,
+    /// The id of the tool call this runs for. Empty outside a model's call.
+    call_id: []const u8 = "",
     /// The transport of a tool that opens connections. Null for a tool that does
     /// not (`ssh_run` runs a program, it fetches no URL).
     http: ?*Http = null,

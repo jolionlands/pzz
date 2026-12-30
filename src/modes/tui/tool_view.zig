@@ -15,6 +15,8 @@ const spark_write = @import("spark_write.zig");
 /// The Loader's braille frames (`pi-tui/dist/components/loader.js` `DEFAULT_FRAMES`), the same
 /// ones the composer's spinner uses.
 const spin = @import("spinner.zig");
+/// Agents and workflows have rows of their own.
+const agent_view = @import("agent_view.zig");
 
 pub const Role = enum {
     /// Bold tool title (`toolTitle`).
@@ -36,6 +38,8 @@ pub const Role = enum {
     /// The `$ command` header of a `!!command` row: `colorKey` is `dim` there, and the header is
     /// the one part Pi bolds (`bash-execution.js:38,151`).
     dim_header,
+    /// What went well (`success`).
+    ok,
     /// Error text (`error`).
     err,
     /// Warning text (`warning`), e.g. the read line range.
@@ -93,6 +97,9 @@ pub const Args = struct {
     /// `onUpdate` snapshot (`interactive-mode.js:2895-2901`), so the output is suppressed and the
     /// timer counts up (`renderer.js:71,116-118`).
     partial: bool = false,
+    /// An agent's row whose job is in this session: its details are the job's,
+    /// not the ones of the time the call returned.
+    live: bool = false,
     /// The user's own `!command` (Pi's `BashExecutionComponent`,
     /// `modes/interactive/components/bash-execution.js`), not the model's bash tool: `$ command`,
     /// the output, and the `Running... (escape/ctrl+c to cancel)` loader or the exit status. No
@@ -174,6 +181,8 @@ pub fn render(alloc: std.mem.Allocator, a: Args) !Render {
     var b = Builder{ .alloc = alloc };
     errdefer b.deinit();
 
+    // An agent's row is a line of a list, not a box.
+    if (try agent_view.row(&b, a, root)) return b.finish();
     try b.newline(); // Pi's Box paddingY top line
     try header(&b, a, root);
     try body(&b, a, root);
@@ -1176,7 +1185,7 @@ fn intField(root: ?std.json.Value, key: []const u8) ?i64 {
     }
 }
 
-const Builder = struct {
+pub const Builder = struct {
     alloc: std.mem.Allocator,
     text: std.ArrayListUnmanaged(u8) = .empty,
     spans: std.ArrayListUnmanaged(Span) = .empty,
@@ -1186,12 +1195,12 @@ const Builder = struct {
     /// empty and the block's last row keeps no trailing blanks.
     pad: u8 = 0,
 
-    fn deinit(self: *Builder) void {
+    pub fn deinit(self: *Builder) void {
         self.text.deinit(self.alloc);
         self.spans.deinit(self.alloc);
     }
 
-    fn newline(self: *Builder) !void {
+    pub fn newline(self: *Builder) !void {
         try self.text.append(self.alloc, '\n');
     }
 
@@ -1202,7 +1211,7 @@ const Builder = struct {
         try self.newline();
     }
 
-    fn put(self: *Builder, s: []const u8, role: ?Role) !void {
+    pub fn put(self: *Builder, s: []const u8, role: ?Role) !void {
         if (s.len == 0) return;
         if (self.pad != 0 and (self.text.items.len == 0 or self.text.items[self.text.items.len - 1] == '\n')) {
             try self.text.appendNTimes(self.alloc, ' ', self.pad);
@@ -1231,7 +1240,7 @@ const Builder = struct {
 
     /// `putLinesRole`, with `pad` spaces before each line: Pi's `Text(..., paddingX, 0)` margin
     /// (`pi-tui/dist/components/text.js:70-80`).
-    fn putLinesRolePad(self: *Builder, text: []const u8, count: usize, from_head: bool, role: Role, pad: u8) !void {
+    pub fn putLinesRolePad(self: *Builder, text: []const u8, count: usize, from_head: bool, role: Role, pad: u8) !void {
         if (count == 0) return;
         var all: usize = 1;
         for (text) |c| {

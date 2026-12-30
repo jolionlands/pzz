@@ -43,4 +43,5 @@ pub const agent = @import("core/agent.zig");
 /// Row P20: the `pi-subagents` package's `subagent` and `bg_wait` tools and
 /// the run model behind them.
 pub const subagents = @import("core/subagents.zig");
+pub const agent_stat = @import("core/agent_stat.zig");
 pub const watcher = @import("core/watcher.zig");
