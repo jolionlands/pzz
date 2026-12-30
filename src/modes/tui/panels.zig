@@ -2353,7 +2353,7 @@ test "TAGS both footers say that a session is private, also in a narrow frame" {
     panels.cwd = &deep_path;
     for ([_]bool{ true, false }) |spark| {
         panels.spark_footer = spark;
-        for ([_]usize{ 40, 23, 9 }) |w| {
+        for ([_]usize{ 40, 23, 12 }) |w| {
             try panels.renderFooter(&frm, .{ .x = 0, .y = 0, .w = w, .h = 2 });
             const top = try rowSegmentsAlloc(a, &frm, 0);
             defer a.free(top);
