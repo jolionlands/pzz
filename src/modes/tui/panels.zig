@@ -715,7 +715,8 @@ pub const Panels = struct {
         const x_end = try rect.endX(frm);
         const right_w = cpCountSlice(right);
         const name_w = cpCountSlice(facts.session_name);
-        const min_left = @max(name_w, @intFromBool(facts.cwd.len != 0 or facts.branch.len != 0));
+        // The word that a session is private does not give way to the stats.
+        const min_left = @max(name_w, @intFromBool(facts.cwd.len != 0 or facts.branch.len != 0), if (self.private) "private".len else 0);
         const left_w = if (right_w != 0 and min_left + 2 + right_w <= rect.w) rect.w - right_w - 2 else rect.w;
         const left_end = rect.x + left_w;
         // Keep the name together when possible. Spend the remaining space on

@@ -708,6 +708,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         no_mcp,
         tools,
         model,
+        model_id,
         models,
         provider,
         session_dir,
@@ -784,6 +785,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         .{ "-nbt", .no_builtin_tools },
         .{ "--no-builtin-tools", .no_builtin_tools },
         .{ "--model", .model },
+        .{ "--model-id", .model_id },
         .{ "--models", .models },
         .{ "--provider", .provider },
         .{ "--session-dir", .session_dir },
@@ -954,6 +956,14 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
                     const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingModelValue;
                     if (val.len == 0) return error.MissingModelValue;
                     try setModel(&out, val);
+                },
+                // The whole value is the id: `--model` takes what stands
+                // behind the last colon for a thinking level.
+                .model_id => {
+                    const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingModelValue;
+                    if (val.len == 0) return error.MissingModelValue;
+                    if (out.model != null) return error.DuplicateModel;
+                    out.model = val;
                 },
                 .models => {
                     const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingModelsValue;
@@ -2906,6 +2916,10 @@ test "parse model splits provider id and thinking suffix" {
     try std.testing.expectError(error.MissingModelValue, parse(&.{"--model"}));
     try std.testing.expectError(error.MissingModelValue, parse(&.{"--model="}));
     try std.testing.expectError(error.InvalidModelThinking, parse(&.{ "--model", "gpt-x:turbo" }));
+    const exact = try parse(&.{ "--model-id", "vendor/flash:0731", "--thinking", "low" });
+    try std.testing.expectEqualStrings("vendor/flash:0731", exact.model.?);
+    try std.testing.expect(exact.model_thinking == null);
+    try std.testing.expectError(error.DuplicateModel, parse(&.{ "--model-id", "a", "--model", "b" }));
     try std.testing.expectError(error.InvalidModelThinking, parse(&.{ "--model", "gpt-x:" }));
     try std.testing.expectError(error.InvalidModel, parse(&.{ "--model", ":high" }));
     try std.testing.expectError(error.DuplicateModel, parse(&.{ "--model", "a", "--model", "b" }));

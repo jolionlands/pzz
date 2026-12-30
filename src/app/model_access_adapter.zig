@@ -215,6 +215,26 @@ const AuthFixture = struct {
         return .{ .ok = true, .api_key = if (self.include_key) try arena.dupe(u8, "public-owned-key") else null, .headers = headers, .base_url = try arena.dupe(u8, "http://auth.test/v3"), .error_text = if (self.include_key) try arena.dupe(u8, "public-owned-detail") else null };
     }
 };
+test "TAGS a private session gives a tool no key for a model without the tag" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var scratch = std.heap.ArenaAllocator.init(a);
+    defer scratch.deinit();
+    const iog = @import("iog");
+    var lock: model_tags.Lock = .{ .agent_dir = try iog.realpathAlloc(scratch.allocator(), tmp.dir, ".") };
+    lock.set(true);
+    var backend: AuthFixture = .{};
+    var adapter = try fixture(.{ .context = &backend, .resolve_fn = AuthFixture.resolve });
+    defer adapter.deinit();
+    adapter.lock = &lock;
+    const model = builtin_rows[0];
+    try std.testing.expectError(error.PrivateSession, adapter.api().getApiKeyAndHeaders(scratch.allocator(), model));
+    try std.testing.expectEqual(@as(usize, 0), backend.calls);
+    const text = try std.fmt.allocPrint(scratch.allocator(), "{{\"tags\":{{\"private\":[\"{s}/{s}\"]}}}}", .{ model.provider, model.id });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = model_tags.file_name, .data = text });
+    try std.testing.expect((try adapter.api().getApiKeyAndHeaders(scratch.allocator(), model)).ok);
+}
+
 test "MODEL-ACCESS header-only auth and every returned string outlive resolver cleanup" {
     var backend: AuthFixture = .{};
     var adapter = try fixture(.{ .context = &backend, .resolve_fn = AuthFixture.resolve });

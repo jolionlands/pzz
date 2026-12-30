@@ -1848,6 +1848,36 @@ pub fn childWatchdogOf(job: *subagents.Job) ?*wd.ChildWatchdog {
     return seam.child;
 }
 
+/// What the rules say about the model the agent starts on. A rule judges a
+/// model and not the tag that stands for it, and one that blocks is left out
+/// when another model has the tag.
+fn firstViolation(a: Allocator, run: *subagents.Run, rules: wd_settings.Rules, args: subagents.SubagentArgs) Error!?LaunchViolation {
+    var scratch = std.heap.ArenaAllocator.init(a);
+    defer scratch.deinit();
+    // A refusal comes from the launch itself, with its reason.
+    const models = switch (try run.modelsFor(scratch.allocator(), args.model)) {
+        .models => |list| list,
+        .refused => return null,
+    };
+    var first: ?LaunchViolation = null;
+    for (models) |name| {
+        const violation = (try launchViolation(a, rules, args.agent, name)) orelse return null;
+        if (!(try ruleText(scratch.allocator(), rules, violation)).blocked) return violation;
+        if (first == null) first = violation;
+    }
+    return first;
+}
+
+/// Why an agent did not start: the reason a person can act on, where there is
+/// one.
+fn startFailure(a: Allocator, run: *subagents.Run, err: anyerror, comptime what: []const u8) Error!Launch {
+    if (err == error.LaunchRuleBlocked) if (run.takeRuleVerdict()) |verdict| {
+        defer run.alloc.free(verdict.text);
+        return .{ .reply = .{ .text = try a.dupe(u8, verdict.text), .is_error = true } };
+    };
+    return .{ .reply = .{ .text = try std.fmt.allocPrint(a, what ++ " ({s}).", .{@errorName(err)}), .is_error = true } };
+}
+
 fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!Launch {
     const a = ctx.alloc;
     var candidate = args;
@@ -1860,7 +1890,7 @@ fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) E
     }
     // Rules apply to every launch without a model call (rules.js:55-64).
     if (try launchRules(ctx)) |rules| {
-        if (try launchViolation(a, rules, candidate.agent, candidate.model)) |violation| {
+        if (try firstViolation(a, run, rules, candidate)) |violation| {
             const verdict = try ruleText(a, rules, violation);
             defer a.free(verdict.text);
             if (verdict.blocked) return .{ .reply = .{
@@ -2073,10 +2103,7 @@ fn launchRun(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!
     // dropped rather than reported twice.
     defer if (run.takeRuleVerdict()) |verdict| run.alloc.free(verdict.text);
     if (args.background) {
-        const job_id = run.spawnBackground(args) catch |err| return .{ .reply = .{
-            .text = try std.fmt.allocPrint(a, "subagent: the child agent did not start ({s}).", .{@errorName(err)}),
-            .is_error = true,
-        } };
+        const job_id = run.spawnBackground(args) catch |err| return startFailure(a, run, err, "subagent: the child agent did not start");
         const notice = if (ctx.foreground != null)
             try std.fmt.allocPrint(a, "Async: {s} [{s}]\nRunning in the background.", .{ args.agent, job_id })
         else
@@ -2085,16 +2112,10 @@ fn launchRun(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!
     }
     if (ctx.foreground) |slot| {
         if (slot.job != null) return .{ .reply = try text(a, "A foreground child is already running.", true) };
-        slot.job = run.startForeground(args, null) catch |err| return .{ .reply = .{
-            .text = try std.fmt.allocPrint(a, "Subagent did not start ({s}).", .{@errorName(err)}),
-            .is_error = true,
-        } };
+        slot.job = run.startForeground(args, null) catch |err| return startFailure(a, run, err, "Subagent did not start");
         return .{ .reply = try text(a, "", false) };
     }
-    const outcome = run.runForeground(args, null) catch |err| return .{ .reply = .{
-        .text = try std.fmt.allocPrint(a, "subagent: the child agent did not run ({s}).", .{@errorName(err)}),
-        .is_error = true,
-    } };
+    const outcome = run.runForeground(args, null) catch |err| return startFailure(a, run, err, "subagent: the child agent did not run");
     defer run.alloc.free(outcome.text);
     defer run.alloc.free(outcome.output);
     defer if (outcome.err_msg) |message| run.alloc.free(message);

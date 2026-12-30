@@ -5399,6 +5399,64 @@ test "GOAL PTY: a goal that is set while a turn runs survives leaving pz at once
     try std.testing.expect(std.mem.indexOf(u8, saved.items, "\"goal\":\"Only while it runs\"") != null);
 }
 
+test "TAGS PTY: /run after /model starts a real agent on the new model, with a colon in its id" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    const SlowSse = @import("pty_stream_test.zig").SlowSse;
+    var stub = SlowSse{
+        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+        .serves = 2,
+        .words = &.{"model-answered"},
+        .gap_ms = 10,
+    };
+    defer stub.server.deinit(iog.get());
+    const models = try std.fmt.allocPrint(alloc,
+        \\{{"providers":{{"out":{{"baseUrl":"http://127.0.0.1:{d}/v1","api":"openai-completions","apiKey":"k","models":[{{"id":"open"}}]}},
+        \\"box":{{"baseUrl":"http://127.0.0.1:{d}/v1","api":"openai-completions","apiKey":"k","models":[{{"id":"own:0731"}}]}}}}}}
+    , .{ stub.port(), stub.port() });
+    defer alloc.free(models);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/model-tags.json", .data = "{\"tags\":{\"private\":[\"box/own:0731\"]}}" });
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&stub});
+    ux11PinScreen(110, 44);
+    defer ux11RestoreScreen();
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "model-answered", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "/private\r" },
+        .{ .wait_for = .{ .text = "Pick one with /model.", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "/run worker say hi\r" },
+        .{ .wait_for = .{ .text = "Private models: box/own:0731.", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "/model box/own:0731\r" },
+        .{ .sleep = 900 },
+        .{ .inject = "/run worker say hi\r" },
+        .{ .sleep = 4000 },
+        .{ .snapshot = "ran" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = blk: {
+        defer stub.pokeJoin(thread);
+        break :blk try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--model", "out/open" }, &steps);
+    };
+    defer out.deinit(alloc);
+    errdefer std.debug.print("grid:\n{s}\n", .{out.snapshots[0].grid});
+    const request = stub.second_request[0..stub.second_len];
+    try std.testing.expect(std.mem.indexOf(u8, request, "\"model\":\"own:0731\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, request, "say hi") != null);
+}
+
 test "TAGS PTY: a private session sends nothing outside, says so, and stays private when it is opened again" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

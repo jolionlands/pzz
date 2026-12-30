@@ -740,11 +740,7 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
     try argv.append(alloc, task);
     try argv.append(alloc, "--no-session");
     try profileArgs(alloc, &argv, req);
-    if (req.private) try argv.append(alloc, "--private");
-    if (req.model) |name| {
-        try argv.append(alloc, "--model");
-        try argv.append(alloc, name);
-    }
+    try modelArgs(alloc, &argv, req);
     // The definition's system prompt and thinking level, then the refinement
     // overlay of the profile's agent (P20-A, `/subagents-refine`), appended
     // after the prompt the way the package appends it to the child's system prompt (`effective-system-prompt.js:20`).
@@ -787,6 +783,14 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
         },
         else => return .{ .err = "the child's command line did not name a run" },
     }
+}
+
+/// The model of the child, and whether it may use others at all.
+fn modelArgs(alloc: std.mem.Allocator, argv: *std.ArrayListUnmanaged([]const u8), req: agent.Run) !void {
+    if (req.private) try argv.append(alloc, "--private");
+    const name = req.model orelse return;
+    try argv.append(alloc, if (core.model_tags.hasLevel(name)) "--model" else "--model-id");
+    try argv.append(alloc, name);
 }
 
 /// The profile the parent ran with, as arguments of the child's own command
@@ -1064,6 +1068,20 @@ test "P20 the child takes the definition's tool lists as --tools and --exclude-t
     prof.clearRetainingCapacity();
     try profileArgs(alloc, &prof, .{ .id = "r", .prompt = "p" });
     try std.testing.expectEqual(@as(usize, 0), prof.items.len);
+
+    // The model arrives as it is named, with a colon in the id and without.
+    for ([_]struct { agent.Run, []const u8, ?@import("args.zig").ThinkingLevel, bool }{
+        .{ .{ .id = "r", .prompt = "p", .model = "v/flash:0731" }, "v/flash:0731", null, false },
+        .{ .{ .id = "r", .prompt = "p", .model = "v/flash:0731:high", .private = true }, "v/flash:0731", .high, true },
+        .{ .{ .id = "r", .prompt = "p", .model = "v/plain", .private = true }, "v/plain", null, true },
+    }) |case| {
+        prof.clearRetainingCapacity();
+        try modelArgs(alloc, &prof, case[0]);
+        const got = try @import("args.zig").parse(prof.items);
+        try std.testing.expectEqualStrings(case[1], got.model.?);
+        try std.testing.expectEqual(case[2], got.model_thinking);
+        try std.testing.expectEqual(case[3], got.private);
+    }
 
     // The child's own parser takes the list: only the named built-ins remain.
     var cmd = try cli.parse(alloc, tmp.dir, &.{ "--tools", "read,grep", "--print", "hi" }, .{});

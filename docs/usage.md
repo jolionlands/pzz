@@ -95,6 +95,7 @@ flags does not matter.
 
 ```
     --model <MODEL>
+    --model-id <ID>
     --models <PATTERNS>
     --provider <PROVIDER>
     --api-key <KEY>

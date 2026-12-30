@@ -409,6 +409,35 @@ test "TAGS a tagged agent takes the next model when one refuses, and a private s
     try fx.refuse("return agent('eleven')", "model-tags.json cannot be read");
 }
 
+test "TAGS a message to an agent reaches the next model too, and a session that became private gives it no other" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.dirs.write("agent/model-tags.json", "{\"tags\":{\"slow\":[\"hub/refuses-late\",\"hub/waits\"]}}");
+    var lock: @import("model_tags.zig").Lock = .{};
+    fx.run.lock = &lock;
+    const args: subagents.SubagentArgs = .{ .agent = "scout", .task = "look", .model = "slow", .background = true };
+    const first = try testing.allocator.dupe(u8, try fx.run.spawnBackground(args));
+    defer testing.allocator.free(first);
+    try fx.run.steer(first, "look left");
+    const job = fx.run.findJob(first).?;
+    const deadline = iog.unixMilli() + 20_000;
+    while (!job.getState().terminal() and iog.unixMilli() < deadline) try iog.sleepNs(5 * std.time.ns_per_ms);
+    try testing.expectEqualStrings("heard: look left", job.result orelse job.err_msg orelse "nothing");
+    try testing.expectEqualStrings("hub/waits", job.model().?);
+    // The same once more, and the person says `/private` while it works.
+    const second = try testing.allocator.dupe(u8, try fx.run.spawnBackground(args));
+    defer testing.allocator.free(second);
+    lock.set(true);
+    try testing.expectEqual(@as(usize, 1), fx.run.openAgents());
+    try fx.run.steer(second, "look left");
+    const open = fx.run.findJob(second).?;
+    while (!open.getState().terminal() and iog.unixMilli() < deadline) try iog.sleepNs(5 * std.time.ns_per_ms);
+    try testing.expectEqual(subagents.JobState.err, open.getState());
+    try testing.expectEqualStrings("hub/refuses-late", open.model().?);
+    try testing.expectEqual(@as(usize, 0), fx.run.openAgents());
+}
+
 test "WORKFLOW the helpers count votes, scores and rounds" {
     var fx: Fixture = undefined;
     try fx.init();

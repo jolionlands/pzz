@@ -8,6 +8,10 @@ Look for the ways around the one place before you call it the only one. `--provi
 
 A state that protects something opens only on the person's word. Undo, a branch, a new session and a file that cannot be read all keep it closed.
 
+One process runs several sessions one after another: going to another project starts the run again with the first command line. State that protects something must not be set from it, only added to.
+
+When a child gets a name it did not get before, test it through the child's own command line. `--model vendor/flash:0731` is an error there, and a harness that skips the parser never shows it.
+
 Test both footers. The marker was right in pz's own one and missing in the one the Spark package brings.
 
 ## Use the same saved shortcut everywhere dictation can start

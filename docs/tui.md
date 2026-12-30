@@ -354,7 +354,10 @@ and of `agent()` in a workflow. `private strong` asks for both tags.
 
 Your session's own model comes first when it has the tags, then the others in
 the order of the file. When a model refuses the request, the agent starts again
-on the next one. It never takes a model without the tags.
+on the next one, with what you told it in between. It never takes a model
+without the tags. A model that is offline is not skipped: the agent fails and
+says so. The watchdog's launch rules judge the models behind a tag, and leave
+out those they block.
 
 ### Private sessions
 
@@ -366,11 +369,13 @@ keeps the session on models with the tag `private`, and the footer says so. pz
 checks it before each request, for your own turns, for summaries and for agents.
 A model without the tag gets nothing: the turn or the agent fails and says why.
 
-- `/private off` ends it. Nothing else does: not `/undo`, `/tree` or `/new`.
+- `/private off` ends it, and so does closing pz. Nothing else does: not
+  `/undo`, `/tree` or `/new`, and not a session in another project.
 - `pz --private` starts that way. A private session is private again when you
   open it later.
 - Agents that were already working keep their model. pz says how many there are.
-- Web, MCP and shell tools can still reach other services. Take those away with
+- Web, MCP and shell tools can still reach other services, and the tools of a
+  hub can start agents there on any model. Take those away with
   `--exclude-tools` when that matters.
 - What an earlier turn sent stays sent.
 

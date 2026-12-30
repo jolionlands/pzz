@@ -71,6 +71,11 @@ fn cut(text: []const u8) struct { name: []const u8, level: []const u8 } {
     return .{ .name = text, .level = "" };
 }
 
+/// Whether a model's text ends in a thinking level, the way `--model` takes it.
+pub fn hasLevel(text: []const u8) bool {
+    return cut(text).level.len != 0;
+}
+
 pub const Ask = struct {
     /// `provider/id` of the session. Empty when it is not known.
     own: []const u8,
@@ -156,6 +161,14 @@ pub const Lock = struct {
     /// What the file of the open session says.
     noted: std.atomic.Value(bool) = .init(false),
 
+    /// A run starts in this process. One process has several of them, one after
+    /// another, when the person goes to another project.
+    pub fn start(self: *Lock, private_run: bool, agent_dir: ?[]const u8) void {
+        self.agent_dir = agent_dir;
+        self.noted.store(false, .release);
+        if (private_run) self.set(true);
+    }
+
     /// Another session is open. It can lock pz, and never opens the lock: only
     /// the person does.
     pub fn opened(self: *Lock, is_marked: bool) void {
@@ -236,6 +249,7 @@ test "TAGS an agent runs on the session's model, a named one, or the tagged ones
     // A name that only looks like tags stays a name, and so does an id with a colon.
     try expectChoice(a, tags, .{ .own = own, .model = "fast-model" }, "fast-model");
     try expectChoice(a, tags, .{ .own = own, .model = "flash:0731" }, "flash:0731");
+    try testing.expect(!hasLevel("flash:0731") and hasLevel("flash:0731:high") and !hasLevel("flash"));
 }
 
 test "TAGS a private session never picks a model without the tag" {
@@ -276,6 +290,9 @@ test "TAGS the lock reads the file for each request and fails closed" {
     try testing.expect(try lock.blocks(a, "hub", "box/qwen") != null);
     lock.agent_dir = null;
     try testing.expect(try lock.blocks(a, "hub", "box/qwen") != null);
+    // Another project in the same process: its command line says nothing.
+    lock.start(false, null);
+    try testing.expect(lock.isOn() and lock.unsaved());
     lock.set(false);
     try testing.expect(try lock.blocks(a, "hub", "big") == null);
 }

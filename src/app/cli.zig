@@ -2407,6 +2407,7 @@ pub const help_text =
     \\      --no-session            Disable session persistence
     \\  -n, --name <NAME>           Set the session display name (trimmed)
     \\      --model <MODEL>         Override model id
+    \\      --model-id <ID>         The same for an id that has a colon, without a thinking level
     \\      --models <PATTERNS>     Comma-separated model cycle list, e.g. sonnet,haiku
     \\      --provider <PROVIDER>   Override provider id
     \\      --api-key <KEY>         API key for this run (never printed or logged)

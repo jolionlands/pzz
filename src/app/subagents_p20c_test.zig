@@ -1554,6 +1554,42 @@ test "P20-C a launch rule with action warn still launches and tells the user why
     try std.testing.expectEqual(@as(usize, 1), run.jobList().len);
 }
 
+test "TAGS a launch rule judges the models behind a tag, and /run says why a private session starts nothing" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.write("agent/agents/worker.md", "---\nname: worker\ndescription: Works\nmodel: fast\n---\nWork.\n");
+    try fixture.write("agent/model-tags.json", "{\"tags\":{\"fast\":[\"acme/m2\",\"hub/flash\"],\"bad\":[\"acme/m1\"],\"private\":[\"box/own\"]}}");
+    try rulesSettings(&fixture, "block");
+    var harness = cmds.Harness{ .mode = .echo };
+    var run = subagents.Run.init(fixture.alloc(), harness.spawner(), cmds.test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    run.agent_dirs = .{ .cwd = ctx.cwd, .agent_dir = ctx.agent_dir };
+    cmds.installLaunchRules(fixture.alloc(), ctx.cwd, ctx.agent_dir, &run);
+    try run.setOwnModel("hub", "big");
+    // The first one is denied, so the second one works, without a word.
+    const reply = try cmds.execute(ctx, .run, "worker write the file");
+    try expectContains(reply.text, "echo:write the file");
+    try std.testing.expect(std.mem.indexOf(u8, reply.text, "denied") == null);
+    try std.testing.expectEqualStrings("hub/flash", run.jobList()[0].model().?);
+    try std.testing.expectEqual(@as(usize, 1), run.jobList()[0].models.len);
+    // No other one is left: the rule answers.
+    try fixture.write("agent/agents/worker.md", "---\nname: worker\ndescription: Works\nmodel: bad\n---\nWork.\n");
+    try expectContains((try cmds.execute(ctx, .run, "worker write the file")).text, "launched with denied model 'acme/m1'");
+    // The reason of a private session reaches the person, in both ways to start.
+    var lock: @import("../core/model_tags.zig").Lock = .{};
+    lock.set(true);
+    run.lock = &lock;
+    try fixture.write("agent/agents/worker.md", "---\nname: worker\ndescription: Works\n---\nWork.\n");
+    for ([_][]const u8{ "worker write the file", "worker write the file --bg" }) |line| {
+        const refused = try cmds.execute(ctx, .run, line);
+        try std.testing.expect(refused.is_error);
+        try expectContains(refused.text, "This session is private, and hub/big is not tagged \"private\". Private models: box/own.");
+    }
+    try std.testing.expectEqual(@as(usize, 1), run.jobList().len);
+}
+
 test "P20-C a launch rule leaves an allowed role model alone" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

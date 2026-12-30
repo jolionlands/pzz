@@ -1072,23 +1072,6 @@ pub const Run = struct {
         return verdict;
     }
 
-    /// `applyWatchdogLaunchRules` (`rules.js:52-64`) before a child starts: a
-    /// `block` refuses the launch, a `warn` lets it go on and leaves its text
-    /// for the caller. The lookup frees any verdict nobody read, so a long run
-    /// keeps none.
-    fn checkRules(self: *Run, args: SubagentArgs) anyerror!void {
-        const rules = self.rules orelse return;
-        self.dropRuleVerdict();
-        const verdict = (rules.check_fn(rules.context, self.alloc, args.agentId(), args.model) catch return) orelse return;
-        self.mu.lock(iog.get()) catch {
-            self.alloc.free(verdict.text);
-            return error.LockFailed;
-        };
-        self.pending_rule = verdict;
-        self.mu.unlock(iog.get());
-        if (verdict.blocked) return error.LaunchRuleBlocked;
-    }
-
     fn dropRuleVerdict(self: *Run) void {
         self.mu.lockUncancelable(iog.get());
         const previous = self.pending_rule;
@@ -1467,51 +1450,92 @@ pub const Run = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return std.fmt.allocPrint(a, "\n\n{s} cannot be read ({s}).", .{ model_tags.file_name, @errorName(err) }),
         };
-        return model_tags.describe(a, tags, try self.ownModel(a), if (self.lock) |lock| lock.isOn() else false);
+        return model_tags.describe(a, tags, try self.ownModel(a), self.isLocked());
     }
 
-    /// The models a new agent may run on. A refusal is kept for the answer,
-    /// like the block of a launch rule.
-    fn chooseModels(self: *Run, a: Allocator, asked: ?[]const u8, locked: bool) ![]const ?[]const u8 {
-        const dir = if (self.agent_dirs) |dirs| dirs.agent_dir else null;
-        const why = if (model_tags.read(a, dir)) |tags| switch (try model_tags.choose(a, tags, .{ .own = try self.ownModel(a), .model = asked, .locked = locked })) {
-            .models => |list| return list,
-            .refused => |text| text,
-        } else |err| switch (err) {
+    fn isLocked(self: *const Run) bool {
+        return if (self.lock) |lock| lock.isOn() else false;
+    }
+
+    /// The models of an agent that asks for `asked`, before the launch rules.
+    pub fn modelsFor(self: *Run, a: Allocator, asked: ?[]const u8) Allocator.Error!model_tags.Choice {
+        const tags = model_tags.read(a, if (self.agent_dirs) |dirs| dirs.agent_dir else null) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => try std.fmt.allocPrint(a, "{s} cannot be read ({s}).", .{ model_tags.file_name, @errorName(err) }),
+            else => return .{ .refused = try std.fmt.allocPrint(a, "{s} cannot be read ({s}).", .{ model_tags.file_name, @errorName(err) }) },
+        };
+        return model_tags.choose(a, tags, .{ .own = try self.ownModel(a), .model = asked, .locked = self.isLocked() });
+    }
+
+    /// The models a new agent runs on: those the tags give and the launch rules
+    /// allow. The refusal, or the warning about the first one, is kept for
+    /// `takeRuleVerdict`.
+    fn chooseModels(self: *Run, a: Allocator, args: SubagentArgs) ![]const ?[]const u8 {
+        const list = switch (try self.modelsFor(a, args.model)) {
+            .models => |list| list,
+            .refused => |why| {
+                self.keepVerdict(.{ .blocked = true, .text = try self.alloc.dupe(u8, why) });
+                return error.LaunchRuleBlocked;
+            },
         };
         self.dropRuleVerdict();
-        const text = try self.alloc.dupe(u8, why);
-        self.mu.lockUncancelable(iog.get());
-        defer self.mu.unlock(iog.get());
-        self.pending_rule = .{ .blocked = true, .text = text };
-        return error.LaunchRuleBlocked;
+        const rules = self.rules orelse return list;
+        var out: std.ArrayListUnmanaged(?[]const u8) = .empty;
+        var first: ?RuleVerdict = null;
+        for (list) |name| {
+            const verdict = (rules.check_fn(rules.context, self.alloc, args.agentId(), name) catch null) orelse {
+                if (out.items.len == 0) if (first) |old| {
+                    self.alloc.free(old.text);
+                    first = null;
+                };
+                try out.append(a, name);
+                continue;
+            };
+            // A blocked one is left out. Its text is the answer when no other
+            // model is there; the warning of a later one is not worth a word.
+            const keep = first == null or (out.items.len == 0 and first.?.blocked and !verdict.blocked);
+            if (!verdict.blocked) try out.append(a, name);
+            if (keep) {
+                if (first) |old| self.alloc.free(old.text);
+                first = verdict;
+            } else self.alloc.free(verdict.text);
+        }
+        if (first) |verdict| self.keepVerdict(verdict);
+        return if (out.items.len == 0) error.LaunchRuleBlocked else out.toOwnedSlice(a);
     }
 
-    fn newJob(self: *Run, asked: SubagentArgs, background: bool, cancel: ?*tools.CancelSrc) !*Job {
+    fn keepVerdict(self: *Run, verdict: RuleVerdict) void {
+        self.dropRuleVerdict();
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        self.pending_rule = verdict;
+    }
+
+    fn newJob(self: *Run, args: SubagentArgs, background: bool, cancel: ?*tools.CancelSrc) !*Job {
         var scratch = std.heap.ArenaAllocator.init(self.alloc);
         defer scratch.deinit();
-        const locked = if (self.lock) |lock| lock.isOn() else false;
-        const models = try self.chooseModels(scratch.allocator(), asked.model, locked);
-        // The rules see the model the agent starts on.
-        var args = asked;
-        args.model = models[0];
-        // §6 R-15: the package checks its launch rules before the child starts
-        // (`rules.js:55-64`), so the block leaves no job behind.
-        try self.checkRules(args);
-        if (self.gate) |gate| {
-            if (!gate.allows(args.agentId())) return error.PolicyDenied;
-        }
-        if (self.launch_gate) |lg| {
-            if (lg.message(self.alloc) catch return error.OutOfMemory) |text| {
-                self.alloc.free(text);
-                return error.UsageBudgetExhausted;
+        var locked = false;
+        const models = while (true) {
+            locked = self.isLocked();
+            // §6 R-15: the package checks its launch rules before the child
+            // starts (`rules.js:55-64`), so the block leaves no job behind.
+            const list = try self.chooseModels(scratch.allocator(), args);
+            if (self.gate) |gate| {
+                if (!gate.allows(args.agentId())) return error.PolicyDenied;
             }
-        }
-        // The id and the job list are the run's: one lock for both, so two
-        // jobs never share an id.
-        self.mu.lock(iog.get()) catch return error.LockFailed;
+            if (self.launch_gate) |lg| {
+                if (lg.message(self.alloc) catch return error.OutOfMemory) |text| {
+                    self.alloc.free(text);
+                    return error.UsageBudgetExhausted;
+                }
+            }
+            // The id and the job list are the run's: one lock for both, so two
+            // jobs never share an id.
+            self.mu.lock(iog.get()) catch return error.LockFailed;
+            // `/private` came in between: choose again. From here on it counts
+            // this agent among those that already work (`openAgents`).
+            if (self.isLocked() == locked) break list;
+            self.mu.unlock(iog.get());
+        };
         defer self.mu.unlock(iog.get());
         // The call's own `usageBudget` gates this NEW launch against the
         // root's reported usage plus every child's; running jobs are kept.
@@ -1768,9 +1792,9 @@ fn applyOutput(alloc: Allocator, job: *Job, answer: []const u8) void {
 const Control = struct {
     run: *Run,
     job: *Job,
-    /// The message the run is sending to the child right now. It is owned
-    /// until the next one replaces it.
-    pending: ?[]u8 = null,
+    /// The messages this child got, the one it is getting now last. They are
+    /// kept for the child on the next model.
+    sent: std.ArrayListUnmanaged([]u8) = .empty,
     control: rpc.RunControl = .{ .vt = &Bind.vt },
 
     const Bind = rpc.RunControl.Bind(Control, isCanceled, takeSteer);
@@ -1782,19 +1806,29 @@ const Control = struct {
     fn takeSteer(self: *Control) ?[]const u8 {
         self.job.steer_mu.lockUncancelable(iog.get());
         defer self.job.steer_mu.unlock(iog.get());
-        self.freePending();
         if (self.job.steer_queue.items.len == 0) return null;
+        // Without the room to keep it, it stays in the queue for the next poll.
+        self.sent.ensureUnusedCapacity(self.run.alloc, 1) catch return null;
         const text = self.job.steer_queue.orderedRemove(0);
         self.job.steer_bytes -= text.len;
-        self.pending = text;
+        self.sent.appendAssumeCapacity(text);
         return text;
     }
 
-    fn freePending(self: *Control) void {
-        if (self.pending) |text| {
-            self.run.alloc.free(text);
-            self.pending = null;
-        }
+    /// Puts what this child got back, before what still waits. False without
+    /// the memory for it: then the job ends here and nothing is lost unseen.
+    fn sendAgain(self: *Control) bool {
+        self.job.steer_mu.lockUncancelable(iog.get());
+        defer self.job.steer_mu.unlock(iog.get());
+        self.job.steer_queue.insertSlice(self.run.alloc, 0, self.sent.items) catch return false;
+        for (self.sent.items) |text| self.job.steer_bytes += text.len;
+        self.sent.clearRetainingCapacity();
+        return true;
+    }
+
+    fn freeSent(self: *Control) void {
+        for (self.sent.items) |text| self.run.alloc.free(text);
+        self.sent.clearAndFree(self.run.alloc);
     }
 };
 
@@ -1887,26 +1921,28 @@ pub fn requestFor(profile: ChildProfile, job: *const Job) rpc.Request {
 /// tags. Nothing was done by then: the refusal is the answer to a first request.
 fn drive(run: *Run, job: *Job, control: *Control) Drive {
     if (control.isCanceled()) {
-        control.freePending();
+        control.freeSent();
         job.closeSteering(run.alloc);
         job.publish(.canceled);
         return .over;
     }
     const deadline = job.started_ms +| job.timeout_ms;
     if (iog.unixMilli() >= deadline) {
-        control.freePending();
+        control.freeSent();
         job.finishErr(run.alloc, error.Timeout);
         return .over;
     }
     var child = run.spawner.spawn(run.alloc, job.agent_id, run.policy_hash) catch |err| {
-        control.freePending();
+        control.freeSent();
         job.finishErr(run.alloc, err);
         return .over;
     };
     const outcome = attempt(run, job, control, &child, deadline);
     const at = job.model_at.load(.acquire);
     if (outcome.state == .err and at + 1 < job.models.len and !control.isCanceled() and
-        pi_errors.refusesRequest(outcome.message) and job.untouched())
+        pi_errors.refusesRequest(outcome.message) and job.untouched() and
+        // The session became private: no further model for one that is not.
+        (job.private or !run.isLocked()) and control.sendAgain())
     {
         child.deinit();
         job.model_at.store(at + 1, .release);
@@ -1936,7 +1972,7 @@ fn settle(run: *Run, job: *Job, control: *Control, child: *rpc.ChildProc, result
         else => message = std.fmt.allocPrint(run.alloc, "{s}: {s}", .{ outcome.code, outcome.message }) catch null,
     }
     job.closeSteering(run.alloc);
-    control.freePending();
+    control.freeSent();
     job.clearPreview(run.alloc);
     child.deinit();
     // §6 R-07: the child is gone, so its own watchdog gets the boundary
@@ -2472,13 +2508,13 @@ test "PZZ fleet closing a worker inbox frees queued and in-flight steering befor
     defer run.jobs.clearRetainingCapacity();
     defer job.closeSteering(a);
     var control = Control{ .run = &run, .job = &job };
-    defer control.freePending();
+    defer control.freeSent();
 
     for (0..64) |_| try run.steer(job.id, "short");
     try std.testing.expectError(error.SteerQueueFull, run.steer(job.id, "one more"));
     try std.testing.expectEqualStrings("short", control.takeSteer().?);
     job.closeSteering(a);
-    control.freePending();
+    control.freeSent();
     try std.testing.expect(control.pending == null);
     try std.testing.expectEqual(@as(usize, 0), job.steer_queue.capacity);
     try std.testing.expectEqual(@as(usize, 0), job.steer_bytes);

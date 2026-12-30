@@ -70,6 +70,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var seq: u32 = 2;
+    var held: ?struct { id: []const u8, refuses: bool } = null;
     const stdin_file = std.Io.File.stdin();
     // Match the RPC frame limit, including room for the newline delimiter.
     const stdin_buf = try alloc.alloc(u8, agent.max_frame_len + 1);
@@ -91,6 +92,11 @@ pub fn main(init: std.process.Init) !void {
                         continue;
                     }
                 }
+                // These two wait for a message of the person first.
+                if (mode == .scripted) if (run.model) |name| if (std.mem.endsWith(u8, name, "/refuses-late") or std.mem.endsWith(u8, name, "/waits")) {
+                    held = .{ .id = try alloc.dupe(u8, run.id), .refuses = std.mem.endsWith(u8, name, "/refuses-late") };
+                    continue;
+                };
                 switch (mode) {
                     .exit_on_run => return,
                     .silent => {
@@ -186,7 +192,18 @@ pub fn main(init: std.process.Init) !void {
                 });
                 seq += 1;
             },
-            .steer => |steer| {
+            .steer => |steer| if (held) |now| {
+                if (now.refuses) try writeFrame(alloc, &rpc.interface, seq, .{ .err = .{
+                    .id = now.id,
+                    .code = "provider",
+                    .message = "503: {\"message\":\"No providers with tools available\",\"type\":\"invalid_request_error\"}",
+                } }) else {
+                    try writeFrame(alloc, &rpc.interface, seq, .{ .out = .{ .id = now.id, .kind = .info, .text = try std.fmt.allocPrint(alloc, "heard: {s}", .{steer.text}) } });
+                    seq += 1;
+                    try writeFrame(alloc, &rpc.interface, seq, .{ .done = .{ .id = now.id, .stop = .done } });
+                }
+                seq += 1;
+            } else {
                 // P20: the parent hands the running child a message. The
                 // harness answers with the text it received, so a test can
                 // see that the steer reached the child.
