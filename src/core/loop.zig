@@ -2188,8 +2188,6 @@ pub const LoopCtx = struct {
         return true;
     }
 
-    /// `_isRetryableError` + `_prepareRetry` + the final-failure branch of `_handlePostAgentRun`
-    /// (`agent-session.js:787-805`, `:2248-2331`) for the response that just ended in error.
     /// How often a failed request is sent again. A server that says it cannot
     /// serve the request may only be short of a free provider for a moment, so
     /// it is asked twice more. The whole budget would hide the reason for minutes.
@@ -2198,6 +2196,8 @@ pub const LoopCtx = struct {
         return if (pi_errors.refusesRequest(text)) @min(all, 2) else all;
     }
 
+    /// `_isRetryableError` + `_prepareRetry` + the final-failure branch of `_handlePostAgentRun`
+    /// (`agent-session.js:787-805`, `:2248-2331`) for the response that just ended in error.
     fn waitForRetry(self: *LoopCtx, delay: f64, text: []const u8) !bool {
         const cfg = self.opts.pi_retry;
         if (cfg.retry_wait) |gate| gate.begin();

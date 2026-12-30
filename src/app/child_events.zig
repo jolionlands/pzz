@@ -178,9 +178,11 @@ pub fn retryWait(v: std.json.Value) ?RetryWait {
     return .{ .delay_ms = if (delay == .integer) delay.integer else 0, .reason = string(v, "errorMessage") orelse "" };
 }
 
-/// Whether a record ends such a wait for good, with an answer or without.
+/// Whether a record ends such a wait: the new answer starts, or the last try
+/// failed. `auto_retry_end` alone comes only after the whole answer.
 pub fn retryOver(v: std.json.Value) bool {
-    return std.mem.eql(u8, string(v, "type") orelse return false, "auto_retry_end");
+    const typ = string(v, "type") orelse return false;
+    return std.mem.eql(u8, typ, "turn_start") or std.mem.eql(u8, typ, "auto_retry_end");
 }
 
 /// The tokens of the provider request a record closes: what it read, cached or

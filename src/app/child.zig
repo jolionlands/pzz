@@ -921,7 +921,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
         var answer: std.ArrayListUnmanaged(u8) = .fromOwnedSlice(turn.text);
         defer answer.deinit(turn_alloc);
         if (turn.err orelse if (turn.failed) answer.items else null) |message| {
-            channel.send(.{ .usage = .{ .id = req.id, .usage = turn.usage } }) catch |e| dieOn("send the usage frame", e);
+            if (turn.failed) channel.send(.{ .usage = .{ .id = req.id, .usage = turn.usage } }) catch |e| dieOn("send the usage frame", e);
             channel.sendError(req.id, "child_failed", message) catch |e| dieOn("report a failed run", e);
             continue;
         }
@@ -937,7 +937,7 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
             };
             defer turn_alloc.free(steered.text);
             if (steered.err orelse if (steered.failed) steered.text else null) |message_text| {
-                channel.send(.{ .usage = .{ .id = req.id, .usage = steered.usage } }) catch |e| dieOn("send the usage frame", e);
+                if (steered.failed) channel.send(.{ .usage = .{ .id = req.id, .usage = steered.usage } }) catch |e| dieOn("send the usage frame", e);
                 channel.sendError(req.id, "child_failed", message_text) catch |e| dieOn("report a failed steer", e);
                 break;
             }
@@ -1589,6 +1589,7 @@ test "RETRY a child that waits to ask again says so, with the reason" {
     stream.report = true;
     try stream.writer.writeAll("{\"type\":\"auto_retry_end\",\"success\":true,\"attempt\":1}\n" ++
         "{\"type\":\"auto_retry_start\",\"attempt\":2,\"maxAttempts\":8,\"delayMs\":3200,\"errorMessage\":\"503: {\\\"message\\\":\\\"All lanes are busy\\\",\\\"type\\\":\\\"api_error\\\"}\"}\n" ++
+        "{\"type\":\"turn_start\"}\n" ++
         "{\"type\":\"auto_retry_end\",\"success\":true,\"attempt\":2}\n");
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, w.buffered(), "\n"), '\n');
     for ([_]agent.Activity{ .{ .tool = agent.Activity.retrying, .detail = "in 4s: All lanes are busy" }, .{} }) |expected| {
