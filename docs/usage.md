@@ -219,6 +219,7 @@ The TUI answers these itself. `/help` prints the same list.
 |---|---|
 | `/help` | Show the command list. |
 | `/session` | Show the session file, id and message counts. |
+| `/goal [text]` | Keep working until a goal is reached. `/goal pause`, `resume`, `edit` and `clear` control it. See [Goals](tui.md#goals). |
 | `/settings [search]` | Open preferences. In a Pi profile, `/settings cursor` finds cursor settings. You can also paste a search or use a settings.json key such as `terminal.clearOnShrink`. Enter saves the selected value to your profile. Native mode offers session toggles. Esc returns to the prompt. |
 | `/model [id]` | Open the model picker, or set the model. |
 | `/provider <id>` | Set or show the provider. |

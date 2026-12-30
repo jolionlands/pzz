@@ -5232,6 +5232,297 @@ fn savedWorkflow(stop: bool) !void {
     try std.testing.expect(std.mem.indexOf(u8, over, if (stop) "a draft" else "Workflow \"survey\" finished (2 agents, ") != null);
 }
 
+/// A profile whose model works on a goal: its first turn only starts, and the
+/// second one shows that the goal is reached.
+const goal_provider =
+    "req=$(cat); " ++
+    "if printf '%s' \"$req\" | grep -q 'This is turn 2'; then " ++
+    "printf 'text:All checked. \\ntext:GOAL REACHED: it says forty-two\\nstop:done\\n'; " ++
+    "elif printf '%s' \"$req\" | grep -q 'The user set a goal'; then " ++
+    "sleep 1; printf 'text:I made a start\\nstop:done\\n'; " ++
+    "else printf 'text:plain answer\\nstop:done\\n'; fi";
+
+test "GOAL PTY: a goal starts the next turn by itself until the model shows that it is reached" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "/goal\r" },
+        .{ .wait_for = .{ .text = "No goal is set.", .visible = true } },
+        .{ .inject = "/goal Make it say forty-two\r" },
+        .{ .wait_for = .{ .text = "Goal  Make it say forty-two", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "keepdraft" },
+        .{ .wait_for = .{ .text = "Goal, turn 2", .visible = true, .timeout_ms = 10000 } },
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 10000 } },
+        .{ .sleep = 700 },
+        .{ .snapshot = "reached" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider }, &steps);
+    defer out.deinit(alloc);
+    const grid = out.snapshots[0].grid;
+    errdefer std.debug.print("{s}\n", .{grid});
+    for ([_][]const u8{ "\u{25b8} Goal set: Make it say forty-two", "I made a start", "\u{25b8} Goal, turn 2", "\u{2713} Goal reached \u{b7} 2 turns \u{b7} ", "it says forty-two", "keepdraft" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, grid, part) != null);
+    // It ends there, and the row above the editor is gone.
+    for ([_][]const u8{ "turn 3", "Goal  Make it" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, grid, part) == null);
+}
+
+/// A model that answers by the number of its request, so that a test can talk in
+/// between. `answers` are the lines of a `case`.
+fn talkingGoal(answers: []const u8, steps: []const InteractiveStep, saved: ?*std.ArrayListUnmanaged(u8)) !InteractiveOut {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 44);
+    defer ux11RestoreScreen();
+    const provider_cmd = try std.fmt.allocPrint(alloc, "cat >/dev/null; echo x >> {s}/n; case $(wc -l < {s}/n | tr -d ' ') in {s} *) printf 'text:extra turn\\nstop:done\\n';; esac", .{ home, home, answers });
+    defer alloc.free(provider_cmd);
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--provider-cmd", provider_cmd }, steps);
+    errdefer out.deinit(alloc);
+    // The session files, one after another.
+    if (saved) |list| {
+        var dir = try tmp.dir.openDir(iog.get(), "profile/sessions", .{ .iterate = true });
+        defer dir.close(iog.get());
+        var walk = try dir.walk(alloc);
+        defer walk.deinit();
+        while (try walk.next(iog.get())) |entry| {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".jsonl")) continue;
+            const text = try dir.readFileAlloc(iog.get(), entry.path, alloc, .limited(1 << 20));
+            defer alloc.free(text);
+            try list.appendSlice(alloc, text);
+        }
+    }
+    return out;
+}
+
+test "GOAL PTY: words in between are answered, an answer lets a blocked goal go on, and /new has none" {
+    const alloc = std.testing.allocator;
+    var saved: std.ArrayListUnmanaged(u8) = .empty;
+    defer saved.deinit(alloc);
+    var out = try talkingGoal(
+        "1) sleep 2; printf 'text:one step\\nstop:done\\n';; " ++
+            "2) printf 'text:It is noon\\nstop:done\\n';; " ++
+            "3) printf 'text:GOAL BLOCKED: the key\\nstop:done\\n';; " ++
+            "4) printf 'text:Thanks for the key\\nstop:done\\n';; " ++
+            "5) printf 'text:GOAL REACHED: it is open\\nstop:done\\n';; " ++
+            "6) sleep 3; printf 'text:second goal\\nstop:done\\n';;",
+        &.{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            // The first line of a new session is a goal.
+            .{ .inject = "/goal Open the box\r" },
+            .{ .wait_for = .{ .text = "Goal  Open the box", .visible = true, .timeout_ms = 8000 } },
+            .{ .inject = "what time is it\r" },
+            .{ .wait_for = .{ .text = "The goal needs you: the key", .visible = true, .timeout_ms = 15000 } },
+            .{ .sleep = 1200 },
+            .{ .snapshot = "blocked" },
+            .{ .inject = "it is 7\r" },
+            .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 10000 } },
+            .{ .snapshot = "reached" },
+            .{ .inject = "/goal Second thing\r" },
+            .{ .wait_for = .{ .text = "Goal  Second thing", .visible = true, .timeout_ms = 8000 } },
+            .{ .sleep = 300 },
+            .{ .inject = "\x1b" },
+            .{ .wait_for = .{ .text = "Goal paused: You stopped it.", .visible = true, .timeout_ms = 8000 } },
+            .{ .inject = "/new\r" },
+            .{ .sleep = 1200 },
+            .{ .inject = "/goal\r" },
+            .{ .wait_for = .{ .text = "No goal is set.", .visible = true, .timeout_ms = 8000 } },
+            .{ .snapshot = "new" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 900 },
+        },
+        &saved,
+    );
+    defer out.deinit(alloc);
+    errdefer for (out.snapshots) |shot| std.debug.print("== {s}\n{s}\n", .{ shot.label, shot.grid });
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "It is noon") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Goal needs you  Open the box") != null);
+    // Blocked means that nothing goes on by itself.
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Thanks") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "Thanks for the key") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[2].grid, "Goal paused  Second") == null);
+    // The goal of a turn stands before the message that waited for its end.
+    const turn = std.mem.indexOf(u8, saved.items, "\"state\":\"active\",\"goal\":\"Open the box\",\"note\":\"\",\"turns\":1") orelse return error.TurnNotSaved;
+    const waited = std.mem.indexOf(u8, saved.items, "what time is it") orelse return error.MessageNotSaved;
+    try std.testing.expect(turn < waited);
+}
+
+test "GOAL PTY: a goal that is set while a turn runs survives leaving pz at once" {
+    const alloc = std.testing.allocator;
+    var saved: std.ArrayListUnmanaged(u8) = .empty;
+    defer saved.deinit(alloc);
+    var out = try talkingGoal(
+        "1) printf 'text:hello there\\nstop:done\\n';; " ++
+            "2) sleep 20; printf 'text:late\\nstop:done\\n';;",
+        &.{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "hi\r" },
+            .{ .wait_for = .{ .text = "hello there", .visible = true, .timeout_ms = 10000 } },
+            .{ .inject = "take your time\r" },
+            .{ .wait_for = .{ .text = "escape to stop", .visible = true, .timeout_ms = 8000 } },
+            // The text stands below the command.
+            .{ .inject = "\x1b[200~/goal\nOnly while it runs\x1b[201~" },
+            .{ .sleep = 300 },
+            .{ .inject = "\r" },
+            .{ .wait_for = .{ .text = "Goal set: Only while it runs", .visible = true, .timeout_ms = 8000 } },
+            .{ .snapshot = "set" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 1500 },
+        },
+        &saved,
+    );
+    defer out.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, saved.items, "\"goal\":\"Only while it runs\"") != null);
+}
+
+test "GOAL PTY: a goal is changed, paused and dropped while a turn runs" {
+    const alloc = std.testing.allocator;
+    var out = try talkingGoal(
+        "1) sleep 5; printf 'text:GOAL REACHED: the first\\nstop:done\\n';; " ++
+            "2) sleep 4; printf 'text:a step\\nstop:done\\n';;",
+        &.{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/goal First\r" },
+            .{ .wait_for = .{ .text = "Goal  First", .visible = true, .timeout_ms = 8000 } },
+            .{ .inject = "/goal edit\r" },
+            .{ .wait_for = .{ .text = "/goal First", .visible = true } },
+            .{ .inject = " and second\r" },
+            .{ .wait_for = .{ .text = "Goal set: First and second", .visible = true } },
+            .{ .wait_for = .{ .text = "It starts when this turn ends.", .visible = true } },
+            // The turn of the first goal ends, and the second one gets its own.
+            .{ .wait_for = .{ .text = "GOAL REACHED: the first", .visible = true, .timeout_ms = 15000 } },
+            .{ .sleep = 500 },
+            .{ .inject = "/goal Pause\r" },
+            .{ .wait_for = .{ .text = "This turn still ends.", .visible = true } },
+            .{ .wait_for = .{ .text = "a step", .visible = true, .timeout_ms = 8000 } },
+            .{ .sleep = 1000 },
+            .{ .snapshot = "paused" },
+            .{ .inject = "/goal clear\r" },
+            .{ .wait_for = .{ .text = "Goal dropped.", .visible = true } },
+            .{ .snapshot = "dropped" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 900 },
+        },
+        null,
+    );
+    defer out.deinit(alloc);
+    errdefer for (out.snapshots) |shot| std.debug.print("== {s}\n{s}\n", .{ shot.label, shot.grid });
+    const paused = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, paused, "Goal reached") == null);
+    try std.testing.expect(std.mem.indexOf(u8, paused, "Goal paused  First and second") != null);
+    try std.testing.expect(std.mem.indexOf(u8, paused, "extra turn") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "Goal paused  First") == null);
+}
+
+test "GOAL PTY: a goal on the command line starts the work" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 20000 } },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "cwd/spec.md", .data = "forty-two\n" });
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider, "@spec.md", "/goal Make it say forty-two" }, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "The files go with your next message.") != null);
+    // Print mode has nobody to start the next turn.
+    const refused = [_]InteractiveStep{ .{ .wait_for = .{ .text = "a goal works on the screen only", .timeout_ms = 10000 } }, .{ .sleep = 200 } };
+    var printed = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider, "-p", "/goal Make it say forty-two" }, &refused);
+    defer printed.deinit(alloc);
+}
+
+test "GOAL PTY: Esc pauses a goal, it is still there in the opened session, and it goes on when told" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const first = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "plain answer", .timeout_ms = 10000 } },
+        .{ .inject = "/goal Make it say forty-two\r" },
+        .{ .wait_for = .{ .text = "Goal  Make it say forty-two", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 300 },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "Goal paused: You stopped it.", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 1500 },
+        .{ .snapshot = "paused" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    {
+        var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--provider-cmd", goal_provider }, &first);
+        defer out.deinit(alloc);
+        const grid = out.snapshots[0].grid;
+        errdefer std.debug.print("{s}\n", .{grid});
+        try std.testing.expect(std.mem.indexOf(u8, grid, "\u{25b8} Goal paused  Make it say forty-two") != null);
+        try std.testing.expect(std.mem.indexOf(u8, grid, "Goal, turn 2") == null);
+    }
+    const again = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Goal paused  Make it say forty-two", .visible = true, .timeout_ms = 15000 } },
+        .{ .sleep = 1500 },
+        .{ .snapshot = "opened" },
+        .{ .inject = "/goal resume\r" },
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 12000 } },
+        .{ .snapshot = "reached" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--continue", "--provider-cmd", goal_provider }, &again);
+    defer out.deinit(alloc);
+    errdefer for (out.snapshots) |shot| std.debug.print("{s}\n", .{shot.grid});
+    // Opening a session starts no work.
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Goal, turn") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "it says forty-two") != null);
+}
+
 test "PZZ fleet PTY live background F6 opens in a draft, inspects and follows completion" {
     try pzzLiveFleet(.background);
 }

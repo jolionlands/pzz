@@ -45,4 +45,5 @@ pub const agent = @import("core/agent.zig");
 pub const subagents = @import("core/subagents.zig");
 pub const agent_stat = @import("core/agent_stat.zig");
 pub const workflow = @import("core/workflow.zig");
+pub const goal = @import("core/goal.zig");
 pub const watcher = @import("core/watcher.zig");

@@ -216,6 +216,7 @@ test "WORKFLOW no more agents work at once than asked, and a stop ends them all"
         try iog.sleepNs(5 * std.time.ns_per_ms);
     } else return error.NeverStarted;
     try testing.expectEqual(@as(u64, 2), fx.run.spawnCount());
+    try testing.expect(fx.run.works());
     // The agents are the workflow's: `bg_wait` waits for the workflow.
     const ctx = plugin.Ctx{ .alloc = testing.allocator, .subagents = &fx.run };
     const short = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"id\":\"workflow-1\",\"timeoutMs\":30}", .{});
@@ -238,6 +239,7 @@ test "WORKFLOW no more agents work at once than asked, and a stop ends them all"
     try testing.expect(std.mem.indexOf(u8, late.text, "workflow-1: Workflow \"long\" was stopped (2 agents, ") != null);
     try testing.expectEqual(workflow.FlowState.stopped, flow.getState());
     for (fx.run.jobList()) |job| try testing.expect(job.getState().terminal());
+    try testing.expect(!fx.run.works());
 }
 
 test "WORKFLOW agents wait for the session's limit of agents, and a limit of none is an error" {

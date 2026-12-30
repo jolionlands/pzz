@@ -51,6 +51,8 @@ pub const Panels = struct {
     last_err: std.ArrayListUnmanaged(u8) = .empty,
     plan_label: []u8 = &.{},
     plan_widget: []u8 = &.{},
+    /// The row of `/goal` above the editor. Without a head there is none.
+    goal: Goal = .{},
     cwd: []const u8 = "",
     branch: []const u8 = "",
     /// The session name (`/name`, `--name`): pi appends " • <name>" to the
@@ -175,6 +177,7 @@ pub const Panels = struct {
     pub fn deinit(self: *Panels) void {
         if (self.plan_label.len != 0) self.alloc.free(self.plan_label);
         if (self.plan_widget.len != 0) self.alloc.free(self.plan_widget);
+        self.freeGoal();
         if (self.session_name.len != 0) self.alloc.free(self.session_name);
         for (self.rows.items) |row| {
             self.alloc.free(row.id);
@@ -461,7 +464,32 @@ pub const Panels = struct {
         self.plan_widget = next_widget;
     }
 
+    pub const Goal = struct { head: []const u8 = "", text: []const u8 = "", tail: []const u8 = "" };
+
+    pub fn setGoal(self: *Panels, goal: Goal) !void {
+        const text = try std.mem.concat(self.alloc, u8, &.{ goal.head, goal.text, goal.tail });
+        self.freeGoal();
+        const at = goal.head.len + goal.text.len;
+        self.goal = .{ .head = text[0..goal.head.len], .text = text[goal.head.len..at], .tail = text[at..] };
+    }
+
+    /// The three texts are one allocation that starts at `head`.
+    fn freeGoal(self: *Panels) void {
+        const len = self.goal.head.len + self.goal.text.len + self.goal.tail.len;
+        self.alloc.free(self.goal.head.ptr[0..len]);
+        self.goal = .{};
+    }
+
+    /// The steps of a plan and the row of the goal.
     pub fn planHeight(self: *const Panels, height: usize) usize {
+        const steps = self.stepsHeight(height);
+        if (self.goal.head.len == 0) return steps;
+        // The chat keeps a row, whatever stands below it.
+        const taken: usize = if (height >= 6) 4 else if (height >= 5) 3 else return steps;
+        return steps + @intFromBool(height > taken + 1 + steps + 1);
+    }
+
+    fn stepsHeight(self: *const Panels, height: usize) usize {
         if (self.plan_widget.len == 0) return 0;
         const footer: usize = if (height >= 6) 2 else if (height >= 4) 1 else 0;
         const borders: usize = if (height >= 5) 2 else 0;
@@ -472,12 +500,37 @@ pub const Panels = struct {
     pub fn renderPlan(self: *const Panels, frm: *frame.Frame, rect: Rect) RenderError!void {
         const x_end = try rect.endX(frm);
         _ = try rect.endY(frm);
+        const steps = if (self.goal.head.len != 0) rect.h -| 1 else rect.h;
+        if (steps < rect.h) try self.renderGoal(frm, rect.x, x_end, rect.y + steps);
         var lines = std.mem.splitScalar(u8, self.plan_widget, '\n');
-        for (0..rect.h) |row| {
+        for (0..steps) |row| {
             const line = lines.next() orelse break;
             var x = rect.x;
             try writePart(frm, rect.x, &x, x_end, rect.y + row, line, theme.get().style(.dim, .{}));
         }
+    }
+
+    ///  ▸ Goal  Make the tests green                             turn 4 · 12m
+    fn renderGoal(self: *const Panels, frm: *frame.Frame, left: usize, x_end: usize, y: usize) RenderError!void {
+        const quiet = theme.get().style(.dim, .{});
+        const tail = std.unicode.utf8CountCodepoints(self.goal.tail) catch self.goal.tail.len;
+        // A narrow terminal keeps what the goal is.
+        const right = if (x_end - left >= self.goal.head.len + tail + 16) x_end - tail - 1 else x_end;
+        var x = left + 1;
+        try writePart(frm, left, &x, right, y, self.goal.head, .{ .fg = theme.get().accent, .bold = true });
+        x += 2;
+        const room = (right -| 2) -| x;
+        const shown = try clipCols(self.goal.text, room);
+        if (shown.len == self.goal.text.len) {
+            try writePart(frm, left, &x, right, y, shown, .{});
+        } else if (room > 1) {
+            const cut = std.mem.trimEnd(u8, try clipCols(self.goal.text, room - 1), " ");
+            try writePart(frm, left, &x, right, y, cut, .{});
+            try writePart(frm, left, &x, right, y, "\u{2026}", .{});
+        }
+        if (right == x_end) return;
+        x = right;
+        try writePart(frm, left, &x, x_end, y, self.goal.tail, quiet);
     }
 
     /// Render the footer the way pi's `FooterComponent` does:
