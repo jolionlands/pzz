@@ -170,7 +170,7 @@ test "P20 the two tools carry the package's names, schemas and descriptions" {
     try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "{\"action\":\"list\"}") != null);
     for ([_][]const u8{ "workflow", "chain", "lane", "mission", "schedule" }) |word|
         try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, word) == null);
-    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "Wait for background subagent jobs") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "Wait for background jobs") != null);
     try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "{ all: true }") != null);
 
     try std.testing.expectEqualStrings("Start agents only when the user or the project instructions ask for them.", subagents.subagent_prompt_guidelines[0]);
@@ -949,7 +949,9 @@ test "PZZ fleet native worker schema declares the actual background default and 
     const parsed = try std.json.parseFromSlice(std.json.Value, a, subagents.subagent_schema_json, .{});
     defer parsed.deinit();
     const fields = parsed.value.object.get("properties").?.object;
-    for (subagents.supported_subagent_fields) |field| try std.testing.expect(fields.contains(field));
+    // `maxRuntimeMs` is taken as another name of `timeoutMs`, and the model is told one name.
+    for (subagents.supported_subagent_fields) |field|
+        try std.testing.expectEqual(!std.mem.eql(u8, field, "maxRuntimeMs"), fields.contains(field));
     try std.testing.expect(!fields.contains("workflowScript"));
     try std.testing.expect(std.mem.indexOf(u8, fields.get("async").?.object.get("description").?.string, "default false") != null);
     const waiter = try std.json.parseFromSlice(std.json.Value, a, subagents.bg_wait_schema_json, .{});

@@ -82,8 +82,8 @@ pub const subagent_prompt_guidelines = [_][]const u8{
 
 /// The description of the `bg_wait` tool: the three fields pz acts on.
 pub const bg_wait_description =
-    \\Wait for background subagent jobs (started with async:true) and return their outcome.
-    \\{ id: "subagent-1" } waits for that job; { all: true } waits for every background job of this session. timeoutMs (at most 30 minutes, default 30 minutes) stops the wait; the jobs keep running and the answer says which are still active.
+    \\Wait for background jobs and return their outcome: a `subagent` started with async:true, or a `workflow` started with background:true.
+    \\{ id: "subagent-1" } or { id: "workflow-1" } waits for that job; { all: true } waits for every background job of this session. timeoutMs (at most 30 minutes, default 30 minutes) stops the wait; the jobs keep running and the answer says which are still active.
 ;
 
 /// The parameter schema of `subagent`: the fields pz acts on
@@ -107,7 +107,7 @@ pub const subagent_schema_json =
 /// (`supported_bg_wait_fields`).
 pub const bg_wait_schema_json =
     \\{"type":"object","properties":{
-    \\"id":{"description":"Job id from an async:true subagent call, e.g. subagent-1. Omit it to wait for every background job.","type":"string"},
+    \\"id":{"description":"The id that the start returned, e.g. subagent-1 or workflow-1. Omit it to wait for every background job.","type":"string"},
     \\"all":{"description":"Wait for every background job of this session to finish.","type":"boolean"},
     \\"timeoutMs":{"minimum":1,"description":"Give up waiting after this many milliseconds (the jobs keep running). Default and maximum 1800000 (30 minutes).","type":"integer"}
     \\}}
