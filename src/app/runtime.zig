@@ -8643,7 +8643,16 @@ fn runTui(
         const init_startup = init_refusal == null and init_expanded == null and is_tty and
             std.mem.eql(u8, slashCommandName(prompt) orelse "", "startup");
         if (init_startup) try runStartupCmd(alloc, &ui, pol.allowsCmd("startup"), home, contextOpts(&run_cmd), resource_cmds.skills, startup_details);
-        const cmd: CmdRes = if (init_refusal != null or init_startup) .handled else if (init_expanded != null) .unhandled else try handleSlashCommandWithStore(
+        // `pz "/goal ..."`: the loop below starts the work.
+        const init_goal = init_refusal == null and init_expanded == null and is_tty and
+            std.mem.eql(u8, slashCommandName(prompt) orelse "", "goal");
+        if (init_goal) {
+            if (pol.allowsCmd("goal")) {
+                try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, slashArgument(prompt), false);
+                try tools_rt.goal.save(store, sid.*, iog.unixMilli());
+            } else try ui.tr.infoText("blocked by policy: /goal");
+        }
+        const cmd: CmdRes = if (init_refusal != null or init_startup or init_goal) .handled else if (init_expanded != null) .unhandled else try handleSlashCommandWithStore(
             store,
             .{
                 .ui = &ui,

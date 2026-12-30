@@ -238,7 +238,6 @@ pub const Control = struct {
             .blocked => .blocked,
             .reached => .reached,
         };
-        if (record.state == .active) out.note.set("The session was closed.");
         return out;
     }
 
@@ -306,13 +305,25 @@ fn verdict(text: []const u8) ?Verdict {
             if (!reached and !std.mem.startsWith(u8, line[from..], "BLOCKED")) continue;
             const rest = std.mem.trimStart(u8, line[from + "REACHED".len ..], "*_` ");
             if (rest.len != 0 and rest[0] != ':') continue;
-            const why = std.mem.trim(u8, if (rest.len == 0) rest else rest[1..], dressing);
+            const why = undressed(if (rest.len == 0) rest else rest[1..]);
             // The template itself is no verdict.
             if (std.mem.startsWith(u8, why, "<what")) continue;
             found = .{ .reached = reached, .why = why };
         }
     }
     return found;
+}
+
+/// A text without the half of a Markdown pair that the cut left at its start or
+/// its end. A whole pair in it stays.
+fn undressed(text: []const u8) []const u8 {
+    var out = std.mem.trim(u8, text, " \t\r");
+    for ([_][]const u8{ "**", "`" }) |mark| {
+        if (std.mem.count(u8, out, mark) % 2 == 0) continue;
+        if (std.mem.endsWith(u8, out, mark)) out = out[0 .. out.len - mark.len] else if (std.mem.startsWith(u8, out, mark)) out = out[mark.len..];
+        out = std.mem.trim(u8, out, " \t\r");
+    }
+    return out;
 }
 
 /// The end of the answer that is being written: what comes after the last tool
@@ -392,10 +403,39 @@ test "GOAL Esc, a failure, turns without a tool and the limit pause it, and an a
     try testing.expect(!goal.due());
 }
 
+test "GOAL a session keeps the goal of its branch, and an opened one waits" {
+    const alloc = testing.allocator;
+    const text =
+        \\{"type":"session","version":3,"id":"s","timestamp":"2026-12-30T00:00:00.000Z","cwd":"/w"}
+        \\{"type":"custom","id":"a1","parentId":null,"timestamp":"2026-12-30T00:00:01.000Z","customType":"pz-goal","data":{"state":"active","goal":"first","note":"","turns":3,"ms":65000}}
+        \\{"type":"custom","id":"b1","parentId":"a1","timestamp":"2026-12-30T00:00:02.000Z","customType":"pz-goal","data":{"state":"none","goal":"","note":"","turns":0,"ms":0}}
+        \\{"type":"custom","id":"c1","parentId":"a1","timestamp":"2026-12-30T00:00:03.000Z","customType":"pz-goal","data":{"state":"blocked","goal":"second","note":"a key","turns":4,"ms":1,"later":[1]}}
+        \\{"type":"custom","id":"d1","parentId":"c1","timestamp":"2026-12-30T00:00:04.000Z","customType":"pz-goal","data":{"state":"dreaming","goal":"third"}}
+        \\
+    ;
+    var doc = try pi_format.parseSession(alloc, text);
+    defer doc.deinit();
+    const Case = struct { leaf: ?[]const u8, goal: []const u8, state: State = .paused };
+    for ([_]Case{ .{ .leaf = "a1", .goal = "first" }, .{ .leaf = "b1", .goal = "" }, .{ .leaf = "c1", .goal = "second", .state = .blocked }, .{ .leaf = "d1", .goal = "" }, .{ .leaf = null, .goal = "" } }) |case| {
+        var goal = try Control.restored(alloc, &doc, case.leaf);
+        defer goal.deinit();
+        try testing.expectEqualStrings(case.goal, goal.text);
+        try testing.expectEqual(case.state, goal.state);
+        try testing.expect(!goal.due() and !goal.unsaved);
+    }
+    try testing.expectError(error.UnknownEntry, Control.restored(alloc, &doc, "zz"));
+}
+
 test "GOAL the marks are read with Markdown around them, and the template is none" {
     for ([_][]const u8{ "GOAL REACHED", "> GOAL REACHED: ok", "### GOAL REACHED: ok", "`GOAL REACHED: ok`", "**GOAL REACHED**: ok", "All checked. GOAL REACHED: ok", "Done! **GOAL REACHED:** ok", "GOAL BLOCKED: a\nGOAL REACHED: ok" }) |text|
         try testing.expect(verdict(text).?.reached);
-    try testing.expectEqualStrings("a key", verdict("- GOAL BLOCKED: a key  ").?.why);
+    for ([_][2][]const u8{
+        .{ "- GOAL BLOCKED: a key  ", "a key" },
+        .{ "GOAL REACHED: `zig build test` says **12 of 12**", "`zig build test` says **12 of 12**" },
+        .{ "`GOAL REACHED: all pass`", "all pass" },
+        .{ "**GOAL REACHED: `a` and `b` pass**", "`a` and `b` pass" },
+        .{ "**GOAL REACHED:** done", "done" },
+    }) |case| try testing.expectEqualStrings(case[1], verdict(case[0]).?.why);
     for ([_][]const u8{ "", "goal reached: small letters", "The GOAL REACHED: line", "I will end with GOAL REACHED: when all pass.", "GOAL REACHEDX", "`GOAL REACHED: <what proves it>`", "GOAL REACHED soon" }) |text|
         try testing.expect(verdict(text) == null);
 }

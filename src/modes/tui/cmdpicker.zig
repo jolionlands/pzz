@@ -2148,8 +2148,8 @@ test "UX09 pi-profile slash picker renders pi's columns and counter" {
     try std.testing.expectEqual(@as(u21, '('), (try frm.cell(2, 8)).cp);
     try std.testing.expectEqual(@as(u21, '1'), (try frm.cell(3, 8)).cp);
     try std.testing.expectEqual(@as(u21, '3'), (try frm.cell(5, 8)).cp);
-    // 30 rows including the local dictation command.
-    try std.testing.expectEqual(@as(u21, '0'), (try frm.cell(6, 8)).cp);
+    // 31 rows including the local dictation command.
+    try std.testing.expectEqual(@as(u21, '1'), (try frm.cell(6, 8)).cp);
     // The selected row is pi's accent; the description is muted.
     try std.testing.expect(std.meta.eql(t.accent, (try frm.cell(2, 3)).style.fg));
     try std.testing.expect(std.meta.eql(t.accent, (try frm.cell(17, 3)).style.fg));

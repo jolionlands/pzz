@@ -1958,3 +1958,13 @@ Show a wait as a wait, with its reason. Pass the server's words up through every
 Test the odd value end to end. "Return a list nested 300 deep" found text that outlived the engine it came from. The review had read past it.
 
 Check the layout of a shared file against the package that is installed, not against one file in the profile. The one saved workflow at hand had been written by hand.
+
+## Goals (2026-12-30)
+
+Let the model end a loop with a line of text when the loop is the only one that reads it. `/goal` needs no tool, so the tool list and the prompt cache stay as they are, and a run without a goal hears nothing of it.
+
+Read such a line as models write it: at the end of a sentence, in bold, in backticks. Do not read a sentence about the line.
+
+Give every loop that starts turns by itself a way to stop: Esc, a failure, turns that move nothing, and a number. Say on the screen why it stopped and what goes on.
+
+Opening a session starts no work. What was active is shown, and waits.

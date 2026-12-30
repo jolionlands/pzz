@@ -243,6 +243,8 @@ A row above the editor shows the goal, its turn and the time it took:
 | `/goal edit` | Put the goal into the editor |
 | `/goal clear` | Drop it |
 
+`pz "/goal <text>"` starts pz with a goal.
+
 You can write messages in between. They are answered first, and then the work
 on the goal goes on.
 

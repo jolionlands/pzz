@@ -5282,6 +5282,30 @@ test "GOAL PTY: a goal starts the next turn by itself until the model shows that
         try std.testing.expect(std.mem.indexOf(u8, grid, part) == null);
 }
 
+test "GOAL PTY: a goal on the command line starts the work" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 20000 } },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider, "/goal Make it say forty-two" }, &steps);
+    defer out.deinit(alloc);
+}
+
 test "GOAL PTY: Esc pauses a goal, it is still there in the opened session, and it goes on when told" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
