@@ -49,6 +49,7 @@ const tools = @import("tools.zig");
 const fs_secure = @import("fs_secure.zig");
 const agent_defs = @import("subagent_agents.zig");
 const agent_stat = @import("agent_stat.zig");
+const workflow = @import("workflow.zig");
 const short_text = @import("short_text.zig");
 
 const Allocator = std.mem.Allocator;
@@ -66,22 +67,17 @@ pub const package_name = "pi-subagents";
 /// nothing else. The package's own text sends the model to workflows,
 /// `{action:"models"}` and `{action:"guide"}`, which this tool refuses.
 pub const subagent_description =
-    \\Run one child agent on one task. Call {agent,task} with optional model, timeoutMs (alias maxRuntimeMs), toolBudget, usageBudget, checkpointBeforeDeadlineMs and async.
-    \\agent must be a name that {action:"list"} returns: call it first to see the agents, their descriptions and models. An unknown name is refused and the answer lists the available ones.
-    \\async:true starts the child in the background and returns a job id at once; the turn goes on. Collect the answer with bg_wait({id}) (or bg_wait({all:true})). Use async:true for independent or long tasks; several subagent calls in one reply run in parallel.
-    \\async:false (the default) blocks the turn until the child answers or timeoutMs (at most 30 minutes) ends it.
-    \\Only delegate when the operator asked for it or applicable instructions allow it. This tool has no workflows, chains, lanes, missions, schedules, guides or model listing.
+    \\Run one agent on one task in its own context, and get its answer back.
+    \\`agent` is a name from {"action":"list"}: call that first. The agent knows only `task`, so write everything it needs into it.
+    \\The call waits for the answer. With async:true it returns a job id at once, and bg_wait collects the answer. Several calls in one reply run at the same time.
 ;
 
-/// The snippet the package's `subagent` tool adds to the system prompt
-/// (`SUBAGENT_TOOL_PROMPT_SNIPPET`).
-pub const subagent_prompt_snippet =
-    "For operator-requested delegation, use subagents; list the agents first and use async:true for independent or long tasks.";
+/// The line of the tool in the system prompt.
+pub const subagent_prompt_snippet = "Run one agent on one task in its own context";
 
-/// The guidelines the package's `subagent` tool adds to the system prompt
-/// (`SUBAGENT_TOOL_PROMPT_GUIDELINES`).
+/// When the model may start agents at all.
 pub const subagent_prompt_guidelines = [_][]const u8{
-    "Do not invoke subagents unless the operator requested delegation directly or through applicable instructions.",
+    "Start agents only when the user or the project instructions ask for them.",
 };
 
 /// The description of the `bg_wait` tool: the three fields pz acts on.
@@ -98,11 +94,9 @@ pub const subagent_schema_json =
     \\"agent":{"description":"Agent name from {action:\"list\"}.","type":"string"},
     \\"task":{"description":"The task the child works on; requires agent.","type":"string"},
     \\"action":{"description":"Only \"list\": the agents this session can run. Do not combine with agent or task.","type":"string","enum":["list"]},
-    \\"capabilities":{"description":"With action list: accepted and ignored; the list always shows name, source, description and model.","type":"boolean"},
     \\"model":{"description":"Child model provider/id; bare id only if unique. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default.","type":"string"},
     \\"async":{"description":"Run in the background (default false). Use bg_wait with the returned id to collect the answer.","type":"boolean"},
-    \\"timeoutMs":{"minimum":1,"description":"Run deadline in milliseconds, default and maximum 1800000. Must agree with maxRuntimeMs.","type":"integer"},
-    \\"maxRuntimeMs":{"minimum":1,"description":"Alias of timeoutMs with the same limits.","type":"integer"},
+    \\"timeoutMs":{"minimum":1,"description":"Run deadline in milliseconds, default and maximum 1800000.","type":"integer"},
     \\"toolBudget":{"type":"object","properties":{"soft":{"type":"integer","minimum":1},"hard":{"type":"integer","minimum":1},"block":{"anyOf":[{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},{"type":"string","enum":["*"]}]}},"required":["hard"],"additionalProperties":false,"description":"soft <= hard; after hard block read/grep/find/ls or '*' for all."},
     \\"usageBudget":{"type":"object","properties":{"tokens":{"type":"object","properties":{"soft":{"type":"number","exclusiveMinimum":0},"hard":{"type":"number","exclusiveMinimum":0}},"required":["hard"],"additionalProperties":false},"costUsd":{"type":"object","properties":{"soft":{"type":"number","exclusiveMinimum":0},"hard":{"type":"number","exclusiveMinimum":0}},"required":["hard"],"additionalProperties":false}},"minProperties":1,"additionalProperties":false,"description":"tokens or costUsd; soft <= hard. Root-only reported usage; blocks launches. Running children are not stopped."},
     \\"checkpointBeforeDeadlineMs":{"minimum":1,"maximum":2147483647,"description":"Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies).","type":"integer"}
@@ -181,6 +175,8 @@ pub const SubagentArgs = struct {
     title: []const u8 = "",
     /// The tool call that starts the child. Empty for a slash command.
     call_id: []const u8 = "",
+    /// The workflow the child is an agent of.
+    flow: ?*workflow.Flow = null,
 
     /// The agent id the child runs under: the profile it plays.
     pub fn agentId(self: SubagentArgs) []const u8 {
@@ -436,6 +432,9 @@ pub const Job = struct {
     /// The tool call that started the child, so its chat row can follow it.
     /// Empty for a child a slash command started.
     call_id: []u8 = &.{},
+    /// The workflow the child works for. Its answer goes there: `bg_wait`
+    /// does not collect it.
+    flow: ?*workflow.Flow = null,
     /// Guarded by `output_mu`.
     live: Live = .{},
     /// The id the tool hands out: `subagent-1`, `subagent-2`, ...
@@ -812,18 +811,19 @@ pub const AgentDirs = struct {
 /// Puts the resolved definition into the call's arguments: the body and its
 /// mode, the model the call did not name, and the thinking level when the call
 /// named no model (the call's `model` suffix wins over the agent's default).
-/// The slices are the definition's, so they live as long as the discovery.
+/// The slices are the definition's or `scratch`'s, so they live as long as the
+/// discovery.
 ///
 /// `tools` and `excludeTools` become the child's `--tools` and
 /// `--exclude-tools`, so a read-only agent gets only the tools it names.
 ///
 /// Not applied, because the child cannot: `skills` and the three `inherit*`
 /// fields. See `subagent_agents.zig`.
-pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
+pub fn applyDefinition(scratch: Allocator, args: *SubagentArgs, agent: agent_defs.Agent) Allocator.Error!void {
     const named_model = args.model != null;
     if (!named_model and agent.hasModel()) args.model = agent.model;
     if (agent.body.len != 0) {
-        args.system_prompt = agent.body;
+        args.system_prompt = try childBody(scratch, agent.body);
         args.system_prompt_mode = agent.promptMode();
     }
     if (agent.tools) |list| if (std.mem.trim(u8, list, " \t").len != 0) {
@@ -839,6 +839,16 @@ pub fn applyDefinition(args: *SubagentArgs, agent: agent_defs.Agent) void {
             args.thinking = level;
         }
     }
+}
+
+/// The tool through which an agent of Pi's package asks its parent. pz has none,
+/// and the package's definitions tell an agent to use it when it is stuck.
+const ask_parent = "contact_supervisor";
+
+/// A definition's body, with a word about the tool it names and pz does not have.
+fn childBody(scratch: Allocator, body: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.indexOf(u8, body, ask_parent) == null) return body;
+    return std.fmt.allocPrint(scratch, "{s}\n\nThere is no `" ++ ask_parent ++ "` tool in this run, and nobody answers questions while you work. Decide what is open yourself, and say in your answer what you decided and what stays open.", .{body});
 }
 
 /// Why a definition's `tools` list cannot be a child's `--tools`, or null
@@ -889,7 +899,7 @@ pub fn resolveArgs(scratch: Allocator, dirs: AgentDirs, args: *SubagentArgs) All
             if (agent.tools) |list| if (toolListProblem(list)) |why| {
                 return try std.fmt.allocPrint(scratch, "Agent '{s}' ({s}) has a tools list pz cannot use: {s}.", .{ agent.name, agent.file_path, why });
             };
-            applyDefinition(args, agent);
+            try applyDefinition(scratch, args, agent);
             // Pi drops the empty entries of a list (`cli/args.js:117-120`); a
             // native child would refuse them.
             if (args.tools) |list| args.tools = try cleanToolList(scratch, list);
@@ -947,6 +957,9 @@ pub const Run = struct {
     mu: std.Io.Mutex = .init,
     jobs: std.ArrayListUnmanaged(*Job) = .empty,
     next_id: u64 = 1,
+    /// The workflows of this run, in the order they started. Guarded by `mu`,
+    /// like `jobs`; a flow lives until the run ends.
+    flows: std.ArrayListUnmanaged(*workflow.Flow) = .empty,
     /// How many children this run started: the package's spawn ledger
     /// (`state.subagentSpawns.count`, `spawn-budget.js:7-24`).
     spawn_count: u64 = 0,
@@ -972,6 +985,14 @@ pub const Run = struct {
     /// The parent turn must already have joined. Stop all child callbacks
     /// before releasing the registry, session and watchdog bindings they use.
     pub fn stopAndJoin(self: *Run) void {
+        // A workflow starts agents: it ends before they do.
+        for (self.flows.items) |flow| flow.stop_requested.store(true, .release);
+        for (self.flows.items) |flow| {
+            if (flow.thread) |thread| {
+                thread.join();
+                flow.thread = null;
+            }
+        }
         for (self.jobs.items) |job| job.stop_requested.store(true, .release);
         for (self.jobs.items) |job| {
             if (job.thread) |thread| {
@@ -997,6 +1018,11 @@ pub const Run = struct {
             self.alloc.destroy(job);
         }
         self.jobs.deinit(self.alloc);
+        for (self.flows.items) |flow| {
+            flow.deinit(self.alloc);
+            self.alloc.destroy(flow);
+        }
+        self.flows.deinit(self.alloc);
         if (self.child_watchdog) |seam| if (seam.deinit_fn) |release| release(seam.context);
         self.child_watchdog = null;
         if (self.pending_rule) |verdict| self.alloc.free(verdict.text);
@@ -1081,6 +1107,50 @@ pub const Run = struct {
         self.mu.lockUncancelable(iog.get());
         defer self.mu.unlock(iog.get());
         return alloc.dupe(*Job, self.jobs.items);
+    }
+
+    /// Adds a workflow to the run, which owns it from here.
+    pub fn addFlow(self: *Run, head: workflow.Flow, call_id: []const u8) !*workflow.Flow {
+        const flow = try self.alloc.create(workflow.Flow);
+        errdefer self.alloc.destroy(flow);
+        flow.* = head;
+        flow.call_id = try self.alloc.dupe(u8, call_id);
+        errdefer self.alloc.free(flow.call_id);
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        var buf: [24]u8 = undefined;
+        flow.id = .from(std.fmt.bufPrint(&buf, "workflow-{d}", .{self.flows.items.len + 1}) catch unreachable);
+        try self.flows.append(self.alloc, flow);
+        return flow;
+    }
+
+    /// The workflows of the run so far. The caller frees the slice.
+    pub fn snapshotFlows(self: *Run, alloc: Allocator) Allocator.Error![]*workflow.Flow {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        return alloc.dupe(*workflow.Flow, self.flows.items);
+    }
+
+    pub fn findFlow(self: *Run, id: []const u8) ?*workflow.Flow {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        for (self.flows.items) |flow| if (std.mem.eql(u8, flow.id.text(), id)) return flow;
+        return null;
+    }
+
+    /// Whether the session may have one more agent in the background now. With
+    /// a limit of none it says yes, and the start says why not.
+    pub fn hasRoom(self: *Run) bool {
+        const max = self.max_active_async orelse return true;
+        return max == 0 or self.activeAsync() < max;
+    }
+
+    /// Starts an agent of a workflow (`args.flow`).
+    pub fn startMember(self: *Run, args: SubagentArgs) !*Job {
+        std.debug.assert(args.flow != null);
+        const job = try self.newJob(args, true, null);
+        try self.startWorker(job);
+        return job;
     }
 
     /// The job with this id, or null.
@@ -1206,7 +1276,7 @@ pub const Run = struct {
             self.mu.lockUncancelable(iog.get());
             defer self.mu.unlock(iog.get());
             for (self.jobs.items) |job| {
-                if (job.isBackground()) try waited.append(self.alloc, job);
+                if (job.isBackground() and job.flow == null) try waited.append(self.alloc, job);
             }
         }
         while (true) {
@@ -1375,6 +1445,7 @@ pub const Run = struct {
             .tool_budget = args.tool_budget,
             .checkpoint_ms = args.checkpoint_ms,
             .background = background,
+            .flow = args.flow,
             .fg_cancel = cancel,
             .started_ms = iog.unixMilli(),
         };
@@ -1945,7 +2016,7 @@ pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
     }
     if (unsupportedSubagentField(args)) |field| {
         return .{
-            .text = try std.fmt.allocPrint(ctx.alloc, "subagent: `{s}` is not supported by pz's native subagent tool, which runs one child agent with no workflow, mission or management action.", .{field}),
+            .text = try std.fmt.allocPrint(ctx.alloc, "subagent: `{s}` is not supported: this tool runs one agent on one task. For several agents on one task, use the `workflow` tool.", .{field}),
             .is_err = true,
         };
     }
@@ -2041,7 +2112,7 @@ fn executeList(ctx: *const plugin.Ctx, run: *Run, args: Value) anyerror!plugin.O
 /// Why a child did not start: the package's own refusal for a launch the rules
 /// block (§6 R-15), a launch past the session's spawn limit or active async
 /// capacity, else the error's name.
-fn launchFailureText(alloc: Allocator, run: *Run, err: anyerror, what: []const u8, ub: ?budget.UsageBudget) ![]u8 {
+pub fn launchFailureText(alloc: Allocator, run: *Run, err: anyerror, what: []const u8, ub: ?budget.UsageBudget) ![]u8 {
     switch (err) {
         // `rules.js:60`: the block's own line, built where the rules live.
         error.LaunchRuleBlocked => {
@@ -2102,7 +2173,17 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
             .is_err = true,
         };
     };
+    const started = iog.unixMilli();
     if (parsed.id) |id| {
+        if (run.findFlow(id)) |flow| {
+            const over = try workflow.wait(flow, started +| parsed.timeout_ms, ctx.cancel);
+            const text = if (over)
+                try ctx.alloc.dupe(u8, flow.result)
+            else
+                try std.fmt.allocPrint(ctx.alloc, "{s} still works. Call bg_wait again for its result.", .{id});
+            errdefer ctx.alloc.free(text);
+            return .{ .text = text, .details_json = try workflow.json(ctx.alloc, flow), .is_err = over and flow.getState() != .done };
+        }
         const waited = run.waitControlled(id, parsed.timeout_ms, ctx.cancel) catch |err| {
             if (err == error.Canceled) return err;
             return .{
@@ -2125,8 +2206,19 @@ pub fn executeBgWait(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outcom
         };
     };
     defer run.alloc.free(all.jobs);
-    const text = try bgWaitAllText(ctx.alloc, all);
+    var text = try bgWaitAllText(ctx.alloc, all);
     errdefer ctx.alloc.free(text);
+    // The workflows that run in the background are jobs to wait for as well.
+    const flows = try run.snapshotFlows(ctx.alloc);
+    defer ctx.alloc.free(flows);
+    for (flows) |flow| {
+        if (!flow.background) continue;
+        const over = try workflow.wait(flow, started +| parsed.timeout_ms, ctx.cancel);
+        const more = if (over) flow.result else "It still works. Call bg_wait again for its result.";
+        const joined = try std.fmt.allocPrint(ctx.alloc, "{s}\n\n{s}: {s}", .{ text, flow.id.text(), more });
+        ctx.alloc.free(text);
+        text = joined;
+    }
     return .{ .text = text, .details_json = try agent_stat.json(ctx.alloc, all.jobs, all.timed_out) };
 }
 

@@ -101,6 +101,8 @@ comptime {
     // Row P20: the `pi-subagents` package's `subagent` and `bg_wait` tools.
     _ = @import("core/subagents_test.zig");
     _ = @import("core/short_text.zig");
+    _ = @import("core/workflow.zig");
+    _ = @import("core/workflow_test.zig");
     _ = @import("modes/tui/agent_view.zig");
     _ = @import("core/subagent_agents.zig");
     // P20 part B: the package's nineteen slash commands, native.

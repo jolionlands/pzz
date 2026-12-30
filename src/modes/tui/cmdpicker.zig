@@ -263,6 +263,7 @@ pub const pi_cmds = [_]Cmd{
     .{ .name = "subagents-stop", .hint = subagents_cmds.argumentHint(.subagents_stop), .desc = subagents_cmds.description(.subagents_stop), .subagents = true },
     .{ .name = "subagents-steer", .hint = subagents_cmds.argumentHint(.subagents_steer), .desc = subagents_cmds.description(.subagents_steer), .subagents = true },
     .{ .name = "prompt-workflow", .hint = subagents_cmds.argumentHint(.prompt_workflow), .desc = subagents_cmds.description(.prompt_workflow), .subagents = true },
+    .{ .name = "workflows", .hint = subagents_cmds.argumentHint(.workflows), .desc = subagents_cmds.description(.workflows), .subagents = true },
     .{ .name = "subagents-models", .hint = subagents_cmds.argumentHint(.subagents_models), .desc = subagents_cmds.description(.subagents_models), .subagents = true },
     .{ .name = "subagents-profiles", .desc = subagents_cmds.description(.subagents_profiles), .subagents = true },
     .{ .name = "subagents-load-profile", .hint = subagents_cmds.argumentHint(.subagents_load_profile), .desc = subagents_cmds.description(.subagents_load_profile), .subagents = true },
@@ -2060,9 +2061,10 @@ test "CMDPICKER P20B the pi picker lists the nineteen subagents commands only wi
     try std.testing.expectEqualStrings("subagents-doctor", pi_cmds[row.matches[0]].name);
     try std.testing.expect(pi_cmds[row.matches[0]].subagents);
     try std.testing.expectEqualStrings("Show subagent diagnostics", pi_cmds[row.matches[0]].desc);
-    // Nineteen rows sit after pi's own and the worktree rows.
+    // The package's nineteen rows and pz's `/workflows` sit after pi's own and
+    // the worktree rows.
     const all = Picker.updatePiWith("", .{ .subagents = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 49), all.n);
+    try std.testing.expectEqual(@as(u8, 50), all.n);
     try std.testing.expectEqualStrings("subagents-watchdog", pi_cmds[all.matches[all.n - 1]].name);
     // The picker's rows are exactly the module's nineteen names.
     var seen: usize = 0;
@@ -2075,7 +2077,7 @@ test "CMDPICKER P20B the pi picker lists the nineteen subagents commands only wi
             try std.testing.expect(std.mem.indexOf(u8, described, " — ") != null);
         }
     }
-    try std.testing.expectEqual(@as(usize, 19), seen);
+    try std.testing.expectEqual(@as(usize, 20), seen);
     // The hint is the usage syntax the package's own handler prints.
     const steer = Picker.updatePiWith("subagents-steer", .{ .subagents = true }) orelse return error.TestUnexpectedResult;
     var buf: [512]u8 = undefined;
@@ -2085,7 +2087,7 @@ test "CMDPICKER P20B the pi picker lists the nineteen subagents commands only wi
     );
     // Both packages loaded: the whole table fits the picker.
     const both = Picker.updatePiWith("", .{ .subagents = true, .worktree = true, .plan = true, .undo = true }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u8, 56), both.n);
+    try std.testing.expectEqual(@as(u8, 57), both.n);
 }
 
 test "UX09 pi-profile slash picker shows pi's descriptions and argument hints" {    const model = Picker.updatePi("model") orelse return error.TestUnexpectedResult;

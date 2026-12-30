@@ -307,11 +307,8 @@ test "CA1F-skills prompt collision follows Pi final precedence not JSON key orde
         try oh.snap(@src(),
             \\[]u8
             \\  "<available_skills>
-            \\  <skill>
-            \\    <name>same</name>
-            \\    <description>Settings wins</description>
-            \\    <location><ROOT>/profile/extra/SKILL.md</location>
-            \\  </skill>
+            \\In <ROOT>/profile:
+            \\- same (extra/SKILL.md): Settings wins
             \\</available_skills>"
         ).expectEqual(try stable(a, root, built.text[start .. start + end + "</available_skills>".len]));
     }
@@ -834,14 +831,14 @@ fn collisionPaths(a: Allocator, root: []const u8, warnings: []const skills.Warni
 fn promptWinners(a: Allocator, text: []const u8) ![]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var at = std.mem.indexOf(u8, text, "<available_skills>") orelse return error.TestUnexpectedResult;
-    while (std.mem.indexOfPos(u8, text, at, "<name>")) |start| {
-        const name_start = start + "<name>".len;
-        const name_end = std.mem.indexOfPos(u8, text, name_start, "</name>") orelse return error.TestUnexpectedResult;
-        const description_tag = std.mem.indexOfPos(u8, text, name_end, "<description>") orelse return error.TestUnexpectedResult;
-        const description_start = description_tag + "<description>".len;
-        const description_end = std.mem.indexOfPos(u8, text, description_start, "</description>") orelse return error.TestUnexpectedResult;
-        try out.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ text[name_start..name_end], text[description_start..description_end] }));
-        at = description_end;
+    at += "<available_skills>".len;
+    const end = std.mem.indexOfPos(u8, text, at, "</available_skills>") orelse return error.TestUnexpectedResult;
+    var lines = std.mem.tokenizeScalar(u8, text[at..end], '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "- ")) continue;
+        const colon = std.mem.indexOf(u8, line, ": ") orelse return error.TestUnexpectedResult;
+        const name = line[2 .. std.mem.indexOf(u8, line[0..colon], " (") orelse colon];
+        try out.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ name, line[colon + 2 ..] }));
     }
     return std.mem.join(a, "|", out.items);
 }

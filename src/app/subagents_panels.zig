@@ -679,9 +679,12 @@ fn fleetDetail(context: *anyopaque, a: Allocator, item: fleet_mod.Item, task: bo
     const label = cmds.fleetState(job, state);
     var live: subagents.Live = undefined;
     const stat = agent_stat.of(job, &live, now);
+    const from = if (job.flow) |flow|
+        try std.fmt.allocPrint(a, "workflow {s}", .{flow.nameNow().text()})
+    else if (background) "background" else "foreground";
     const source = try std.fmt.allocPrint(a, "Source: {s} \u{B7} #{s}{s}{s}", .{
-        if (background) "background" else "foreground", agent_view.shortId(job.id),
-        if (stat.model.len == 0) "" else " \u{B7} ",   displayModel(stat.model),
+        from,                                         agent_view.shortId(job.id),
+        if (stat.model.len == 0) "" else " \u{B7} ", displayModel(stat.model),
     });
     if (task) {
         try out.append(a, try std.fmt.allocPrint(a, "Agent: {s}", .{job.agent_id}));
@@ -741,11 +744,13 @@ fn fleetItem(job: *subagents.Job, kind: fleet_mod.Kind) fleet_mod.Item {
     // Jobs and their immutable identifiers live until Run.deinit.
     const state = job.getState();
     const end = if (state.terminal()) jobUpdatedMs(job) else iog.unixMilli();
+    // An agent of a workflow is known by what the script calls it.
+    const own = job.flow != null and job.title.len != 0;
     return .{
         .kind = kind,
         .run_id = job.id,
-        .agent = job.agent_id,
-        .title = job.title.text(),
+        .agent = if (own) job.title.text() else job.agent_id,
+        .title = if (own) "" else job.title.text(),
         .seconds = @intCast(@divFloor(@max(0, end - job.started_ms), 1000)),
         .state = cmds.fleetState(job, state),
     };

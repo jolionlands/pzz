@@ -1934,3 +1934,19 @@ A result's details are read by other programs too. Pi's row for `subagent` takes
 Prove that a new test runs: read its name in the list the test binary prints. A narrow filter also drops the tests that import a file, and with them the tests inside it. So `web_access.zig` ran in the full suite and not under `-Dtest-filter="PZZ parallel"`, and a check with the fix taken out passed because the test was not there. Register such a file in `src/tests.zig`.
 
 Run the tests with a real parent and child on Windows before an install. The change that lets a json run read its prompt from stdin asked "is stdin a terminal?" also in runs that had a prompt. The stdin of a child is its channel, a thread is reading it, and on Windows the question waits for that read: no agent started. The Linux suite was green, the Windows jobs of the workflow were skipped, and `P20-C actual parent and child` hangs there on the first try.
+
+## What the model is told, and workflows (2026-12-30)
+
+Read the whole request a run sends before you change what the model does. A capture of one "hi" was 127 KB: the prompt said Pi and pointed to Pi's documentation, two skills taught options that `subagent` refuses, and `subagent` itself said that it "has no workflows". A model that is asked for a workflow and reads that does not start one. Text that says what a tool is not teaches the model the word and closes the door.
+
+Port a package's tool and its skills together. A skill is part of the interface: when the tool is pz's, the skill of the original describes another one.
+
+Do not list part of a catalogue. The cheapest tools that fit were mouse clicks and key presses, and the model took them for all there was. List everything, or say how to search.
+
+A tool that is only declared after a search needs the search. Turning a tool `deferred` has to switch on `tool_search` in the same change.
+
+A call that the script does not wait for can still be waiting when the script ends. `log()` right before `return` was lost until the host read the calls that were left.
+
+A limit that other parts of the session share is not an error of the one that meets it. Agents of a workflow wait for a free place.
+
+Zig 0.17 has no `**` for arrays and strings.

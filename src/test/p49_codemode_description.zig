@@ -93,7 +93,7 @@ fn headingCount(description: []const u8) usize {
     return std.mem.count(u8, description, "### `");
 }
 
-test "CM9 describeScriptCall: Pi's own text for every fixture tool and output schema" {
+test "CM9 describeScriptCall: Pi's own text for every fixture tool with an output schema" {
     // Pi 1.4.0 `extensions/codemode/tool.js:181-207`: mode `on` rewrites a declared, script-callable
     // tool's description as
     //
@@ -118,6 +118,12 @@ test "CM9 describeScriptCall: Pi's own text for every fixture tool and output sc
         const name = try text(entry, "name");
         const tool = fixtureTool(fixture_tools, name) orelse return error.TestUnexpectedResult;
         const actual = try codemode.describeScriptCall(a, tool);
+        // pz says once, in the codemode description, that a call resolves to a string. Only a tool
+        // that answers with something else carries Pi's line.
+        if (tool.output_schema == null) {
+            try testing.expectEqualStrings(std.mem.trim(u8, tool.description, " \t\r\n"), actual);
+            continue;
+        }
         try testing.expectEqualStrings(try text(entry, "description"), actual);
         // The sentence is the tool's own trimmed description, a blank line, then Pi's line.
         try testing.expect(std.mem.startsWith(u8, actual, std.mem.trim(u8, tool.description, " \t\r\n")));
@@ -266,7 +272,16 @@ test "PI140-P49-codemode-description" {
             .docs_path = docs_path,
             .deferred = deferred,
         });
-        try testing.expectEqualStrings(try text(case, "description"), description);
+        const listed = field(case, "listed").array.items;
+        const callable_here = if (case_tools.len == 0) 0 else callable_names.len - deferred.len;
+        // Pi lists the cheapest tools when not all of them fit. pz lists none and says how to find
+        // them (`unlisted_text`).
+        const cut = listed.len < callable_here;
+        if (cut) {
+            saw_cut = true;
+            try testing.expect(std.mem.endsWith(u8, description, "\n\n" ++ codemode.unlisted_text));
+            try testing.expectEqual(@as(usize, 0), headingCount(description));
+        } else try testing.expectEqualStrings(try text(case, "description"), description);
 
         // The description begins with Pi's intro, byte for byte.
         try testing.expect(std.mem.startsWith(u8, description, codemode.DESCRIPTION_INTRO));
@@ -283,7 +298,7 @@ test "PI140-P49-codemode-description" {
 
         // Then the nested-tool catalogue: exactly the listed tools in catalogue order, and never
         // the codemode tool itself.
-        const listed = field(case, "listed").array.items;
+        if (cut) continue;
         try testing.expectEqual(listed.len, headingCount(description));
         try testing.expect(std.mem.indexOf(u8, description, "### `codemode`") == null);
         if (listed.len == 0) {
@@ -309,18 +324,6 @@ test "PI140-P49-codemode-description" {
         } else {
             try testing.expectEqual(callable_names.len, listed.len);
             saw_full = true;
-        }
-        if (std.mem.eql(u8, label, "cut")) {
-            // The budget, not the tool list, is what drops the sections: without one every
-            // callable tool is listed.
-            try testing.expect(listed.len < callable_names.len);
-            const unlimited = try codemode.createCodemodeDescription(a, case_tools, .{
-                .inline_budget = null,
-                .docs_path = docs_path,
-            });
-            try testing.expectEqual(callable_names.len, headingCount(unlimited));
-            try testing.expect(unlimited.len > description.len);
-            saw_cut = true;
         }
     }
     try testing.expect(saw_cut);

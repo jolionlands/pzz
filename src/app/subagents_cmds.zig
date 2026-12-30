@@ -27,6 +27,7 @@
 const std = @import("std");
 const iog = @import("iog");
 const subagents = @import("../core/subagents.zig");
+const flows = @import("../core/workflow.zig");
 const agent_defs = @import("../core/subagent_agents.zig");
 const session_path = @import("../core/session/path.zig");
 const cost = @import("subagent_cost.zig");
@@ -41,7 +42,8 @@ const refine_mod = @import("subagents_refine.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// The nineteen command names, exactly as the package spells them.
+/// The nineteen command names, exactly as the package spells them, and pz's own
+/// `workflows`.
 pub const names = [_][]const u8{
     "subagents",
     "run",
@@ -55,6 +57,7 @@ pub const names = [_][]const u8{
     "subagents-stop",
     "subagents-steer",
     "prompt-workflow",
+    "workflows",
     "subagents-models",
     "subagents-profiles",
     "subagents-load-profile",
@@ -78,6 +81,8 @@ pub const Command = enum {
     subagents_stop,
     subagents_steer,
     prompt_workflow,
+    /// pz's own: the scripts of the `workflow` tool.
+    workflows,
     subagents_models,
     subagents_profiles,
     subagents_load_profile,
@@ -100,6 +105,7 @@ const command_map = std.StaticStringMap(Command).initComptime(.{
     .{ "subagents-stop", .subagents_stop },
     .{ "subagents-steer", .subagents_steer },
     .{ "prompt-workflow", .prompt_workflow },
+    .{ "workflows", .workflows },
     .{ "subagents-models", .subagents_models },
     .{ "subagents-profiles", .subagents_profiles },
     .{ "subagents-load-profile", .subagents_load_profile },
@@ -130,6 +136,7 @@ pub fn commandName(kind: Command) []const u8 {
         .subagents_stop => "subagents-stop",
         .subagents_steer => "subagents-steer",
         .prompt_workflow => "prompt-workflow",
+        .workflows => "workflows",
         .subagents_models => "subagents-models",
         .subagents_profiles => "subagents-profiles",
         .subagents_load_profile => "subagents-load-profile",
@@ -171,6 +178,7 @@ pub fn description(kind: Command) []const u8 {
         .subagents_steer => "Steer a live async subagent run with a message, or one child of it with --child <child-id>",
         // prompt-workflows.js:236
         .prompt_workflow => "Run a prompt template through native pi-subagents: /prompt-workflow <name> [args]",
+        .workflows => "List saved workflows and the ones of this session, or run a saved one",
         // slash-commands.js:850
         .subagents_models => "Show model mappings for discovered subagents",
         // slash-commands.js:867
@@ -206,6 +214,7 @@ pub fn argumentHint(kind: Command) []const u8 {
         .subagents_steer => "<run-id> [--child <child-id>] <message>",
         // prompt-workflows.js:236
         .prompt_workflow => "<name> [args]",
+        .workflows => "[name] [args]",
         // slash-commands.js:860
         .subagents_models => "[agent-name]",
         // slash-commands.js:887
@@ -636,6 +645,7 @@ fn executeIn(ctx: Ctx, kind: Command, arg: []const u8) ExecError!Reply {
         .subagents_stop => try stopCommand(ctx, arg),
         .subagents_steer => try steerCommand(ctx, arg),
         .prompt_workflow => try promptWorkflow(ctx, arg),
+        .workflows => try workflowsCommand(ctx, arg),
         .subagents_models => try modelsReport(ctx, arg),
         .subagents_profiles => try profilesReport(ctx),
         .subagents_load_profile => try loadProfile(ctx, arg),
@@ -671,7 +681,7 @@ const models_usage = "Usage: /subagents-models [agent-name]";
 const run_usage = "Usage: /run <agent>[timeoutMs=ms] [task] [--bg] [--fork]";
 /// The tool text pz answers an unsupported management action with
 /// (`core/subagents.zig`, `executeSubagent`).
-const no_action_text = "subagent: `action` is not supported by pz's native subagent tool, which runs one child agent with no workflow, mission or management action.";
+const no_action_text = "This run has no agents.";
 /// `/subagents-watchdog`'s usage line (`register-main.js:362-363`).
 fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\r' or c == '\n';
@@ -1342,7 +1352,7 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     };
     // The child gets the definition the command found: its prompt, its model
     // when the line names none, its thinking level.
-    subagents.applyDefinition(&args, matches[0]);
+    try subagents.applyDefinition(a, &args, matches[0]);
     return launch(ctx, run, args);
 }
 
@@ -1872,8 +1882,15 @@ fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) E
 /// returns its result to its caller synchronously.
 pub const Foreground = struct {
     job: ?*subagents.Job = null,
-    /// The workflow whose step `job` is.
+    /// The prompt workflow whose step `job` is.
     chain: ?*Chain = null,
+    /// The workflow script of `/workflows <name>`. The run owns it.
+    flow: ?*flows.Flow = null,
+
+    /// Whether a slash command still works. A new turn has to wait for it.
+    pub fn busy(self: *const Foreground) bool {
+        return self.job != null or self.flow != null;
+    }
 
     pub fn deinit(self: *Foreground) void {
         if (self.chain) |chain| chain.destroy();
@@ -1881,6 +1898,12 @@ pub const Foreground = struct {
     }
 
     pub fn poll(self: *Foreground, a: Allocator) Error!?Reply {
+        if (self.flow) |flow| {
+            const state = flow.getState();
+            if (state.live()) return null;
+            self.flow = null;
+            return .{ .text = try a.dupe(u8, flow.result), .is_error = state != .done };
+        }
         const job = self.job orelse return null;
         const state = job.getState();
         if (job.isBackground()) {
@@ -1932,6 +1955,7 @@ pub const Foreground = struct {
     /// Stops the child, and with it the workflow it is a step of.
     pub fn stop(self: *Foreground) void {
         if (self.chain) |chain| chain.stopped = true;
+        if (self.flow) |flow| flow.stop_requested.store(true, .release);
         if (self.job) |job| {
             if (job.isLiveForeground()) job.stop_requested.store(true, .release);
         }
@@ -2585,6 +2609,11 @@ fn stopCommand(ctx: Ctx, arg: []const u8) Error!Reply {
         // `<run-id> <child-id>` names one child of a fan-out; pz has one child
         // per job, so a child id addresses nothing.
         if (w.len == 2) return .{ .text = try std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{id}) };
+        if (run.findFlow(id)) |flow| {
+            const live = flow.getState().live();
+            if (live) flow.stop_requested.store(true, .release);
+            return .{ .text = try std.fmt.allocPrint(a, "{s}", .{if (live) "Stopping the workflow and its agents." else "That workflow has already ended."}) };
+        }
         const job = run.findJob(id) orelse return .{ .text = try std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{id}) };
         if (job.getState().terminal()) return .{ .text = try std.fmt.allocPrint(a, "Subagent run '{s}' is not running.", .{id}) };
         run.stop(id) catch |err| return .{
@@ -2823,6 +2852,76 @@ fn substituteArgs(a: Allocator, template: []const u8, args: []const []const u8) 
     const all = try std.mem.replaceOwned(u8, a, template, "$ARGUMENTS", joined.items);
     defer a.free(all);
     return std.mem.replaceOwned(u8, a, all, "$@", joined.items);
+}
+
+/// `/workflows`: what is saved and what ran in this session. With a name it
+/// runs the saved script and shows its answer; the words behind the name are
+/// the script's `args`: JSON when they read as JSON, else one text.
+fn workflowsCommand(ctx: Ctx, arg: []const u8) Error!Reply {
+    const a = ctx.alloc;
+    const run = ctx.run orelse return text(a, "This run has no agents, so it has no workflows.", true);
+    const dirs = run.agent_dirs orelse return text(a, "This run has no profile folder, so it has no saved workflows.", true);
+    const line = trimmed(arg);
+    if (line.len == 0) return workflowsList(a, run, dirs);
+    const end = std.mem.indexOfAny(u8, line, " \t\r\n") orelse line.len;
+    const name = line[0..end];
+    const words_after = trimmed(line[end..]);
+    if (ctx.busy) return text(a, "Finish the active turn and queued messages before running a workflow.", true);
+    const args: std.json.Value = if (words_after.len == 0) .null else std.json.parseFromSliceLeaky(std.json.Value, a, words_after, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => .{ .string = words_after },
+    };
+    var call: std.json.ObjectMap = .empty;
+    try call.put(a, "name", .{ .string = name });
+    if (args != .null) try call.put(a, "args", args);
+    const started = flows.launch(a, run, .{ .object = call }, .{ .detached = ctx.foreground != null }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .text = try std.fmt.allocPrint(a, "The workflow did not start ({s}).", .{@errorName(err)}), .is_error = true },
+    };
+    const flow = switch (started) {
+        .refused => |why| return text(a, why, true),
+        .flow => |flow| flow,
+    };
+    if (ctx.foreground) |slot| {
+        slot.flow = flow;
+        return text(a, "", false);
+    }
+    return text(a, flow.result, flow.getState() != .done);
+}
+
+fn workflowsList(a: Allocator, run: *subagents.Run, dirs: subagents.AgentDirs) Error!Reply {
+    const saved = flows.listSaved(a, dirs) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .text = try std.fmt.allocPrint(a, "The saved workflows cannot be read ({s}).", .{@errorName(err)}), .is_error = true },
+    };
+    const ran = try run.snapshotFlows(a);
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    if (saved.len == 0 and ran.len == 0)
+        return text(a, "No workflow is saved yet. Ask for one in plain words, for example \"make a workflow that reviews my changes, and save it\".", false);
+    if (saved.len != 0) {
+        try out.appendSlice(a, "Saved workflows (run one with /workflows <name> [args]):");
+        for (saved) |one| {
+            try out.print(a, "\n- {s}", .{one.name});
+            if (one.description.len != 0) try out.print(a, ": {s}", .{try agent_defs.firstLine(a, one.description)});
+        }
+    }
+    if (ran.len != 0) {
+        if (out.items.len != 0) try out.appendSlice(a, "\n\n");
+        try out.appendSlice(a, "In this session:");
+        const now = iog.unixMilli();
+        for (ran) |flow| {
+            const seen = try flows.record(a, flow, now);
+            const took = try subagents.formatDuration(a, @intCast(seen.ms));
+            try out.print(a, "\n- {s} {s} \u{b7} {s} \u{b7} {d} agent{s} \u{b7} {s}", .{ seen.id, seen.name, switch (seen.state) {
+                .running => "working",
+                .done => "done",
+                .failed => "failed",
+                .stopped => "stopped",
+            }, seen.agents.len, if (seen.agents.len == 1) "" else "s", took });
+            if (seen.state.live()) try out.print(a, " \u{b7} stop: /subagents-stop {s}", .{seen.id});
+        }
+    }
+    return .{ .text = out.items };
 }
 
 fn promptWorkflow(ctx: Ctx, arg: []const u8) Error!Reply {
@@ -3705,8 +3804,8 @@ pub fn expectReply(reply: Reply, want: []const u8) !void {
     try std.testing.expectEqualStrings(want, reply.text);
 }
 
-test "P20B the package's nineteen commands are the ones the dispatcher knows" {
-    try std.testing.expectEqual(@as(usize, 19), names.len);
+test "P20B the package's nineteen commands and pz's /workflows are the ones the dispatcher knows" {
+    try std.testing.expectEqual(@as(usize, 20), names.len);
     for (names) |name| {
         const kind = commandNamed(name) orelse return error.TestUnexpectedResult;
         try std.testing.expectEqualStrings(name, commandName(kind));

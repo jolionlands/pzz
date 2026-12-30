@@ -644,6 +644,11 @@ pub const ChildMode = enum {
     /// what the parent resolved.
     echo_def,
 
+    /// The prompt says what the child does, so that one workflow can have
+    /// agents that answer, fail and hang: `SAY:<text to the end of the line>`,
+    /// `DIE`, `HANG`; anything else answers `model|thinking|exclude_tools`.
+    scripted,
+
     /// The child exits when the run arrives, without a frame: the parent's
     /// stream ends before any terminal frame.
     exit_on_run,

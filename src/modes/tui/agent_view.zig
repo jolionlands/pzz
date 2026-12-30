@@ -18,6 +18,7 @@ const tool_view = @import("tool_view.zig");
 const agent_stat = @import("../../core/agent_stat.zig");
 const short_text = @import("../../core/short_text.zig");
 const workflow = @import("../../core/hub/workflow.zig");
+const flows = @import("../../core/workflow.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -33,7 +34,10 @@ const tree_rows = 8;
 /// Lines of an answer before the rest is a count.
 const answer_rows = 4;
 
-const What = union(enum) { agent, wait, hub: Hub };
+/// Agents of a workflow before the rest is a count.
+const flow_rows = 12;
+
+const What = union(enum) { agent, wait, flow, hub: Hub };
 const Hub = struct { name: []const u8, call: workflow.Name };
 
 /// What the rows call the hub's tools. A tool without a name here is not about
@@ -60,8 +64,14 @@ fn hubName(call: workflow.Name) ?[]const u8 {
 fn whatOf(name: []const u8) ?What {
     if (isAgent(name)) return .agent;
     if (std.mem.eql(u8, name, "bg_wait")) return .wait;
+    if (isFlow(name)) return .flow;
     const call = workflow.resolve(name) orelse return null;
     return .{ .hub = .{ .name = hubName(call) orelse return null, .call = call } };
+}
+
+/// Whether the row is a workflow's.
+pub fn isFlow(name: []const u8) bool {
+    return std.mem.eql(u8, name, flows.tool_name);
 }
 
 /// Whether the row is one agent's.
@@ -85,7 +95,8 @@ pub fn row(b: *Builder, a: Args, root: ?Value) Allocator.Error!bool {
     var r = Row{ .b = b, .w = @max(24, a.width orelse 100), .a = arena.allocator() };
     switch (what) {
         .agent => try agentRow(&r, a, root),
-        .wait => try waitRow(&r, a, root),
+        .wait => if (try flowDetails(r.a, a.details_json)) |flow| try flowRow(&r, a, root, flow) else try waitRow(&r, a, root),
+        .flow => try flowRow(&r, a, root, try flowDetails(r.a, a.details_json)),
         .hub => |hub| try hubRow(&r, a, root, hub),
     }
     return true;
@@ -276,6 +287,122 @@ fn waitRow(r: *Row, a: Args, root: ?Value) !void {
     const at = std.mem.indexOf(u8, res.output, "\n\n") orelse return;
     const line = std.mem.indexOfScalarPos(u8, res.output, at + 2, '\n') orelse return;
     try answer(r, res, res.output[line + 1 ..], false);
+}
+
+// -- workflows ---------------------------------------------------------------
+
+fn flowDetails(a: Allocator, raw: ?[]const u8) Allocator.Error!?flows.Record {
+    const Head = struct { workflow: ?flows.Record = null };
+    const parsed = std.json.parseFromSliceLeaky(Head, a, raw orelse return null, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    return parsed.workflow;
+}
+
+/// The id of the workflow a `workflow` result is about.
+pub fn flowId(alloc: Allocator, raw: ?[]const u8) Allocator.Error!?short_text.Short(32) {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    return .from(((try flowDetails(arena.allocator(), raw)) orelse return null).id);
+}
+
+fn flowMark(state: flows.FlowState) Mark {
+    return switch (state) {
+        .running => markOf(.running),
+        .done => markOf(.done),
+        .failed => markOf(.failed),
+        .stopped => markOf(.canceled),
+    };
+}
+
+///     ✓ Workflow review_changes  Review the diff, then check each finding
+///       Review
+///         ✓ bugs · 12 tools · 20.1k tokens · 1m02s
+///         ✗ speed · Timed out · 30m00s
+///       Check
+///         ✓ check · 3 tools · 9.8k tokens · 21s
+///       Done · 3 agents · 41.2k tokens · 31m25s
+fn flowRow(r: *Row, a: Args, root: ?Value, known: ?flows.Record) !void {
+    const refused = if (a.result) |res| res.is_err and known == null else false;
+    const flow = known orelse flows.Record{ .name = string(root, "name") orelse "", .state = if (refused) .failed else .running };
+    const mark = flowMark(flow.state);
+    try r.put(mark.glyph, mark.role);
+    try r.put(" Workflow", .title);
+    if (flow.name.len != 0 and !std.mem.eql(u8, flow.name, "workflow")) {
+        try r.put(" ", null);
+        try r.put(flow.name, .path);
+    }
+    if (flow.description.len != 0) {
+        try r.put("  ", null);
+        try r.put(flow.description, .output);
+    }
+    var left: usize = if (a.expanded) flow.agents.len else flow_rows;
+    var hidden: usize = 0;
+    try flowPart(r, flow, null, &left, &hidden);
+    for (flow.phases, 0..) |title, i| {
+        try r.next();
+        const now = flow.state.live() and flow.phase == @as(u8, @intCast(@min(i, 255)));
+        try r.put("  ", null);
+        try r.put(title, if (now) .title else .muted);
+        try flowPart(r, flow, @intCast(@min(i, 255)), &left, &hidden);
+    }
+    if (hidden != 0) {
+        try r.next();
+        try r.print("    \u{2026} {d} more agent{s} (", .{ hidden, plural(hidden) }, .muted);
+        try r.put("ctrl+o", .dim);
+        try r.put(" to expand)", .muted);
+    }
+    const res = a.result orelse return;
+    if (known != null and flow.state.live()) {
+        try r.next();
+        try r.put("  ", null);
+        try r.put(if (a.live) "Working in the background" else "Started in the background", .muted);
+        return;
+    }
+    if (known != null) {
+        var total = Stat{ .ms = flow.ms };
+        for (flow.agents) |one| total.tokens +|= one.stat.tokens;
+        try r.next();
+        try r.put("  ", null);
+        try r.put(switch (flow.state) {
+            .done => "Done",
+            .stopped => "Stopped",
+            else => "Failed",
+        }, mark.role);
+        if (flow.agents.len != 0) try r.print(" \u{b7} {d} agent{s}", .{ flow.agents.len, plural(flow.agents.len) }, .dim);
+        try r.put(try spentAlloc(r.a, total), .dim);
+    }
+    if (a.expanded) {
+        const script = string(root, "script") orelse "";
+        if (script.len != 0) try section(r, "Script", script, .muted);
+        return answer(r, res, res.output, true);
+    }
+    // The answer's first line repeats what stands above it.
+    const at = if (known == null) null else std.mem.indexOf(u8, res.output, "\n\n");
+    if (flow.background and std.mem.eql(u8, a.name, flows.tool_name)) return;
+    try answer(r, res, if (at) |i| res.output[i + 2 ..] else res.output, false);
+}
+
+/// The agents of one phase, or the ones that stand outside of every phase.
+fn flowPart(r: *Row, flow: flows.Record, phase: ?u8, left: *usize, hidden: *usize) !void {
+    for (flow.agents) |one| {
+        const own: ?u8 = if (one.phase) |i| (if (i < flow.phases.len) i else null) else null;
+        if (own != phase) continue;
+        if (left.* == 0) {
+            hidden.* += 1;
+            continue;
+        }
+        left.* -= 1;
+        try r.next();
+        try r.put(if (phase == null) "  " else "    ", null);
+        const mark = markOf(one.stat.state);
+        try r.put(mark.glyph, mark.role);
+        try r.put(" ", null);
+        const spent = if (one.stat.state.live()) "" else try spentAlloc(r.a, one.stat);
+        const tail = if (one.stat.state == .done or one.stat.state.live()) spent else try std.fmt.allocPrint(r.a, " \u{b7} {s}{s}", .{ ended(one.stat.state), spent });
+        try r.putBefore(if (one.stat.title.len != 0) one.stat.title else one.stat.agent, .output, tail, if (one.stat.state == .failed or one.stat.state == .timed_out) .err else .dim);
+    }
 }
 
 // -- the hub's workflows -----------------------------------------------------
@@ -767,6 +894,50 @@ test "a wait lists the agents and how each one ended" {
     },
         \\● 1 still working
         \\  └ ● scout #1  Survey · still working · 5s
+    );
+}
+
+test "a workflow shows its phases, its agents and how the result starts" {
+    const call = "{\"script\":\"return 1\"}";
+    try expectRow(.{ .name = "workflow", .args_json = call, .width = 60 }, "\u{25cf} Workflow");
+    const working =
+        \\{"workflow":{"id":"workflow-1","name":"review_changes","description":"Review the diff, then check it","state":"running","phases":["Review","Check"],"phase":0,
+        \\"agents":[{"phase":0,"stat":{"agent":"agent","title":"bugs","state":"done","tools":12,"tokens":20100,"ms":62000}},{"phase":0,"stat":{"title":"speed","state":"running","tools":3,"ms":9000}}],"ms":70000},"results":[]}
+    ;
+    try expectRow(.{ .name = "workflow", .args_json = call, .details_json = working, .live = true, .width = 74 },
+        \\● Workflow review_changes  Review the diff, then check it
+        \\  Review
+        \\    ✓ bugs · 12 tools · 20.1k tokens · 1m02s
+        \\    ● speed
+        \\  Check
+    );
+    const done =
+        \\{"workflow":{"id":"workflow-1","name":"review_changes","state":"done","phases":["Check"],"phase":0,
+        \\"agents":[{"stat":{"title":"look around","state":"timed_out","ms":1800000}},{"phase":0,"stat":{"title":"check","state":"done","tools":1,"tokens":9800,"ms":21000}}],"ms":1885000}}
+    ;
+    const said = "Workflow \"review_changes\" finished (2 agents, 31m25s).\n\nTwo problems:\n1. one\n2. two";
+    try expectRow(.{ .name = "workflow", .args_json = call, .details_json = done, .result = .{ .output = said }, .width = 74 },
+        \\✓ Workflow review_changes
+        \\  ✗ look around · Timed out · 30m00s
+        \\  Check
+        \\    ✓ check · 1 tool · 9.8k tokens · 21s
+        \\  Done · 2 agents · 9.8k tokens · 31m25s
+        \\    Two problems:
+        \\    1. one
+        \\    2. two
+    );
+    // A wait for a workflow is the same row, and a refusal is its reason.
+    try expectRow(.{ .name = "bg_wait", .args_json = "{\"id\":\"workflow-1\"}", .details_json = done, .result = .{ .output = "x\n\nFine." }, .width = 40 },
+        \\✓ Workflow review_changes
+        \\  ✗ look around · Timed out · 30m00s
+        \\  Check
+        \\    ✓ check · 1 tool · 9.8k tokens · 21s
+        \\  Done · 2 agents · 9.8k tokens · 31m25s
+        \\    Fine.
+    );
+    try expectRow(.{ .name = "workflow", .args_json = "{}", .result = .{ .output = "workflow: the script is empty", .is_err = true }, .width = 60 },
+        \\✗ Workflow
+        \\    workflow: the script is empty
     );
 }
 

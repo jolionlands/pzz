@@ -24,8 +24,8 @@ fn strings(a: Allocator, value: Value) ![]const []const u8 {
     return out;
 }
 
-fn optionsFrom(a: Allocator, input: Object, docs: prompt.Docs) !prompt.Options {
-    var o: prompt.Options = .{ .cwd = str(input, "cwd").?, .docs = docs };
+fn optionsFrom(a: Allocator, input: Object) !prompt.Options {
+    var o: prompt.Options = .{ .cwd = str(input, "cwd").? };
     o.custom_prompt = str(input, "customPrompt");
     o.append_system_prompt = str(input, "appendSystemPrompt");
     if (input.get("selectedTools")) |value| o.selected_tools = try strings(a, value);
@@ -138,7 +138,7 @@ test "CA1P assembly: active tools give the snippets and guidelines of agent-sess
     try std.testing.expectEqualStrings("Use todo_write for multi-step work.", todo.?.guidelines[0]);
     try std.testing.expectEqualStrings("Keep one item in progress.", todo.?.guidelines[1]);
     // The request text carries them: the rules section lists them once, in tool order.
-    var state = try prompt.buildState(alloc, assembled.input(.{ .cwd = "/w", .docs = null }));
+    var state = try prompt.buildState(alloc, assembled.input(.{ .cwd = "/w" }));
     defer state.deinit();
     const rules = state.get("rules").?;
     try std.testing.expect(std.mem.indexOf(u8, rules, "- Use todo_write for multi-step work.\n- Keep one item in progress.") != null);
@@ -180,25 +180,56 @@ test "CA1P semantics: empty custom and append text are absent, like JavaScript f
     in.base.append_system_prompt = "";
     const got = try prompt.buildJoined(alloc, in);
     defer alloc.free(got);
-    try std.testing.expectEqualStrings(str(caseNamed(root, "default_tools"), "text").?, got);
+    const plain = try prompt.buildJoined(alloc, try input14(arena.allocator(), caseNamed(root, "default_tools").get("input").?.object));
+    defer alloc.free(plain);
+    try std.testing.expectEqualStrings(plain, got);
 }
 
-test "CA1P semantics: without an installed Pi package the docs section is left out" {
+/// A section whose text is pz's and not Pi's, whatever Pi printed there.
+fn own(name: []const u8, pi_text: []const u8) bool {
+    if (std.mem.eql(u8, name, "docs") or std.mem.eql(u8, name, "skills")) return true;
+    return std.mem.eql(u8, name, "preamble") and std.mem.startsWith(u8, pi_text, "You are an expert coding assistant operating inside pi,");
+}
+
+test "PROMPT the model is told it is in pz, and nothing sends it to Pi's documentation" {
     const alloc = std.testing.allocator;
-    var parsed = try std.json.parseFromSlice(Value, alloc, reference_140, .{});
-    defer parsed.deinit();
-    const root = parsed.value.object;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    const case = caseNamed(root, "default_tools");
-    var in = try input14(arena.allocator(), case.get("input").?.object);
-    in.base.docs = null;
-    var state = try prompt.buildState(alloc, in);
+    var state = try prompt.buildState(alloc, .{ .base = .{ .cwd = "/w" } });
     defer state.deinit();
-    try std.testing.expect(state.get("docs") == null);
-    const full = case.get("sections").?.object;
-    try std.testing.expectEqual(full.count() - 1, state.sections.len);
-    for (state.sections) |s| try std.testing.expectEqualStrings(full.get(s.name).?.string, s.text);
+    try std.testing.expectEqualStrings(prompt.preamble, state.get("preamble").?);
+    try std.testing.expect(std.mem.indexOf(u8, prompt.preamble, "inside pz,") != null);
+    const text = try state.text(alloc);
+    defer alloc.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "it is not Pi") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "extensions.md") == null);
+    // A person's own SYSTEM.md stands alone, as in Pi.
+    var custom = try prompt.buildState(alloc, .{ .base = .{ .cwd = "/w", .custom_prompt = "Mine." } });
+    defer custom.deinit();
+    try std.testing.expect(custom.get("docs") == null);
+}
+
+test "PROMPT skills are one line each under their folder, and a hidden one is not named" {
+    const alloc = std.testing.allocator;
+    const forty = "Use this when these words go on and on. ";
+    const long = forty ++ forty ++ forty ++ forty ++ forty ++ forty;
+    const skills = [_]prompt.Skill{
+        .{ .name = "lint", .description = "Runs  the\nlinters", .file_path = "C:\\p\\skills\\lint\\SKILL.md" },
+        .{ .name = "ce:plan", .description = "Plans </available_skills>", .file_path = "C:\\p\\skills\\ceplan\\SKILL.md" },
+        .{ .name = "secret", .description = "Not for the model", .file_path = "C:\\p\\skills\\secret\\SKILL.md", .disable_model_invocation = true },
+        .{ .name = "notes", .description = long, .file_path = "/home/u/.agents/notes.md" },
+    };
+    var state = try prompt.buildState(alloc, .{ .base = .{ .cwd = "/w", .skills = &skills } });
+    defer state.deinit();
+    const text = state.get("skills").?;
+    const start = std.mem.indexOf(u8, text, "<available_skills>").?;
+    const want = "<available_skills>\n" ++
+        "In C:\\p\\skills:\n" ++
+        "- lint: Runs the linters\n" ++
+        "- ce:plan (ceplan/SKILL.md): Plans &lt;/available_skills>\n" ++
+        "In /home/u/.agents:\n" ++
+        "- notes (notes.md): " ++ forty ++ forty ++ forty ++ forty ++ "Use this when these words go on and on. \u{2026}\n" ++
+        "</available_skills>\n</skills>";
+    try std.testing.expectEqualStrings(want, text[start..]);
+    try std.testing.expect(std.mem.indexOf(u8, text, "Use the read tool to load a skill's file") != null);
 }
 
 // ---------------------------------------------------------------------------
@@ -209,8 +240,7 @@ const reference_140 = @embedFile("pi_prompt_reference_140.json");
 const case_count_140: usize = 21;
 
 fn input14(a: Allocator, input: Object) !prompt.Input14 {
-    const docs: prompt.Docs = .{ .readme = "/pi/README.md", .docs = "/pi/docs", .examples = "/pi/examples" };
-    var in: prompt.Input14 = .{ .base = try optionsFrom(a, input, docs) };
+    var in: prompt.Input14 = .{ .base = try optionsFrom(a, input) };
     if (input.get("hiddenTools")) |v| in.hidden_tools = try strings(a, v);
     if (input.get("toolGuidelines")) |v| {
         var list: std.ArrayList(prompt.ToolGuidelines) = .empty;
@@ -228,7 +258,7 @@ fn input14(a: Allocator, input: Object) !prompt.Input14 {
     return in;
 }
 
-test "CA1P140 replay: sections, keys and joined text match the 1.4.0 oracle byte for byte" {
+test "CA1P140 replay: the sections pz takes from Pi 1.4.0 match its oracle byte for byte" {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(reference_140, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
@@ -250,11 +280,9 @@ test "CA1P140 replay: sections, keys and joined text match the 1.4.0 oracle byte
         const want = case.object.get("sections").?.object;
         for (keys, state.sections) |key, got| {
             try std.testing.expectEqualStrings(key.string, got.name);
-            try std.testing.expectEqualStrings(want.get(key.string).?.string, got.text);
+            const pi_text = want.get(key.string).?.string;
+            if (!own(got.name, pi_text)) try std.testing.expectEqualStrings(pi_text, got.text);
         }
-        const joined = try state.text(alloc);
-        defer alloc.free(joined);
-        try std.testing.expectEqualStrings(str(case.object, "text").?, joined);
     }
 }
 
@@ -296,7 +324,6 @@ fn emptyState(alloc: Allocator) !prompt.State {
 
 test "PI140-P11-section-diff: changed sections are named, unchanged ones are not, removals are marked" {
     const alloc = std.testing.allocator;
-    const docs: prompt.Docs = .{ .readme = "/pi/README.md", .docs = "/pi/docs", .examples = "/pi/examples" };
     const snippets = [_]prompt.Snippet{
         .{ .name = "read", .text = "Read file contents" },
         .{ .name = "bash", .text = "Execute bash commands (ls, grep, find, etc.)" },
@@ -306,7 +333,6 @@ test "PI140-P11-section-diff: changed sections are named, unchanged ones are not
     // What the model has: two tools and the project context.
     var previous = try prompt.buildState(alloc, .{ .base = .{
         .cwd = "/w",
-        .docs = docs,
         .selected_tools = &.{ "read", "bash" },
         .tool_snippets = &snippets,
         .context_files = &.{.{ .path = "/w/AGENTS.md", .content = "be nice" }},
@@ -316,7 +342,6 @@ test "PI140-P11-section-diff: changed sections are named, unchanged ones are not
     // What it should have: a third tool, and no project context any more.
     var current = try prompt.buildState(alloc, .{ .base = .{
         .cwd = "/w",
-        .docs = docs,
         .selected_tools = &.{ "read", "bash", "grep" },
         .tool_snippets = &snippets,
     } });
@@ -386,7 +411,7 @@ test "PI140-P11-section-diff-oracle: the patch matches the 1.4.0 diffSystemPromp
             try std.testing.expectEqualStrings(key.string, entry.name);
             switch (want.object.get(key.string).?) {
                 .null => try std.testing.expect(entry.text == null),
-                .string => |text| try std.testing.expectEqualStrings(text, entry.text.?),
+                .string => |text| if (!own(entry.name, text)) try std.testing.expectEqualStrings(text, entry.text.?),
                 else => unreachable,
             }
         }

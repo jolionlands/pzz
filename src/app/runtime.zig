@@ -5537,11 +5537,28 @@ fn followAgents(alloc: std.mem.Allocator, tr: *tui_transcript.Transcript, run: *
         const newest = for (jobs[n + 1 ..]) |later| {
             if (std.mem.eql(u8, later.call_id, job.call_id)) break false;
         } else true;
-        const at = tr.agentRow(job.call_id, job.id, job.started_ms, newest) orelse continue;
-        if (tr.agentState(at) == row) continue;
+        const at = tr.agentRow(.agent, job.call_id, job.id, job.started_ms, newest) orelse continue;
+        if (tr.agentShown(at, row, 0)) continue;
         const details = try core.agent_stat.json(alloc, &.{job}, false);
         defer alloc.free(details);
-        try tr.followAgent(at, job.id, row, details);
+        try tr.followAgent(at, job.id, row, 0, details);
+        changed = true;
+    }
+    const flows = try run.snapshotFlows(alloc);
+    defer alloc.free(flows);
+    for (flows, 0..) |flow, n| {
+        if (flow.call_id.len == 0) continue;
+        const state = flow.getState();
+        const row: tui_transcript.AgentRow = if (state.live()) .working else if (state == .done) .done else .failed;
+        const newest = for (flows[n + 1 ..]) |later| {
+            if (std.mem.eql(u8, later.call_id, flow.call_id)) break false;
+        } else true;
+        const at = tr.agentRow(.flow, flow.call_id, flow.id.text(), flow.started_ms, newest) orelse continue;
+        const step = flow.step();
+        if (tr.agentShown(at, row, step)) continue;
+        const details = try core.workflow.json(alloc, flow);
+        defer alloc.free(details);
+        try tr.followAgent(at, flow.id.text(), row, step, details);
         changed = true;
     }
     return changed;
@@ -8964,8 +8981,11 @@ fn runTui(
                 } else if (foreground.job) |job| {
                     next.key = "";
                     next.add(job, iog.unixMilli());
+                } else if (foreground.flow) |flow| {
+                    next.key = "";
+                    next.lead(flow);
                 }
-                if (foreground.job != null) next.stop_key = bindings.label(.stop_turn);
+                if (foreground.busy()) next.stop_key = bindings.label(.stop_turn);
                 next.step(iog.unixMilli());
                 var changed = !std.meta.eql(ui.agents, next);
                 ui.agents = next;
@@ -8976,7 +8996,7 @@ fn runTui(
             }
             try presence.select(sid.*);
             if (presence.lease) |*lease| try lease.setTerminalTitle(title_name orelse "");
-            const run_state: center_presence.State = if (live_turn.isBusy() or foreground.job != null) .working else .ready;
+            const run_state: center_presence.State = if (live_turn.isBusy() or foreground.busy()) .working else .ready;
             if (presence.lease) |*lease| {
                 try lease.setName(ui.panels.session_name);
                 const stamp = ui.request_clock.read();
@@ -9020,7 +9040,7 @@ fn runTui(
                     try ui.draw(out);
                 }
             }
-            if (!dictation.active() and !voice_models.active() and foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
+            if (!dictation.active() and !voice_models.active() and !foreground.busy() and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
                 .sid = sid.*,
                 .model = model,
                 .provider_label = provider_label,
@@ -9049,7 +9069,7 @@ fn runTui(
             // P23-C: `pi-web-access` re-reads the new session's retained results on
             // `session_start` (`/resume`, `/fork`, `/new`; `index.ts:1813`).
             try web_access_cmds.syncSession(sid.*, iog.unixMilli());
-            if (!dictation.active() and !voice_models.active() and foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
+            if (!dictation.active() and !voice_models.active() and !foreground.busy()) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
 
             // pi's `/resume` selector reads its rows in slices: one per pass,
             // and no wait for a key while files are left.
@@ -9075,7 +9095,7 @@ fn runTui(
                     else => continue,
                 }
             }
-            const voice_busy = live_turn.isBusy() or settings_turn.current != null or foreground.job != null or pending.total() != 0;
+            const voice_busy = live_turn.isBusy() or settings_turn.current != null or foreground.busy() or pending.total() != 0;
             if (voice_models.active()) {
                 const now = core.loop.RequestClock.now();
                 const typeahead = try reader.voiceTypeahead();
@@ -9149,7 +9169,7 @@ fn runTui(
                     // submission dispatch. Accepting a match only fills the editor.
                     if (ui.ov == null and ui.ed.searchingHistory()) {
                         _ = try ui.onKey(key);
-                        if (!ui.ed.searchingHistory() and foreground.job == null) {
+                        if (!ui.ed.searchingHistory() and !foreground.busy()) {
                             ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                             try ui.updatePreview();
                         }
@@ -9196,7 +9216,7 @@ fn runTui(
                     }
                     // Do not start a parent turn or change sessions underneath
                     // a foreground slash command. Keep the draft editable.
-                    if (foreground.job != null and ui.ov == null) {
+                    if (foreground.busy() and ui.ov == null) {
                         // The line checked here is the line submitted. Stale slash
                         // or path choices must never replace it on Enter.
                         ui.picker = null;
@@ -10057,7 +10077,7 @@ fn runTui(
                         continue;
                     };
                     // Pi: Alt+Enter while idle behaves like Enter.
-                    const rendered = if (foreground.job != null) null else if (pre orelse alternate) |text| draftExpansion(alloc, text, resource_cmds) catch |err| {
+                    const rendered = if (foreground.busy()) null else if (pre orelse alternate) |text| draftExpansion(alloc, text, resource_cmds) catch |err| {
                         if (pre) |owned| alloc.free(owned);
                         return err;
                     } else null;
@@ -10108,7 +10128,7 @@ fn runTui(
                             // expanded text is what the model receives.
                             const expansion = if (rendered) |text|
                                 resources.Expansion{ .text = text }
-                            else if (foreground.job != null or tui_editor.isLoginCommand(prompt))
+                            else if (foreground.busy() or tui_editor.isLoginCommand(prompt))
                                 resources.Expansion{}
                             else
                                 try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
@@ -10163,7 +10183,7 @@ fn runTui(
                                 provider,
                             );
                             if (reader.input_closed or cmd == .quit) return;
-                            if (cmd == .unhandled and foreground.job != null) {
+                            if (cmd == .unhandled and foreground.busy()) {
                                 try ui.ed.setText(prompt);
                                 try ui.tr.infoText("The command is unavailable while the foreground child is running. Your draft was kept.");
                                 try ui.draw(out);
@@ -11002,7 +11022,7 @@ fn runTui(
                     if (tui_hooks.exit_on_idle and !live_turn.isBusy() and pending.total() == 0) return;
                 },
                 .model_next, .model_prev => {
-                    if (ui.ed.searchingHistory() or foreground.job != null) continue;
+                    if (ui.ed.searchingHistory() or foreground.busy()) continue;
                     if (ui.ov) |overlay| if (overlay.subagents != null) continue;
                     if (ui.ov) |overlay| if (overlay.kind == .keys or overlay.kind == .image or overlay.kind == .mcp or overlay.center != null) continue;
                     if (try settings_turn.refuseControl(&ui)) {
@@ -11096,7 +11116,7 @@ fn runTui(
                             error.InvalidUtf8 => try ui.tr.infoText("[paste: invalid UTF-8]"),
                             else => return err,
                         };
-                        if (!ui.ed.searchingHistory() and foreground.job == null) {
+                        if (!ui.ed.searchingHistory() and !foreground.busy()) {
                             ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                             try ui.updatePreview();
                         }
@@ -14410,7 +14430,7 @@ fn handleSlashCommandWithStore(
         // 0.73.1 package, native. A run that would not have loaded the package
         // has none of them, so the line is unknown there, exactly as it is in
         // Pi (an extension command exists only while its extension is loaded).
-        .subagents, .run, .subagent_cost, .subagents_doctor, .subagents_inspect_rpc, .subagents_guide, .subagents_refine, .subagents_fleet, .subagents_detach, .subagents_stop, .subagents_steer, .prompt_workflow, .subagents_models, .subagents_profiles, .subagents_load_profile, .subagents_refresh_provider_models, .subagents_generate_profiles, .subagents_check_profile, .subagents_watchdog => {
+        .subagents, .run, .subagent_cost, .subagents_doctor, .subagents_inspect_rpc, .subagents_guide, .subagents_refine, .subagents_fleet, .subagents_detach, .subagents_stop, .subagents_steer, .prompt_workflow, .workflows, .subagents_models, .subagents_profiles, .subagents_load_profile, .subagents_refresh_provider_models, .subagents_generate_profiles, .subagents_check_profile, .subagents_watchdog => {
             if (!subagents_cmds.published()) {
                 if (resume_view) |view| if (view.ui.pi) return .unhandled;
                 try writeTextLine(alloc, out, "unknown command: /{s}\n", .{cmd});
@@ -14422,7 +14442,7 @@ fn handleSlashCommandWithStore(
             // command runs. Only a Pi-profile run has a catalog.
             var sub_ctx = subagents_cmds.Ctx.fromGlobals(alloc);
             if (resume_view) |view| {
-                if ((kind == .run or kind == .prompt_workflow) and view.interactive) {
+                if ((kind == .run or kind == .prompt_workflow or kind == .workflows) and view.interactive) {
                     if (kind == .run and view.new_session_busy) {
                         try writeTextLine(alloc, out, "Finish the active turn and queued messages before starting /run.\n", .{});
                         return .handled;
@@ -16793,6 +16813,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "subagents-stop", .usage = "[run-id] [child-id]", .desc = "Stop a current-session async subagent run, or one child of it with /subagents-stop <run-id> <child-id>", .gate = .subagents },
     .{ .name = "subagents-steer", .usage = "<run-id> [--child <child-id>] <message>", .desc = "Steer a live async subagent run with a message, or one child of it with --child <child-id>", .gate = .subagents },
     .{ .name = "prompt-workflow", .usage = "<name> [args]", .desc = "Run a prompt template through native pi-subagents: /prompt-workflow <name> [args]", .gate = .subagents },
+    .{ .name = "workflows", .usage = "[name] [args]", .desc = "List saved workflows and the ones of this session, or run a saved one", .gate = .subagents },
     .{ .name = "subagents-models", .usage = "[agent-name]", .desc = "Show model mappings for discovered subagents", .gate = .subagents },
     .{ .name = "subagents-profiles", .desc = "List saved subagent profiles", .gate = .subagents },
     .{ .name = "subagents-load-profile", .usage = "<name>", .desc = "Load a subagent profile into ~/.pi/agent/settings.json", .gate = .subagents },

@@ -44,4 +44,5 @@ pub const agent = @import("core/agent.zig");
 /// the run model behind them.
 pub const subagents = @import("core/subagents.zig");
 pub const agent_stat = @import("core/agent_stat.zig");
+pub const workflow = @import("core/workflow.zig");
 pub const watcher = @import("core/watcher.zig");

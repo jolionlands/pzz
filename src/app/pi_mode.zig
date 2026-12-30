@@ -18,6 +18,7 @@ const plugin = @import("../core/tools/plugin.zig");
 /// Row P09: the owner's `provider-hub.ts` and its twenty `hub_*` tools.
 const hub_tool = @import("../core/tools/hub_tool.zig");
 const subagents = @import("../core/subagents.zig");
+const workflow = @import("../core/workflow.zig");
 const apply_patch_def = @import("../core/ext/apply_patch_def.zig");
 const plugin_enable = @import("plugin_enable.zig");
 const pi_profile = @import("pi_profile.zig");
@@ -357,7 +358,12 @@ pub fn selectTools(
     {
         try names.append(a, codemode.CODEMODE_TOOL_NAME);
     }
-    if (flags.deferred_mcp_tools and contains(registry.items, builtin_tools.tool_search.tool_name)) {
+    // The same for the `deferred` tools of an extension that are not active: most of the hub's
+    // are, and without `tool_search` nothing could load them.
+    const waiting = for (registry.items) |name| {
+        if (deferredTool(name) and !contains(names.items, name)) break true;
+    } else false;
+    if ((flags.deferred_mcp_tools or waiting) and contains(registry.items, builtin_tools.tool_search.tool_name)) {
         if (!contains(names.items, builtin_tools.tool_search.tool_name)) {
             try names.append(a, builtin_tools.tool_search.tool_name);
         }
@@ -685,9 +691,45 @@ fn buildDefs(a: Allocator, active: []const []const u8) Allocator.Error![]const p
             try out.append(a, .{ .name = name, .prompt_snippet = apply_patch_def.snippet, .prompt_guidelines = apply_patch_def.guidelines });
         } else if (std.mem.eql(u8, name, subagents.subagent_name)) {
             try out.append(a, .{ .name = name, .prompt_snippet = subagents.subagent_prompt_snippet, .prompt_guidelines = subagents.subagent_prompt_guidelines[0..] });
+        } else if (std.mem.eql(u8, name, workflow.tool_name)) {
+            try out.append(a, .{ .name = name, .prompt_snippet = workflow.spec.prompt_snippet, .prompt_guidelines = workflow.spec.prompt_guidelines });
         } else try out.append(a, .{ .name = name });
     }
     return out.toOwnedSlice(a);
+}
+
+/// The packages whose tools pz runs itself, and whose skills teach Pi's version
+/// of them: modes, actions and options that pz's tools refuse. The tools say
+/// what they take, so the model is not told about these skills. The person can
+/// still call one by its name.
+const taught_packages = [_][]const u8{ "pi-subagents", "@quintinshaw/pi-dynamic-workflows" };
+
+fn teachesPi(file_path: []const u8) bool {
+    for (taught_packages) |package| {
+        var rest = file_path;
+        // `node_modules/<package>/skills/`, with either separator.
+        while (std.mem.indexOf(u8, rest, "node_modules")) |at| {
+            rest = rest[at + "node_modules".len ..];
+            if (rest.len < package.len + 2) break;
+            const named = rest[1 .. 1 + package.len];
+            const same = for (named, package) |got, want| {
+                if (got != want and !(want == '/' and got == '\\')) break false;
+            } else true;
+            const after = rest[1 + package.len ..];
+            if (same and (after[0] == '/' or after[0] == '\\') and std.mem.startsWith(u8, after[1..], "skills")) return true;
+        }
+    }
+    return false;
+}
+
+test "PROMPT the skills of the packages pz runs itself are not offered to the model" {
+    try std.testing.expect(teachesPi("C:\\u\\npm\\node_modules\\pi-subagents\\skills\\council-mode\\SKILL.md"));
+    try std.testing.expect(teachesPi("/u/npm/node_modules/@quintinshaw/pi-dynamic-workflows/skills/workflow-patterns/SKILL.md"));
+    try std.testing.expect(teachesPi("C:\\u\\node_modules\\@quintinshaw\\pi-dynamic-workflows\\skills\\a\\SKILL.md"));
+    try std.testing.expect(!teachesPi("/u/npm/node_modules/compound-engineering-pi/skills/lint/SKILL.md"));
+    try std.testing.expect(!teachesPi("/u/npm/node_modules/pi-subagents-extra/skills/a/SKILL.md"));
+    try std.testing.expect(!teachesPi("/u/skills/pi-subagents/SKILL.md"));
+    try std.testing.expect(!teachesPi("/u/node_modules"));
 }
 
 /// The system prompt Pi would build for this run (`DefaultResourceLoader.reload` and
@@ -719,7 +761,12 @@ pub fn buildPrompt(backing: Allocator, pe: PromptEnv, req: PromptRequest) Error!
     const loaded_skills = try pi_skills.load(a, sources);
     const skills = try a.alloc(prompt.Skill, loaded_skills.skills.len);
     for (loaded_skills.skills, skills) |skill, *slot| {
-        slot.* = .{ .name = skill.name, .description = skill.description, .file_path = skill.file_path, .disable_model_invocation = skill.disable_model_invocation };
+        slot.* = .{
+            .name = skill.name,
+            .description = skill.description,
+            .file_path = skill.file_path,
+            .disable_model_invocation = skill.disable_model_invocation or teachesPi(skill.file_path),
+        };
     }
     for (loaded_skills.warnings) |warning| {
         try warnings.append(a, try std.fmt.allocPrint(a, "Warning: skill {s}: {s}", .{ warning.path, warning.message }));
@@ -744,7 +791,6 @@ pub fn buildPrompt(backing: Allocator, pe: PromptEnv, req: PromptRequest) Error!
         .append_system_prompt = texts.append_system_prompt,
         .context_files = context_files,
         .skills = skills,
-        .docs = if (docs) |found| .{ .readme = found.readme, .docs = found.docs, .examples = found.examples } else null,
     });
     input.sections = custom.items;
     // The custom section names are Pi's own; `InvalidSectionName` would mean a bug here.
@@ -1195,9 +1241,9 @@ test "CA1M prompt: context, append text, skills, documentation and the cwd line,
     });
     defer built.deinit();
     const text = built.text;
-    try std.testing.expect(std.mem.startsWith(u8, text, "You are an expert coding assistant operating inside pi, a coding agent harness."));
+    try std.testing.expect(std.mem.startsWith(u8, text, "You are an expert coding assistant operating inside pz, a coding agent for the terminal."));
     try std.testing.expect(std.mem.indexOf(u8, text, "- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: ") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "- Main documentation: " ++ pkg_root ++ "\\README.md\n- Additional docs: " ++ pkg_root ++ "\\docs\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, pkg_root) == null);
     // Order: template, append text, context files (profile first, then root to cwd), skills, cwd.
     // 1.4.0 wraps each section: `<addendum>…</addendum>` then the
     // `<project_context>` block, `\n\n`-joined. The old flat "APPEND-FILE\n\n
@@ -1229,7 +1275,7 @@ test "CA1M prompt: context, append text, skills, documentation and the cwd line,
     const skills_read_at = std.mem.indexOf(u8, text, "Use the read tool to load a skill's file when the task matches its description.\n") orelse return error.TestUnexpectedResult;
     try std.testing.expect(ctx_close < skills_head_at);
     try std.testing.expect(skills_head_at < skills_read_at);
-    const expected_entry = try std.fmt.allocPrint(alloc, "  <skill>\n    <name>demo-skill</name>\n    <description>Demo skill &lt;with&gt; &amp; &quot;quotes&quot;.</description>\n    <location>{s}</location>\n  </skill>\n</available_skills>\n</skills>\n\n<cwd>\nC:/w/proj\n</cwd>", .{skill_file});
+    const expected_entry = try std.fmt.allocPrint(alloc, "\nIn {s}:\n- demo-skill: Demo skill &lt;with> & \"quotes\".\n</available_skills>\n</skills>\n\n<cwd>\nC:/w/proj\n</cwd>", .{skills_dir});
     defer alloc.free(expected_entry);
     try std.testing.expect(std.mem.endsWith(u8, text, expected_entry));
     try std.testing.expectEqual(@as(usize, 0), built.warnings.len);
@@ -1277,7 +1323,7 @@ test "CA1M prompt: SYSTEM.md replaces the template even with --no-context-files,
     try std.testing.expectEqualStrings("<addendum>\none\n\ntwo\n</addendum>", flagged.state.get("addendum").?);
 }
 
-test "CA1M prompt: tools without a snippet are not listed, and the documentation block needs an install" {
+test "CA1M prompt: tools without a snippet are not listed, and no Pi install is needed" {
     const alloc = std.testing.allocator;
     var mem: MemFs = .{ .entries = &.{} };
     const env = FakeEnv{ .pairs = &.{} };
@@ -1299,7 +1345,7 @@ test "CA1M prompt: tools without a snippet are not listed, and the documentation
     // exists (`extensions/tool-search/tool.js:170`).
     try std.testing.expect(std.mem.indexOf(u8, built.text, "todo_write") == null);
     try std.testing.expect(std.mem.indexOf(u8, built.text, "Pi documentation") == null);
-    try std.testing.expect(built.state.get("docs") == null);
+    try std.testing.expect(built.state.get("docs") != null);
     try std.testing.expect(std.mem.endsWith(u8, built.text, "\n\n<cwd>\nC:/w\n</cwd>"));
     try std.testing.expectEqual(@as(usize, 0), built.context_files);
     try std.testing.expect(!built.system_text);

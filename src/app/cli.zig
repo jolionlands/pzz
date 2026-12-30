@@ -5397,29 +5397,29 @@ test "P44-tool-surface: the inspection lists every tool a run registers, whether
         \\tool_search declared
         \\todo_write declared
         \\todo_read declared
-        \\hub_supervisor_submit declared
-        \\hub_supervisor_status declared
-        \\hub_supervisor_results declared
-        \\hub_supervisor_cancel declared
-        \\hub_supervisor_resume declared
-        \\hub_context_read declared
-        \\hub_model_limits declared
-        \\hub_audit_calls declared
         \\hub_subagent_spawn declared
-        \\hub_subagent_batch declared
         \\hub_subagent_status declared
         \\hub_subagent_results declared
         \\hub_subagent_send declared
         \\hub_subagent_cancel declared
         \\hub_subagent_wait declared
-        \\hub_subagent_stats declared
+        \\hub_supervisor_submit deferred
+        \\hub_supervisor_status deferred
+        \\hub_supervisor_results deferred
         \\hub_supervisor_list deferred
+        \\hub_supervisor_cancel deferred
+        \\hub_supervisor_resume deferred
         \\hub_supervisor_config deferred
         \\hub_supervisor_resolve deferred
         \\hub_supervisor_configure deferred
-        \\totals: declared 23, deferred 4, tool_search declared; sums agree
+        \\hub_context_read deferred
+        \\hub_model_limits deferred
+        \\hub_audit_calls deferred
+        \\hub_subagent_batch deferred
+        \\hub_subagent_stats deferred
+        \\totals: declared 13, deferred 14, tool_search declared; sums agree
         \\hub_subagent_stats: description 84, schema 62, bytes 164
-        \\hub_subagent_spawn: description 231, schema 2245, bytes 2494"
+        \\hub_subagent_spawn: description 320, schema 2245, bytes 2583"
     ).expectEqual(rows);
 
     // `--tools` narrows the surface, and a deferred tool the run names is declared.

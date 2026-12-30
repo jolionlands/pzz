@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Workflows
+
+- Ask for a workflow and pz runs one. The model writes a script that hands parts of the task to agents and combines their answers, and the new `workflow` tool runs it: phases, up to 16 agents at a time, answers checked against a schema, retries, and scripts saved by name. Scripts of the `pi-dynamic-workflows` package run too, except for what pz cannot do, which is refused with the way around it.
+- The strip shows the workflow's phase and progress, the chat keeps one entry with its phases and agents, and Esc stops all of it.
+- `/workflows` lists saved workflows and the ones of the session. `/workflows <name> [args]` runs a saved one.
+- `bg_wait` waits for a workflow in the background, and `/subagents-stop workflow-1` stops it.
+
+### What the model is told
+
+- The model is told that it works in pz. The prompt said Pi, and pointed to Pi's documentation of extensions and commands that pz does not run.
+- The skills of `pi-subagents` and `pi-dynamic-workflows` are not offered to the model: they teach options that pz's tools refuse. You can still call one by name.
+- `subagent` no longer says that there are no workflows. Its refusals point to `workflow`.
+- An agent whose definition tells it to use `contact_supervisor` hears that there is no such tool.
+- Skills are listed in one line each, and long descriptions are cut in the list.
+- The hub's rarely used tools load through `tool_search`, which is switched on when they are there. The six that start an agent on the hub and follow it are declared as before.
+- `codemode` lists the tools a script can call only when all of them fit. It used to list the shortest ones, such as mouse clicks, as if they were all.
+
 ### Agents and workflows on the screen
 
 - Fixed a crash (`panic: start index 1 is larger than end index 0`) when two tools of one reply saved to the session at the same moment, such as two `fetch_content` calls. The session writer and the store of fetched pages take one save at a time now. The same race could also lose a page or save one twice.

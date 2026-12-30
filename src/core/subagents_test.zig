@@ -19,9 +19,10 @@ const tools = @import("tools.zig");
 const policy_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// The fields pz's `subagent` schema declares: the ones the tool acts on, and
-/// `action` and `capabilities` for `{action:"list"}`.
+/// `action` for `{action:"list"}`. Two more are accepted and not told to the
+/// model: `capabilities` does nothing, `maxRuntimeMs` is another name.
 const package_subagent_fields = [_][]const u8{
-    "agent", "task", "action", "capabilities", "model", "async", "timeoutMs", "maxRuntimeMs",
+    "agent",      "task",        "action",                     "model", "async", "timeoutMs",
     "toolBudget", "usageBudget", "checkpointBeforeDeadlineMs",
 };
 
@@ -164,17 +165,15 @@ test "P20 the two tools carry the package's names, schemas and descriptions" {
     }
     try std.testing.expect(waited.value.object.get("required") == null);
 
-    // The description is the package's own text: its execution guidance and
-    // its safety guidance.
-    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "Run one child agent on one task.") != null);
-    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "{action:\"list\"}") != null);
+    // The descriptions say what the tools do, and name nothing they do not.
+    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "Run one agent on one task") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "{\"action\":\"list\"}") != null);
+    for ([_][]const u8{ "workflow", "chain", "lane", "mission", "schedule" }) |word|
+        try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, word) == null);
     try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "Wait for background subagent jobs") != null);
     try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "{ all: true }") != null);
 
-    // The prompt snippet and the guidelines are the package's too.
-    try std.testing.expectEqualStrings("For operator-requested delegation, use subagents; list the agents first and use async:true for independent or long tasks.", subagents.subagent_prompt_snippet);
-    try std.testing.expectEqual(@as(usize, 1), subagents.subagent_prompt_guidelines.len);
-    try std.testing.expectEqualStrings("Do not invoke subagents unless the operator requested delegation directly or through applicable instructions.", subagents.subagent_prompt_guidelines[0]);
+    try std.testing.expectEqualStrings("Start agents only when the user or the project instructions ask for them.", subagents.subagent_prompt_guidelines[0]);
 }
 
 test "P20 the arguments of the two tools are the package's fields" {
