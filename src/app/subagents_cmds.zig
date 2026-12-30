@@ -1922,6 +1922,13 @@ pub const Foreground = struct {
         return self.job != null or self.flow != null;
     }
 
+    /// The person stopped it and it has not ended yet.
+    pub fn stopping(self: *const Foreground) bool {
+        if (self.chain) |chain| if (chain.stopped) return true;
+        if (self.flow) |flow| if (flow.stop_requested.load(.acquire)) return true;
+        return if (self.job) |job| job.stop_requested.load(.acquire) else false;
+    }
+
     pub fn deinit(self: *Foreground) void {
         if (self.chain) |chain| chain.destroy();
         self.chain = null;

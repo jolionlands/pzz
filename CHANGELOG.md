@@ -10,6 +10,14 @@ All notable changes to this project will be documented in this file.
 - Tag models in the profile's `model-tags.json`, such as `private`, `fast` or `strong`. `model` takes tags in the `subagent` tool, in workflows and in agent definitions. Your own model comes first when it has them, and when one refuses the request the next one takes over.
 - `/private` and `--private` keep a session and its agents on models with the tag `private`. pz checks each request before it leaves, and sends nothing when no model fits.
 
+### Notifications
+
+- pz tells you when it ends work that took 10 seconds or more, and when a question or an approval waits. The desktop notification shows the name of the session and `done` or `needs you`, nothing of the conversation. It works in Windows Terminal 1.26 or later, WezTerm, Ghostty, kitty, foot, urxvt and iTerm2, and in tmux with `allow-passthrough`.
+- Nothing is said while the terminal is in front, if it reports that, or when you stopped the turn.
+- `"notify": "bell"` in `settings.json` rings the terminal's bell instead, for any other terminal. `"off"` turns it off, `notifyAfterMs` sets the time.
+- `notifyCommand` names a program of your own to start as well. Only your user settings can set it, not a project's.
+- A new session started with `--name` shows its name at once. It did so only after it was opened again.
+
 ### Goals
 
 - `/goal <text>` sets what you want in the end. pz works on it turn after turn by itself until the model shows that it is reached, or says what it needs from you.
