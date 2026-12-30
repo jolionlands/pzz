@@ -5456,11 +5456,12 @@ test "TAGS PTY: a private session sends nothing outside, says so, and stays priv
     var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--model", "out/open" }, &locked);
     defer out.deinit(alloc);
     // The footer says it, before the meter.
-    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "private  \u{25b1}") != null);
+    errdefer std.debug.print("grid:\n{s}\n", .{out.snapshots[0].grid});
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "private   \u{25b1}") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "model-answered") == null);
     // Opened again without the word, it is locked before the first request.
     const again = [_]InteractiveStep{
-        .{ .wait_for = .{ .text = "private  \u{25b1}", .visible = true, .timeout_ms = 15000 } },
+        .{ .wait_for = .{ .text = "private   \u{25b1}", .visible = true, .timeout_ms = 15000 } },
         .{ .inject = "/new\r" },
         .{ .sleep = 700 },
         .{ .inject = "and now\r" },
@@ -5475,7 +5476,7 @@ test "TAGS PTY: a private session sends nothing outside, says so, and stays priv
     };
     var second = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--model", "out/open", "--continue" }, &again);
     defer second.deinit(alloc);
-    try std.testing.expect(std.mem.indexOf(u8, second.snapshots[0].grid, "private  \u{25b1}") == null);
+    try std.testing.expect(std.mem.indexOf(u8, second.snapshots[0].grid, "private   \u{25b1}") == null);
 }
 
 test "GOAL PTY: a goal is changed, paused and dropped while a turn runs" {

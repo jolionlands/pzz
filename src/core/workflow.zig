@@ -982,7 +982,7 @@ pub const description =
     \\phase('Check')
     \\return agent(`Check these findings against the code and keep the real ones:\n\n${found.filter(Boolean).join('\n\n')}`, { label: 'check' })
     \\```
-    \\- `agent(prompt, { label, schema, agentType, model })` starts one agent. It has the normal tools in this project but knows only its prompt, so write everything it needs into it. Gives its answer as text, or null when it failed. With `schema` (a JSON Schema) it gives the checked value. `agentType` is a name from `subagent {"action":"list"}`; without `model` it runs on your own model; `model` also takes tags from that list, such as "private" for sensitive content.
+    \\- `agent(prompt, { label, schema, agentType, model })` starts one agent. It has the normal tools in this project but knows only its prompt, so write everything it needs into it. Gives its answer as text, or null when it failed. With `schema` (a JSON Schema) it gives the checked value. `agentType` is a name from `subagent {"action":"list"}`; without `model` it runs on your own model; `model` also takes tags from that list, with "private" for personal or secret content.
     \\- `parallel([() => agent(...), ...])` runs all and keeps the order; a failed one is null. `pipeline(items, stage1, stage2)` sends each item through the stages on its own; a stage gets `(previous, item, index)`.
     \\- `phase(title)`, `log(text)`, `args`, `cwd`; `workflow(name, args)` runs a saved one. Helpers: `verify(claim)`, `judgePanel(attempts)`, `retry(fn)`, `gate(fn, check)`, `loopUntilDry({ round })`.
     \\- Plain JavaScript: no imports, no files, no shell. Agents do the work. End with `return`.

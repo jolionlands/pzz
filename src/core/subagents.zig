@@ -96,7 +96,7 @@ pub const subagent_schema_json =
     \\"agent":{"description":"Agent name from {action:\"list\"}.","type":"string"},
     \\"task":{"description":"The task the child works on; requires agent.","type":"string"},
     \\"action":{"description":"Only \"list\": the agents this session can run. Do not combine with agent or task.","type":"string","enum":["list"]},
-    \\"model":{"description":"Leave it out to run on your own model. Otherwise tags from {action:\"list\"}, such as \"private\", or a provider/id. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default.","type":"string"},
+    \\"model":{"description":"Leave it out to run on your own model. Otherwise tags from {action:\"list\"}, with \"private\" for personal or secret content, or a provider/id. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default.","type":"string"},
     \\"async":{"description":"Run in the background (default false). Use bg_wait with the returned id to collect the answer.","type":"boolean"},
     \\"timeoutMs":{"minimum":1,"description":"Run deadline in milliseconds, default and maximum 1800000.","type":"integer"},
     \\"toolBudget":{"type":"object","properties":{"soft":{"type":"integer","minimum":1},"hard":{"type":"integer","minimum":1},"block":{"anyOf":[{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},{"type":"string","enum":["*"]}]}},"required":["hard"],"additionalProperties":false,"description":"soft <= hard; after hard block read/grep/find/ls or '*' for all."},
