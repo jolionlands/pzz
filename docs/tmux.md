@@ -64,6 +64,21 @@ sequences:
 | Ctrl+Enter | `\r` | `\x1b[13;5u` |
 | Alt+Enter | `\x1b\r` | `\x1b[13;3u` |
 
+## Notifications
+
+pz tells you when a long turn ends or a question waits
+([`notify`](settings.md#notify)). tmux passes such a notification on to your
+terminal, and tells pz whether its pane is in front, only when you allow it:
+
+```tmux
+set -g allow-passthrough all
+set -g focus-events on
+```
+
+`allow-passthrough` needs tmux 3.3 or later. `all` includes panes you do not
+see at the moment. Without it use `"notify": "bell"`: tmux marks the window in
+its status line.
+
 ## The requirements
 
 - tmux 3.5 or later for `extended-keys-format csi-u`.

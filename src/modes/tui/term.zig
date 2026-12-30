@@ -113,6 +113,8 @@ extern "c" fn _exit(status: c_int) noreturn;
 /// exit would — minus the resume line, which Pi skips too.
 fn onExitSignal(_: std.posix.SIG) callconv(.c) void {
     if (exit_restore_armed.load(.acquire)) {
+        const focus_off = @import("input.zig").Focus.off;
+        _ = write(1, focus_off, focus_off.len);
         var buf: [64]u8 = undefined;
         const bytes = main_screen.stopAndRestoreBytes(&buf, main_screen.exitLines(), main_screen.exitHwRow());
         _ = write(1, bytes.ptr, bytes.len);

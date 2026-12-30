@@ -88,6 +88,7 @@ const center_sessions = @import("center_sessions.zig");
 const tui_mcp = @import("tui_mcp.zig");
 const tui_keys = @import("tui_keys.zig");
 const tui_voice = @import("tui_voice.zig");
+const turn_notify = @import("turn_notify.zig");
 const tui_voice_models = @import("tui_voice_models.zig");
 const StartupVcs = @import("startup_vcs.zig").Candidates;
 const blackhole_overlay = @import("../modes/tui/blackhole_overlay.zig");
@@ -8245,7 +8246,12 @@ fn runTui(
     {
         const saved_name = try sessionNameAlloc(alloc, session_dir_path, sid.*, no_session);
         defer if (saved_name) |n| alloc.free(n);
-        if (saved_name) |n| try ui.panels.setSessionName(n);
+        if (saved_name) |n| try ui.panels.setSessionName(n) else if (run_cmd.session_name) |n| {
+            // `--name` of a session that has no file yet: it gets one with its first message.
+            const safe = try ensureUtf8OrSanitize(alloc, core.jstext.trim(n));
+            defer if (safe.owned) |o| alloc.free(o);
+            try ui.panels.setSessionName(safe.text);
+        }
     }
     var title_name: ?[]u8 = null;
     defer if (title_name) |n| alloc.free(n);
@@ -8320,8 +8326,19 @@ fn runTui(
     defer presence.deinit();
     try presence.select(sid.*);
     var raw_on = false;
+    // A signed policy can forbid the command, like every program pz starts.
+    const notify_argv: []const []const u8 = run_cmd.cfg.notify_command orelse &.{};
+    var notifier: turn_notify.Notifier = .{
+        .mode = run_cmd.cfg.notify,
+        .after_ms = run_cmd.cfg.notify_after_ms,
+        .terminal = .detect(&envz.lookup),
+        .command = if (notify_argv.len != 0 and pol.allowsCmdKind(std.fs.path.basename(notify_argv[0]), null, "notify")) notify_argv else &.{},
+        .home = home,
+        .out = out,
+    };
 
     defer {
+        notifier.stop() catch {}; // cleanup: propagation impossible
         // The run owns the exit path again: the defer below writes the same
         // bytes in Pi's order, and a signal racing it must not write twice.
         tui_term.disarmExitRestore();
@@ -8415,6 +8432,11 @@ fn runTui(
     var reader = tui_input.Reader.init(stdin_fd);
     defer reader.deinit();
     reader.draw_fd = tui_hooks.draw_fd;
+    if (is_tty) {
+        notifier.focus = &reader.focus;
+        ask_ui_ctx.notify = &notifier;
+        try notifier.start();
+    }
     var prompt_ask_ctx = PromptAskCtx{
         .ask_ui = &ask_ui_ctx,
         .reader = &reader,
@@ -8588,6 +8610,7 @@ fn runTui(
     // while it loaded the profile.
     if (cycle_reg.notice) |n| try ui.tr.infoText(n);
     if (spark.startupNotice()) |notice| try ui.tr.infoText(notice);
+    if (notify_argv.len != 0 and notifier.command.len == 0) try ui.tr.infoText("blocked by policy: notifyCommand");
     if (cycle_scope.skipped > 0) {
         const word: []const u8 = if (cycle_scope.skipped == 1) "entry" else "entries";
         const msg = try std.fmt.allocPrint(alloc, "--models: ignored {d} {s} with no matching model", .{ cycle_scope.skipped, word });
@@ -9194,6 +9217,15 @@ fn runTui(
                 _ = try reportLoadFailures(alloc, &ui);
                 try ui.draw(out);
             };
+            try notifier.poll(.{
+                .busy = live_turn.isBusy() or foreground.busy() or goal_held,
+                .stopped = if (foreground.busy()) foreground.stopping() else live_turn.cancel_flag.isCanceled(),
+                .waits = tools_rt.goal.state == .blocked or (ui.ov != null and ui.ov.?.kind == .plan),
+            }, ui.panels.session_name, core.loop.RequestClock.now());
+            if (notifier.commandFailed()) {
+                try ui.tr.infoText("The notification command did not start. Check notifyCommand in your settings.");
+                try ui.draw(out);
+            }
             reader.wait_override_ms = if (dictation.active() or voice_models.active()) 50 else loopWaitMs(startup_anim.active, &ui);
             const ev = if (builtin.is_test and tui_hooks.test_hooks != null and tui_hooks.test_hooks.?.next_event != null)
                 tui_hooks.test_hooks.?.next_event.?(tui_hooks.test_hooks.?.context, &test_view)
@@ -10718,11 +10750,13 @@ fn runTui(
                             // rule 3). Fullscreen and native pz keep their old
                             // behaviour: the cell renderer repaints on the
                             // next draw.
+                            try notifier.stop();
                             try ui.stopOutput(out);
                             tui_term.restore(stdin_fd);
                             const ed_result = openExtEditor(alloc, run_cmd.tmp_dir, run_cmd.cfg.external_editor, ui.editorText());
                             _ = tui_term.enableRaw(stdin_fd);
                             try ui.restartOutput(out);
+                            try notifier.start();
                             if (ed_result) |maybe_txt| {
                                 if (maybe_txt) |txt| {
                                     defer alloc.free(txt);

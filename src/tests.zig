@@ -107,6 +107,7 @@ comptime {
     _ = @import("core/workflow_store.zig");
     _ = @import("core/workflow_test.zig");
     _ = @import("modes/tui/agent_view.zig");
+    _ = @import("app/turn_notify.zig");
     _ = @import("core/subagent_agents.zig");
     // P20 part B: the package's nineteen slash commands, native.
     _ = @import("app/subagents_cmds.zig");
