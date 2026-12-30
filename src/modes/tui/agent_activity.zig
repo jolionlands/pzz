@@ -161,6 +161,8 @@ pub const Activity = struct {
         var live: agents.Live = undefined;
         const stat = agent_stat.of(job, &live, now);
         const finished = !stat.state.live();
+        // The chat entry of a workflow lists the agents that ended.
+        if (finished and job.flow != null) return;
         const ended = if (finished) job.ended_ms orelse job.started_ms else now;
         if (finished and (now < ended or now - ended >= recent_ms)) return;
         // Working agents first in the order they started, then the ones that
