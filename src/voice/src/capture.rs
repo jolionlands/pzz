@@ -4,7 +4,7 @@ use crate::{
     finish, line,
 };
 use cpal::{
-    Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    Device, ErrorKind, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::{
@@ -22,10 +22,22 @@ const TICK: Duration = Duration::from_millis(100);
 const STALL: Duration = Duration::from_secs(3);
 const NO_FRAMES: i16 = -1;
 
+/// cpal reports glitches through the same callback as a lost device. WASAPI
+/// flags a discontinuity whenever a capture packet arrives late, which some
+/// microphone arrays do in their first second. The stream keeps running after
+/// these, and the clip only loses the late samples.
+fn fatal(kind: ErrorKind) -> bool {
+    !matches!(
+        kind,
+        ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+    )
+}
+
 struct Input {
     owner: thread::Thread,
     stop: AtomicBool,
     failed: AtomicBool,
+    glitched: AtomicBool,
     peak: AtomicI16,
     // Only the callback accesses this buffer until the stream has been dropped.
     mono: Mutex<Vec<f32>>,
@@ -37,6 +49,7 @@ impl Input {
             owner: thread::current(),
             stop: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            glitched: AtomicBool::new(false),
             peak: AtomicI16::new(NO_FRAMES),
             mono: Mutex::default(),
         }
@@ -45,6 +58,17 @@ impl Input {
     fn fail(&self) {
         self.failed.store(true, Relaxed);
         self.owner.unpark();
+    }
+
+    // The parent discards stderr. A manual run of the helper shows the
+    // backend's reason, which the protocol's `device` code cannot carry.
+    fn report(&self, error: &cpal::Error) {
+        if fatal(error.kind()) {
+            eprintln!("pz-voice: capture stopped: {error}");
+            self.fail();
+        } else if !self.glitched.swap(true, Relaxed) {
+            eprintln!("pz-voice: capture continues after: {error}");
+        }
     }
 
     fn commands(self: Arc<Self>, mut pipe: impl Read) {
@@ -192,7 +216,7 @@ where
                     Err(_) => input.fail(),
                 }
             },
-            move |_| errors.fail(),
+            move |error| errors.report(&error),
             None,
         )
         .map_err(|_| Error::Mic)
@@ -246,6 +270,37 @@ mod tests {
         assert_eq!(input.listen(Instant::now() - STALL), Err(Error::Device));
         input.fail();
         assert_eq!(input.listen(Instant::now()), Err(Error::Device));
+    }
+
+    #[test]
+    fn a_capture_glitch_or_reroute_keeps_recording() {
+        let input = Input::new();
+        for kind in [
+            ErrorKind::Xrun,
+            ErrorKind::DeviceChanged,
+            ErrorKind::RealtimeDenied,
+        ] {
+            input.report(&kind.into());
+        }
+        assert!(!input.failed.load(Relaxed));
+        input.peak.store(40, Relaxed);
+        input.stop.store(true, Relaxed);
+        assert_eq!(input.listen(Instant::now()), Ok(()));
+    }
+
+    #[test]
+    fn a_lost_or_invalidated_stream_stops_recording() {
+        for kind in [
+            ErrorKind::DeviceNotAvailable,
+            ErrorKind::StreamInvalidated,
+            ErrorKind::BackendError,
+            ErrorKind::Other,
+        ] {
+            let input = Input::new();
+            input.report(&kind.into());
+            assert!(input.failed.load(Relaxed));
+            assert_eq!(input.listen(Instant::now()), Err(Error::Device));
+        }
     }
 
     #[test]
