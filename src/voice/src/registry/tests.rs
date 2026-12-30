@@ -17,10 +17,10 @@ impl Fixture {
         let temp = env::temp_dir();
         #[cfg(unix)]
         let temp = temp.canonicalize().unwrap();
-        // One name per PID and test, plus an atomic counter. Cargo reuses a
-        // PID after a test binary exits, so the name alone can already exist.
-        // Retry a create that raced an old directory still being removed; a
-        // live test never removes a directory it is still using.
+        // The name carries the process id, an atomic counter and the current
+        // nanosecond clock, so two tests cannot pick the same directory. An
+        // AlreadyExists is retried instead of panicking, so a leftover path
+        // can never fail this setup.
         let root = loop {
             let candidate = temp.join(format!(
                 "pz-voice-test-{}-{}-{}",

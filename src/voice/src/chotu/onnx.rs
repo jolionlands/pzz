@@ -154,10 +154,9 @@ mod tests {
     #[test]
     fn block_existing_unlisted_sidecar_before_runtime_setup() {
         use std::{fs, io::Write};
-        // Cargo reuses a PID after a test binary exits, so the name may still
-        // exist from an earlier run. Retry until the create wins.
-        // Cargo reuses a PID after a test binary exits, so the name may still
-        // exist from an earlier run. Retry until the create wins.
+        // The name carries the process id and the current nanosecond clock so
+        // no other test can pick it. A collision is still retried instead of
+        // panicking, so a leftover path can never fail this setup.
         let name = loop {
             let name = format!(
                 "pz-chotu-sidecar-{}-{}.bin",
