@@ -1968,3 +1968,13 @@ Read such a line as models write it: at the end of a sentence, in bold, in backt
 Give every loop that starts turns by itself a way to stop: Esc, a failure, turns that move nothing, and a number. Say on the screen why it stopped and what goes on.
 
 Opening a session starts no work. What was active is shown, and waits.
+
+## Notifications (2026-12-30)
+
+Ask what a terminal does with a sequence before you send it. OSC 9 is a message in one terminal and a progress bar in the next, and most say nothing about a sequence they ignore. Keep a table from terminal to bytes, and test the bytes.
+
+Decide from what pz does, not from the event that ends a turn. A queued message, a goal and a retry each start the next turn after that event. One look per pass of the loop, after everything that can start work, sees only the real ends.
+
+A terminal reports a change of focus, not the focus it has. Somebody who never left the window counts as absent until a key proves the opposite, and a key proves it only in a terminal that would have reported leaving.
+
+A test that reads a name off the screen or out of a sequence finds more than the feature under test: `--name` of a new session was not shown anywhere until the session was opened again.
