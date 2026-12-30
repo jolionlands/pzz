@@ -5671,6 +5671,8 @@ test "GOAL the words of /goal are read on its line and below it, and nothing typ
         const got = goalLine(case[0]);
         if (case[1]) |want| try std.testing.expectEqualStrings(want, got.?) else try std.testing.expect(got == null);
     }
+    // RPC and the queue leave it to the composer.
+    try std.testing.expect(reservedLocalAction("/goal a b") and !reservedLocalAction("/goals"));
     const alloc = std.testing.allocator;
     var ui = try tui_harness.Ui.init(alloc, 80, 24, "m", "p");
     defer ui.deinit();
@@ -10188,6 +10190,8 @@ fn runTui(
                         const busy = live_turn.isBusy() or settings_turn.current != null;
                         if (pol.allowsCmd("goal")) {
                             try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, words, busy);
+                            // The row was drawn anew: the loop says again that the goal waits.
+                            goal_held = false;
                             if (pasted_image.part != null) try ui.tr.infoText("The picture goes with your next message.");
                         } else try ui.tr.infoText("blocked by policy: /goal");
                         try ui.updatePreview();
@@ -50024,7 +50028,7 @@ test "session-undo: resume publishes ID transcript editor and settings together"
     try std.testing.expect(failures > 40);
 }
 
-test "native Plan history restores Undo tree fork and RPC selections atomically" {
+test "native Plan and goal history restores Undo tree fork and RPC selections atomically" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -50032,10 +50036,12 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
         \\{"type":"session","version":3,"id":"source","timestamp":"2026-10-20T00:00:00.000Z","cwd":"C:/work"}
         \\{"type":"message","id":"u1","parentId":null,"timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"user","content":"first question"}}
         \\{"type":"custom","id":"p1","parentId":"u1","timestamp":"2026-10-20T00:00:00.000Z","customType":"pi-plan","data":{"mode":"execute","steps":[{"step":1,"text":"First branch task","completed":false}]}}
-        \\{"type":"message","id":"a1","parentId":"p1","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}]}}
+        \\{"type":"custom","id":"g1","parentId":"p1","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-goal","data":{"state":"active","goal":"First goal","note":"","turns":2,"ms":1000}}
+        \\{"type":"message","id":"a1","parentId":"g1","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}]}}
         \\{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"user","content":"second question"}}
         \\{"type":"custom","id":"p2","parentId":"u2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pi-plan","data":{"mode":"plan","steps":[{"step":2,"text":"Second branch task","completed":false}]}}
-        \\{"type":"message","id":"a2","parentId":"p2","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"second answer"}]}}
+        \\{"type":"custom","id":"g2","parentId":"p2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-goal","data":{"state":"blocked","goal":"Second goal","note":"a key","turns":3,"ms":1000}}
+        \\{"type":"message","id":"a2","parentId":"g2","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"second answer"}]}}
         \\
     });
     const path = try iog.realpathAlloc(alloc, tmp.dir, ".");
@@ -50044,6 +50050,17 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
     defer ui.deinit();
     var control = core.plan_control.Control.init(alloc);
     defer control.deinit();
+    var goal: core.goal.Control = .{ .alloc = alloc };
+    defer goal.deinit();
+    const Goal = struct {
+        fn expect(own: *const core.goal.Control, view: *const tui_harness.Ui, text: []const u8, state: core.goal.State) !void {
+            try std.testing.expectEqualStrings(text, own.text);
+            try std.testing.expectEqualStrings(text, view.panels.goal.text);
+            if (text.len != 0) try std.testing.expectEqual(state, own.state);
+            // Going to a point of a session starts no work.
+            try std.testing.expect(!own.due(false));
+        }
+    };
     var model: []const u8 = "m";
     var provider: []const u8 = "p";
     var model_owned: ?[]u8 = null;
@@ -50052,9 +50069,10 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
     defer if (provider_owned) |text| alloc.free(text);
     var thinking: args_mod.ThinkingLevel = .off;
     var opts = thinking.toProviderOpts();
-    const refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &opts, .plan = &control };
+    const refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &opts, .plan = &control, .goal = &goal };
     try restoreSelection(alloc, path, false, "source", refs, &ui);
     try std.testing.expectEqual(core.plan.Mode.plan, control.mode());
+    try Goal.expect(&goal, &ui, "Second goal", .blocked);
     try ui.ed.setText("unsent draft");
     const CancelNavigation = struct {
         fn check(_: *anyopaque) !bool {
@@ -50072,12 +50090,15 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
     try std.testing.expectEqual(core.plan.Mode.plan, control.mode());
     try std.testing.expectEqualStrings("unsent draft", ui.ed.text());
     try std.testing.expectEqualStrings("plan", ui.panels.plan_label);
+    try Goal.expect(&goal, &ui, "Second goal", .blocked);
     try undoTurns(alloc, &ui, path, false, "source", "", false, refs, null);
     try std.testing.expectEqualStrings("Undid last turn", p26Notice(&ui));
     try std.testing.expectEqual(core.plan.Mode.execute, control.mode());
     try std.testing.expectEqualStrings("second question", ui.ed.text());
     try std.testing.expect(std.mem.indexOf(u8, ui.panels.plan_widget, "First branch task") != null);
+    try Goal.expect(&goal, &ui, "First goal", .paused);
     try navigateForTui(alloc, &ui, path, false, "source", "a2", false, refs);
+    try Goal.expect(&goal, &ui, "Second goal", .blocked);
     try std.testing.expectEqual(core.plan.Mode.plan, control.mode());
     try std.testing.expectEqualStrings("", ui.panels.plan_widget);
     var active_sid = try alloc.dupe(u8, "source");
@@ -50085,6 +50106,7 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
     try forkActiveSession(alloc, &ui, path, false, &active_sid, true, "u2", refs);
     try std.testing.expect(!std.mem.eql(u8, "source", active_sid));
     try std.testing.expectEqualStrings(active_sid, ui.panels.session_id);
+    try Goal.expect(&goal, &ui, "First goal", .paused);
     var state = try control.snapshot();
     defer state.deinit();
     const snapshot = try std.fmt.allocPrint(alloc, "mode={s} label={s} step={s} prompt={s}", .{ @tagName(state.mode), ui.panels.plan_label, state.steps.items[0].text, ui.ed.text() });
@@ -50094,6 +50116,7 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
         \\  "mode=execute label=plan 0/1 step=First branch task prompt=second question"
     ).expectEqual(snapshot);
     try navigateForTui(alloc, &ui, path, false, active_sid, "@root", false, refs);
+    try Goal.expect(&goal, &ui, "", .paused);
     try std.testing.expectEqual(core.plan.Mode.normal, control.mode());
     try std.testing.expectEqualStrings("", ui.panels.plan_label);
     var out_buf: [1024]u8 = undefined;
