@@ -28,13 +28,13 @@
 
 **Result:**
 ```
-commit 278efffe62d8e9be0bd10aa770e43bc40696449a
+commit dc0e506340f46902bfbb9bddfbb808d759bf289d
 Author: meylin-worker-conn-m-69fa1a957891 <meylin-worker+conn-m-69fa1a957891@noreply.invalid>
-Date:   Thu Dec 31 23:27:26 2026 +0000
+Date:   Thu Dec 31 23:27:36 2026 +0000
 
-    Add PR #65 acceptance checks evidence
+    Update evidence file with verbatim git show output
     
-    Write .pcz-scratch/pr-comment.md with verbatim evidence for all seven PR #65 checks as required by PZZ-27a.
+    Record the verbatim output of `git show --name-only HEAD` in .pcz-scratch/pr-comment.md as required by Check 3.
     
     Meylin-Job: sv-1a2ce692460-e0
     Meylin-Task: sa-d30b1-7552a
@@ -44,7 +44,7 @@ Date:   Thu Dec 31 23:27:26 2026 +0000
 .pcz-scratch/pr-comment.md
 ```
 
-The HEAD commit (278efff) changes only `.pcz-scratch/pr-comment.md` as required.
+The HEAD commit (dc0e506) changes only `.pcz-scratch/pr-comment.md` as required.
 
 ---
 
