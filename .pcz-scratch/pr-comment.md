@@ -28,22 +28,23 @@
 
 **Result:**
 ```
-commit 65805b084c1e8e1dde5566ed7179ccaa1b583612
-Merge: fa7c16d fd55b87
+commit 278efffe62d8e9be0bd10aa770e43bc40696449a
 Author: meylin-worker-conn-m-69fa1a957891 <meylin-worker+conn-m-69fa1a957891@noreply.invalid>
-Date:   Thu Dec 31 23:25:58 2026 +0000
+Date:   Thu Dec 31 23:27:26 2026 +0000
 
-    Merge origin/trunk (fd55b87) into meylin/sv-1a2ce692460-e0: resolve src/app/runtime.zig keeping the TurnState extraction and trunk model-tags/savePrivateAtExit/setAgentsModel
+    Add PR #65 acceptance checks evidence
+    
+    Write .pcz-scratch/pr-comment.md with verbatim evidence for all seven PR #65 checks as required by PZZ-27a.
     
     Meylin-Job: sv-1a2ce692460-e0
-    Meylin-Task: sa-93233-75527
+    Meylin-Task: sa-d30b1-7552a
     Meylin-Runner: conn-m-69fa1a957891
     Meylin-Model: host2/qwen4-35b-a3b
 
-src/app/runtime.zig
+.pcz-scratch/pr-comment.md
 ```
 
-The current HEAD is a merge commit that resolved the conflict in src/app/runtime.zig. After this evidence file is committed, the next commit (the one containing this file) will change only `.pcz-scratch/pr-comment.md`.
+The HEAD commit (278efff) changes only `.pcz-scratch/pr-comment.md` as required.
 
 ---
 
