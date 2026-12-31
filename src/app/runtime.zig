@@ -823,7 +823,7 @@ fn selectModelAccess(adapter: *model_access_adapter.Adapter, registry: *const mo
 /// Keep the transport aligned with the model/provider named by each turn.
 /// A prepared replacement owns its credentials and endpoint before the previous
 /// client is released. Session navigation never leaves a stale provider pointer.
-const NativeRoute = struct {
+pub const NativeRoute = struct {
     provider: core.providers.Provider = .{ .vt = &core.providers.Provider.BindWithEndpoint(@This(), start, endpointName).vt },
     alloc: std.mem.Allocator,
     runtime: *NativeProviderRuntime,
@@ -970,7 +970,7 @@ const NativeRoute = struct {
         return self.subscription.load(.acquire);
     }
 
-    fn piKeepsFailed(self: *const NativeRoute) bool {
+    pub fn piKeepsFailed(self: *const NativeRoute) bool {
         return self.ready.* and self.runtime.piKeepsFailed();
     }
 
@@ -1492,7 +1492,7 @@ fn missingProviderMsgForInitErr(kind: NativeProviderKind, err: anyerror) []const
     };
 }
 
-const RuntimePolicy = struct {
+pub const RuntimePolicy = struct {
     alloc: std.mem.Allocator,
     resolved: core.policy.Resolved,
 
@@ -4109,7 +4109,7 @@ fn checkAuxiliaryFailure(comptime terminal: bool) !void {
     }
 }
 
-const JsonSink = struct {
+pub const JsonSink = struct {
     mode_sink: core.loop.ModeSink = .{ .vt = &core.loop.ModeSink.Bind(@This(), @This().push).vt, .failed_abort = observeFailedAbort },
     alloc: std.mem.Allocator,
     out: *std.Io.Writer,
@@ -4298,7 +4298,7 @@ fn configureRunTools(rt: *core.tools.builtin.Runtime, hooks: RunHooks) !void {
     }
 }
 
-const AuditHooks = struct {
+pub const AuditHooks = struct {
     watchdog_messages: ?*watchdog_messages.Bridge = null,
     blackhole_settings_source: ?*blackhole_settings_session.Source = null,
     run_hooks: RunHooks = .{},
@@ -11981,7 +11981,7 @@ fn finishRpcBash(
     try reply.ok(task.id(), "bash", result);
 }
 
-const RpcTurn = struct {
+pub const RpcTurn = struct {
     run_config: ?*const cli.Run = null,
     events: ?*json_event.Writer = null,
     catalog: ?*const models_json.Registry = null,
@@ -12551,6 +12551,8 @@ const RpcLaunch = struct {
     models: []const list_models.Entry = &.{},
 };
 
+const turn_state = @import("turn_state.zig");
+
 fn runRpc(
     alloc: std.mem.Allocator,
     run_cmd: cli.Run,
@@ -12624,82 +12626,24 @@ fn runRpc(
         };
     };
     const selection_refs = SelectionRefs{ .lock = &core.model_tags.process, .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
-    var cmd_cache = core.loop.CmdCache.init(alloc);
-    defer cmd_cache.deinit();
-    const approval_bind = try loadApprovalBindAlloc(alloc, home);
-    defer approval_bind.deinit(alloc);
-    const approval_loc = try getApprovalLocAlloc(alloc);
-    defer freeApprovalLoc(alloc, approval_loc);
-    var tctx = TurnCtx{
-        .alloc = alloc,
-        .pi_turns = run_cmd.profile != null,
-        .pi_keep_failed = run_cmd.profile != null and if (native_route) |route| route.piKeepsFailed() else false,
-        .pi_retry = run_cmd.pi_retry,
-        .pi_queue_modes = run_cmd.pi_queue_modes,
-        .pi_compaction = active_compaction,
-        .pi_image_auto_resize = run_cmd.pi_image_auto_resize,
-        .pi_image_block_files = piImageBlockFiles(&run_cmd),
-        .provider = provider,
-        .store = store,
-        .pol = pol,
-        .tools_rt = tools_rt,
-        .mode = &sink_impl.mode_sink,
-        .max_turns = run_cmd.max_turns,
-        .cmd_cache = &cmd_cache,
-        .approval_bind = approval_bind,
-        .approval_loc = approval_loc,
-        .audit_hooks = audit_hooks,
-        .skip_prompt_guard = is_oauth,
-        .native_route = native_route,
-        .file_args = run_cmd.fileArgSlice(),
-        .stdin_text = run_cmd.stdin_text,
-    };
-    var bg_mgr = try bg.Manager.initWithOpts(alloc, .{
-        .home = home,
-        .tmp_dir = run_cmd.tmp_dir,
-        .pz_state_dir = run_cmd.state_dir,
-        .xdg_state_home = run_cmd.xdg_state_home,
-        .audit_emitter = audit_hooks.audit_emitter,
-        .now_ms = audit_hooks.now_ms,
-    });
-    defer bg_mgr.deinit();
-    // The commands that arrive while a turn runs, and the messages they queue.
-    var input: RpcInput = .{ .alloc = alloc, .in = in, .pi = run_cmd.profile != null };
-    sink_impl.rpc_input = &input;
-    try input.start();
-    defer input.deinit();
-    if (audit_hooks.watchdog_messages) |bridge| {
-        _ = bridge.setNotifier(input.watchdogNotifier());
-    }
-    defer if (audit_hooks.watchdog_messages) |bridge| {
-        _ = bridge.setNotifier(null);
-    };
-    var pending: PendingQueue = .{};
-    defer pending.deinit(alloc);
-    pending.bind(alloc, &tctx, null);
-    if (responder.pi) pending.updates = .{ .mu = &output_mutex, .sink = out, .alloc = alloc };
-    var retry_wait: core.loop.RetryWait = .{};
-    if (run_cmd.profile != null) tctx.pi_retry.retry_wait = &retry_wait;
-    var turn = RpcTurn{ .input = &input, .tctx = &tctx, .events = sink_impl.pi, .catalog = rpc_catalog, .run_config = &run_cmd };
-    // Pi's extension UI requests: what a terminal would ask or show goes to the
-    // client. Only a Pi run reads stdin while a turn works.
-    var ui = RpcUi{ .responder = responder, .cancel = &turn.cancel_src, .input_ended = &input.ended, .timeout_ms = run_cmd.cfg.rpc_ui_timeout_ms };
+    var ts: turn_state.TurnState = undefined;
+    try ts.init(alloc, home, &run_cmd, &sink_impl, &output_mutex, responder, in, out, provider, store, pol, tools_rt, audit_hooks, is_oauth, native_route, active_compaction);
+    defer ts.deinit();
     const confirm_before = tools_rt.plugin_confirm;
     if (run_cmd.profile != null) {
-        tools_rt.ask_hook = &ui.ask_hook;
-        tools_rt.plugin_confirm = &ui.confirm;
-        tctx.notices = ui.notices();
+        tools_rt.ask_hook = &ts.ui.ask_hook;
+        tools_rt.plugin_confirm = &ts.ui.confirm;
+        ts.tctx.notices = ts.ui.notices();
     }
     defer if (run_cmd.profile != null) {
         tools_rt.ask_hook = null;
         tools_rt.plugin_confirm = confirm_before;
     };
-    var shell_task: ?*RpcBash = null;
-    defer if (shell_task) |task| task.deinit();
+    defer if (ts.shell_task) |task| task.deinit();
     // What the loop could not save, for example a session another pz holds. It
     // runs after the turn is joined.
     defer savePrivateAtExit(alloc, store, sid);
-    defer turn.deinit();
+    defer ts.turn.deinit();
     // A late file probe cannot distinguish a fresh selection from a
     // previously opened document that disappeared during startup.
     const rpc_resources: ?RpcResources = if (run_cmd.profile) |*profile| blk: {
@@ -12709,34 +12653,34 @@ fn runRpc(
     var fresh_document = !no_session and launch.fresh_session;
 
     while (true) {
-        const busy = turn.active();
+        const busy = ts.turn.active();
         // A fork or a new session is private from its start, not from its
         // first turn on. The turn, or the exit, says what does not work.
-        if (!busy and shell_task == null and core.model_tags.process.unsaved())
+        if (!busy and ts.shell_task == null and core.model_tags.process.unsaved())
             core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| if (err == error.OutOfMemory) return err;
-        const next_line = if (shell_task) |task|
-            (try input.nextDuringTurn(&task.done)) orelse {
-                shell_task = null;
+        const next_line = if (ts.shell_task) |task|
+            (try ts.input.nextDuringTurn(&task.done)) orelse {
+                ts.shell_task = null;
                 try finishRpcBash(task, responder, store, session_dir_path, sid.*, no_session, &fresh_document);
                 continue;
             }
         else if (busy)
-            (try input.nextDuringTurn(&turn.done)) orelse {
-                try turn.join();
+            (try ts.input.nextDuringTurn(&ts.turn.done)) orelse {
+                try ts.turn.join();
                 fresh_document = false;
                 continue;
             }
         else idle: {
-            if (turn.deferred.items.len == 0) {
-                if (run_cmd.profile != null and !input.hasLine()) {
-                    if (pending.peekBatch(tctx.pi_queue_modes)) |batch| {
+            if (ts.turn.deferred.items.len == 0) {
+                if (run_cmd.profile != null and !ts.input.hasLine()) {
+                    if (ts.pending.peekBatch(ts.tctx.pi_queue_modes)) |batch| {
                         // The new worker may reach its first tool boundary
                         // before the owner has retired this starting batch.
                         // As in accept, reserve output before spawning. A failed
                         // launch leaves the batch and its last snapshot intact.
-                        pending.lockEdit();
-                        defer pending.unlockEdit();
-                        try turn.start(.{
+                        ts.pending.lockEdit();
+                        defer ts.pending.unlockEdit();
+                        try ts.turn.start(.{
                             .sid = sid.*,
                             .prompt = batch.messages[0],
                             .additional_prompts = batch.messages[1..],
@@ -12746,8 +12690,8 @@ fn runRpc(
                             .provider_opts = popts,
                             .system_prompt = sys_prompt,
                         });
-                        pending.consume(alloc, batch);
-                        try pending.publishLocked();
+                        ts.pending.consume(alloc, batch);
+                        try ts.pending.publishLocked();
                         continue;
                     }
                 }
@@ -12755,20 +12699,20 @@ fn runRpc(
                     if (try claimIdleWatchdog(bridge, alloc, sid.*, store, &sink_impl.mode_sink)) |claim| {
                         const opts = TurnCtx.TurnOpts{ .sid = sid.*, .start = .{ .custom = claim.message }, .watchdog_claim = claim.id, .model = model, .provider_label = provider_label, .provider_opts = popts, .system_prompt = sys_prompt };
                         if (run_cmd.profile != null) {
-                            turn.start(opts) catch |err| {
+                            ts.turn.start(opts) catch |err| {
                                 try bridge.finishStart(claim.id, false);
                                 return err;
                             };
                         } else {
-                            input.beginLookAhead();
-                            defer input.endLookAhead();
-                            try tctx.run(opts);
+                            ts.input.beginLookAhead();
+                            defer ts.input.endLookAhead();
+                            try ts.tctx.run(opts);
                         }
                         continue;
                     }
                 }
             }
-            break :idle try turn.next();
+            break :idle try ts.turn.next();
         };
         if (next_line.notified) continue;
         if (next_line.oversized) {
@@ -12779,8 +12723,8 @@ fn runRpc(
         var transferred = false;
         defer if (!transferred) alloc.free(raw_line);
 
-        if (!busy and shell_task == null) {
-            const bg_done = try bg_mgr.drainDone(alloc);
+        if (!busy and ts.shell_task == null) {
+            const bg_done = try ts.bg_mgr.drainDone(alloc);
             defer bg.deinitViews(alloc, bg_done);
             for (bg_done) |job| {
                 try writeJsonLine(alloc, out, .{
@@ -12797,7 +12741,7 @@ fn runRpc(
         const line = std.mem.trim(u8, raw_line, " \t\r");
         if (line.len == 0) continue;
 
-        if (!busy and shell_task == null) try web_access_cmds.syncSession(sid.*, iog.unixMilli());
+        if (!busy and ts.shell_task == null) try web_access_cmds.syncSession(sid.*, iog.unixMilli());
         const parsed = parseRpcRequest(alloc, line, run_cmd.profile != null) catch {
             try responder.failNoCommand("invalid JSON request payload");
             continue;
@@ -12812,7 +12756,7 @@ fn runRpc(
         // The answer to a question of the running turn (`rpc-mode.js:613-624`),
         // not a command: only a response pz cannot use gets a record.
         if (run_cmd.profile != null and std.mem.eql(u8, raw_cmd, rpc_ui.response_type)) {
-            if (try ui.answer(.{ .id = req.id, .value = req.value.value, .confirmed = req.confirmed.value, .cancelled = req.cancelled.value })) |problem| {
+            if (try ts.ui.answer(.{ .id = req.id, .value = req.value.value, .confirmed = req.confirmed.value, .cancelled = req.cancelled.value })) |problem| {
                 try responder.fail(req.id, raw_cmd, problem);
             }
             continue;
@@ -12896,7 +12840,7 @@ fn runRpc(
         // A line split across turns normally waits for idle. An explicit queue
         // choice still applies when the command completes during a later turn.
         switch (resolved) {
-            .new, .@"resume", .fork, .navigate_tree, .undo => if (pending.total() != 0) {
+            .new, .@"resume", .fork, .navigate_tree, .undo => if (ts.pending.total() != 0) {
                 try responder.fail(req.id, raw_cmd, "Finish the queued messages before switching sessions.");
                 continue;
             },
@@ -12905,11 +12849,11 @@ fn runRpc(
 
         // A session has one writer. Never defer a shell launch behind
         // another worker where an acknowledged abort could miss it.
-        if (resolved == .bash and (busy or shell_task != null or next_line.while_running)) {
+        if (resolved == .bash and (busy or ts.shell_task != null or next_line.while_running)) {
             try responder.fail(req.id, raw_cmd, "Wait for the active request before running bash.");
             continue;
         }
-        if (shell_task) |task| {
+        if (ts.shell_task) |task| {
             const control = switch (resolved) {
                 .abort_bash, .abort, .abort_retry, .clear_queue => true,
                 .session => std.mem.eql(u8, raw_cmd, "get_state"),
@@ -12917,7 +12861,7 @@ fn runRpc(
             };
             if (!control) {
                 if (resolved == .quit or resolved == .exit) task.requestStop();
-                try turn.hold(next_line);
+                try ts.turn.hold(next_line);
                 transferred = true;
                 continue;
             }
@@ -12934,7 +12878,7 @@ fn runRpc(
                 else => false,
             };
             if (!control) {
-                try turn.hold(next_line);
+                try ts.turn.hold(next_line);
                 transferred = true;
                 continue;
             }
@@ -12983,7 +12927,7 @@ fn runRpc(
                     continue;
                 }
                 if (resolved == .abort_bash) {
-                    if (shell_task) |task| task.requestStop();
+                    if (ts.shell_task) |task| task.requestStop();
                     try responder.ok(req.id, raw_cmd, .{});
                     continue;
                 }
@@ -13003,7 +12947,7 @@ fn runRpc(
                     try responder.fail(req.id, raw_cmd, policy_denied_msg);
                     continue;
                 }
-                shell_task = RpcBash.start(&input, responder, req.id, command, excluded, audit_hooks.run_hooks.cancel orelse tctx.cancel) catch |err| {
+                ts.shell_task = RpcBash.start(&ts.input, responder, req.id, command, excluded, audit_hooks.run_hooks.cancel orelse ts.tctx.cancel) catch |err| {
                     const message = try report.rpc(alloc, "start bash", err);
                     defer alloc.free(message);
                     try responder.fail(req.id, raw_cmd, message);
@@ -13016,15 +12960,15 @@ fn runRpc(
                     continue;
                 }
                 if (resolved == .abort_retry) {
-                    _ = retry_wait.request();
+                    _ = ts.retry_wait.request();
                     try responder.ok(req.id, raw_cmd, .{});
                 } else if (resolved == .abort) {
-                    turn.requestStop();
-                    if (turn.active()) fresh_document = false;
-                    try turn.join();
+                    ts.turn.requestStop();
+                    if (ts.turn.active()) fresh_document = false;
+                    try ts.turn.join();
                     try responder.ok(req.id, raw_cmd, .{});
                 } else {
-                    var withdrawn = try pending.detachWaiting(alloc);
+                    var withdrawn = try ts.pending.detachWaiting(alloc);
                     defer withdrawn.deinit(alloc);
                     try responder.ok(req.id, raw_cmd, .{ .steering = withdrawn.steering.items(.text), .followUp = withdrawn.follow_up.items(.text) });
                 }
@@ -13061,8 +13005,8 @@ fn runRpc(
                         continue;
                     };
                     if (std.mem.eql(u8, behavior, "followUp")) {
-                        try pending.push(alloc, .follow_up, prompt, images);
-                    } else try pending.push(alloc, .steering, prompt, images);
+                        try ts.pending.push(alloc, .follow_up, prompt, images);
+                    } else try ts.pending.push(alloc, .steering, prompt, images);
                     try responder.ok(req.id, raw_cmd, .{ .disposition = rpc_record.Disposition.queued.text() });
                     continue;
                 }
@@ -13076,11 +13020,11 @@ fn runRpc(
                     .system_prompt = sys_prompt,
                 };
                 if (run_cmd.profile != null) {
-                    try turn.accept(opts, responder, req.id, raw_cmd, std.Thread.spawn);
+                    try ts.turn.accept(opts, responder, req.id, raw_cmd, std.Thread.spawn);
                 } else {
-                    input.beginLookAhead();
-                    defer input.endLookAhead();
-                    try tctx.run(opts);
+                    ts.input.beginLookAhead();
+                    defer ts.input.endLookAhead();
+                    try ts.tctx.run(opts);
                     try responder.ok(req.id, raw_cmd, .{});
                 }
             },
@@ -13103,7 +13047,7 @@ fn runRpc(
                     try responder.fail(req.id, raw_cmd, message);
                     continue;
                 };
-                setPiQueueMode(&tctx, steering, mode);
+                setPiQueueMode(&ts.tctx, steering, mode);
                 try responder.ok(req.id, raw_cmd, .{});
             },
             .steer, .follow_up => {
@@ -13116,8 +13060,8 @@ fn runRpc(
                     continue;
                 }
                 if (resolved == .steer) {
-                    try pending.push(alloc, .steering, message, images);
-                } else try pending.push(alloc, .follow_up, message, images);
+                    try ts.pending.push(alloc, .steering, message, images);
+                } else try ts.pending.push(alloc, .follow_up, message, images);
                 try responder.ok(req.id, raw_cmd, .{ .disposition = rpc_record.Disposition.queued.text() });
             },
             .model => {
@@ -13238,7 +13182,7 @@ fn runRpc(
             },
             .bg => {
                 const bg_arg = req.arg orelse req.text orelse "list";
-                const msg = try runBgCommand(alloc, &bg_mgr, bg_arg);
+                const msg = try runBgCommand(alloc, &ts.bg_mgr, bg_arg);
                 defer alloc.free(msg);
                 try writeJsonLine(alloc, out, .{
                     .type = "rpc_bg",
@@ -13386,7 +13330,7 @@ fn runRpc(
             .settings => {
                 const controller = RpcSettings{
                     .responder = responder,
-                    .ctx = &tctx,
+                    .ctx = &ts.tctx,
                     .settings = &run_cmd,
                     .refs = selection_refs,
                     .registry = rpc_catalog,
@@ -13436,17 +13380,17 @@ fn runRpc(
                     try responder.ok(req.id, raw_cmd, .{
                         .model = PiRpcModel.selected(rpc_catalog, launch.models, provider_label, model),
                         .thinkingLevel = thinkingLabel(thinking),
-                        .isStreaming = busy and !turn.done.load(.acquire),
+                        .isStreaming = busy and !ts.turn.done.load(.acquire),
                         .isCompacting = busy and sink_impl.rpc_compacting.load(.acquire),
-                        .isRetrying = retry_wait.waiting(),
-                        .steeringMode = tctx.pi_queue_modes.steering.label(),
-                        .followUpMode = tctx.pi_queue_modes.follow_up.label(),
+                        .isRetrying = ts.retry_wait.waiting(),
+                        .steeringMode = ts.tctx.pi_queue_modes.steering.label(),
+                        .followUpMode = ts.tctx.pi_queue_modes.follow_up.label(),
                         .sessionFile = file,
                         .sessionId = summary.id orelse rpcSessionId(sid.*, no_session, run_cmd.session_id),
                         .sessionName = summary.name,
-                        .autoCompactionEnabled = tctx.pi_compaction.enabled,
+                        .autoCompactionEnabled = ts.tctx.pi_compaction.enabled,
                         .messageCount = summary.message_count,
-                        .pendingMessageCount = pending.total(),
+                        .pendingMessageCount = ts.pending.total(),
                     });
                     continue;
                 }
@@ -13600,14 +13544,14 @@ fn runRpc(
                     var response = std.heap.ArenaAllocator.init(alloc);
                     defer response.deinit();
                     var capture: core.session.compact.PiCompactReport = .{ .arena = response.allocator() };
-                    const selected = turn.refreshCompaction(provider_label, model) catch |err| {
+                    const selected = ts.turn.refreshCompaction(provider_label, model) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const message = try report.rpc(alloc, "select compaction settings", err);
                         defer alloc.free(message);
                         try responder.fail(req.id, raw_cmd, message);
                         continue;
                     };
-                    _ = tctx.preparePromptGuard(.{ .sid = sid.*, .provider_label = provider_label, .model = model }) catch |err| {
+                    _ = ts.tctx.preparePromptGuard(.{ .sid = sid.*, .provider_label = provider_label, .model = model }) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const message = try report.rpc(alloc, "select compaction model", err);
                         defer alloc.free(message);
@@ -13618,7 +13562,7 @@ fn runRpc(
                     const max_tokens = if (limits) |l| l.max_tokens else pi_mode_state.max_tokens;
                     const reasoning = if (limits) |l| l.reasoning else pi_mode_state.reasoning;
                     var manual_sleeper: core.loop.PollSleeper = .{ .cancel = audit_hooks.run_hooks.cancel };
-                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, selected.id, max_tokens, tctx.pi_compaction, if (instructions.len == 0) null else instructions, pi_auto_compact.summaryThinking(reasoning, popts), tctx.pi_retry, &manual_sleeper.sleeper, .{ .report = &capture, .provider_label = selected.provider, .cancel = audit_hooks.run_hooks.cancel, .slot = audit_hooks.run_hooks.abort_slot }) catch |err| {
+                    const result = pi_auto_compact.manual(alloc, dir, sid.*, audit_hooks.now_ms(), provider, selected.id, max_tokens, ts.tctx.pi_compaction, if (instructions.len == 0) null else instructions, pi_auto_compact.summaryThinking(reasoning, popts), ts.tctx.pi_retry, &manual_sleeper.sleeper, .{ .report = &capture, .provider_label = selected.provider, .cancel = audit_hooks.run_hooks.cancel, .slot = audit_hooks.run_hooks.abort_slot }) catch |err| {
                         try runtimeCtlAudit(&ctl_audit, alloc, "compact", .sess, runtimeSessResName(), null, .fail, .{ .text = @errorName(err), .vis = .mask }, &.{});
                         const err_msg = try report.rpc(alloc, "compact session", err);
                         defer alloc.free(err_msg);
@@ -13642,7 +13586,7 @@ fn runRpc(
                 const run = core.session.compactWithSummary(alloc, dir, sid.*, audit_hooks.now_ms(), .{
                     .provider = provider,
                     .provider_label = provider_label,
-                    .control = nativeSummaryControl(tctx.pi_retry, audit_hooks.run_hooks.cancel, audit_hooks.run_hooks.abort_slot, null),
+                    .control = nativeSummaryControl(ts.tctx.pi_retry, audit_hooks.run_hooks.cancel, audit_hooks.run_hooks.abort_slot, null),
                     .model = model,
                     .budget = compactBudget(0),
                     .keep_tail_bytes = compactTailBytes(0),
@@ -16235,7 +16179,7 @@ fn piSettingsPath(run_cmd: *const cli.Run) ?[]const u8 {
 /// file over its agent one. The loop asks for the value again for every
 /// request (`core/sdk.js:165`), so the reader opens the files again; a native
 /// run has no profile, both layers are absent, and no image is filtered.
-fn piImageBlockFiles(run_cmd: *const cli.Run) pi_image_settings.Files {
+pub fn piImageBlockFiles(run_cmd: *const cli.Run) pi_image_settings.Files {
     return .{
         .global = piSettingsPath(run_cmd),
         .project = run_cmd.cfg.project_settings_path,
@@ -21126,7 +21070,7 @@ fn resolveForkPlan(
     return .{ .sid = dst_sid, .dir_path = dir_path };
 }
 
-fn getApprovalLocAlloc(alloc: std.mem.Allocator) !core.loop.CmdCache.Loc {
+pub fn getApprovalLocAlloc(alloc: std.mem.Allocator) !core.loop.CmdCache.Loc {
     return getApprovalLocForVcs(alloc, .all);
 }
 
@@ -21142,20 +21086,8 @@ fn getApprovalLocForVcs(alloc: std.mem.Allocator, vcs: StartupVcs) !core.loop.Cm
     return .{ .cwd = try alloc.dupe(u8, rp_buf[0..rp_len]) };
 }
 
-fn freeApprovalLoc(alloc: std.mem.Allocator, loc: core.loop.CmdCache.Loc) void {
-    switch (loc) {
-        .cwd => |cwd| alloc.free(cwd),
-        .repo_root => |root| alloc.free(root),
-    }
-}
-
-fn loadApprovalBindAlloc(alloc: std.mem.Allocator, home: ?[]const u8) !core.policy.ApprovalBind {
-    var rp_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const rp_len = try iog.cwd().realPath(iog.get(), &rp_buf);
-    const cwd = try alloc.dupe(u8, rp_buf[0..rp_len]);
-    defer alloc.free(cwd);
-    return core.policy.loadApprovalBind(alloc, cwd, home);
-}
+const freeApprovalLoc = turn_state.freeApprovalLoc;
+const loadApprovalBindAlloc = turn_state.loadApprovalBindAlloc;
 
 fn getSessionCwdAlloc(alloc: std.mem.Allocator) ![]u8 {
     // pi's footer shows `sessionManager.getCwd()`, the session's own working
@@ -30425,7 +30357,7 @@ const QueuedPrompt = struct {
 // and clear_queue) can use the text slice without copying attachment data.
 const PromptList = std.MultiArrayList(QueuedPrompt);
 
-const PendingQueue = struct {
+pub const PendingQueue = struct {
     commands: ?*const resources.ResourceCommands = null,
     // All edits and claims are short memory operations. Never hold mu
     // while writing a session, publishing events or waiting for a tool.
@@ -30462,14 +30394,14 @@ const PendingQueue = struct {
         try writer.queueUpdate(steering, follow_up);
     }
 
-    fn deinit(self: *PendingQueue, alloc: std.mem.Allocator) void {
+    pub fn deinit(self: *PendingQueue, alloc: std.mem.Allocator) void {
         clearQueueSlice(alloc, &self.steering);
         clearQueueSlice(alloc, &self.follow_up);
         self.steering.deinit(alloc);
         self.follow_up.deinit(alloc);
     }
 
-    fn bind(self: *PendingQueue, alloc: std.mem.Allocator, ctx: *TurnCtx, live: ?*LiveTurn) void {
+    pub fn bind(self: *PendingQueue, alloc: std.mem.Allocator, ctx: *TurnCtx, live: ?*LiveTurn) void {
         if (!ctx.pi_turns) return;
         self.mode = ctx.pi_queue_modes.steering;
         self.delivery = .{ .alloc = alloc, .live = live };
@@ -32850,7 +32782,7 @@ fn setAgentsModel(run: *core.subagents.Run, route: ?*const NativeRoute, provider
     try run.setOwnModel(own.provider orelse provider, own.id);
 }
 
-const TurnCtx = struct {
+pub const TurnCtx = struct {
     alloc: std.mem.Allocator,
     provider: *core.providers.Provider,
     store: *core.session.SessionStore,
