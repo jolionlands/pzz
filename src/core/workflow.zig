@@ -661,12 +661,8 @@ const Runner = struct {
             args.model = self.req.tiers.tiers.map.get(wanted) orelse
                 return .{ .ok = false, .fatal = true, .@"error" = try std.fmt.allocPrint(a, "agent(): there is no model tier \"{s}\" in workflows/model-tiers.json", .{wanted}) };
         };
-        if (asked.agentType != null) {
-            if (try subagents.resolveArgs(a, self.req.dirs, &args)) |refusal| return .{ .ok = false, .fatal = true, .@"error" = refusal };
-        } else if (args.model == null) if (self.req.tiers.tiers.map.get("medium")) |model| {
-            args.model = model;
-            tier = "medium";
-        };
+        if (asked.agentType != null) if (try subagents.resolveArgs(a, self.req.dirs, &args)) |refusal|
+            return .{ .ok = false, .fatal = true, .@"error" = refusal };
         if (asked.thinking) |level| args.thinking = level;
         // An agent does its own part: it does not start more of them.
         args.exclude_tools = if (args.exclude_tools) |own| try std.fmt.allocPrint(a, "{s},{s}", .{ own, self.req.exclude }) else self.req.exclude;
@@ -700,7 +696,7 @@ const Runner = struct {
         const raw = job.err_msg orelse "it failed";
         if (!pi_errors.refusesRequest(raw)) return .{ .ok = false, .@"error" = try a.dupe(u8, raw), .tokens = tokens };
         // The same request is refused again, so the script gets to know now.
-        const model = job.model orelse "the model";
+        const model = job.model() orelse "the model";
         const chosen = if (slot.tier.len == 0) "" else try std.fmt.allocPrint(a, " It is the \"{s}\" tier of workflows/model-tiers.json.", .{slot.tier});
         return .{ .ok = false, .final = true, .tokens = tokens, .@"error" = try std.fmt.allocPrint(a, "{s} refused the request: {s}.{s} agent() takes another one as `model`.", .{ model, std.mem.trimEnd(u8, pi_errors.saidText(raw), "."), chosen }) };
     }
@@ -986,7 +982,7 @@ pub const description =
     \\phase('Check')
     \\return agent(`Check these findings against the code and keep the real ones:\n\n${found.filter(Boolean).join('\n\n')}`, { label: 'check' })
     \\```
-    \\- `agent(prompt, { label, schema, agentType, model })` starts one agent. It has the normal tools in this project but knows only its prompt, so write everything it needs into it. Gives its answer as text, or null when it failed. With `schema` (a JSON Schema) it gives the checked value. `agentType` is a name from `subagent {"action":"list"}`; leave `model` out unless the user names one.
+    \\- `agent(prompt, { label, schema, agentType, model })` starts one agent. It has the normal tools in this project but knows only its prompt, so write everything it needs into it. Gives its answer as text, or null when it failed. With `schema` (a JSON Schema) it gives the checked value. `agentType` is a name from `subagent {"action":"list"}`; without `model` it runs on your own model; `model` also takes tags from that list, with "private" for personal or secret content.
     \\- `parallel([() => agent(...), ...])` runs all and keeps the order; a failed one is null. `pipeline(items, stage1, stage2)` sends each item through the stages on its own; a stage gets `(previous, item, index)`.
     \\- `phase(title)`, `log(text)`, `args`, `cwd`; `workflow(name, args)` runs a saved one. Helpers: `verify(claim)`, `judgePanel(attempts)`, `retry(fn)`, `gate(fn, check)`, `loopUntilDry({ round })`.
     \\- Plain JavaScript: no imports, no files, no shell. Agents do the work. End with `return`.

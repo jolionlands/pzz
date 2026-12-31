@@ -846,6 +846,8 @@ const NativeRoute = struct {
     /// The selected Pi profile's `auth.json`: the credentials pi reads for a
     /// provider id (`pi_auth.zig`). Null outside a Pi profile run.
     pi_auth: ?*PiAuth = null,
+    /// Keeps a private session on private models.
+    lock: *const core.model_tags.Lock = &core.model_tags.process,
 
     fn init(alloc: std.mem.Allocator, runtime: *NativeProviderRuntime, ready: *bool, registry: *const models_json.Registry, hooks: core.providers.auth.Hooks, api_key: ?[]const u8, el: ?*event_loop.EventLoop, provider: []const u8, model: []const u8, missing: *core.providers.Provider) !NativeRoute {
         const provider_copy = try alloc.dupe(u8, resolveProviderForModel(provider, model));
@@ -864,6 +866,37 @@ const NativeRoute = struct {
         if (self.cli_credential) |credential| self.alloc.free(credential.provider);
         self.alloc.free(self.current_provider);
         self.alloc.free(self.current_model);
+    }
+
+    /// Where a request for `model` really goes, the way `selectMode` picks it:
+    /// the provider and the id it is called with.
+    fn destination(self: *const NativeRoute, provider_name: []const u8, model: []const u8) core.providers.model_id.Target {
+        const provider = resolveProviderForModel(provider_name, model);
+        if (self.prepared_hub != null and hubnames.isHub(provider)) return .{ .provider = provider, .id = model };
+        if (resolveCustomSelection(self.registry, provider, model)) |sel| return .{ .provider = sel.entry.name, .id = sel.model_id };
+        return .{ .provider = provider, .id = models_json.parseModelSpec(model).id };
+    }
+
+    const Passage = union(enum) { to: core.providers.model_id.Target, refused: []const u8 };
+
+    /// What a private session does with a request for `model`. The id that is
+    /// checked is the one that is sent: `default`, a pattern and a level in the
+    /// name stand for another one.
+    fn passage(self: *const NativeRoute, a: std.mem.Allocator, provider_name: []const u8, model: []const u8) !Passage {
+        const to = self.destination(provider_name, model);
+        const provider = to.provider orelse "";
+        if (try self.lock.blocks(a, provider, to.id)) |why| return .{ .refused = why };
+        const again = self.destination(provider, to.id);
+        if (!std.mem.eql(u8, again.provider orelse "", provider) or !std.mem.eql(u8, again.id, to.id))
+            return .{ .refused = "This session is private, and the name of its model can mean two models. Pick it with /model." };
+        return .{ .to = .{ .provider = provider, .id = to.id } };
+    }
+
+    /// The same for the model a turn names, which can be a reference with the
+    /// provider in it (`model_id.IdProvider`).
+    fn turnModel(self: *const NativeRoute, provider: []const u8, model: []const u8) core.providers.model_id.Target {
+        const named = core.providers.model_id.target(self.registry.models, provider, model);
+        return self.destination(named.provider orelse provider, named.id);
     }
 
     fn select(self: *NativeRoute, provider_name: []const u8, model: []const u8) !void {
@@ -981,7 +1014,19 @@ const NativeRoute = struct {
                 next = try hubRequest(req, prepared);
             }
         }
-        try self.select(provider_name, next.model);
+        // The last check before anything leaves pz: every request of this
+        // process to a model comes through here.
+        if (self.lock.isOn()) {
+            var scratch = std.heap.ArenaAllocator.init(self.alloc);
+            defer scratch.deinit();
+            switch (try self.passage(scratch.allocator(), provider_name, next.model)) {
+                .refused => |why| return textStream(self.alloc, why),
+                .to => |to| {
+                    next.model = to.id;
+                    try self.select(to.provider.?, to.id);
+                },
+            }
+        } else try self.select(provider_name, next.model);
         return if (self.ready.*) self.runtime.providerPtr().start(next) else self.missing.start(next);
     }
 
@@ -990,6 +1035,24 @@ const NativeRoute = struct {
     fn endpointName(self: *NativeRoute, buf: []u8) ?[]const u8 {
         if (self.ready.*) return self.runtime.providerPtr().endpointName(buf);
         return self.missing.endpointName(buf);
+    }
+};
+
+/// `--provider-cmd` behind the lock of a private session.
+const LockedProgram = struct {
+    provider: core.providers.Provider = .{ .vt = &core.providers.Provider.Bind(@This(), start).vt },
+    alloc: std.mem.Allocator,
+    inner: *core.providers.Provider,
+    label: []const u8,
+    lock: *const core.model_tags.Lock = &core.model_tags.process,
+
+    fn start(self: *LockedProgram, req: core.providers.Request) !*core.providers.Stream {
+        if (self.lock.isOn()) {
+            var scratch = std.heap.ArenaAllocator.init(self.alloc);
+            defer scratch.deinit();
+            if (try self.lock.blocks(scratch.allocator(), req.provider orelse self.label, req.model)) |why| return textStream(self.alloc, why);
+        }
+        return self.inner.start(req);
     }
 };
 
@@ -1998,6 +2061,13 @@ const MissingProviderStream = struct {
 /// that names it (the start's own line), then the stop. It owns the line.
 fn missingModelStream(alloc: std.mem.Allocator, id: []const u8, file_only: bool) !*core.providers.Stream {
     const msg = try hubMissingText(alloc, id, file_only);
+    defer alloc.free(msg);
+    return textStream(alloc, msg);
+}
+
+/// A turn that fails with `text` and sends nothing.
+fn textStream(alloc: std.mem.Allocator, text: []const u8) !*core.providers.Stream {
+    const msg = try alloc.dupe(u8, text);
     errdefer alloc.free(msg);
     const stream = try alloc.create(MissingProviderStream);
     stream.* = .{ .alloc = alloc, .msg = msg, .owned = true };
@@ -6220,6 +6290,15 @@ fn execWithIoTuiHooksOwned(
         .cwd = subagents_cwd,
         .agent_dir = if (run_cmd.profile) |*profile| profile.profile_dir else null,
     };
+    // One lock for the process: a run inside this one keeps it as it is.
+    if (publish_session) {
+        core.model_tags.process.start(run_cmd.private, if (run_cmd.profile) |*profile| profile.profile_dir else null);
+    }
+    // The folder is this run's. Without one a private session sends nothing.
+    defer if (publish_session) {
+        core.model_tags.process.agent_dir = null;
+    };
+    subagents_run.lock = &core.model_tags.process;
     // The children run in this run's profile, or native when it is native.
     subagents_run.child_profile = if (run_cmd.profile) |*profile| .{ .dir = profile.profile_dir } else .native;
     // §6 R-15: the package applies its watchdog launch rules to every launch
@@ -6546,6 +6625,7 @@ fn execWithIoTuiHooksOwned(
             persisted_selection = try session_view.selection(alloc, saved, null);
             restored_plan = try tools_rt.plan.restoreSelected(saved, core.session.document.leaf(saved));
             tools_rt.goal = try core.goal.Control.restored(tools_rt.goal.alloc, saved, core.session.document.leaf(saved));
+            if (publish_session) core.model_tags.process.opened(core.model_tags.marked(saved));
             if (!run_cmd.model_set) if (persisted_selection.model) |model| {
                 run_cmd.cfg.model = model;
             };
@@ -6803,6 +6883,9 @@ fn execWithIoTuiHooksOwned(
         if (tools_rt.pi != null) tools_rt.pi.?.image_resize = native_route.?.imageResize();
     }
 
+    // Each turn of a screen or RPC run says it again (`TurnCtx`).
+    try setAgentsModel(&subagents_run, if (native_route) |*route| route else null, run_cmd.cfg.provider, resolveDefault(run_cmd.cfg.model));
+
     var model_auth: NativeModelAuth = .{
         .registry = &registry,
         .hooks = hooks.auth(),
@@ -6842,6 +6925,10 @@ fn execWithIoTuiHooksOwned(
     // A provider is called with the id of the model the session names: pz
     // names a model "provider/id" when it selects one, and a provider is
     // called with the id alone, the way pi calls it.
+    // A program that stands for the provider (`--provider-cmd`) has no route
+    // to check the lock on the way out.
+    var locked_program: LockedProgram = .{ .alloc = alloc, .inner = provider, .label = run_cmd.cfg.provider };
+    if (run_cmd.cfg.provider_cmd != null) provider = &locked_program.provider;
     var id_provider = core.providers.model_id.IdProvider.init(provider, registry.models);
     provider = &id_provider.provider;
 
@@ -7190,6 +7277,7 @@ fn runPrint(
         .cancel = audit_hooks.run_hooks.cancel,
     };
     defer memory_hooks.deinit();
+    if (publish_session) try core.model_tags.process.save(store, sid, iog.unixMilli());
     const loop_result = core.loop.run(.{
         .alloc = alloc,
         .sid = sid,
@@ -8500,7 +8588,7 @@ fn runTui(
     else
         run_cmd.thinking;
     var popts = thinking.toProviderOpts();
-    var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .goal = &tools_rt.goal, .catalog = model_catalog, .models = &registry };
+    var selection_refs = SelectionRefs{ .lock = &core.model_tags.process, .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .goal = &tools_rt.goal, .catalog = model_catalog, .models = &registry };
     selection_refs.presence = &presence;
     selection_refs.memory = tui_hooks.memory;
     selection_refs.attachment = &pasted_image;
@@ -8625,6 +8713,7 @@ fn runTui(
     }
     try syncPlanUi(&ui, &tools_rt.plan);
     try syncGoalUi(&ui, &tools_rt.goal);
+    ui.panels.private = core.model_tags.process.isOn();
 
     // Set terminal title (OSC 0): pi's `updateTerminalTitle` on a Pi-profile
     // run, pz's own cwd title natively. The helper skips a repeat, so this
@@ -8896,6 +8985,7 @@ fn runTui(
     var mcp_status = McpStatusRow{};
     // Runs after the last turn is joined: what was set while it ran is not lost.
     defer saveGoalAtExit(alloc, &tools_rt.goal, store, sid);
+    defer savePrivateAtExit(alloc, store, sid);
     var live_turn = try LiveTurn.init(alloc);
         defer live_turn.deinit();
         live_turn.watchdog = audit_hooks.watchdog_messages;
@@ -9065,6 +9155,7 @@ fn runTui(
         var goal_tail: core.goal.Tail = .{};
         var goal_from: i64 = 0;
         var goal_save_at: i64 = 0;
+        var private_save_at: i64 = 0;
         var goal_held = false;
         var turn_from: @FieldType(core.goal.Turn, "from") = .person;
         while (true) {
@@ -9162,6 +9253,18 @@ fn runTui(
             // What a command changed, and what could not be saved: no turn writes now.
             if (tools_rt.goal.unsaved and !live_turn.isBusy() and settings_turn.current == null and core.loop.RequestClock.now() >= goal_save_at) {
                 if (try saveGoal(&ui, &tools_rt.goal, store, sid.*, &goal_save_at)) try ui.draw(out);
+            }
+            // The same for the lock; a session that was opened can turn it on.
+            if (ui.panels.private != core.model_tags.process.isOn()) {
+                ui.panels.private = !ui.panels.private;
+                try ui.draw(out);
+            }
+            if (core.model_tags.process.unsaved() and !live_turn.isBusy() and settings_turn.current == null and core.loop.RequestClock.now() >= private_save_at) {
+                core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| {
+                    if (private_save_at == 0) try noteSessionWriteErr(&ui, @errorName(err));
+                    private_save_at = core.loop.RequestClock.now() +| 1000;
+                    try ui.draw(out);
+                };
             }
             const agents_work = tools_rt.goal.has() and (if (tools_rt.subagents) |run| run.works() else false);
             const held = !live_turn.isBusy() and tools_rt.goal.due(false) and !tools_rt.goal.due(agents_work);
@@ -10202,6 +10305,8 @@ fn runTui(
                         try ui.draw(out);
                         continue;
                     };
+                    // A command can start agents without a turn before it.
+                    if ((pre orelse alternate) != null) if (tools_rt.subagents) |agents| try setAgentsModel(agents, native_rt, provider_label, model);
                     // `/startup`: the full startup help and loaded resources
                     // the summary startup condensed (every hotkey, context
                     // file, skill, extension and warning of the start).
@@ -10226,6 +10331,18 @@ fn runTui(
                             goal_held = false;
                             if (pasted_image.part != null) try ui.tr.infoText("The picture goes with your next message.");
                         } else try ui.tr.infoText("blocked by policy: /goal");
+                        try ui.updatePreview();
+                        try ui.draw(out);
+                        continue;
+                    };
+                    if (pre orelse alternate) |prompt| if (std.mem.eql(u8, slashCommandName(prompt) orelse "", "private")) {
+                        defer if (pre) |text| alloc.free(text);
+                        const own: core.providers.model_id.Target = if (native_rt) |route| route.turnModel(provider_label, model) else .{ .provider = provider_label, .id = model };
+                        ui.ed.clear();
+                        ui.picker = null;
+                        if (pol.allowsCmd("private")) {
+                            try privateCommand(alloc, &ui, &core.model_tags.process, tools_rt.subagents, own, slashArgument(prompt));
+                        } else try ui.tr.infoText("blocked by policy: /private");
                         try ui.updatePreview();
                         try ui.draw(out);
                         continue;
@@ -12506,7 +12623,7 @@ fn runRpc(
             std.log.err("could not finish the session error stream: {s}", .{@errorName(err)});
         };
     };
-    const selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
+    const selection_refs = SelectionRefs{ .lock = &core.model_tags.process, .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
     const approval_bind = try loadApprovalBindAlloc(alloc, home);
@@ -12579,6 +12696,9 @@ fn runRpc(
     };
     var shell_task: ?*RpcBash = null;
     defer if (shell_task) |task| task.deinit();
+    // What the loop could not save, for example a session another pz holds. It
+    // runs after the turn is joined.
+    defer savePrivateAtExit(alloc, store, sid);
     defer turn.deinit();
     // A late file probe cannot distinguish a fresh selection from a
     // previously opened document that disappeared during startup.
@@ -12590,6 +12710,10 @@ fn runRpc(
 
     while (true) {
         const busy = turn.active();
+        // A fork or a new session is private from its start, not from its
+        // first turn on. The turn, or the exit, says what does not work.
+        if (!busy and shell_task == null and core.model_tags.process.unsaved())
+            core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| if (err == error.OutOfMemory) return err;
         const next_line = if (shell_task) |task|
             (try input.nextDuringTurn(&task.done)) orelse {
                 shell_task = null;
@@ -12694,6 +12818,8 @@ fn runRpc(
             continue;
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
+        // A command can start agents without a turn before it.
+        if (tools_rt.subagents) |agents| try setAgentsModel(agents, tctx.native_route, provider_label, model);
 
         const RpcCmd = enum { history, settings, export_html, bash, abort_bash, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
@@ -14080,6 +14206,39 @@ fn saveGoal(ui: *tui_harness.Ui, goal: *core.goal.Control, store: *core.session.
     return false;
 }
 
+fn savePrivateAtExit(alloc: std.mem.Allocator, store: *core.session.SessionStore, sid: *const []u8) void {
+    core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| {
+        const note = report.cli(alloc, "save that the session is private", err) catch return;
+        defer alloc.free(note);
+        // The screen is gone. When this fails too there is nobody left to tell.
+        iog.stderrWrite(note) catch return;
+    };
+}
+
+/// `/private` and its word. What it answers goes to the chat. `own` is the
+/// model of the session as `provider/id`.
+fn privateCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, lock: *core.model_tags.Lock, agents: ?*core.subagents.Run, own: core.providers.model_id.Target, raw: []const u8) !void {
+    const word = std.mem.trim(u8, raw, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(word, "off")) {
+        const was = lock.isOn();
+        lock.set(false);
+        ui.panels.private = false;
+        return ui.tr.infoText(if (was) "This session is not private any more. Every model can get requests." else "This session is not private.");
+    }
+    const ask = std.ascii.eqlIgnoreCase(word, "status");
+    if (!ask and word.len != 0 and !std.ascii.eqlIgnoreCase(word, "on")) return ui.tr.infoText("Usage: /private [on|off|status]");
+    if (ask and !lock.isOn()) return ui.tr.infoText("This session is not private. /private keeps it on models with the tag \"private\".");
+    lock.set(true);
+    ui.panels.private = true;
+    var scratch = std.heap.ArenaAllocator.init(alloc);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    try ui.tr.infoText("This session is private: only models with the tag \"private\" get requests, from you and from agents. Web, MCP and shell tools can still reach other services. /private off ends it.");
+    if (try lock.blocks(a, own.provider orelse "", own.id)) |why| try ui.tr.infoText(try std.fmt.allocPrint(a, "{s} Pick one with /model.", .{why}));
+    const outside = if (agents) |run| run.openAgents() else 0;
+    if (outside != 0) try ui.tr.infoText(try std.fmt.allocPrint(a, "{d} {s} started before this and still can use another model. /subagents shows and stops them.", .{ outside, if (outside == 1) "agent" else "agents" }));
+}
+
 fn saveGoalAtExit(alloc: std.mem.Allocator, goal: *core.goal.Control, store: *core.session.SessionStore, sid: *const []u8) void {
     goal.save(store, sid.*, iog.unixMilli()) catch |err| {
         const note = report.cli(alloc, "save the goal", err) catch return;
@@ -14489,6 +14648,7 @@ fn handleSlashCommandWithStore(
             try writeSlashHelp(out, width, rows);
         },
         .goal => try out.writeAll("Set a /goal in the interactive composer.\n"),
+        .private => try out.writeAll("Use /private in the interactive composer, or start pz with --private.\n"),
         .voice => try out.writeAll("Use /voice for models, /voice record to dictate or /voice key to change the shortcut in the interactive composer.\n"),
         .quit, .exit => return .quit,
         .session => {
@@ -17111,6 +17271,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "undo", .usage = "[n]", .desc = "Rewind user turns and restore the prompt" },
     .{ .name = "plan", .usage = "[on|off|execute|stay|refine]", .desc = "Control read-only planning" },
     .{ .name = "goal", .usage = "[text|pause|resume|edit|clear]", .desc = "Keep working until a goal is reached" },
+    .{ .name = "private", .usage = "[on|off|status]", .desc = "Keep the session on private models" },
     .{ .name = "plan:status", .desc = "Show plan steps and execution progress" },
     // P27: the four commands of the owner's `pi-worktree` 1.3.3 package, listed
     // in a run that publishes them (a native run, or a Pi-profile run whose
@@ -18158,6 +18319,7 @@ const SelectionRefs = struct {
     opts: *core.providers.Opts,
     plan: ?*core.plan_control.Control = null,
     goal: ?*core.goal.Control = null,
+    lock: ?*core.model_tags.Lock = null,
     /// The model catalog the footer reads its facts from: a Pi profile's
     /// models.json, or null on a native run.
     catalog: ?*const models_json.Registry = null,
@@ -18201,6 +18363,7 @@ const PreparedPlanSelection = struct {
     control: *core.plan_control.Control,
     candidate: core.plan_control.PreparedRestore,
     goal: ?struct { control: *core.goal.Control, candidate: core.goal.Control } = null,
+    lock: ?struct { control: *core.model_tags.Lock, marked: bool } = null,
 
     fn deinit(self: *PreparedPlanSelection) void {
         self.candidate.deinit();
@@ -18210,6 +18373,7 @@ const PreparedPlanSelection = struct {
     fn accept(self: *PreparedPlanSelection) void {
         self.control.acceptPrepared(&self.candidate);
         if (self.goal) |*goal| std.mem.swap(core.goal.Control, goal.control, &goal.candidate);
+        if (self.lock) |lock| lock.control.opened(lock.marked);
     }
 };
 
@@ -18219,11 +18383,14 @@ fn preparePlanSelection(refs: ?SelectionRefs, doc: *const core.session.pi_format
     var candidate = try control.prepareSelected(doc, core.session.document.leaf(doc));
     errdefer candidate.deinit();
     if (ui) |view| try syncPlanStateUi(view, &candidate.state);
-    const owner = refs.?.goal orelse return .{ .control = control, .candidate = candidate };
+    var out: PreparedPlanSelection = .{ .control = control, .candidate = candidate };
+    if (refs.?.lock) |lock| out.lock = .{ .control = lock, .marked = core.model_tags.marked(doc) };
+    const owner = refs.?.goal orelse return out;
     var goal = try core.goal.Control.restored(owner.alloc, doc, core.session.document.leaf(doc));
     errdefer goal.deinit();
     if (ui) |view| try syncGoalUi(view, &goal);
-    return .{ .control = control, .candidate = candidate, .goal = .{ .control = owner, .candidate = goal } };
+    out.goal = .{ .control = owner, .candidate = goal };
+    return out;
 }
 
 /// A new session has neither plan nor goal.
@@ -18234,6 +18401,7 @@ fn resetPlanSelection(alloc: std.mem.Allocator, control: *core.plan_control.Cont
     if (ui) |view| try view.panels.setGoal(.{});
     control.acceptPrepared(&prepared);
     if (goal) |owner| owner.deinit();
+    core.model_tags.process.opened(false);
 }
 
 /// `/undo [n]` as the installed pi-undo plugin runs it: parse, refuse while the
@@ -19857,7 +20025,7 @@ fn reservedLocalAction(text: []const u8) bool {
     const name = localDraftCommand(text) orelse return false;
     const cmd = resources.slash_cmd_map.get(name) orelse return false;
     return switch (cmd) {
-        .clone, .import, .trust, .llama, .voice, .goal => true,
+        .clone, .import, .trust, .llama, .voice, .goal, .private => true,
         else => false,
     };
 }
@@ -23311,6 +23479,59 @@ test "selected Hub runtime request applies the selected model budget and tool ca
     explicit = req;
     explicit.model = "unknown";
     try std.testing.expectError(error.SelectedModelMissing, hubRequest(explicit, &state));
+}
+
+test "TAGS a private session sends the id it checked, whatever the model was called" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = core.model_tags.file_name, .data = "{\"tags\":{\"private\":[\"box/own\",\"acme/first\"]}}" });
+    var reg = try testRegistry(a,
+        \\{"providers":{"box":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","apiKey":"k","models":[{"id":"own"},{"id":"other"}]},
+        \\"acme":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","apiKey":"k","models":[{"id":"first"},{"id":"second"}]}}}
+    );
+    defer reg.deinit();
+    var runtime: NativeProviderRuntime = undefined;
+    var ready = false;
+    var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
+    var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, null, null, "seed", "seed", &missing.provider);
+    defer route.deinit();
+    var lock: core.model_tags.Lock = .{ .agent_dir = try iog.realpathAlloc(a, tmp.dir, ".") };
+    lock.set(true);
+    route.lock = &lock;
+    for ([_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "box", "own", "box/own" },         .{ "acme", "box/own", "box/own" }, .{ "acme", "default", "acme/first" },
+        .{ "acme", "fir*", "acme/first" },    .{ "box", "other", null },         .{ "acme", "second", null },
+        .{ "acme", "box/other", null },       .{ "acme", "sec*", null },         .{ "box", "nobody", null },
+        .{ "openai", "gpt-5", null },         .{ "acme", "own", null },
+    }) |case| {
+        errdefer std.debug.print("case {s} {s}\n", .{ case[0], case[1] });
+        switch (try route.passage(a, case[0], case[1])) {
+            .to => |to| try std.testing.expectEqualStrings(case[2] orelse "refused", try std.fmt.allocPrint(a, "{s}/{s}", .{ to.provider.?, to.id })),
+            .refused => |why| {
+                try std.testing.expect(case[2] == null);
+                try std.testing.expect(std.mem.indexOf(u8, why, "is not tagged \"private\". Private models: box/own, acme/first.") != null);
+            },
+        }
+    }
+    // The request itself ends there, and no client was made for the model.
+    const stream = try route.provider.start(.{ .provider = "acme", .model = "second", .msgs = &.{} });
+    defer stream.deinit();
+    try std.testing.expect(std.mem.startsWith(u8, (try stream.next()).?.err, "This session is private, and acme/second is not"));
+    try std.testing.expect(!ready);
+    // A program in the place of the provider is behind the same lock.
+    const mock_provider = @import("../test/provider_mock.zig");
+    var program = try mock_provider.ScriptedProvider.init(&.{.{ .ev = .{ .text = "answer" } }});
+    defer program.deinit();
+    var locked: LockedProgram = .{ .alloc = a, .inner = &program.provider, .label = "acme", .lock = &lock };
+    const refused = try locked.provider.start(.{ .model = "second", .msgs = &.{} });
+    defer refused.deinit();
+    try std.testing.expect(std.mem.startsWith(u8, (try refused.next()).?.err, "This session is private"));
+    const answered = try locked.provider.start(.{ .model = "first", .msgs = &.{} });
+    defer answered.deinit();
+    try std.testing.expectEqualStrings("answer", (try answered.next()).?.text);
 }
 
 test "selected Hub runtime route refreshes rotated credentials for the same model" {
@@ -32623,6 +32844,12 @@ const PiBlockImages = struct {
     }
 };
 
+/// Agents that name no model run on the one of the turn that starts them.
+fn setAgentsModel(run: *core.subagents.Run, route: ?*const NativeRoute, provider: []const u8, model: []const u8) !void {
+    const own: core.providers.model_id.Target = if (route) |r| r.turnModel(provider, model) else .{ .provider = resolveProviderForModel(provider, model), .id = resolveDefault(model) };
+    try run.setOwnModel(own.provider orelse provider, own.id);
+}
+
 const TurnCtx = struct {
     alloc: std.mem.Allocator,
     provider: *core.providers.Provider,
@@ -32885,6 +33112,8 @@ const TurnCtx = struct {
             .cancel = cancel,
         };
         defer memory_hooks.deinit();
+        if (publish_session) try core.model_tags.process.save(self.store, opts.sid, iog.unixMilli());
+        if (self.tools_rt.subagents) |agents| try setAgentsModel(agents, self.native_route, opts.provider_label, opts.model);
         const loop_result = core.loop.run(.{
             .alloc = self.alloc,
             .sid = opts.sid,
@@ -41406,10 +41635,10 @@ test "PZZ RPC get_commands returns Pi prompt metadata and keeps bodies private" 
     try iog.writeFile(tmp.dir, "demo.md", "---\ndescription: Demo description\n---\nTemplate body marker $1\n");
     const path = try iog.realpathAlloc(a, tmp.dir, "demo.md");
     defer a.free(path);
-    try iog.writeFile(tmp.dir, "private.md", "/login provider Template body marker");
-    const private = try iog.realpathAlloc(a, tmp.dir, "private.md");
-    defer a.free(private);
-    var templates = try @import("prompt_template.zig").loadPaths(a, &.{ path, private }, .fail);
+    try iog.writeFile(tmp.dir, "hidden.md", "/login provider Template body marker");
+    const hidden = try iog.realpathAlloc(a, tmp.dir, "hidden.md");
+    defer a.free(hidden);
+    var templates = try @import("prompt_template.zig").loadPaths(a, &.{ path, hidden }, .fail);
     defer templates.deinit(a);
     run.prompt_templates = templates.templates;
     var input = std.Io.Reader.fixed(
@@ -41431,7 +41660,7 @@ test "PZZ RPC get_commands returns Pi prompt metadata and keeps bodies private" 
     try std.testing.expect(reply.get("success").?.bool);
     const rows = reply.get("data").?.object.get("commands").?.array.items;
     try std.testing.expect(rows.len >= 2);
-    try std.testing.expectEqualStrings("private", rows[1].object.get("name").?.string);
+    try std.testing.expectEqualStrings("hidden", rows[1].object.get("name").?.string);
     try std.testing.expectEqualStrings("", rows[1].object.get("description").?.string);
     const item = rows[0].object;
     try std.testing.expectEqualStrings("demo", item.get("name").?.string);
@@ -50075,7 +50304,8 @@ test "native Plan and goal history restores Undo tree fork and RPC selections at
         \\{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"user","content":"second question"}}
         \\{"type":"custom","id":"p2","parentId":"u2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pi-plan","data":{"mode":"plan","steps":[{"step":2,"text":"Second branch task","completed":false}]}}
         \\{"type":"custom","id":"g2","parentId":"p2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-goal","data":{"state":"blocked","goal":"Second goal","note":"a key","turns":3,"ms":1000}}
-        \\{"type":"message","id":"a2","parentId":"g2","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"second answer"}]}}
+        \\{"type":"custom","id":"l2","parentId":"g2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-private","data":{"on":true}}
+        \\{"type":"message","id":"a2","parentId":"l2","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"second answer"}]}}
         \\
     });
     const path = try iog.realpathAlloc(alloc, tmp.dir, ".");
@@ -50095,6 +50325,8 @@ test "native Plan and goal history restores Undo tree fork and RPC selections at
             try std.testing.expect(!own.due(false));
         }
     };
+    // Only the second branch says it, and only the person takes it back.
+    var lock: core.model_tags.Lock = .{};
     var model: []const u8 = "m";
     var provider: []const u8 = "p";
     var model_owned: ?[]u8 = null;
@@ -50103,10 +50335,11 @@ test "native Plan and goal history restores Undo tree fork and RPC selections at
     defer if (provider_owned) |text| alloc.free(text);
     var thinking: args_mod.ThinkingLevel = .off;
     var opts = thinking.toProviderOpts();
-    const refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &opts, .plan = &control, .goal = &goal };
+    const refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &opts, .plan = &control, .goal = &goal, .lock = &lock };
     try restoreSelection(alloc, path, false, "source", refs, &ui);
     try std.testing.expectEqual(core.plan.Mode.plan, control.mode());
     try Goal.expect(&goal, &ui, "Second goal", .blocked);
+    try std.testing.expect(lock.isOn() and !lock.unsaved());
     try ui.ed.setText("unsent draft");
     const CancelNavigation = struct {
         fn check(_: *anyopaque) !bool {
@@ -50139,6 +50372,8 @@ test "native Plan and goal history restores Undo tree fork and RPC selections at
     defer alloc.free(active_sid);
     try forkActiveSession(alloc, &ui, path, false, &active_sid, true, "u2", refs);
     try std.testing.expect(!std.mem.eql(u8, "source", active_sid));
+    // The new session has no word of it yet, and gets it before its next turn.
+    try std.testing.expect(lock.isOn());
     try std.testing.expectEqualStrings(active_sid, ui.panels.session_id);
     try Goal.expect(&goal, &ui, "First goal", .paused);
     var state = try control.snapshot();

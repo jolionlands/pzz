@@ -1,5 +1,19 @@
 # Lessons Learned
 
+## Put a rule about what leaves pz where requests leave
+
+A check at the start of an agent is not enough: the child looks its model up again, summaries and the advisor use models of their own, and a session can change its model. `NativeRoute.start` sees every request with its final provider and id, so the lock of a private session is there, and the earlier checks only give a better message. Compare the provider and id the route really calls, never the name somebody typed.
+
+Look for the ways around the one place before you call it the only one. `--provider-cmd` and the keys for the web tools did not pass it.
+
+A state that protects something opens only on the person's word. Undo, a branch, a new session and a file that cannot be read all keep it closed.
+
+One process runs several sessions one after another: going to another project starts the run again with the first command line. State that protects something must not be set from it, only added to.
+
+When a child gets a name it did not get before, test it through the child's own command line. `--model vendor/flash:0731` is an error there, and a harness that skips the parser never shows it.
+
+Test both footers. The marker was right in pz's own one and missing in the one the Spark package brings.
+
 ## Use the same saved shortcut everywhere dictation can start
 
 Load the profile's shortcut for the composer, model picker, recording meter and both help views. Leave the microphone closed when changing the shortcut. Offer an arrow-key list and an Off choice so a user can avoid keys intercepted by the laptop. Check all three assignments under the existing file lock and keep an unclaimed function key for the subagent list.

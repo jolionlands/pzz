@@ -50,6 +50,8 @@ pub const Panels = struct {
     provider: std.ArrayListUnmanaged(u8) = .empty,
     last_err: std.ArrayListUnmanaged(u8) = .empty,
     plan_label: []u8 = &.{},
+    /// The session stays on private models: the footer says so.
+    private: bool = false,
     plan_widget: []u8 = &.{},
     /// The row of `/goal` above the editor. Without a head there is none.
     goal: Goal = .{},
@@ -713,7 +715,8 @@ pub const Panels = struct {
         const x_end = try rect.endX(frm);
         const right_w = cpCountSlice(right);
         const name_w = cpCountSlice(facts.session_name);
-        const min_left = @max(name_w, @intFromBool(facts.cwd.len != 0 or facts.branch.len != 0));
+        // The word that a session is private does not give way to the stats.
+        const min_left = @max(name_w, @intFromBool(facts.cwd.len != 0 or facts.branch.len != 0), if (self.private) "private".len else 0);
         const left_w = if (right_w != 0 and min_left + 2 + right_w <= rect.w) rect.w - right_w - 2 else rect.w;
         const left_end = rect.x + left_w;
         // Keep the name together when possible. Spend the remaining space on
@@ -722,8 +725,12 @@ pub const Panels = struct {
         const sep_w = comptime cpCountSlice(sep);
         const location_end = rect.x + if (name_w > 0) left_w -| (name_w + sep_w) else left_w;
         var x = rect.x;
-        try writePart(frm, rect.x, &x, location_end, rect.y, facts.cwd, dim_st);
-        if (facts.branch.len > 0 and (x == rect.x or location_end - x > sep_w)) {
+        if (self.private) {
+            try writePart(frm, rect.x, &x, left_end, rect.y, "private", .{ .fg = theme.get().accent });
+            if (facts.cwd.len != 0) try writePart(frm, rect.x, &x, @max(x, location_end), rect.y, sep, dim_st);
+        }
+        try writePart(frm, rect.x, &x, @max(x, location_end), rect.y, facts.cwd, dim_st);
+        if (facts.branch.len > 0 and (x == rect.x or location_end -| x > sep_w)) {
             if (x > rect.x) try writePart(frm, rect.x, &x, location_end, rect.y, sep, dim_st);
             try writePart(frm, rect.x, &x, location_end, rect.y, facts.branch, dim_st);
         }
@@ -804,6 +811,10 @@ pub const Panels = struct {
         var parts = FooterParts{};
 
         // pz's plan-mode label leads the line; pi has no such field.
+        if (self.private) {
+            parts.push("private", .{ .fg = theme.get().accent });
+            parts.push("  ", dim_st);
+        }
         if (self.plan_label.len != 0) {
             parts.push(self.plan_label, .{ .fg = theme.get().accent });
             parts.push("  ", dim_st);
@@ -825,6 +836,10 @@ pub const Panels = struct {
         var bare_used: usize = 0;
         var bare = FooterParts{};
         if (!keep_meter) {
+            if (self.private) {
+                bare.push("private", .{ .fg = theme.get().accent });
+                bare.push("  ", dim_st);
+            }
             if (self.plan_label.len != 0) {
                 bare.push(self.plan_label, .{ .fg = theme.get().accent });
                 bare.push("  ", dim_st);
@@ -2319,6 +2334,36 @@ test "spark footer fit keeps named sessions visible for long paths and narrow fr
     const wide = try rowSegmentsAlloc(a, &frm, 0);
     defer a.free(wide);
     try std.testing.expectEqualStrings("@0:~/work | @7:· | @9:main | @14:· | @16:desk | @24:$1.000", wide);
+}
+
+test "TAGS both footers say that a session is private, also in a narrow frame" {
+    const a = std.testing.allocator;
+    const deep_path: [300]u8 = @splat('d');
+    var panels = try Panels.initFull(a, "model", "provider", "~/work", "main");
+    defer panels.deinit();
+    panels.private = true;
+    panels.spark_footer = true;
+    panels.cost_micents = 100_000;
+    try panels.setSessionName("desk");
+    var frm = try frame.Frame.init(a, 40, 2);
+    defer frm.deinit(a);
+    try panels.renderFooter(&frm, .{ .x = 0, .y = 0, .w = 40, .h = 1 });
+    const wide = try rowSegmentsAlloc(a, &frm, 0);
+    defer a.free(wide);
+    try std.testing.expectEqualStrings("@0:private | @8:\u{b7} | @10:~/work | @17:\u{b7} | @19:main | @24:\u{b7} | @26:desk | @34:$1.000", wide);
+    panels.cwd = &deep_path;
+    for ([_]bool{ true, false }) |spark| {
+        panels.spark_footer = spark;
+        for ([_]usize{ 40, 23, 12 }) |w| {
+            try panels.renderFooter(&frm, .{ .x = 0, .y = 0, .w = w, .h = 2 });
+            const top = try rowSegmentsAlloc(a, &frm, 0);
+            defer a.free(top);
+            const below = try rowSegmentsAlloc(a, &frm, 1);
+            defer a.free(below);
+            errdefer std.debug.print("{d}: {s} // {s}\n", .{ w, top, below });
+            try std.testing.expect(std.mem.startsWith(u8, if (spark) top else below, "@0:private"));
+        }
+    }
 }
 
 test "spark footer fit owns combining marks on both footer rows" {
