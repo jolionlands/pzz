@@ -179,6 +179,9 @@ pub const Run = struct {
     /// profile its environment would select.
     native: bool = false,
 
+    /// The parent's session is private: the child uses private models only.
+    private: bool = false,
+
     /// Per-run controls travel with the RPC request; a reused child can run
     /// different limits on the next job without restarting its process.
     tool_budget_hard: ?f64 = null,
@@ -206,6 +209,10 @@ pub const Activity = struct {
     tools: u32 = 0,
     /// Tokens of the child's latest provider request, answer included.
     tokens: u64 = 0,
+
+    /// The `tool` of a child that waits to send a failed request again. The
+    /// `detail` says when and why.
+    pub const retrying = "retry";
 };
 
 pub const Cancel = struct {
@@ -300,6 +307,9 @@ pub const Request = struct {
     /// The parent run is native: the child runs native too, whatever pi
     /// profile its environment would select.
     native: bool = false,
+
+    /// The parent's session is private (`Run.private`).
+    private: bool = false,
 
     tool_budget_hard: ?f64 = null,
     tool_budget_soft: ?f64 = null,
@@ -450,6 +460,7 @@ pub const Stub = struct {
                 .exclude_tools = req.exclude_tools,
                 .pi_profile = req.pi_profile,
                 .native = req.native,
+                .private = req.private,
                 .tool_budget_hard = req.tool_budget_hard,
                 .tool_budget_soft = req.tool_budget_soft,
                 .tool_budget_block = req.tool_budget_block,
@@ -643,6 +654,11 @@ pub const ChildMode = enum {
     /// (`def|profile|model|thinking|mode|system_prompt`), so a test can see
     /// what the parent resolved.
     echo_def,
+
+    /// The prompt says what the child does, so that one workflow can have
+    /// agents that answer, fail and hang: `SAY:<text to the end of the line>`,
+    /// `DIE`, `HANG`, `REFUSE` or a model `.../refuses` (its model takes no such request); anything else answers `model|thinking|exclude_tools`.
+    scripted,
 
     /// The child exits when the run arrives, without a frame: the parent's
     /// stream ends before any terminal frame.
@@ -2988,6 +3004,7 @@ test "stub handshake run output done flow" {
         \\    .pi_profile: ?[]const u8
         \\      null
         \\    .native: bool = false
+        \\    .private: bool = false
         \\    .tool_budget_hard: ?f64
         \\      null
         \\    .tool_budget_soft: ?f64

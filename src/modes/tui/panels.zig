@@ -50,7 +50,11 @@ pub const Panels = struct {
     provider: std.ArrayListUnmanaged(u8) = .empty,
     last_err: std.ArrayListUnmanaged(u8) = .empty,
     plan_label: []u8 = &.{},
+    /// The session stays on private models: the footer says so.
+    private: bool = false,
     plan_widget: []u8 = &.{},
+    /// The row of `/goal` above the editor. Without a head there is none.
+    goal: Goal = .{},
     cwd: []const u8 = "",
     branch: []const u8 = "",
     /// The session name (`/name`, `--name`): pi appends " • <name>" to the
@@ -175,6 +179,7 @@ pub const Panels = struct {
     pub fn deinit(self: *Panels) void {
         if (self.plan_label.len != 0) self.alloc.free(self.plan_label);
         if (self.plan_widget.len != 0) self.alloc.free(self.plan_widget);
+        self.freeGoal();
         if (self.session_name.len != 0) self.alloc.free(self.session_name);
         for (self.rows.items) |row| {
             self.alloc.free(row.id);
@@ -461,7 +466,32 @@ pub const Panels = struct {
         self.plan_widget = next_widget;
     }
 
+    pub const Goal = struct { head: []const u8 = "", text: []const u8 = "", tail: []const u8 = "" };
+
+    pub fn setGoal(self: *Panels, goal: Goal) !void {
+        const text = try std.mem.concat(self.alloc, u8, &.{ goal.head, goal.text, goal.tail });
+        self.freeGoal();
+        const at = goal.head.len + goal.text.len;
+        self.goal = .{ .head = text[0..goal.head.len], .text = text[goal.head.len..at], .tail = text[at..] };
+    }
+
+    /// The three texts are one allocation that starts at `head`.
+    fn freeGoal(self: *Panels) void {
+        const len = self.goal.head.len + self.goal.text.len + self.goal.tail.len;
+        self.alloc.free(self.goal.head.ptr[0..len]);
+        self.goal = .{};
+    }
+
+    /// The steps of a plan and the row of the goal.
     pub fn planHeight(self: *const Panels, height: usize) usize {
+        const steps = self.stepsHeight(height);
+        if (self.goal.head.len == 0) return steps;
+        // The chat keeps a row, whatever stands below it.
+        const taken: usize = if (height >= 6) 4 else if (height >= 5) 3 else return steps;
+        return steps + @intFromBool(height > taken + 1 + steps + 1);
+    }
+
+    fn stepsHeight(self: *const Panels, height: usize) usize {
         if (self.plan_widget.len == 0) return 0;
         const footer: usize = if (height >= 6) 2 else if (height >= 4) 1 else 0;
         const borders: usize = if (height >= 5) 2 else 0;
@@ -472,12 +502,37 @@ pub const Panels = struct {
     pub fn renderPlan(self: *const Panels, frm: *frame.Frame, rect: Rect) RenderError!void {
         const x_end = try rect.endX(frm);
         _ = try rect.endY(frm);
+        const steps = if (self.goal.head.len != 0) rect.h -| 1 else rect.h;
+        if (steps < rect.h) try self.renderGoal(frm, rect.x, x_end, rect.y + steps);
         var lines = std.mem.splitScalar(u8, self.plan_widget, '\n');
-        for (0..rect.h) |row| {
+        for (0..steps) |row| {
             const line = lines.next() orelse break;
             var x = rect.x;
             try writePart(frm, rect.x, &x, x_end, rect.y + row, line, theme.get().style(.dim, .{}));
         }
+    }
+
+    ///  ▸ Goal  Make the tests green                             turn 4 · 12m
+    fn renderGoal(self: *const Panels, frm: *frame.Frame, left: usize, x_end: usize, y: usize) RenderError!void {
+        const quiet = theme.get().style(.dim, .{});
+        const tail = std.unicode.utf8CountCodepoints(self.goal.tail) catch self.goal.tail.len;
+        // A narrow terminal keeps what the goal is.
+        const right = if (x_end - left >= self.goal.head.len + tail + 16) x_end - tail - 1 else x_end;
+        var x = left + 1;
+        try writePart(frm, left, &x, right, y, self.goal.head, .{ .fg = theme.get().accent, .bold = true });
+        x += 2;
+        const room = (right -| 2) -| x;
+        const shown = try clipCols(self.goal.text, room);
+        if (shown.len == self.goal.text.len) {
+            try writePart(frm, left, &x, right, y, shown, .{});
+        } else if (room > 1) {
+            const cut = std.mem.trimEnd(u8, try clipCols(self.goal.text, room - 1), " ");
+            try writePart(frm, left, &x, right, y, cut, .{});
+            try writePart(frm, left, &x, right, y, "\u{2026}", .{});
+        }
+        if (right == x_end) return;
+        x = right;
+        try writePart(frm, left, &x, x_end, y, self.goal.tail, quiet);
     }
 
     /// Render the footer the way pi's `FooterComponent` does:
@@ -660,7 +715,8 @@ pub const Panels = struct {
         const x_end = try rect.endX(frm);
         const right_w = cpCountSlice(right);
         const name_w = cpCountSlice(facts.session_name);
-        const min_left = @max(name_w, @intFromBool(facts.cwd.len != 0 or facts.branch.len != 0));
+        // The word that a session is private does not give way to the stats.
+        const min_left = @max(name_w, @intFromBool(facts.cwd.len != 0 or facts.branch.len != 0), if (self.private) "private".len else 0);
         const left_w = if (right_w != 0 and min_left + 2 + right_w <= rect.w) rect.w - right_w - 2 else rect.w;
         const left_end = rect.x + left_w;
         // Keep the name together when possible. Spend the remaining space on
@@ -669,8 +725,12 @@ pub const Panels = struct {
         const sep_w = comptime cpCountSlice(sep);
         const location_end = rect.x + if (name_w > 0) left_w -| (name_w + sep_w) else left_w;
         var x = rect.x;
-        try writePart(frm, rect.x, &x, location_end, rect.y, facts.cwd, dim_st);
-        if (facts.branch.len > 0 and (x == rect.x or location_end - x > sep_w)) {
+        if (self.private) {
+            try writePart(frm, rect.x, &x, left_end, rect.y, "private", .{ .fg = theme.get().accent });
+            if (facts.cwd.len != 0) try writePart(frm, rect.x, &x, @max(x, location_end), rect.y, sep, dim_st);
+        }
+        try writePart(frm, rect.x, &x, @max(x, location_end), rect.y, facts.cwd, dim_st);
+        if (facts.branch.len > 0 and (x == rect.x or location_end -| x > sep_w)) {
             if (x > rect.x) try writePart(frm, rect.x, &x, location_end, rect.y, sep, dim_st);
             try writePart(frm, rect.x, &x, location_end, rect.y, facts.branch, dim_st);
         }
@@ -751,6 +811,10 @@ pub const Panels = struct {
         var parts = FooterParts{};
 
         // pz's plan-mode label leads the line; pi has no such field.
+        if (self.private) {
+            parts.push("private", .{ .fg = theme.get().accent });
+            parts.push("  ", dim_st);
+        }
         if (self.plan_label.len != 0) {
             parts.push(self.plan_label, .{ .fg = theme.get().accent });
             parts.push("  ", dim_st);
@@ -772,6 +836,10 @@ pub const Panels = struct {
         var bare_used: usize = 0;
         var bare = FooterParts{};
         if (!keep_meter) {
+            if (self.private) {
+                bare.push("private", .{ .fg = theme.get().accent });
+                bare.push("  ", dim_st);
+            }
             if (self.plan_label.len != 0) {
                 bare.push(self.plan_label, .{ .fg = theme.get().accent });
                 bare.push("  ", dim_st);
@@ -2266,6 +2334,36 @@ test "spark footer fit keeps named sessions visible for long paths and narrow fr
     const wide = try rowSegmentsAlloc(a, &frm, 0);
     defer a.free(wide);
     try std.testing.expectEqualStrings("@0:~/work | @7:· | @9:main | @14:· | @16:desk | @24:$1.000", wide);
+}
+
+test "TAGS both footers say that a session is private, also in a narrow frame" {
+    const a = std.testing.allocator;
+    const deep_path: [300]u8 = @splat('d');
+    var panels = try Panels.initFull(a, "model", "provider", "~/work", "main");
+    defer panels.deinit();
+    panels.private = true;
+    panels.spark_footer = true;
+    panels.cost_micents = 100_000;
+    try panels.setSessionName("desk");
+    var frm = try frame.Frame.init(a, 40, 2);
+    defer frm.deinit(a);
+    try panels.renderFooter(&frm, .{ .x = 0, .y = 0, .w = 40, .h = 1 });
+    const wide = try rowSegmentsAlloc(a, &frm, 0);
+    defer a.free(wide);
+    try std.testing.expectEqualStrings("@0:private | @8:\u{b7} | @10:~/work | @17:\u{b7} | @19:main | @24:\u{b7} | @26:desk | @34:$1.000", wide);
+    panels.cwd = &deep_path;
+    for ([_]bool{ true, false }) |spark| {
+        panels.spark_footer = spark;
+        for ([_]usize{ 40, 23, 12 }) |w| {
+            try panels.renderFooter(&frm, .{ .x = 0, .y = 0, .w = w, .h = 2 });
+            const top = try rowSegmentsAlloc(a, &frm, 0);
+            defer a.free(top);
+            const below = try rowSegmentsAlloc(a, &frm, 1);
+            defer a.free(below);
+            errdefer std.debug.print("{d}: {s} // {s}\n", .{ w, top, below });
+            try std.testing.expect(std.mem.startsWith(u8, if (spark) top else below, "@0:private"));
+        }
+    }
 }
 
 test "spark footer fit owns combining marks on both footer rows" {

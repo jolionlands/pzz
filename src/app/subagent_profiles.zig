@@ -17,6 +17,7 @@
 //! `pi.exec` (`probeModel`, `profiles.js:221-236`), so it reaches the provider
 //! the run is configured for.
 const std = @import("std");
+const model_tags = @import("../core/model_tags.zig");
 const builtin = @import("builtin");
 const iog = @import("iog");
 const paths = @import("subagent_paths.zig");
@@ -388,6 +389,7 @@ pub const ProbeSpec = struct {
     /// Environment variables the probe's process gets on top of the run's own.
     env: []const paths.EnvVar = &.{},
     timeout_ms: u64 = probe_timeout_ms,
+    lock: *const model_tags.Lock = &model_tags.process,
 };
 
 fn containsAny(text: []const u8, words: []const []const u8) bool {
@@ -532,9 +534,11 @@ pub fn firstLine(text: []const u8) []const u8 {
 pub fn probeModel(a: Allocator, env: paths.Env, spec: ProbeSpec, full_id: []const u8) Error!Probe {
     const exe = (try probeExecutable(a, env, spec)) orelse
         return .{ .status = "skipped", .message = "The pz executable could not be resolved." };
-    const argv = [_][]const u8{ exe, "-p", "--model", full_id, "--no-tools", probe_prompt };
+    const probe = [_][]const u8{ exe, "-p", "--model", full_id, "--no-tools", probe_prompt, "--private" };
+    // In a private session the probe is one as well.
+    const argv = probe[0 .. probe.len - @intFromBool(!spec.lock.isOn())];
     const tmp = try pi_exec.tempDir(a);
-    const result = try execCapture(a, &argv, tmp, spec.env, spec.timeout_ms);
+    const result = try execCapture(a, argv, tmp, spec.env, spec.timeout_ms);
     const stdout = std.mem.trim(u8, result.stdout, " \t\r\n");
     const stderr = std.mem.trim(u8, result.stderr, " \t\r\n");
     var combined: std.ArrayListUnmanaged(u8) = .empty;

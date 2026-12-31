@@ -35,8 +35,29 @@ pub const Event = union(enum) {
     model_prev: void, // Shift+Ctrl+P: cycle to the previous model
 };
 
+/// Whether the terminal is in front, as far as it says so (mode 1004).
+pub const Focus = struct {
+    pub const on = "\x1b[?1004h";
+    pub const off = "\x1b[?1004l";
+    /// Asks the terminal whether it knows the mode.
+    pub const query = "\x1b[?1004$p";
+
+    /// It answered that it does.
+    reports: bool = false,
+    /// What it said last.
+    last: ?bool = null,
+    typed: bool = false,
+
+    /// A terminal speaks up when the focus changes, not before. Until then a
+    /// key shows that it is in front, if it is one that says when it is not.
+    pub fn held(self: Focus) bool {
+        return self.last orelse (self.reports and self.typed);
+    }
+};
+
 pub const Reader = struct {
     fd: std.posix.fd_t,
+    focus: Focus = .{},
     buf: [key_window]u8 = undefined,
     /// During a blocking operation the editor cannot drain ordinary input.
     /// Keep the raw bytes in order until next() can decode them normally.
@@ -111,6 +132,9 @@ pub const Reader = struct {
         /// An interrupted token must not reattach to the following key if
         /// the interrupt turns out to be a cancel and is removed.
         abandoned: ?usize = null,
+        /// What the last sequence said about the focus.
+        focus: ?bool = null,
+        focus_reports: bool = false,
 
         fn abandon(self: *Cursor, count: usize) Event {
             self.abandoned = self.pos;
@@ -121,6 +145,23 @@ pub const Reader = struct {
 
     fn cursor(self: *const Reader) Cursor {
         return .{ .pos = self.pos, .in_paste = self.in_paste, .discard_csi = self.discard_csi };
+    }
+
+    /// A blocking wait scans the keys without taking them. It hears of the
+    /// focus all the same.
+    fn noteFocus(self: *Reader, at: *Cursor) void {
+        if (at.focus) |front| self.focus.last = front;
+        if (at.focus_reports) self.focus.reports = true;
+        at.focus = null;
+        at.focus_reports = false;
+    }
+
+    /// Consoles that do not translate the mode queue a record instead. The
+    /// last one in the queue is the newest.
+    fn noteConsoleFocus(self: *Reader, records: []const ConsoleInputRecord) void {
+        for (records) |record| {
+            if (record.event_type == 0x0010) self.focus.last = record.event.raw[0] != 0;
+        }
     }
 
     fn pasteStorage(self: *Reader, size: usize) ![]u8 {
@@ -257,6 +298,7 @@ pub const Reader = struct {
                 scan.pos += 1;
                 break :blk Event{ .key = .esc };
             };
+            self.noteFocus(&scan);
             if (scan.abandoned != null) {
                 // Several partial controls may be interrupted in succession.
                 scan.abandoned = remove_from orelse start;
@@ -870,6 +912,7 @@ pub const Reader = struct {
         if (pending > local.len) {
             if (PeekConsoleInputW(handle, &local, local.len, &first) == 0) return error.ReadFailed;
             if (first == 0) return false;
+            self.noteConsoleFocus(local[0..first]);
             if (local[0].event_type != 0x0004 and consoleCharactersPending(local[0..first], mode)) {
                 return self.planConsoleRead(local[0..first], mode);
             }
@@ -878,6 +921,7 @@ pub const Reader = struct {
         defer if (pending > local.len) std.heap.page_allocator.free(records);
         var count: std.os.windows.DWORD = 0;
         if (PeekConsoleInputW(handle, records.ptr, pending, &count) == 0) return error.ReadFailed;
+        self.noteConsoleFocus(records[0..count]);
         var leading_resize: u32 = 0;
         if (self.viewport != null) {
             // ReadFile ignores window events. Retire a leading run so a long
@@ -902,6 +946,7 @@ pub const Reader = struct {
         var count: u32 = 0;
         if (PeekConsoleInputW(self.fd, &records, records.len, &count) == 0) return error.ReadFailed;
         if (count == 0) return true;
+        self.noteConsoleFocus(records[0..count]);
         if ((mode & 0x0002) != 0) return false;
         var discard: u32 = 0;
         for (records[0..count]) |record| {
@@ -1191,6 +1236,10 @@ pub const Reader = struct {
             var at = self.cursor();
             skipDiscardedCsi(&at, bytes);
             const event = parseKey(&at, bytes[at.pos..]);
+            self.noteFocus(&at);
+            if (event) |ev| if (ev == .key) {
+                self.focus.typed = true;
+            };
             self.pos = at.pos;
             self.discard_csi = at.discard_csi;
             if (!at.in_paste) return event;
@@ -1537,6 +1586,12 @@ pub const Reader = struct {
                 self.pos += 3;
                 break :sw .{ .key = .end };
             },
+            // The terminal came to the front, or went. State, not input.
+            'I', 'O' => {
+                self.focus = data[2] == 'I';
+                self.pos += 3;
+                break :sw @as(?Event, .none);
+            },
             // Param bytes (digits, semicolons, intermediate) — scan for final byte
             '0'...'9', ';', '?', ' '...'/' => {
                 // Bracketed paste: ESC [ 200 ~
@@ -1551,6 +1606,8 @@ pub const Reader = struct {
                     if (data[i] >= 0x40 and data[i] <= 0x7e) {
                         i += 1;
                         const seq = data[2..i];
+                        // The answer to `Focus.query`: the mode is on, or always on.
+                        self.focus_reports = std.mem.eql(u8, seq, "?1004;1$y") or std.mem.eql(u8, seq, "?1004;3$y");
                         const ev = mapCsiParam(seq);
                         self.pos += i;
                         break :sw ev;
@@ -2338,6 +2395,84 @@ test "Windows console paste keeps split UTF-16 pairs and repeat order" {
     try std.testing.expectEqual(@as(usize, 3), span.records);
     try std.testing.expectEqualStrings("\u{fffd}😃\u{fffd}", out[1001..span.text_len]);
     try std.testing.expect((try Reader.consolePasteSpan(&.{repeatedConsoleKey('\r', 1)}, null)) == null);
+}
+
+test "TURN-NOTIFY focus reports are state and never reach the editor, however they are split" {
+    const a = std.testing.allocator;
+    const stream = "a\x1b[Ib\x1b[Oc\x1b[?1004;1$yd";
+    for (0..stream.len + 1) |cut| {
+        var reader = Reader.init(invalid_test_fd);
+        var ed = editor.Editor.init(a);
+        defer ed.deinit();
+        var seen: std.ArrayList(?bool) = .empty;
+        defer seen.deinit(a);
+        for ([_][]const u8{ stream[0..cut], stream[cut..] }) |part| {
+            reader.inject(part);
+            while (reader.parseOne()) |event| switch (event) {
+                .key => |key| {
+                    _ = try ed.apply(key);
+                    try seen.append(a, reader.focus.last);
+                },
+                .none => {},
+                else => return error.TestUnexpectedResult,
+            };
+        }
+        try std.testing.expectEqualStrings("abcd", ed.text());
+        try std.testing.expectEqualSlices(?bool, &.{ null, true, false, false }, seen.items);
+        try std.testing.expect(reader.focus.reports);
+    }
+}
+
+test "TURN-NOTIFY a terminal is in front when it says so, or when a key comes from one that would tell" {
+    const Case = struct { bytes: []const u8, held: bool };
+    for ([_]Case{
+        .{ .bytes = "", .held = false },
+        // This one never says a word about the focus.
+        .{ .bytes = "hello", .held = false },
+        .{ .bytes = "\x1b[?1004;0$yhello", .held = false },
+        .{ .bytes = "\x1b[?1004;2$yhello", .held = false },
+        // It knows the mode, and the first key comes before any change.
+        .{ .bytes = "\x1b[?1004;1$y", .held = false },
+        .{ .bytes = "\x1b[?1004;1$yhello", .held = true },
+        .{ .bytes = "\x1b[?1004;1$yhello\x1b[O", .held = false },
+        .{ .bytes = "\x1b[I", .held = true },
+        .{ .bytes = "\x1b[I\x1b[O", .held = false },
+    }) |case| {
+        var reader = Reader.init(invalid_test_fd);
+        reader.inject(case.bytes);
+        while (reader.parseOne()) |_| {}
+        std.testing.expectEqual(case.held, reader.focus.held()) catch |err| {
+            std.debug.print("focus after {f}\n", .{std.zig.fmtString(case.bytes)});
+            return err;
+        };
+    }
+}
+
+test "TURN-NOTIFY a scan for a cancel hears of the focus and leaves the keys" {
+    var reader = Reader.init(invalid_test_fd);
+    reader.focus.last = true;
+    reader.inject("x\x1b[O");
+    try std.testing.expect(!reader.cancelBuffered(false));
+    try std.testing.expect(!reader.focus.held());
+    try expectKey(reader.parseOne().?, .{ .char = 'x' });
+}
+
+test "TURN-NOTIFY a console's focus record is read, and the newest wins" {
+    const Record = Reader.ConsoleInputRecord;
+    const focus = struct {
+        fn record(front: bool) Record {
+            var raw: [16]u8 = @splat(0);
+            raw[0] = @intFromBool(front);
+            return .{ .event_type = 0x0010, .event = .{ .raw = raw } };
+        }
+    }.record;
+    var reader = Reader.init(invalid_test_fd);
+    reader.noteConsoleFocus(&.{ repeatedConsoleKey('x', 1), .{ .event_type = 0x0004, .event = .{ .raw = @splat(1) } } });
+    try std.testing.expectEqual(@as(?bool, null), reader.focus.last);
+    reader.noteConsoleFocus(&.{ focus(false), repeatedConsoleKey('x', 1), focus(true) });
+    try std.testing.expect(reader.focus.held());
+    reader.noteConsoleFocus(&.{focus(false)});
+    try std.testing.expect(!reader.focus.held());
 }
 
 test "session-undo: console readiness ignores non-character records without consuming keys" {

@@ -13,6 +13,8 @@ This page is Windows-first. The POSIX notes come last.
 | The Kitty keyboard protocol | Redo (Ctrl+Shift+Z) and, on POSIX, Shift+Ctrl+F | Those two chords are not advertised |
 | A terminal image protocol | Inline images | Images are shown as a placeholder |
 | Mouse reporting | Scrolling with the mouse | Scroll with Page Up and Page Down |
+| Desktop notifications (OSC 777, 9 or 99) | Hearing of the end of a long turn in another window | Set [`notify`](settings.md#notify) to `"bell"` |
+| Focus reporting | No notification while you look at pz | pz notifies in either case |
 
 None of these is required to run pz. A plain console works; it just looks
 plainer and binds fewer keys.

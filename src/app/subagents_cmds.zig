@@ -27,6 +27,7 @@
 const std = @import("std");
 const iog = @import("iog");
 const subagents = @import("../core/subagents.zig");
+const flows = @import("../core/workflow.zig");
 const agent_defs = @import("../core/subagent_agents.zig");
 const session_path = @import("../core/session/path.zig");
 const cost = @import("subagent_cost.zig");
@@ -41,7 +42,8 @@ const refine_mod = @import("subagents_refine.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// The nineteen command names, exactly as the package spells them.
+/// The nineteen command names, exactly as the package spells them, and pz's own
+/// `workflows`.
 pub const names = [_][]const u8{
     "subagents",
     "run",
@@ -55,6 +57,7 @@ pub const names = [_][]const u8{
     "subagents-stop",
     "subagents-steer",
     "prompt-workflow",
+    "workflows",
     "subagents-models",
     "subagents-profiles",
     "subagents-load-profile",
@@ -78,6 +81,8 @@ pub const Command = enum {
     subagents_stop,
     subagents_steer,
     prompt_workflow,
+    /// pz's own: the scripts of the `workflow` tool.
+    workflows,
     subagents_models,
     subagents_profiles,
     subagents_load_profile,
@@ -100,6 +105,7 @@ const command_map = std.StaticStringMap(Command).initComptime(.{
     .{ "subagents-stop", .subagents_stop },
     .{ "subagents-steer", .subagents_steer },
     .{ "prompt-workflow", .prompt_workflow },
+    .{ "workflows", .workflows },
     .{ "subagents-models", .subagents_models },
     .{ "subagents-profiles", .subagents_profiles },
     .{ "subagents-load-profile", .subagents_load_profile },
@@ -130,6 +136,7 @@ pub fn commandName(kind: Command) []const u8 {
         .subagents_stop => "subagents-stop",
         .subagents_steer => "subagents-steer",
         .prompt_workflow => "prompt-workflow",
+        .workflows => "workflows",
         .subagents_models => "subagents-models",
         .subagents_profiles => "subagents-profiles",
         .subagents_load_profile => "subagents-load-profile",
@@ -171,6 +178,7 @@ pub fn description(kind: Command) []const u8 {
         .subagents_steer => "Steer a live async subagent run with a message, or one child of it with --child <child-id>",
         // prompt-workflows.js:236
         .prompt_workflow => "Run a prompt template through native pi-subagents: /prompt-workflow <name> [args]",
+        .workflows => "List saved workflows and the ones of this session, or run a saved one",
         // slash-commands.js:850
         .subagents_models => "Show model mappings for discovered subagents",
         // slash-commands.js:867
@@ -206,6 +214,7 @@ pub fn argumentHint(kind: Command) []const u8 {
         .subagents_steer => "<run-id> [--child <child-id>] <message>",
         // prompt-workflows.js:236
         .prompt_workflow => "<name> [args]",
+        .workflows => "[name] [args]",
         // slash-commands.js:860
         .subagents_models => "[agent-name]",
         // slash-commands.js:887
@@ -636,6 +645,7 @@ fn executeIn(ctx: Ctx, kind: Command, arg: []const u8) ExecError!Reply {
         .subagents_stop => try stopCommand(ctx, arg),
         .subagents_steer => try steerCommand(ctx, arg),
         .prompt_workflow => try promptWorkflow(ctx, arg),
+        .workflows => try workflowsCommand(ctx, arg),
         .subagents_models => try modelsReport(ctx, arg),
         .subagents_profiles => try profilesReport(ctx),
         .subagents_load_profile => try loadProfile(ctx, arg),
@@ -671,7 +681,7 @@ const models_usage = "Usage: /subagents-models [agent-name]";
 const run_usage = "Usage: /run <agent>[timeoutMs=ms] [task] [--bg] [--fork]";
 /// The tool text pz answers an unsupported management action with
 /// (`core/subagents.zig`, `executeSubagent`).
-const no_action_text = "subagent: `action` is not supported by pz's native subagent tool, which runs one child agent with no workflow, mission or management action.";
+const no_action_text = "This run has no agents.";
 /// `/subagents-watchdog`'s usage line (`register-main.js:362-363`).
 fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\r' or c == '\n';
@@ -1342,7 +1352,7 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     };
     // The child gets the definition the command found: its prompt, its model
     // when the line names none, its thinking level.
-    subagents.applyDefinition(&args, matches[0]);
+    try subagents.applyDefinition(a, &args, matches[0]);
     return launch(ctx, run, args);
 }
 
@@ -1838,6 +1848,36 @@ pub fn childWatchdogOf(job: *subagents.Job) ?*wd.ChildWatchdog {
     return seam.child;
 }
 
+/// What the rules say about the model the agent starts on. A rule judges a
+/// model and not the tag that stands for it, and one that blocks is left out
+/// when another model has the tag.
+fn firstViolation(a: Allocator, run: *subagents.Run, rules: wd_settings.Rules, args: subagents.SubagentArgs) Error!?LaunchViolation {
+    var scratch = std.heap.ArenaAllocator.init(a);
+    defer scratch.deinit();
+    // A refusal comes from the launch itself, with its reason.
+    const models = switch (try run.modelsFor(scratch.allocator(), args.model)) {
+        .models => |list| list,
+        .refused => return null,
+    };
+    var first: ?LaunchViolation = null;
+    for (models) |name| {
+        const violation = (try launchViolation(a, rules, args.agent, name)) orelse return null;
+        if (!(try ruleText(scratch.allocator(), rules, violation)).blocked) return violation;
+        if (first == null) first = violation;
+    }
+    return first;
+}
+
+/// Why an agent did not start: the reason a person can act on, where there is
+/// one.
+fn startFailure(a: Allocator, run: *subagents.Run, err: anyerror, comptime what: []const u8) Error!Launch {
+    if (err == error.LaunchRuleBlocked) if (run.takeRuleVerdict()) |verdict| {
+        defer run.alloc.free(verdict.text);
+        return .{ .reply = .{ .text = try a.dupe(u8, verdict.text), .is_error = true } };
+    };
+    return .{ .reply = .{ .text = try std.fmt.allocPrint(a, what ++ " ({s}).", .{@errorName(err)}), .is_error = true } };
+}
+
 fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!Launch {
     const a = ctx.alloc;
     var candidate = args;
@@ -1850,7 +1890,7 @@ fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) E
     }
     // Rules apply to every launch without a model call (rules.js:55-64).
     if (try launchRules(ctx)) |rules| {
-        if (try launchViolation(a, rules, candidate.agent, candidate.model)) |violation| {
+        if (try firstViolation(a, run, rules, candidate)) |violation| {
             const verdict = try ruleText(a, rules, violation);
             defer a.free(verdict.text);
             if (verdict.blocked) return .{ .reply = .{
@@ -1872,8 +1912,22 @@ fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) E
 /// returns its result to its caller synchronously.
 pub const Foreground = struct {
     job: ?*subagents.Job = null,
-    /// The workflow whose step `job` is.
+    /// The prompt workflow whose step `job` is.
     chain: ?*Chain = null,
+    /// The workflow script of `/workflows <name>`. The run owns it.
+    flow: ?*flows.Flow = null,
+
+    /// Whether a slash command still works. A new turn has to wait for it.
+    pub fn busy(self: *const Foreground) bool {
+        return self.job != null or self.flow != null;
+    }
+
+    /// The person stopped it and it has not ended yet.
+    pub fn stopping(self: *const Foreground) bool {
+        if (self.chain) |chain| if (chain.stopped) return true;
+        if (self.flow) |flow| if (flow.stop_requested.load(.acquire)) return true;
+        return if (self.job) |job| job.stop_requested.load(.acquire) else false;
+    }
 
     pub fn deinit(self: *Foreground) void {
         if (self.chain) |chain| chain.destroy();
@@ -1881,6 +1935,12 @@ pub const Foreground = struct {
     }
 
     pub fn poll(self: *Foreground, a: Allocator) Error!?Reply {
+        if (self.flow) |flow| {
+            const state = flow.getState();
+            if (state.live()) return null;
+            self.flow = null;
+            return .{ .text = try a.dupe(u8, flow.result), .is_error = state != .done };
+        }
         const job = self.job orelse return null;
         const state = job.getState();
         if (job.isBackground()) {
@@ -1932,6 +1992,7 @@ pub const Foreground = struct {
     /// Stops the child, and with it the workflow it is a step of.
     pub fn stop(self: *Foreground) void {
         if (self.chain) |chain| chain.stopped = true;
+        if (self.flow) |flow| flow.stop_requested.store(true, .release);
         if (self.job) |job| {
             if (job.isLiveForeground()) job.stop_requested.store(true, .release);
         }
@@ -2049,10 +2110,7 @@ fn launchRun(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!
     // dropped rather than reported twice.
     defer if (run.takeRuleVerdict()) |verdict| run.alloc.free(verdict.text);
     if (args.background) {
-        const job_id = run.spawnBackground(args) catch |err| return .{ .reply = .{
-            .text = try std.fmt.allocPrint(a, "subagent: the child agent did not start ({s}).", .{@errorName(err)}),
-            .is_error = true,
-        } };
+        const job_id = run.spawnBackground(args) catch |err| return startFailure(a, run, err, "subagent: the child agent did not start");
         const notice = if (ctx.foreground != null)
             try std.fmt.allocPrint(a, "Async: {s} [{s}]\nRunning in the background.", .{ args.agent, job_id })
         else
@@ -2061,16 +2119,10 @@ fn launchRun(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!
     }
     if (ctx.foreground) |slot| {
         if (slot.job != null) return .{ .reply = try text(a, "A foreground child is already running.", true) };
-        slot.job = run.startForeground(args, null) catch |err| return .{ .reply = .{
-            .text = try std.fmt.allocPrint(a, "Subagent did not start ({s}).", .{@errorName(err)}),
-            .is_error = true,
-        } };
+        slot.job = run.startForeground(args, null) catch |err| return startFailure(a, run, err, "Subagent did not start");
         return .{ .reply = try text(a, "", false) };
     }
-    const outcome = run.runForeground(args, null) catch |err| return .{ .reply = .{
-        .text = try std.fmt.allocPrint(a, "subagent: the child agent did not run ({s}).", .{@errorName(err)}),
-        .is_error = true,
-    } };
+    const outcome = run.runForeground(args, null) catch |err| return startFailure(a, run, err, "subagent: the child agent did not run");
     defer run.alloc.free(outcome.text);
     defer run.alloc.free(outcome.output);
     defer if (outcome.err_msg) |message| run.alloc.free(message);
@@ -2585,6 +2637,11 @@ fn stopCommand(ctx: Ctx, arg: []const u8) Error!Reply {
         // `<run-id> <child-id>` names one child of a fan-out; pz has one child
         // per job, so a child id addresses nothing.
         if (w.len == 2) return .{ .text = try std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{id}) };
+        if (run.findFlow(id)) |flow| {
+            const live = flow.getState().live();
+            if (live) flow.stop_requested.store(true, .release);
+            return .{ .text = try std.fmt.allocPrint(a, "{s}", .{if (live) "Stopping the workflow and its agents." else "That workflow has already ended."}) };
+        }
         const job = run.findJob(id) orelse return .{ .text = try std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{id}) };
         if (job.getState().terminal()) return .{ .text = try std.fmt.allocPrint(a, "Subagent run '{s}' is not running.", .{id}) };
         run.stop(id) catch |err| return .{
@@ -2602,8 +2659,15 @@ fn stopCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     if (ctx.run) |run| {
         const jobs = try run.snapshotJobs(a);
         defer a.free(jobs);
+        for (try run.snapshotFlows(a)) |flow| {
+            if (!flow.getState().live()) continue;
+            if (targets == 0) try out.appendSlice(a, "Subagent stop targets:\n");
+            targets += 1;
+            try out.print(a, "\n- {s} · {s} · running", .{ flow.id.text(), flow.nameNow().text() });
+            try out.print(a, "\n  slash: /subagents-stop {s}", .{flow.id.text()});
+        }
         for (jobs) |job| {
-            if (job.getState().terminal()) continue;
+            if (job.getState().terminal() or job.flow != null) continue;
             if (targets == 0) try out.appendSlice(a, "Subagent stop targets:\n");
             targets += 1;
             try out.print(a, "\n- {s} · {s} · running", .{ job.id, job.agent_id });
@@ -2823,6 +2887,76 @@ fn substituteArgs(a: Allocator, template: []const u8, args: []const []const u8) 
     const all = try std.mem.replaceOwned(u8, a, template, "$ARGUMENTS", joined.items);
     defer a.free(all);
     return std.mem.replaceOwned(u8, a, all, "$@", joined.items);
+}
+
+/// `/workflows`: what is saved and what ran in this session. With a name it
+/// runs the saved script and shows its answer; the words behind the name are
+/// the script's `args`: JSON when they read as JSON, else one text.
+fn workflowsCommand(ctx: Ctx, arg: []const u8) Error!Reply {
+    const a = ctx.alloc;
+    const run = ctx.run orelse return text(a, "This run has no agents, so it has no workflows.", true);
+    const dirs = run.agent_dirs orelse return text(a, "This run has no profile folder, so it has no saved workflows.", true);
+    const line = trimmed(arg);
+    if (line.len == 0) return workflowsList(a, run, dirs);
+    const end = std.mem.indexOfAny(u8, line, " \t\r\n") orelse line.len;
+    const name = line[0..end];
+    const words_after = trimmed(line[end..]);
+    if (ctx.busy) return text(a, "Finish the active turn and queued messages before running a workflow.", true);
+    const args: std.json.Value = if (words_after.len == 0) .null else std.json.parseFromSliceLeaky(std.json.Value, a, words_after, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => .{ .string = words_after },
+    };
+    var call: std.json.ObjectMap = .empty;
+    try call.put(a, "name", .{ .string = name });
+    if (args != .null) try call.put(a, "args", args);
+    const started = flows.launch(a, run, .{ .object = call }, .{ .detached = ctx.foreground != null }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .text = try std.fmt.allocPrint(a, "The workflow did not start ({s}).", .{@errorName(err)}), .is_error = true },
+    };
+    const flow = switch (started) {
+        .refused => |why| return text(a, why, true),
+        .flow => |flow| flow,
+    };
+    if (ctx.foreground) |slot| {
+        slot.flow = flow;
+        return text(a, "", false);
+    }
+    return text(a, flow.result, flow.getState() != .done);
+}
+
+fn workflowsList(a: Allocator, run: *subagents.Run, dirs: subagents.AgentDirs) Error!Reply {
+    const saved = flows.listSaved(a, dirs) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .text = try std.fmt.allocPrint(a, "The saved workflows cannot be read ({s}).", .{@errorName(err)}), .is_error = true },
+    };
+    const ran = try run.snapshotFlows(a);
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    if (saved.len == 0 and ran.len == 0)
+        return text(a, "No workflow is saved yet. Ask for one in plain words, for example \"make a workflow that reviews my changes, and save it\".", false);
+    if (saved.len != 0) {
+        try out.appendSlice(a, "Saved workflows (run one with /workflows <name> [args]):");
+        for (saved) |one| {
+            try out.print(a, "\n- {s}", .{one.name});
+            if (one.description.len != 0) try out.print(a, ": {s}", .{try agent_defs.firstLine(a, one.description)});
+        }
+    }
+    if (ran.len != 0) {
+        if (out.items.len != 0) try out.appendSlice(a, "\n\n");
+        try out.appendSlice(a, "In this session:");
+        const now = iog.unixMilli();
+        for (ran) |flow| {
+            const seen = try flows.record(a, flow, now);
+            const took = try subagents.formatDuration(a, @intCast(seen.ms));
+            try out.print(a, "\n- {s} {s} \u{b7} {s} \u{b7} {d} agent{s} \u{b7} {s}", .{ seen.id, seen.name, switch (seen.state) {
+                .running => "working",
+                .done => "done",
+                .failed => "failed",
+                .stopped => "stopped",
+            }, seen.agents.len, if (seen.agents.len == 1) "" else "s", took });
+            if (seen.state.live()) try out.print(a, " \u{b7} stop: /subagents-stop {s}", .{seen.id});
+        }
+    }
+    return .{ .text = out.items };
 }
 
 fn promptWorkflow(ctx: Ctx, arg: []const u8) Error!Reply {
@@ -3705,8 +3839,8 @@ pub fn expectReply(reply: Reply, want: []const u8) !void {
     try std.testing.expectEqualStrings(want, reply.text);
 }
 
-test "P20B the package's nineteen commands are the ones the dispatcher knows" {
-    try std.testing.expectEqual(@as(usize, 19), names.len);
+test "P20B the package's nineteen commands and pz's /workflows are the ones the dispatcher knows" {
+    try std.testing.expectEqual(@as(usize, 20), names.len);
     for (names) |name| {
         const kind = commandNamed(name) orelse return error.TestUnexpectedResult;
         try std.testing.expectEqualStrings(name, commandName(kind));
@@ -3888,6 +4022,39 @@ test "P20B /subagents-stop stops a running job and answers its own targets when 
     // With nothing running the package's message is the answer.
     const idle = try execute(ctx, .subagents_stop, "");
     try expectReply(idle, "No active current-session async runs or scheduled subagent runs to stop.");
+}
+
+test "WORKFLOW /workflows lists and /subagents-stop ends a workflow with its agent" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var harness = Harness{ .mode = .silent };
+    var run = subagents.Run.init(fixture.alloc(), harness.spawner(), test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    run.agent_dirs = .{ .cwd = ctx.cwd, .agent_dir = ctx.agent_dir };
+    try expectReply(try execute(ctx, .workflows, ""), "No workflow is saved yet. Ask for one in plain words, for example \"make a workflow that reviews my changes, and save it\".");
+    try expectReply(try execute(ctx, .workflows, "nope"), "workflow: No saved workflow is named \"nope\". None is saved yet: pass `script`, and `save: true` to keep it.");
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, fixture.alloc(), "{\"script\":\"export const meta = { name: 'long' }\\nreturn agent('wait', { label: 'look' })\"}", .{});
+    const flow = (try flows.launch(fixture.alloc(), &run, args, .{ .background = true })).flow;
+    const deadline = iog.unixMilli() + 20_000;
+    // The workflow counts its agent a moment after the run has it.
+    while (iog.unixMilli() < deadline) : (try iog.sleepNs(5 * std.time.ns_per_ms)) {
+        flow.hold();
+        defer flow.release();
+        if (flow.members.items.len != 0) break;
+    }
+    const targets = try execute(ctx, .subagents_stop, "");
+    try expectReply(targets, "Subagent stop targets:\n\n- workflow-1 · long · running\n  slash: /subagents-stop workflow-1");
+    const seen = try execute(ctx, .workflows, "");
+    errdefer std.debug.print("got: {s}\n", .{seen.text});
+    try std.testing.expect(std.mem.startsWith(u8, seen.text, "In this session:\n- workflow-1 long \u{b7} working \u{b7} 1 agent \u{b7} "));
+    try std.testing.expect(std.mem.endsWith(u8, seen.text, " \u{b7} stop: /subagents-stop workflow-1"));
+    try expectReply(try execute(ctx, .subagents_stop, "workflow-1"), "Stopping the workflow and its agents.");
+    try std.testing.expect(try flows.wait(flow, deadline, null));
+    try std.testing.expectEqual(flows.FlowState.stopped, flow.getState());
+    try std.testing.expect(run.jobList()[0].getState().terminal());
+    try expectReply(try execute(ctx, .subagents_stop, "workflow-1"), "That workflow has already ended.");
 }
 
 test "P20B /subagents-steer hands the message to the child" {

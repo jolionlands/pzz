@@ -95,6 +95,7 @@ flags does not matter.
 
 ```
     --model <MODEL>
+    --model-id <ID>
     --models <PATTERNS>
     --provider <PROVIDER>
     --api-key <KEY>
@@ -144,6 +145,7 @@ The help text lists nine of the eleven names. The two it omits, `agent` and
 -ne, --no-extensions
     --skill <PATH>
 -ns, --no-skills
+    --private
     --prompt-template <PATH>
 -np, --no-prompt-templates
     --theme <PATH>
@@ -219,6 +221,8 @@ The TUI answers these itself. `/help` prints the same list.
 |---|---|
 | `/help` | Show the command list. |
 | `/session` | Show the session file, id and message counts. |
+| `/goal [text]` | Keep working until a goal is reached. `/goal pause`, `resume`, `edit` and `clear` control it. See [Goals](tui.md#goals). |
+| `/private [on\|off\|status]` | Keep the session and its agents on models with the tag `private`. See [Private sessions](tui.md#private-sessions). |
 | `/settings [search]` | Open preferences. In a Pi profile, `/settings cursor` finds cursor settings. You can also paste a search or use a settings.json key such as `terminal.clearOnShrink`. Enter saves the selected value to your profile. Native mode offers session toggles. Esc returns to the prompt. |
 | `/model [id]` | Open the model picker, or set the model. |
 | `/provider <id>` | Set or show the provider. |

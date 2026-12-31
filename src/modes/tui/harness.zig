@@ -3985,6 +3985,51 @@ test "IR4 drawMain: slash menu rows sit between the editor border and the footer
     try std.testing.expectEqualStrings(before, closed);
 }
 
+test "GOAL the row above the editor names the goal, keeps the chat and leaves with it" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |regular| {
+        for ([_]usize{ 24, 60, 110 }) |w| {
+            var ui = try Ui.init(a, w, 16, "m", "p");
+            defer ui.deinit();
+            ui.setPiMode(true);
+            if (regular) ui.enableMainScreen();
+            var vs = try vscreen_mod.VScreen.init(a, w, 16);
+            defer vs.deinit();
+            try ui.ed.insertSlice("draft");
+            try ui.panels.setGoal(.{ .head = "\u{25b8} Goal", .text = "Make every test of the parser green and say why", .tail = "turn 4 \u{b7} 12m" });
+            var raw: [65536]u8 = undefined;
+            var out = TestBuf.init(&raw);
+            try ui.draw(&out);
+            vs.feed(out.view());
+            const row = try uxj11Find(vs, a, "\u{25b8} Goal  Make every");
+            const draft = try uxj11Find(vs, a, "draft");
+            try std.testing.expect(row.y < draft.y);
+            const line = try vs.rowText(a, row.y);
+            defer a.free(line);
+            try std.testing.expectEqual(w < 110, std.mem.indexOf(u8, line, "\u{2026}") != null);
+            if (w >= 60) try std.testing.expectEqual(row.y, (try uxj11Find(vs, a, "turn 4 \u{b7} 12m")).y);
+            // With a plan the goal is the row next to the editor.
+            try ui.panels.setPlan("plan 0/1", "1. inspect");
+            out.clear();
+            try ui.draw(&out);
+            vs.feed(out.view());
+            try std.testing.expect((try uxj11Find(vs, a, "1. inspect")).y < (try uxj11Find(vs, a, "\u{25b8} Goal")).y);
+            try ui.panels.setPlan("", "");
+            try ui.panels.setGoal(.{});
+            out.clear();
+            try ui.draw(&out);
+            vs.feed(out.view());
+            try std.testing.expectError(error.TestUnexpectedResult, uxj11Find(vs, a, "\u{25b8} Goal"));
+        }
+    }
+    // A short terminal gives its rows to the chat and the editor.
+    var small = try Ui.init(a, 40, 6, "m", "p");
+    defer small.deinit();
+    try small.panels.setGoal(.{ .head = "\u{25b8} Goal", .text = "x" });
+    try std.testing.expectEqual(@as(usize, 0), small.panels.planHeight(6));
+    try std.testing.expectEqual(@as(usize, 1), small.panels.planHeight(7));
+}
+
 test "IR4 drawMain: plan and queue widgets stay above the editor" {
     const alloc = std.testing.allocator;
     var ui = try Ui.initFull(alloc, 40, 20, "m", "p", "/tmp", "main", "dark");
@@ -5442,6 +5487,55 @@ test "PZZ fleet narrow activity keeps urgency, timeout and remainder intact" {
         _ = try uxj11Find(vs, a, "F6 Esc stop");
         _ = try uxj11Find(vs, a, "draft");
     }
+}
+
+test "WORKFLOW the strip leads with the workflow's phase and progress, and names its agents by their label" {
+    const a = std.testing.allocator;
+    var flow: core.workflow.Flow = .{ .name = .from("review_changes"), .phase_count = 2, .phase = 1, .queued = 1 };
+    flow.phases[0] = .from("Review");
+    flow.phases[1] = .from("Check");
+    defer flow.deinit(a);
+    var done: core.subagents.Job = .{ .id = @constCast("subagent-1"), .agent_id = @constCast("agent"), .title = .from("bugs"), .prompt = "", .request_id = "", .started_ms = 0, .ended_ms = 9_900, .timeout_ms = 1_800_000, .flow = &flow, .background = true };
+    done.state.store(@backingInt(core.subagents.JobState.done), .release);
+    var works = done;
+    works.id = @constCast("subagent-2");
+    works.title = .from("check 1");
+    works.ended_ms = null;
+    works.state.store(@backingInt(core.subagents.JobState.running), .release);
+    try flow.members.append(a, .{ .job = &done, .phase = 0 });
+    try flow.members.append(a, .{ .job = &works, .phase = 1 });
+    for ([_]bool{ false, true }) |regular| {
+        for ([_]usize{ 28, 44, 100 }) |w| {
+            var ui = try Ui.init(a, w, 20, "m", "p");
+            defer ui.deinit();
+            ui.setPiMode(true);
+            if (regular) ui.enableMainScreen();
+            var vs = try vscreen_mod.VScreen.init(a, w, 20);
+            defer vs.deinit();
+            ui.agents.add(&done, 10_000);
+            ui.agents.add(&works, 10_000);
+            ui.agents.lead(&flow);
+            ui.agents.stop_key = "Esc";
+            var raw: [65536]u8 = undefined;
+            var out = TestBuf.init(&raw);
+            try ui.draw(&out);
+            vs.feed(out.view());
+            _ = try uxj11Find(vs, a, "review_c");
+            _ = try uxj11Find(vs, a, "check 1 #2");
+            _ = try uxj11Find(vs, a, "Esc");
+            // The agent that ended is in the chat entry, not here.
+            try std.testing.expectError(error.TestUnexpectedResult, uxj11Find(vs, a, "bugs #1"));
+            if (w == 100) _ = try uxj11Find(vs, a, "review_changes \u{b7} Check, 2 of 2 \u{b7} 1 of 3 agents done");
+        }
+    }
+    // Between two agents the headline stays, and it goes with the workflow.
+    var between: AgentActivity = .{};
+    between.lead(&flow);
+    try std.testing.expectEqual(@as(usize, 1), between.height(100, 40));
+    flow.state.store(@backingInt(core.workflow.FlowState.done), .release);
+    var over: AgentActivity = .{};
+    over.lead(&flow);
+    try std.testing.expectEqual(@as(usize, 0), over.height(100, 40));
 }
 
 test "PZZ agents strip gives up second lines, then agents, before it crowds the chat" {

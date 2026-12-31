@@ -410,6 +410,22 @@ test "PZZ abort_retry accepts the first observable retry event and clears every 
     }
 }
 
+test "RETRY a request the server cannot serve is sent twice more, not for the whole budget" {
+    const refusal = "503: {\"message\":\"No providers with tools\",\"type\":\"invalid_request_error\"}";
+    const one: []const p.Event = &.{ .{ .err = refusal }, .{ .stop = .{ .reason = .err } } };
+    const scripts = [_][]const p.Event{ one, one, one, one, one };
+    var rig: Rig = .{ .arena = std.heap.ArenaAllocator.init(std.testing.allocator), .scripts = &scripts };
+    defer rig.arena.deinit();
+    var o = rig.opts(std.testing.allocator, .{}, false);
+    o.pi_retry.max_retries = 8;
+    var ctx = try loop.LoopCtx.init(o);
+    defer ctx.deinit();
+    _ = try ctx.spin();
+    try std.testing.expectEqual(@as(usize, 3), rig.starts);
+    try std.testing.expect(std.mem.startsWith(u8, rig.notes.items, "start 1/2 2000 503: "));
+    try std.testing.expect(std.mem.indexOf(u8, rig.notes.items, "end fail 2 503: ") != null);
+}
+
 test "C06 non-retryable and overflow errors never sleep" {
     // Texts decided by Pi's classifier (pi_errors vectors): 400 and an overflow text.
     const texts = [_][]const u8{ "400: {\"message\":\"bad\"}", "Provider finish_reason: content_filter", "429 insufficient_quota" };

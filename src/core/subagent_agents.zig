@@ -574,7 +574,7 @@ test "a definition's tools and excludeTools reach the call, and an empty list is
     switch (try resolve(a, found, "reviewer")) {
         .found => |agent| {
             var args: subagents.SubagentArgs = .{ .agent = "reviewer", .task = "t" };
-            subagents.applyDefinition(&args, agent);
+            try subagents.applyDefinition(std.testing.failing_allocator, &args, agent);
             try std.testing.expectEqualStrings("read, grep, find, ls", args.tools.?);
             try std.testing.expectEqualStrings("bash", args.exclude_tools.?);
         },
@@ -583,7 +583,7 @@ test "a definition's tools and excludeTools reach the call, and an empty list is
     switch (try resolve(a, found, "open")) {
         .found => |agent| {
             var args: subagents.SubagentArgs = .{ .agent = "open", .task = "t" };
-            subagents.applyDefinition(&args, agent);
+            try subagents.applyDefinition(std.testing.failing_allocator, &args, agent);
             try std.testing.expect(args.tools == null);
             try std.testing.expect(args.exclude_tools == null);
         },
@@ -608,7 +608,7 @@ test "model: inherit names no model, so the child gets no --model" {
             try std.testing.expect(!agent.hasModel());
             try std.testing.expectEqualStrings("default / inherit", agent.modelOrInherit());
             var args: @import("subagents.zig").SubagentArgs = .{ .agent = "scout", .task = "t" };
-            @import("subagents.zig").applyDefinition(&args, agent);
+            try @import("subagents.zig").applyDefinition(std.testing.failing_allocator, &args, agent);
             try std.testing.expect(args.model == null);
             try std.testing.expectEqualStrings("You are the scout.", args.system_prompt.?);
         },
@@ -619,6 +619,15 @@ test "model: inherit names no model, so the child gets no --model" {
 // A list that mixes names with `+name`/`-name` ended a pi-profile child
 // through the parser's error exit, and the parent saw only a closed channel.
 // A trailing comma made a native child refuse the list.
+test "an agent that is told to ask its parent hears that nobody answers here" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const subagents = @import("subagents.zig");
+    var args: subagents.SubagentArgs = .{ .agent = "worker", .task = "t" };
+    try subagents.applyDefinition(arena.allocator(), &args, .{ .name = "worker", .description = "", .file_path = "", .source = .user, .body = "If you are stuck, use `contact_supervisor` and wait." });
+    try std.testing.expect(std.mem.startsWith(u8, args.system_prompt.?, "If you are stuck, use `contact_supervisor` and wait.\n\nThere is no `contact_supervisor` tool in this run"));
+}
+
 test "a mixed tools list is refused by name before a child starts, and empty entries are dropped" {
     var dirs = try TestDirs.init();
     defer dirs.deinit();

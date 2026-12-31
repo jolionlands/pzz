@@ -55,6 +55,8 @@ comptime {
     _ = @import("test/pty_ux_juice_b_test.zig");
     // A comment of the /readfiles viewer becomes a draft and then a message.
     _ = @import("test/pty_files_comment_test.zig");
+    // The notification at the end of a turn and at a question.
+    _ = @import("test/pty_turn_notify_test.zig");
 
     // UXJ-10 (P-10): the exit screen says the session was saved, with its
     // message count.

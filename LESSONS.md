@@ -1,5 +1,19 @@
 # Lessons Learned
 
+## Put a rule about what leaves pz where requests leave
+
+A check at the start of an agent is not enough: the child looks its model up again, summaries and the advisor use models of their own, and a session can change its model. `NativeRoute.start` sees every request with its final provider and id, so the lock of a private session is there, and the earlier checks only give a better message. Compare the provider and id the route really calls, never the name somebody typed.
+
+Look for the ways around the one place before you call it the only one. `--provider-cmd` and the keys for the web tools did not pass it.
+
+A state that protects something opens only on the person's word. Undo, a branch, a new session and a file that cannot be read all keep it closed.
+
+One process runs several sessions one after another: going to another project starts the run again with the first command line. State that protects something must not be set from it, only added to.
+
+When a child gets a name it did not get before, test it through the child's own command line. `--model vendor/flash:0731` is an error there, and a harness that skips the parser never shows it.
+
+Test both footers. The marker was right in pz's own one and missing in the one the Spark package brings.
+
 ## Use the same saved shortcut everywhere dictation can start
 
 Load the profile's shortcut for the composer, model picker, recording meter and both help views. Leave the microphone closed when changing the shortcut. Offer an arrow-key list and an Off choice so a user can avoid keys intercepted by the laptop. Check all three assignments under the existing file lock and keep an unclaimed function key for the subagent list.
@@ -1934,3 +1948,47 @@ A result's details are read by other programs too. Pi's row for `subagent` takes
 Prove that a new test runs: read its name in the list the test binary prints. A narrow filter also drops the tests that import a file, and with them the tests inside it. So `web_access.zig` ran in the full suite and not under `-Dtest-filter="PZZ parallel"`, and a check with the fix taken out passed because the test was not there. Register such a file in `src/tests.zig`.
 
 Run the tests with a real parent and child on Windows before an install. The change that lets a json run read its prompt from stdin asked "is stdin a terminal?" also in runs that had a prompt. The stdin of a child is its channel, a thread is reading it, and on Windows the question waits for that read: no agent started. The Linux suite was green, the Windows jobs of the workflow were skipped, and `P20-C actual parent and child` hangs there on the first try.
+
+## What the model is told, and workflows (2026-12-30)
+
+Read the whole request a run sends before you change what the model does. A capture of one "hi" was 127 KB: the prompt said Pi and pointed to Pi's documentation, two skills taught options that `subagent` refuses, and `subagent` itself said that it "has no workflows". A model that is asked for a workflow and reads that does not start one. Text that says what a tool is not teaches the model the word and closes the door.
+
+Port a package's tool and its skills together. A skill is part of the interface: when the tool is pz's, the skill of the original describes another one.
+
+Do not list part of a catalogue. The cheapest tools that fit were mouse clicks and key presses, and the model took them for all there was. List everything, or say how to search.
+
+A tool that is only declared after a search needs the search. Turning a tool `deferred` has to switch on `tool_search` in the same change.
+
+A call that the script does not wait for can still be waiting when the script ends. `log()` right before `return` was lost until the host read the calls that were left.
+
+A limit that other parts of the session share is not an error of the one that meets it. Agents of a workflow wait for a free place.
+
+Zig 0.17 has no `**` for arrays and strings.
+
+Try a feature with the real profile and the real default model before it counts as done. The unit, screen and keyboard tests of the workflow tool were green while a real workflow stood still for ten minutes: the profile's model tier pointed at a route that refused every request with tools, the retries hid it, and the strip said "Thinking".
+
+Show a wait as a wait, with its reason. Pass the server's words up through every layer, from the child to the row.
+
+Test the odd value end to end. "Return a list nested 300 deep" found text that outlived the engine it came from. The review had read past it.
+
+Check the layout of a shared file against the package that is installed, not against one file in the profile. The one saved workflow at hand had been written by hand.
+
+## Goals (2026-12-30)
+
+Let the model end a loop with a line of text when the loop is the only one that reads it. `/goal` needs no tool, so the tool list and the prompt cache stay as they are, and a run without a goal hears nothing of it.
+
+Read such a line as models write it: at the end of a sentence, in bold, in backticks. Do not read a sentence about the line.
+
+Give every loop that starts turns by itself a way to stop: Esc, a failure, turns that move nothing, and a number. Say on the screen why it stopped and what goes on.
+
+Opening a session starts no work. What was active is shown, and waits.
+
+## Notifications (2026-12-30)
+
+Ask what a terminal does with a sequence before you send it. OSC 9 is a message in one terminal and a progress bar in the next, and most say nothing about a sequence they ignore. Keep a table from terminal to bytes, and test the bytes.
+
+Decide from what pz does, not from the event that ends a turn. A queued message, a goal and a retry each start the next turn after that event. One look per pass of the loop, after everything that can start work, sees only the real ends.
+
+A terminal reports a change of focus, not the focus it has. Somebody who never left the window counts as absent until a key proves the opposite, and a key proves it only in a terminal that would have reported leaving.
+
+A test that reads a name off the screen or out of a sequence finds more than the feature under test: `--name` of a new session was not shown anywhere until the session was opened again.
