@@ -53,6 +53,7 @@ const model_tags = @import("model_tags.zig");
 const pi_errors = @import("pi_errors.zig");
 const workflow = @import("workflow.zig");
 const short_text = @import("short_text.zig");
+const worktree = @import("worktree.zig");
 
 const Allocator = std.mem.Allocator;
 const budget = @import("subagent_budget.zig");
@@ -72,6 +73,7 @@ pub const subagent_description =
     \\Run one agent on one task in its own context, and get its answer back.
     \\`agent` is a name from {"action":"list"}: call that first. The agent knows only `task`, so write everything it needs into it.
     \\The call waits for the answer. With async:true it returns a job id at once, and bg_wait collects the answer. Several calls in one reply run at the same time.
+    \\With worktree:true the agent works in a new git worktree on a new branch from your HEAD, so agents can change the same files at once. Nothing is merged: the answer names the branch, its commits and files. A worktree without changes is removed.
 ;
 
 /// The line of the tool in the system prompt.
@@ -101,7 +103,8 @@ pub const subagent_schema_json =
     \\"timeoutMs":{"minimum":1,"description":"Run deadline in milliseconds, default and maximum 1800000.","type":"integer"},
     \\"toolBudget":{"type":"object","properties":{"soft":{"type":"integer","minimum":1},"hard":{"type":"integer","minimum":1},"block":{"anyOf":[{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},{"type":"string","enum":["*"]}]}},"required":["hard"],"additionalProperties":false,"description":"soft <= hard; after hard block read/grep/find/ls or '*' for all."},
     \\"usageBudget":{"type":"object","properties":{"tokens":{"type":"object","properties":{"soft":{"type":"number","exclusiveMinimum":0},"hard":{"type":"number","exclusiveMinimum":0}},"required":["hard"],"additionalProperties":false},"costUsd":{"type":"object","properties":{"soft":{"type":"number","exclusiveMinimum":0},"hard":{"type":"number","exclusiveMinimum":0}},"required":["hard"],"additionalProperties":false}},"minProperties":1,"additionalProperties":false,"description":"tokens or costUsd; soft <= hard. Root-only reported usage; blocks launches. Running children are not stopped."},
-    \\"checkpointBeforeDeadlineMs":{"minimum":1,"maximum":2147483647,"description":"Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies).","type":"integer"}
+    \\"checkpointBeforeDeadlineMs":{"minimum":1,"maximum":2147483647,"description":"Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies).","type":"integer"},
+    \\"worktree":{"description":"Run the child in a new git worktree and branch created from the parent's HEAD. Nothing is merged. A worktree with changes stays; a clean one is removed. The result names the branch, commits and files.","type":"boolean"}
     \\}}
 ;
 
@@ -161,6 +164,8 @@ pub const SubagentArgs = struct {
     usage_budget: ?budget.UsageBudget = null,
     /// The package's `checkpointBeforeDeadlineMs`.
     checkpoint_ms: ?i64 = null,
+    /// Run the child in a new git worktree and branch from the parent's HEAD.
+    worktree: bool = false,
     /// The resolved definition: its body, frontmatter removed. Set by
     /// `applyDefinition`; the slices are borrowed until the job copies them.
     system_prompt: ?[]const u8 = null,
@@ -206,7 +211,7 @@ pub const ArgsError = error{InvalidArgs};
 /// The fields of the package's `subagent` schema that pz's native tool acts
 /// on. Every other field of the schema is named in the error the tool
 /// answers with.
-pub const supported_subagent_fields = [_][]const u8{ "agent", "task", "model", "async", "timeoutMs", "maxRuntimeMs", "toolBudget", "usageBudget", "checkpointBeforeDeadlineMs" };
+pub const supported_subagent_fields = [_][]const u8{ "agent", "task", "model", "async", "timeoutMs", "maxRuntimeMs", "toolBudget", "usageBudget", "checkpointBeforeDeadlineMs", "worktree" };
 
 /// The fields of the package's `bg_wait` schema that pz's native tool acts
 /// on.
@@ -229,6 +234,7 @@ pub fn parseSubagentArgs(args: Value) ArgsError!SubagentArgs {
         out.model = model;
     }
     if (try optBool(args.object, "async")) |background| out.background = background;
+    if (try optBool(args.object, "worktree")) |flag| out.worktree = flag;
     const timeout = try optNumber(args.object, "timeoutMs");
     const alias = try optNumber(args.object, "maxRuntimeMs");
     if (timeout != null and alias != null and timeout.? != alias.?) return error.InvalidArgs;
@@ -323,17 +329,17 @@ fn optNumber(obj: std.json.ObjectMap, key: []const u8) ArgsError!?f64 {
 /// can be exercised without a provider and without a network.
 pub const Spawner = struct {
     context: ?*const anyopaque = null,
-    spawn_fn: *const fn (context: ?*const anyopaque, alloc: Allocator, agent_id: []const u8, policy_hash: []const u8) anyerror!rpc.ChildProc,
+    spawn_fn: *const fn (context: ?*const anyopaque, alloc: Allocator, agent_id: []const u8, policy_hash: []const u8, cwd: ?[]const u8) anyerror!rpc.ChildProc,
 
-    pub fn spawn(self: Spawner, alloc: Allocator, agent_id: []const u8, policy_hash: []const u8) !rpc.ChildProc {
-        return self.spawn_fn(self.context, alloc, agent_id, policy_hash);
+    pub fn spawn(self: Spawner, alloc: Allocator, agent_id: []const u8, policy_hash: []const u8, cwd: ?[]const u8) !rpc.ChildProc {
+        return self.spawn_fn(self.context, alloc, agent_id, policy_hash, cwd);
     }
 
     /// The production spawner: pz's own binary in its child-agent mode.
     pub const real: Spawner = .{ .spawn_fn = realSpawn };
 
-    fn realSpawn(_: ?*const anyopaque, alloc: Allocator, agent_id: []const u8, policy_hash: []const u8) !rpc.ChildProc {
-        return rpc.ChildProc.spawnAgent(alloc, agent_id, policy_hash);
+    fn realSpawn(_: ?*const anyopaque, alloc: Allocator, agent_id: []const u8, policy_hash: []const u8, cwd: ?[]const u8) !rpc.ChildProc {
+        return rpc.ChildProc.spawnAgentIn(alloc, agent_id, policy_hash, cwd);
     }
 };
 
@@ -535,6 +541,13 @@ pub const Job = struct {
 
     /// Read only after acquiring a terminal state, like ended_ms and err_msg.
     timed_out: bool = false,
+    /// The worktree this job's child runs in, when it was launched with
+    /// `worktree: true`. Settled when the child ends.
+    wt_child: ?worktree.Child = null,
+    wt_settled: ?worktree.Settled = null,
+    /// Why settling the worktree did not run, when it did not. The worktree
+    /// then stays as the child left it.
+    wt_error: ?[]u8 = null,
 
     pub fn cancellationRequested(self: *Job) bool {
         if (self.stop_requested.load(.acquire)) return true;
@@ -668,6 +681,9 @@ pub const Job = struct {
     }
 
     fn deinit(self: *Job, alloc: Allocator) void {
+        if (self.wt_child) |*child| child.deinit(alloc);
+        if (self.wt_settled) |*settled| settled.deinit(alloc);
+        if (self.wt_error) |text| alloc.free(text);
         alloc.free(self.id);
         alloc.free(self.agent_id);
         for (self.models) |one| if (one) |name| alloc.free(name);
@@ -983,6 +999,12 @@ pub const Run = struct {
     /// of a call is checked against this plus the children's usage. Null
     /// counts the children alone.
     usage_reader: ?UsageReader = null,
+    /// The working directory the run's children start in and the git
+    /// repository `worktree: true` forks from.
+    workdir: []const u8 = ".",
+    /// One git call chain on the repository at a time. Never taken with `mu`
+    /// held: git can take long, and the screen takes `mu` for every frame.
+    worktree_mu: std.Io.Mutex = .init,
     /// The jobs of this run, in the order they started.
     mu: std.Io.Mutex = .init,
     jobs: std.ArrayListUnmanaged(*Job) = .empty,
@@ -1189,6 +1211,7 @@ pub const Run = struct {
     fn startWorker(self: *Run, job: *Job) !void {
         // A published job whose worker could not start must still settle.
         const ctx = self.alloc.create(WorkerCtx) catch |err| {
+            self.settleWorktree(job);
             job.finishErr(self.alloc, err);
             return err;
         };
@@ -1196,6 +1219,7 @@ pub const Run = struct {
         errdefer self.alloc.destroy(ctx);
         ctx.* = .{ .run = self, .job = job };
         job.thread = std.Thread.spawn(.{}, workerMain, .{ctx}) catch |err| {
+            self.settleWorktree(job);
             job.finishErr(self.alloc, err);
             return err;
         };
@@ -1420,6 +1444,79 @@ pub const Run = struct {
         return self.usageBlockLocked(alloc, ub);
     }
 
+    /// A worktree made for a job that does not exist yet.
+    const Kid = struct { number: u64, child: worktree.Child };
+
+    /// How many names a new worktree tries.
+    const max_names = 1000;
+
+    /// Makes the worktree of a `worktree: true` launch. Every session counts
+    /// its agents from 1 and a worktree with work stays, so a name that is
+    /// taken gets a suffix.
+    fn forkWorktree(self: *Run) !Kid {
+        self.mu.lockUncancelable(iog.get());
+        const number = self.next_id;
+        self.next_id += 1;
+        self.mu.unlock(iog.get());
+
+        self.worktree_mu.lockUncancelable(iog.get());
+        defer self.worktree_mu.unlock(iog.get());
+        var host: worktree.Host = worktree.Host.init(self.alloc, worktree.system_runner);
+        defer host.deinit();
+        var repo = try worktree.openAt(&host, self.workdir);
+        defer repo.deinit();
+        try worktree.hide(&host, &repo, "subagent-");
+        var buf: [64]u8 = undefined;
+        for (1..max_names + 1) |n| {
+            const name = (if (n == 1)
+                std.fmt.bufPrint(&buf, "subagent-{d}", .{number})
+            else
+                std.fmt.bufPrint(&buf, "subagent-{d}-{d}", .{ number, n })) catch unreachable;
+            const child = worktree.fork(&host, &repo, name) catch |err| {
+                if (err == error.Exists) continue;
+                return err;
+            };
+            return .{ .number = number, .child = child };
+        }
+        return error.Exists;
+    }
+
+    /// Ends a worktree whose child is gone: a clean one is removed, one with
+    /// changes stays. Nothing is merged.
+    fn endWorktree(self: *Run, host: *worktree.Host, child: *const worktree.Child) worktree.Error!worktree.Settled {
+        self.worktree_mu.lockUncancelable(iog.get());
+        defer self.worktree_mu.unlock(iog.get());
+        var repo = try worktree.openAt(host, self.workdir);
+        defer repo.deinit();
+        return worktree.settle(host, &repo, child);
+    }
+
+    /// Takes back the worktree of a launch that was refused after all.
+    fn dropWorktree(self: *Run, child: *worktree.Child) void {
+        defer child.deinit(self.alloc);
+        var host: worktree.Host = worktree.Host.init(self.alloc, worktree.system_runner);
+        defer host.deinit();
+        var settled = self.endWorktree(&host, child) catch return;
+        settled.deinit(self.alloc);
+    }
+
+    /// Settles a job's worktree. Once per job, after its child is gone and
+    /// before its end is published: from then on others read the outcome.
+    fn settleWorktree(self: *Run, job: *Job) void {
+        const child = if (job.wt_child) |*child| child else return;
+        var host: worktree.Host = worktree.Host.init(self.alloc, worktree.system_runner);
+        defer host.deinit();
+        job.wt_settled = self.endWorktree(&host, child) catch |err| return noteSettleFailure(job, &host, err);
+    }
+
+    /// A settle that could not run leaves the worktree in place, which is the
+    /// safe side: its branch still holds whatever the child did. The reason
+    /// goes into the job, so the result says the worktree was not checked.
+    fn noteSettleFailure(job: *Job, host: *worktree.Host, err: worktree.Error) void {
+        const why: []const u8 = if (host.last.len != 0) host.last else @errorName(err);
+        job.wt_error = host.alloc.dupe(u8, why) catch null;
+    }
+
     /// Agents that still work and were started before the session was private.
     pub fn openAgents(self: *Run) usize {
         self.mu.lockUncancelable(iog.get());
@@ -1510,33 +1607,14 @@ pub const Run = struct {
         self.pending_rule = verdict;
     }
 
-    fn newJob(self: *Run, args: SubagentArgs, background: bool, cancel: ?*tools.CancelSrc) !*Job {
-        var scratch = std.heap.ArenaAllocator.init(self.alloc);
-        defer scratch.deinit();
-        var locked = false;
-        const models = while (true) {
-            locked = self.isLocked();
-            // §6 R-15: the package checks its launch rules before the child
-            // starts (`rules.js:55-64`), so the block leaves no job behind.
-            const list = try self.chooseModels(scratch.allocator(), args);
-            if (self.gate) |gate| {
-                if (!gate.allows(args.agentId())) return error.PolicyDenied;
-            }
-            if (self.launch_gate) |lg| {
-                if (lg.message(self.alloc) catch return error.OutOfMemory) |text| {
-                    self.alloc.free(text);
-                    return error.UsageBudgetExhausted;
-                }
-            }
-            // The id and the job list are the run's: one lock for both, so two
-            // jobs never share an id.
-            self.mu.lock(iog.get()) catch return error.LockFailed;
-            // `/private` came in between: choose again. From here on it counts
-            // this agent among those that already work (`openAgents`).
-            if (self.isLocked() == locked) break list;
-            self.mu.unlock(iog.get());
-        };
+    fn checkRoom(self: *Run, args: SubagentArgs, background: bool) !void {
+        self.mu.lockUncancelable(iog.get());
         defer self.mu.unlock(iog.get());
+        return self.checkRoomLocked(args, background);
+    }
+
+    /// Whether the budgets and limits leave room for one more launch.
+    fn checkRoomLocked(self: *Run, args: SubagentArgs, background: bool) !void {
         // The call's own `usageBudget` gates this NEW launch against the
         // root's reported usage plus every child's; running jobs are kept.
         if (args.usage_budget) |ub| {
@@ -1556,6 +1634,45 @@ pub const Run = struct {
                 if (self.activeAsyncLocked() >= max) return error.AsyncCapacity;
             }
         }
+    }
+
+    fn newJob(self: *Run, args: SubagentArgs, background: bool, cancel: ?*tools.CancelSrc) !*Job {
+        var scratch = std.heap.ArenaAllocator.init(self.alloc);
+        defer scratch.deinit();
+        var locked = false;
+        var kid: ?Kid = null;
+        errdefer if (kid) |*made| self.dropWorktree(&made.child);
+        const models = while (true) {
+            locked = self.isLocked();
+            // §6 R-15: the package checks its launch rules before the child
+            // starts (`rules.js:55-64`), so the block leaves no job behind.
+            const list = try self.chooseModels(scratch.allocator(), args);
+            if (self.gate) |gate| {
+                if (!gate.allows(args.agentId())) return error.PolicyDenied;
+            }
+            if (self.launch_gate) |lg| {
+                if (lg.message(self.alloc) catch return error.OutOfMemory) |text| {
+                    self.alloc.free(text);
+                    return error.UsageBudgetExhausted;
+                }
+            }
+            // A launch that nothing refused so far gets its worktree here,
+            // outside the lock. Git takes its time, so every check runs again.
+            if (args.worktree and kid == null) {
+                try self.checkRoom(args, background);
+                kid = try self.forkWorktree();
+                continue;
+            }
+            // The id and the job list are the run's: one lock for both, so two
+            // jobs never share an id.
+            self.mu.lock(iog.get()) catch return error.LockFailed;
+            // `/private` came in between: choose again. From here on it counts
+            // this agent among those that already work (`openAgents`).
+            if (self.isLocked() == locked) break list;
+            self.mu.unlock(iog.get());
+        };
+        defer self.mu.unlock(iog.get());
+        try self.checkRoomLocked(args, background);
         const job = try self.alloc.create(Job);
         errdefer self.alloc.destroy(job);
         job.* = .{
@@ -1573,8 +1690,8 @@ pub const Run = struct {
         };
         // From here the job owns its slices: a failure frees them.
         errdefer job.deinit(self.alloc);
-        job.id = try std.fmt.allocPrint(self.alloc, "subagent-{d}", .{self.next_id});
-        self.next_id += 1;
+        job.id = try std.fmt.allocPrint(self.alloc, "subagent-{d}", .{if (kid) |made| made.number else self.next_id});
+        if (kid == null) self.next_id += 1;
         // `block.names` lives in the call's scratch arena, which ends with the
         // call: the job keeps its own copy (freed in `Job.deinit`).
         if (args.tool_budget) |tb| switch (tb.block) {
@@ -1608,7 +1725,10 @@ pub const Run = struct {
             job.output_mode = args.output_mode;
             job.output_snapshot = captureOutputSnapshot(path);
         }
-        try self.jobs.append(self.alloc, job);
+        try self.jobs.ensureUnusedCapacity(self.alloc, 1);
+        // Nothing fails from here on, so the worktree is the job's.
+        if (kid) |made| job.wt_child = made.child;
+        self.jobs.appendAssumeCapacity(job);
         self.spawn_count += 1;
         return job;
     }
@@ -1923,17 +2043,20 @@ fn drive(run: *Run, job: *Job, control: *Control) Drive {
     if (control.isCanceled()) {
         control.freeSent();
         job.closeSteering(run.alloc);
+        run.settleWorktree(job);
         job.publish(.canceled);
         return .over;
     }
     const deadline = job.started_ms +| job.timeout_ms;
     if (iog.unixMilli() >= deadline) {
         control.freeSent();
+        run.settleWorktree(job);
         job.finishErr(run.alloc, error.Timeout);
         return .over;
     }
-    var child = run.spawner.spawn(run.alloc, job.agent_id, run.policy_hash) catch |err| {
+    var child = run.spawner.spawn(run.alloc, job.agent_id, run.policy_hash, if (job.wt_child) |c| c.path else null) catch |err| {
         control.freeSent();
+        run.settleWorktree(job);
         job.finishErr(run.alloc, err);
         return .over;
     };
@@ -1975,6 +2098,9 @@ fn settle(run: *Run, job: *Job, control: *Control, child: *rpc.ChildProc, result
     control.freeSent();
     job.clearPreview(run.alloc);
     child.deinit();
+    // Before the state is published: a waiter that sees the end also sees
+    // whether the worktree stayed or was removed.
+    run.settleWorktree(job);
     // §6 R-07: the child is gone, so its own watchdog gets the boundary
     // (`register-child.js:104-114`) before the job publishes its state.
     if ((text != null or (outcome.state == .err and !job.timed_out)) and
@@ -2078,6 +2204,40 @@ pub fn failedRunText(alloc: Allocator, message: []const u8, output: []const u8) 
 pub fn answerText(alloc: Allocator, text: []const u8) ![]u8 {
     if (text.len == 0) return alloc.dupe(u8, "(no output)");
     return alloc.dupe(u8, text);
+}
+
+/// The most commits and files an answer names. `git` has the rest.
+const max_report_commits = 50;
+const max_report_files = 100;
+
+/// What a `worktree: true` child left behind: the branch, the commits, the
+/// files it changed, whether the worktree stayed, and whether the parent had
+/// uncommitted files the worktree did not see.
+pub fn worktreeReport(alloc: Allocator, job: *const Job) ![]u8 {
+    const child = job.wt_child orelse return alloc.dupe(u8, "");
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.print(alloc, "\n\nWorktree: {s} ({s})\nBranch: {s} (from {s})", .{ child.name, child.path, child.branch, child.base });
+    if (job.wt_settled) |s| {
+        try out.appendSlice(alloc, if (s.kept) "\nWorktree kept: it has changes (nothing was merged)." else "\nWorktree removed: it had no changes.");
+        try out.appendSlice(alloc, "\nCommits: ");
+        if (s.commits.len == 0) try out.appendSlice(alloc, "none");
+        for (s.commits[0..@min(s.commits.len, max_report_commits)], 0..) |c, i|
+            try out.print(alloc, "{s}{s} {s}", .{ if (i != 0) "; " else "", c.short, c.subject });
+        if (s.commits.len > max_report_commits) try out.print(alloc, " and {d} more", .{s.commits.len - max_report_commits});
+        try out.appendSlice(alloc, "\nFiles: ");
+        if (s.files.len == 0) try out.appendSlice(alloc, "none");
+        for (s.files[0..@min(s.files.len, max_report_files)], 0..) |f, i|
+            try out.print(alloc, "{s}{s}", .{ if (i != 0) ", " else "", f });
+        if (s.files.len > max_report_files) try out.print(alloc, " and {d} more", .{s.files.len - max_report_files});
+    } else {
+        const why = job.wt_error orelse "out of memory";
+        try out.print(alloc, "\nWorktree outcome: not settled ({s}); the worktree is left as the child made it.", .{why});
+    }
+    if (child.parent_dirty != 0) {
+        try out.print(alloc, "\nParent had {d} uncommitted path(s); those changes are not in the worktree.", .{child.parent_dirty});
+    }
+    return out.toOwnedSlice(alloc);
 }
 
 /// `input.warn?.(violation)` (`rules.js:62`): a warning rule lets the launch go
@@ -2214,12 +2374,22 @@ pub fn executeSubagent(ctx: *const plugin.Ctx, args: Value) anyerror!plugin.Outc
     defer if (outcome.saved_output_path) |path| run.alloc.free(path);
     defer if (outcome.output_reference) |message| run.alloc.free(message);
     defer if (outcome.output_error) |message| run.alloc.free(message);
+    const job = run.findJob(outcome.job_id) orelse return error.UnknownJob;
     const text = switch (outcome.state) {
         .done => try ruleWarnedText(ctx.alloc, run, try answerText(ctx.alloc, outcome.text)),
         .canceled => try ctx.alloc.dupe(u8, "subagent: the child agent was stopped before it answered."),
         else => try failedRunText(ctx.alloc, outcome.err_msg orelse "the child agent failed", outcome.output),
     };
-    return described(ctx.alloc, run, outcome.job_id, text, outcome.state != .done);
+    return described(ctx.alloc, run, outcome.job_id, try withWorktree(ctx.alloc, job, text), outcome.state != .done);
+}
+
+/// A foreground answer with what its worktree holds. Takes `text` over.
+fn withWorktree(alloc: Allocator, job: *const Job, text: []u8) ![]u8 {
+    if (job.wt_child == null) return text;
+    defer alloc.free(text);
+    const report = try worktreeReport(alloc, job);
+    defer alloc.free(report);
+    return std.mem.concat(alloc, u8, &.{ text, report });
 }
 
 /// A result about one job: its text, which it takes over, and the record the
@@ -2282,8 +2452,17 @@ pub fn launchFailureText(alloc: Allocator, run: *Run, err: anyerror, what: []con
             return alloc.dupe(u8, "Usage budget exhausted.");
         },
         error.AsyncCapacity => return asyncCapacityText(alloc, run.activeAsync(), run.max_active_async orelse 0),
+        error.NotAGitRepo => return worktreeRefusal(alloc, "not inside a git repository"),
+        error.NoHead => return worktreeRefusal(alloc, "the repository has no commits yet"),
+        error.GitMissing => return worktreeRefusal(alloc, "git is not on PATH"),
+        error.GitFailed => return worktreeRefusal(alloc, "git could not create the worktree"),
+        error.Exists => return worktreeRefusal(alloc, "every name for it is taken"),
         else => return std.fmt.allocPrint(alloc, "subagent: the child agent {s} ({s}).", .{ what, @errorName(err) }),
     }
+}
+
+fn worktreeRefusal(alloc: Allocator, why: []const u8) ![]u8 {
+    return std.fmt.allocPrint(alloc, "subagent: `worktree: true` was refused: {s}.", .{why});
 }
 
 /// The receipt of a run the user detached: the package's text for a detach
@@ -2404,6 +2583,13 @@ fn appendWaitResult(alloc: Allocator, out: *std.ArrayListUnmanaged(u8), job: *Jo
         .done => "complete",
     };
     try out.print(alloc, "\n\n{s} [{s}] {s}", .{ job.agent_id, job.id, label });
+    // The worktree outcome is settled before the terminal state is published,
+    // so a background result names its branch, commits and files too.
+    if (state != .running) {
+        const report = worktreeReport(alloc, job) catch null;
+        defer if (report) |text| alloc.free(text);
+        if (report) |text| if (text.len != 0) try out.appendSlice(alloc, text);
+    }
     var formatted: ?[]u8 = null;
     defer if (formatted) |text| alloc.free(text);
     const answer = switch (state) {

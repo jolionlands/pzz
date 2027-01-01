@@ -26,8 +26,8 @@ const Fixture = struct {
         }
     };
 
-    fn spawn(_: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8) !rpc.ChildProc {
-        return rpc.ChildProc.spawnHarness(alloc, @import("build_options").agent_child_harness_path, .scripted, agent_id, hash);
+    fn spawn(_: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8, cwd: ?[]const u8) !rpc.ChildProc {
+        return rpc.ChildProc.spawnHarnessIn(alloc, @import("build_options").agent_child_harness_path, .scripted, agent_id, hash, cwd);
     }
 
     fn init(self: *Fixture) !void {

@@ -22,7 +22,14 @@ const Mode = enum {
     echo_def,
     scripted,
     exit_on_run,
+    /// PZZ-24: the child edits and commits a file in its own working
+    /// directory, so two children can edit the same path in two worktrees.
+    edit,
 };
+
+/// The path the `edit` child changes, in whatever directory the child was
+/// started in: a `worktree: true` child writes it inside its worktree.
+const shared_file = "shared.txt";
 
 pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -80,6 +87,8 @@ pub fn main(init: std.process.Init) !void {
             .hello => {},
             .run => |run| {
                 if (mode == .scripted) {
+                    // Work that is not committed yet when the child ends.
+                    if (std.mem.indexOf(u8, run.prompt, "WRITE") != null) try iog.writeFile(iog.cwd(), shared_file, run.prompt);
                     if (std.mem.indexOf(u8, run.prompt, "DIE") != null) return;
                     if (std.mem.indexOf(u8, run.prompt, "HANG") != null) continue;
                     if (std.mem.indexOf(u8, run.prompt, "REFUSE") != null or std.mem.endsWith(u8, run.model orelse "", "/refuses")) {
@@ -99,6 +108,29 @@ pub fn main(init: std.process.Init) !void {
                 };
                 switch (mode) {
                     .exit_on_run => return,
+                    .edit => {
+                        // PZZ-24: the child writes and commits `shared.txt` in
+                        // the directory it was started in and answers with the
+                        // task it was given. Two of these in two worktrees
+                        // change the same path and each answers whole.
+                        try writeAndCommitShared(alloc, run.prompt);
+                        const txt = try std.fmt.allocPrint(alloc, "edited:{s}", .{run.prompt});
+                        try writeFrame(alloc, &rpc.interface, seq, .{
+                            .out = .{
+                                .id = run.id,
+                                .kind = .info,
+                                .text = txt,
+                            },
+                        });
+                        seq += 1;
+                        try writeFrame(alloc, &rpc.interface, seq, .{
+                            .done = .{
+                                .id = run.id,
+                                .stop = .done,
+                            },
+                        });
+                        seq += 1;
+                    },
                     .silent => {
                         // The child keeps working and answers nothing: the
                         // parent's run stays open until it stops the child.
@@ -256,6 +288,35 @@ fn readFrameAlloc(alloc: std.mem.Allocator, stdin: anytype) !?agent.Frame {
     const raw = (stdin.takeDelimiter('\n') catch |err| return err) orelse return null;
     const parsed = try agent.decodeSlice(alloc, raw);
     return parsed.value;
+}
+
+/// PZZ-24: write `shared.txt` next to the child's own working directory with
+/// the task as its content, then commit it there. Nothing else in the
+/// repository is touched: the child works where it was started.
+fn writeAndCommitShared(alloc: std.mem.Allocator, prompt: []const u8) !void {
+    try iog.writeFile(iog.cwd(), shared_file, prompt);
+    try gitOk(alloc, &.{ "git", "add", "-A" });
+    const message = try std.fmt.allocPrint(alloc, "child: {s}", .{prompt});
+    try gitOk(alloc, &.{ "git", "commit", "-q", "-m", message });
+}
+
+/// One `git` call in the child's own directory; anything but a clean exit is
+/// the child's failure, so the parent's run reports it instead of an edit.
+fn gitOk(alloc: std.mem.Allocator, argv: []const []const u8) !void {
+    const ran = try std.process.run(alloc, iog.get(), .{
+        .argv = argv,
+        .create_no_window = true,
+        .stdout_limit = .limited(1 << 20),
+        .stderr_limit = .limited(1 << 20),
+    });
+    defer alloc.free(ran.stdout);
+    defer alloc.free(ran.stderr);
+    switch (ran.term) {
+        .exited => |code| if (code == 0) return,
+        else => {},
+    }
+    std.debug.print("child harness: {s} failed: {s}\n", .{ argv[1], ran.stderr });
+    return error.GitFailed;
 }
 
 fn mutateHashAlloc(alloc: std.mem.Allocator, raw: []const u8) ![]const u8 {

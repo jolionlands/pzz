@@ -6290,6 +6290,7 @@ fn execWithIoTuiHooksOwned(
         .cwd = subagents_cwd,
         .agent_dir = if (run_cmd.profile) |*profile| profile.profile_dir else null,
     };
+    subagents_run.workdir = subagents_cwd;
     // One lock for the process: a run inside this one keeps it as it is.
     if (publish_session) {
         core.model_tags.process.start(run_cmd.private, if (run_cmd.profile) |*profile| profile.profile_dir else null);

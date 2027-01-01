@@ -98,6 +98,7 @@ You need [Zig 0.17.0](https://ziglang.org/download/). Sign in from the TUI, or s
 - `subagent` runs a child agent from a Markdown definition in your profile's `agents/`, the project's `.pi/agents` or `.agents`.
 - `{action:"list"}` lists the agents; an unknown name answers with the real ones.
 - An agent runs on your session's model. Tags such as `private` or `fast` pick another one, and `/private` keeps a session and its agents on private models.
+- `worktree:true` gives an agent its own [git worktree and branch](docs/tools.md#an-agent-in-its-own-worktree), so several can change the same files at once. Nothing is merged for you.
 - `async:true` runs children in the background; `bg_wait` collects them. Profiles, steering, cost reports and a watchdog come with the `/subagents` commands.
 
 </td>
