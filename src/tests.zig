@@ -493,6 +493,11 @@ comptime {
     // Pi's extension UI requests of an rpc run, over real pipes.
     _ = @import("app/rpc_ui.zig");
     _ = @import("test/rpc_ui_run.zig");
+    // pz as an ACP agent: the messages, their shape, and a client over real pipes.
+    _ = @import("modes/acp_event.zig");
+    _ = @import("app/acp.zig");
+    _ = @import("test/acp_schema.zig");
+    _ = @import("test/acp_run.zig");
     _ = @import("core/tools/plugins/web_access_github_test.zig");
     // R-11: the P23 PDF reader (xref recovery, object streams, CMaps, fonts,
     // the Gemini/Datalab providers) — 97 tests that no root imported before.

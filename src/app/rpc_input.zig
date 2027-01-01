@@ -26,6 +26,9 @@ pub const RpcInput = struct {
     /// Stdin is closed and the turn's loop has taken its last line: nothing
     /// that turn still asks can be answered.
     ended: std.atomic.Value(bool) = .init(false),
+    /// The turn's loop gets the end of stdin as a line without text, once, as an idle loop
+    /// does. A client whose end stops its turn (ACP) needs it there.
+    report_end: bool = false,
     err: ?anyerror = null,
     reading: bool = false,
     thr: ?std.Io.Future(void) = null,
@@ -118,7 +121,9 @@ pub const RpcInput = struct {
         while (self.looking and !done.load(.acquire)) {
             if (self.pop()) |line| return line;
             if (self.err) |err| return err;
-            if (self.closed) self.ended.store(true, .release);
+            if (self.closed and !self.ended.swap(true, .acq_rel) and self.report_end) {
+                return .{ .text = null, .while_running = true };
+            }
             if (builtin.is_test) self.test_turn_wait.set(io);
             try self.cv.wait(io, &self.mu);
         }

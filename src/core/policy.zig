@@ -28,7 +28,8 @@ pub const SessionPersist = enum {
     pub fn forMode(mode: anytype) SessionPersist {
         return switch (mode) {
             .print, .json => .off,
-            .tui, .rpc => .on,
+            // A terminal, or a program that drives pz as one (rpc, acp).
+            else => .on,
         };
     }
 

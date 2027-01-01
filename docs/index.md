@@ -51,6 +51,7 @@ executable you can copy onto a locked-down machine.
 - [Environment variables](environment-variables.md) - the variables pz reads.
 - [JSON mode](json.md) - the JSONL event stream.
 - [RPC mode](rpc-mode.md) - the `--mode rpc` line protocol.
+- [ACP mode](acp-mode.md) - pz as the agent of an editor, over the Agent Client Protocol.
 - [RPC.md](RPC.md) - the agent parent/child protocol.
 
 ## Deliberate non-goals

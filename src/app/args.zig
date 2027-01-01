@@ -11,6 +11,9 @@ pub const Mode = enum {
     print,
     json,
     rpc,
+    /// An Agent Client Protocol agent (`app/acp.zig`). Only `--mode` names it: a settings file
+    /// cannot turn a run into a server.
+    acp,
 };
 
 pub const ConfigSelection = union(enum) {
@@ -133,6 +136,9 @@ pub const Parsed = struct {
     /// `result.mode` and a repeat overwrites it (`cli/args.js:55`); `resolveMode`
     /// turns it into `mode`/`mode_set` at the end of the parse.
     mode_flag: ?Mode = null,
+    /// `--acp-session`: this process is one session of an ACP agent. The agent starts it with
+    /// this flag (`app/acp.zig`); it is not for a person, so the help does not name it.
+    acp_session: bool = false,
     prompt: ?[]const u8 = null,
     cfg: ConfigSelection = .auto,
     /// Explicit external profile selection; preparation never guesses a profile.
@@ -563,6 +569,7 @@ const mode_flag_map = std.StaticStringMap(Mode).initComptime(.{
     .{ "text", .print },
     .{ "json", .json },
     .{ "rpc", .rpc },
+    .{ "acp", .acp },
 });
 
 /// The `--tui-mode` values.
@@ -717,6 +724,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         verbose,
         offline,
         file_catalog,
+        acp_session,
         system_prompt,
         append_system_prompt,
         changelog,
@@ -794,6 +802,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         .{ "--verbose", .verbose },
         .{ "--offline", .offline },
         .{ "--file-catalog", .file_catalog },
+        .{ "--acp-session", .acp_session },
         .{ "--system-prompt", .system_prompt },
         .{ "--append-system-prompt", .append_system_prompt },
         .{ "--changelog", .changelog },
@@ -1014,6 +1023,10 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
                 },
                 .offline => out.offline = true,
                 .file_catalog => out.file_catalog = true,
+                .acp_session => {
+                    out.acp_session = true;
+                    try recordMode(&out, .acp);
+                },
                 .system_prompt => {
                     const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingSystemPromptValue;
                     if (val.len == 0) return error.MissingSystemPromptValue;
@@ -1454,7 +1467,7 @@ fn recordMode(out: *Parsed, mode: Mode) ParseError!void {
     switch (mode) {
         .tui => try setMode(out, .tui),
         .print => out.print = true,
-        .json, .rpc => out.mode_flag = mode,
+        .json, .rpc, .acp => out.mode_flag = mode,
     }
 }
 
