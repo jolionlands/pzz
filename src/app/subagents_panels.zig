@@ -22,11 +22,12 @@
 //! so a rewrite would drop what it does not hold.
 const std = @import("std");
 const iog = @import("iog");
+const agent_stat = @import("../core/agent_stat.zig");
+const agent_view = @import("../modes/tui/agent_view.zig");
 const cmds = @import("subagents_cmds.zig");
 const subagents = @import("../core/subagents.zig");
 const panel_mod = @import("../modes/tui/subagents_panel.zig");
 const fleet_mod = @import("../modes/tui/subagents_fleet.zig");
-const advisor = @import("../core/tools/plugins/advisor.zig");
 
 const Allocator = std.mem.Allocator;
 const Ctx = cmds.Ctx;
@@ -596,10 +597,6 @@ fn displayModel(model: []const u8) []const u8 {
     return model[slash + 1 ..];
 }
 
-fn isoMs(a: Allocator, ms: i64) Allocator.Error![]const u8 {
-    return advisor.isoTimestamp(a, ms);
-}
-
 /// The last `count` non-blank lines of `text`.
 fn tailLines(a: Allocator, text: []const u8, count: usize, keep_blank: bool) Allocator.Error![]const []const u8 {
     if (count == 0 or text.len == 0) return &.{};
@@ -679,13 +676,19 @@ fn fleetDetail(context: *anyopaque, a: Allocator, item: fleet_mod.Item, task: bo
     const now = if (finished) jobUpdatedMs(job) else iog.unixMilli();
     const elapsed = @max(0, now - job.started_ms);
     const elapsed_label = ui.Duration{ .seconds = @intCast(@divFloor(elapsed, 1000)) };
-    try out.append(a, try std.fmt.allocPrint(a, "Run: {s}", .{job.id}));
-    try out.append(a, if (background) "Source: background" else "Source: foreground");
     const label = cmds.fleetState(job, state);
-    try out.append(a, try std.fmt.allocPrint(a, "State: {s}", .{label}));
+    var live: subagents.Live = undefined;
+    const stat = agent_stat.of(job, &live, now);
+    const from = if (job.flow) |flow|
+        try std.fmt.allocPrint(a, "workflow {s}", .{flow.nameNow().text()})
+    else if (background) "background" else "foreground";
+    const source = try std.fmt.allocPrint(a, "Source: {s} \u{B7} #{s}{s}{s}", .{
+        from,                                         agent_view.shortId(job.id),
+        if (stat.model.len == 0) "" else " \u{B7} ", displayModel(stat.model),
+    });
     if (task) {
         try out.append(a, try std.fmt.allocPrint(a, "Agent: {s}", .{job.agent_id}));
-        if (job.model) |m| try out.append(a, try std.fmt.allocPrint(a, "Model: {s}", .{m}));
+        try out.append(a, source);
         try out.append(a, "");
         try out.append(a, "Task:");
         var end = @min(job.prompt.len, preview_bytes);
@@ -695,26 +698,26 @@ fn fleetDetail(context: *anyopaque, a: Allocator, item: fleet_mod.Item, task: bo
         if (end < job.prompt.len) try out.append(a, "(task preview truncated)");
         return out.items;
     }
-    try out.append(a, "Mode: single");
-    if (background) {
-        var step: std.ArrayListUnmanaged(u8) = .empty;
-        try step.print(a, "Step: 0 ({s}) | {s}", .{ job.agent_id, label });
-        if (job.model) |model| try step.print(a, " | {s}", .{displayModel(model)});
-        try out.append(a, step.items);
-    } else {
-        try out.append(a, try std.fmt.allocPrint(a, "Child: 0 ({s})", .{job.agent_id}));
-        if (job.model) |model| try out.append(a, try std.fmt.allocPrint(a, "Model: {s}", .{displayModel(model)}));
-    }
-    try out.append(a, try std.fmt.allocPrint(a, "Task: {s}", .{try oneLine(a, job.prompt, 160)}));
+    try out.append(a, try std.fmt.allocPrint(a, "Task: {s}", .{if (stat.title.len != 0) stat.title else try oneLine(a, job.prompt, 160)}));
+    var said: [agent_view.doing_len]u8 = undefined;
+    try out.append(a, if (finished)
+        try std.fmt.allocPrint(a, "State: {s}", .{label})
+    else
+        try std.fmt.allocPrint(a, "State: {s} \u{B7} {s}", .{ label, agent_view.doing(&said, stat.state, stat.tool, stat.detail) }));
+    try out.append(a, source);
+    var spent: std.ArrayListUnmanaged(u8) = .empty;
     if (finished) {
-        try out.append(a, try std.fmt.allocPrint(a, "Updated: {s}  ({f} elapsed)", .{ try isoMs(a, now), elapsed_label }));
+        try spent.print(a, "Took: {f}", .{elapsed_label});
     } else {
         const remaining = @max(0, job.timeout_ms - elapsed);
         const left = ui.Duration{ .seconds = @intCast(@divFloor(remaining + 999, 1000)) };
-        try out.append(a, try std.fmt.allocPrint(a, "Elapsed: {f}  Timeout in {f}", .{ elapsed_label, left }));
+        try spent.print(a, "Elapsed: {f}  Timeout in {f}", .{ elapsed_label, left });
     }
+    if (stat.tools != 0) try spent.print(a, "  {d} tool{s}", .{ stat.tools, if (stat.tools == 1) "" else "s" });
+    if (stat.tokens != 0) try spent.print(a, "  {f} tokens", .{agent_view.Count{ .n = stat.tokens }});
+    try out.append(a, spent.items);
     const usage = job.usageReport();
-    if (usage.turns != 0) try out.append(a, try std.fmt.allocPrint(a, "Tokens: {d} in  {d} out", .{ usage.input, usage.output }));
+    if (usage.turns != 0) try out.append(a, try std.fmt.allocPrint(a, "Billed: {d} tokens in  {d} out", .{ usage.input, usage.output }));
     if (finished) {
         if (job.saved_output_path orelse job.output_path) |path| try out.append(a, try std.fmt.allocPrint(a, "Output: {s}", .{path}));
         if (job.err_msg) |message| try out.append(a, try std.fmt.allocPrint(a, "Error: {s}", .{try oneLine(a, message, 512)}));
@@ -724,7 +727,8 @@ fn fleetDetail(context: *anyopaque, a: Allocator, item: fleet_mod.Item, task: bo
     const preview = try outputTail(a, job, finished);
     const lines = try tailLines(a, preview.bytes, 201, background);
     const truncated = preview.clipped or lines.len > 200;
-    const title = if (preview.live) "Live answer" else if (!background and finished) "Result transcript tail" else "Transcript tail";
+    const title = if (preview.live) "Live answer" else "Answer";
+    try out.append(a, "");
     try out.append(a, try std.fmt.allocPrint(a, "{s}{s}:", .{ title, if (truncated) " (truncated)" else "" }));
     const shown = lines[lines.len -| 200..];
     for (shown) |line| {
@@ -732,17 +736,22 @@ fn fleetDetail(context: *anyopaque, a: Allocator, item: fleet_mod.Item, task: bo
         try out.appendSlice(a, shown);
         return out.items;
     }
-    try out.append(a, if (finished) "(no recovered output available)" else "(no transcript lines available yet)");
+    try out.append(a, if (finished) "(no answer)" else "(nothing written yet)");
     return out.items;
 }
 
 fn fleetItem(job: *subagents.Job, kind: fleet_mod.Kind) fleet_mod.Item {
     // Jobs and their immutable identifiers live until Run.deinit.
     const state = job.getState();
+    const end = if (state.terminal()) jobUpdatedMs(job) else iog.unixMilli();
+    // An agent of a workflow is known by what the script calls it.
+    const own = job.flow != null and job.title.len != 0;
     return .{
         .kind = kind,
         .run_id = job.id,
-        .agent = job.agent_id,
+        .agent = if (own) job.title.text() else job.agent_id,
+        .title = if (own) "" else job.title.text(),
+        .seconds = @intCast(@divFloor(@max(0, end - job.started_ms), 1000)),
         .state = cmds.fleetState(job, state),
     };
 }
@@ -1323,11 +1332,11 @@ test "P20-A /subagents-fleet lists the run's jobs, steers a running one and stop
     var screen = try frameText(a, &frm);
     // The running background run comes first (the package's order), then the
     // finished foreground run.
-    try testing.expect(std.mem.indexOf(u8, screen, "\u{203A} \u{25CF} worker \u{00B7} subagent-2") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "\u{2713} scout \u{00B7} subagent-1") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "Run: subagent-2") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "Step: 0 (worker) | running | m2") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "(no transcript lines available yet)") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "\u{203A} \u{25CF} worker #2  a long task") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "\u{2713} scout #1  count the files") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "Task: a long task") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "Source: background \u{B7} #2 \u{B7} m2") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "(nothing written yet)") != null);
 
     // The second row is the finished foreground run: its tail is the answer.
     _ = try panel.handleKey(.{ .char = 'j' });
@@ -1335,7 +1344,7 @@ test "P20-A /subagents-fleet lists the run's jobs, steers a running one and stop
     screen = try frameText(a, &frm);
     try testing.expect(std.mem.indexOf(u8, screen, "Source: foreground") != null);
     try testing.expect(std.mem.indexOf(u8, screen, "State: complete") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "Result transcript tail") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "Answer:") != null);
     try testing.expect(std.mem.indexOf(u8, screen, "echo:count the files") != null);
 
     // Steer the running run: the child receives the message.
@@ -1374,7 +1383,7 @@ test "P20-A /subagents-fleet lists the run's jobs, steers a running one and stop
     _ = try panel.tick(iog.unixMilli() + 10_000);
     try panel.renderBox(&frm, 0, 0, 130, 36);
     screen = try frameText(a, &frm);
-    try testing.expect(std.mem.indexOf(u8, screen, "\u{25A0} worker \u{00B7} subagent-2") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "\u{25A0} worker #2  a long task") != null);
     try testing.expect(std.mem.indexOf(u8, screen, "Stop requested for 'subagent-2'.") != null);
 
     // Esc closes the inspector.
@@ -1411,12 +1420,12 @@ test "P20-A /subagents-fleet shows a live foreground run and a detached one" {
     defer frm.deinit(testing.allocator);
     try panel.renderBox(&frm, 0, 0, 130, 36);
     var screen = try frameText(a, &frm);
-    try testing.expect(std.mem.indexOf(u8, screen, "\u{25CF} worker \u{00B7} subagent-1") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "\u{25CF} worker #1  the long task") != null);
     try testing.expect(std.mem.indexOf(u8, screen, "Source: foreground") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "Child: 0 (worker)") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "State: running \u{B7} Thinking") != null);
     try testing.expect(std.mem.indexOf(u8, screen, "Task: the long task of the worker") != null);
     try testing.expect(std.mem.indexOf(u8, screen, "Timeout in ") != null);
-    try testing.expect(std.mem.indexOf(u8, screen, "(no transcript lines available yet)") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "(nothing written yet)") != null);
     // A foreground run has no fleet controls.
     _ = try panel.handleKey(.{ .char = 'D' });
     try panel.renderBox(&frm, 0, 0, 130, 36);
@@ -1434,7 +1443,7 @@ test "P20-A /subagents-fleet shows a live foreground run and a detached one" {
     _ = try panel.tick(iog.unixMilli() + 10_000);
     try panel.renderBox(&frm, 0, 0, 130, 36);
     screen = try frameText(a, &frm);
-    try testing.expect(std.mem.indexOf(u8, screen, "Step: 0 (worker) | running") != null);
+    try testing.expect(std.mem.indexOf(u8, screen, "Source: background \u{B7} #1") != null);
     _ = try panel.handleKey(.{ .char = 'D' });
     _ = try panel.handleKey(.enter);
     const waited = try run.wait("subagent-1", 20_000);

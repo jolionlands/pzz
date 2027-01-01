@@ -31,6 +31,7 @@ pub const subagents_watchdog = @import("../subagents_watchdog.zig");
 /// Row P23: the owner's `pi-web-access` package — its four tools, the search
 /// backends they call, and the session's retained results.
 pub const web_access = @import("plugins/web_access.zig");
+pub const workflow = @import("../workflow.zig");
 /// Row P21: the owner's `pi-advisor-flow` 0.8.3 package — `ask_advisor`,
 /// `record_advisor_outcome`, the Advisor request and its recorded outcomes.
 pub const advisor = @import("plugins/advisor.zig");
@@ -349,6 +350,8 @@ pub const Confirm = struct {
 
 pub const Ctx = struct {
     alloc: Allocator,
+    /// The id of the tool call this runs for. Empty outside a model's call.
+    call_id: []const u8 = "",
     /// The transport of a tool that opens connections. Null for a tool that does
     /// not (`ssh_run` runs a program, it fetches no URL).
     http: ?*Http = null,
@@ -498,6 +501,7 @@ pub const table = [_]Spec{
     mstore.spec,
     subagents.subagent_spec,
     subagents.bg_wait_spec,
+    workflow.spec,
     subagents_watchdog.diff_spec,
     subagents_watchdog.warn_spec,
     subagents_watchdog.ask_spec,

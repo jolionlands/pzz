@@ -179,6 +179,9 @@ pub const Run = struct {
     /// profile its environment would select.
     native: bool = false,
 
+    /// The parent's session is private: the child uses private models only.
+    private: bool = false,
+
     /// Per-run controls travel with the RPC request; a reused child can run
     /// different limits on the next job without restarting its process.
     tool_budget_hard: ?f64 = null,
@@ -186,6 +189,30 @@ pub const Run = struct {
     tool_budget_block: ?@import("subagent_budget.zig").Block = null,
     deadline_ms: ?i64 = null,
     checkpoint_ms: ?i64 = null,
+
+    /// The parent shows what the child does: the child may send `activity`
+    /// output. A parent that does not ask gets none, so a session that was
+    /// started before an upgrade never sees a frame it cannot decode.
+    activity: bool = false,
+};
+
+/// What a child is doing now, for the UI. It travels as the text of an
+/// `activity` output and never enters the answer, the usage or the model's
+/// context. The two counters end up in the details of the parent's tool result,
+/// which only the UI reads. A field added later is skipped by an older parent.
+pub const Activity = struct {
+    /// The tool the child started last. Empty until the first one.
+    tool: []const u8 = "",
+    /// The argument that says what the tool works on: a path, a command, a URL.
+    detail: []const u8 = "",
+    /// Tools started so far, over the whole run.
+    tools: u32 = 0,
+    /// Tokens of the child's latest provider request, answer included.
+    tokens: u64 = 0,
+
+    /// The `tool` of a child that waits to send a failed request again. The
+    /// `detail` says when and why.
+    pub const retrying = "retry";
 };
 
 pub const Cancel = struct {
@@ -207,6 +234,13 @@ pub const OutputKind = enum {
 
     /// Transient answer text. Only a later ordinary output is a result.
     preview,
+
+    /// Transient too: the text is one `Activity` record as JSON.
+    activity,
+
+    pub fn transient(self: OutputKind) bool {
+        return self == .preview or self == .activity;
+    }
 };
 
 pub const Done = struct {
@@ -274,11 +308,16 @@ pub const Request = struct {
     /// profile its environment would select.
     native: bool = false,
 
+    /// The parent's session is private (`Run.private`).
+    private: bool = false,
+
     tool_budget_hard: ?f64 = null,
     tool_budget_soft: ?f64 = null,
     tool_budget_block: ?@import("subagent_budget.zig").Block = null,
     deadline_ms: ?i64 = null,
     checkpoint_ms: ?i64 = null,
+    /// Ask the child to report what it does (`Run.activity`).
+    activity: bool = false,
 };
 
 pub const Event = union(Tag) {
@@ -421,11 +460,13 @@ pub const Stub = struct {
                 .exclude_tools = req.exclude_tools,
                 .pi_profile = req.pi_profile,
                 .native = req.native,
+                .private = req.private,
                 .tool_budget_hard = req.tool_budget_hard,
                 .tool_budget_soft = req.tool_budget_soft,
                 .tool_budget_block = req.tool_budget_block,
                 .deadline_ms = req.deadline_ms,
                 .checkpoint_ms = req.checkpoint_ms,
+                .activity = req.activity,
             },
         });
     }
@@ -613,6 +654,11 @@ pub const ChildMode = enum {
     /// (`def|profile|model|thinking|mode|system_prompt`), so a test can see
     /// what the parent resolved.
     echo_def,
+
+    /// The prompt says what the child does, so that one workflow can have
+    /// agents that answer, fail and hang: `SAY:<text to the end of the line>`,
+    /// `DIE`, `HANG`, `REFUSE` or a model `.../refuses` (its model takes no such request); anything else answers `model|thinking|exclude_tools`.
+    scripted,
 
     /// The child exits when the run arrives, without a frame: the parent's
     /// stream ends before any terminal frame.
@@ -1669,8 +1715,8 @@ pub const ChildProc = struct {
         return self.recvDeadline(std.math.maxInt(i64));
     }
 
-    /// Validate every frame, including previews, before exposing its text.
-    /// Only ordinary events borrow the child's arena. A long stream of
+    /// Validate every frame, including transient ones, before exposing its
+    /// text. Only ordinary events borrow the child's arena. A long stream of
     /// previews must cost no more than one decoded frame at a time.
     fn recvEvent(self: *ChildProc, deadline: i64, control: ?*RunControl, previews: ?*ProgressStream) !Event {
         const a = self.arena.allocator();
@@ -1688,10 +1734,14 @@ pub const ChildProc = struct {
                     ready.policy_hash = try a.dupe(u8, ready.policy_hash);
                 },
                 .out => |*out| {
-                    if (out.kind == .preview) {
-                        if (previews) |stream| {
-                            if (stream.preview_fn) |push| try push(stream.cb, out.text);
-                        }
+                    if (out.kind.transient()) {
+                        if (previews) |stream| switch (out.kind) {
+                            .activity => if (stream.activity_fn) |push| {
+                                const record = try std.json.parseFromSlice(Activity, scratch.allocator(), out.text, .{ .ignore_unknown_fields = true });
+                                try push(stream.cb, record.value);
+                            },
+                            else => if (stream.preview_fn) |push| try push(stream.cb, out.text),
+                        };
                         continue;
                     }
                     out.id = try a.dupe(u8, out.id);
@@ -2286,6 +2336,9 @@ pub const ProgressStream = struct {
     /// Controlled runs only. Text is borrowed until the callback returns.
     preview_fn: ?*const fn (*ProgressCb, []const u8) anyerror!void = null,
 
+    /// Controlled runs only, like `preview_fn`: what the child does now.
+    activity_fn: ?*const fn (*ProgressCb, Activity) anyerror!void = null,
+
     status: AgentStatus = .running,
 
     pub fn init(stub: *Stub, agent_id: []const u8, cb: *ProgressCb) ProgressStream {
@@ -2301,7 +2354,7 @@ pub const ProgressStream = struct {
     /// Feed a decoded RPC event into the stream. Updates status and
     /// emits to the callback. Returns the new status.
     pub fn feed(self: *ProgressStream, ev: Event) AgentStatus {
-        if (ev == .out and ev.out.kind == .preview) return self.status;
+        if (ev == .out and ev.out.kind.transient()) return self.status;
         self.status = AgentStatus.fromEvent(ev);
 
         switch (ev) {
@@ -2986,6 +3039,7 @@ test "stub handshake run output done flow" {
         \\    .pi_profile: ?[]const u8
         \\      null
         \\    .native: bool = false
+        \\    .private: bool = false
         \\    .tool_budget_hard: ?f64
         \\      null
         \\    .tool_budget_soft: ?f64
@@ -2996,6 +3050,7 @@ test "stub handshake run output done flow" {
         \\      null
         \\    .checkpoint_ms: ?i64
         \\      null
+        \\    .activity: bool = false
     ).expectEqual(run.msg);
 
     const out_ev = try stub.recv(Frame.init(5, .{
@@ -4490,6 +4545,44 @@ test "PZZ fleet RPC sends the remaining budget only for a shared deadline" {
         } else {
             try testing.expectEqual(req.deadline_ms.?, ms);
         }
+    }
+}
+
+test "PZZ activity reaches its own callback and never the result" {
+    const Probe = struct {
+        cb: ProgressCb = .{ .vt = &ProgressCb.Bind(@This(), push).vt },
+        tools: u32 = 0,
+        outputs: usize = 0,
+
+        fn push(self: *@This(), ev: ProgressEvent) void {
+            if (ev == .out) self.outputs += 1;
+        }
+        fn activity(cb: *ProgressCb, now: Activity) anyerror!void {
+            const self: *@This() = @fieldParentPtr("cb", cb);
+            try testing.expectEqualStrings("read", now.tool);
+            try testing.expectEqualStrings("src/a.zig", now.detail);
+            self.tools = now.tools;
+        }
+    };
+    const said = "{\"tool\":\"read\",\"detail\":\"src/a.zig\",\"tools\":3,\"tokens\":9,\"later\":true}";
+    for ([_]bool{ true, false }) |listening| {
+        var child: ChildProc = undefined;
+        try FleetRpcPipe.init(&child);
+        defer FleetRpcPipe.deinit(&child);
+        var probe = Probe{};
+        var ps = ProgressStream.init(&child.stub, "wire", &probe.cb);
+        if (listening) ps.activity_fn = Probe.activity;
+        const req: Request = .{ .id = "busy", .prompt = "work", .activity = true };
+        try FleetRpcPipe.queue(&child, 2, .{ .out = .{ .id = "busy", .kind = .activity, .text = said } });
+        try FleetRpcPipe.queue(&child, 3, .{ .out = .{ .id = "busy", .text = "answer" } });
+        try FleetRpcPipe.queue(&child, 4, .{ .done = .{ .id = "busy" } });
+        const res = try child.runReqControlledUntil(req, iog.unixMilli() + 5_000, &ps, null);
+        try testing.expectEqualStrings("answer", res.out.?.text);
+        try testing.expectEqual(@as(usize, 1), probe.outputs);
+        try testing.expectEqual(@as(u32, if (listening) 3 else 0), probe.tools);
+        // The parent's own request asked for it.
+        const wire = try child.recvDeadline(iog.unixMilli() + 5_000);
+        try testing.expect(wire.msg.run.activity);
     }
 }
 

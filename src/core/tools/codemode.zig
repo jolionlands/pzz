@@ -4,7 +4,7 @@
 //! (`CODEMODE_TOOL_NAME` :32, `codemodeSchema` :36, `codemodeToolSystemPromptContribution`
 //! :41-46, `DESCRIPTION_INTRO` :49, `describeGlobals` :53-64, `DEFAULT_CODEMODE_INLINE_BUDGET`
 //! :66, `CHARS_PER_TOKEN` :68, `toCodemodeDeclaration` :73, `getCodemodeCallableTools` :83,
-//! `renderToolSection` :87, `selectCatalog` :98, `createCodemodeDescription` :124),
+//! `renderToolSection` :87, `createCodemodeDescription` :124),
 //! `.pi-ref/1.4.0/pi-codemode/dist/declarations.js` (`renderToolSample`, `renderToolSignature`,
 //! `renderToolOutputType`, `schemaToType`: the TypeScript renderer a section needs) and
 //! `.../pi-codemode/dist/identifier.js` (`toCodemodeIdentifier`). **That renderer is CM-3's**
@@ -15,10 +15,8 @@
 //! What a script sees of a tool is its description followed by its declaration: the tool's
 //! arguments as a TypeScript type, and the type a call resolves to (`renderToolSample`). The model
 //! reads one section per listed tool under `Nested tools:`, and `Globals:` names the script
-//! globals. The sections are limited to `inlineBudget` estimated tokens of `CHARS_PER_TOKEN`
-//! characters: each round places the cheapest remaining tool, and the first tool that does not fit
-//! ends the catalogue (Pi's `selectCatalog`, whose other groups are namespaces — pz has no
-//! namespace source yet, so there is one).
+//! globals. A catalogue of more than `inlineBudget` estimated tokens of `CHARS_PER_TOKEN`
+//! characters is not listed at all: the text says how a script finds the tools (`unlisted_text`).
 //!
 //! Decision D-11 (lead, 11-03): there is no codemode **runtime** yet (P-50 waits on decision D-5),
 //! so this file publishes the surface and registers nothing. `mcp_tool.codemode_available` is the
@@ -251,6 +249,9 @@ pub fn describeScriptCall(a: std.mem.Allocator, tool: Tool) ![]u8 {
     defer a.free(output);
     const id = try toCodemodeIdentifier(a, tool.name);
     defer a.free(id);
+    // The description of `codemode` says that a call resolves to a string unless
+    // the tool says otherwise.
+    if (tool.output_schema == null) return a.dupe(u8, trimJs(tool.description));
     return std.fmt.allocPrint(
         a,
         "{s}\n\nCodemode: `tools.{s}(args)` resolves to {s}.",
@@ -328,18 +329,25 @@ pub fn createCodemodeDescription(a: std.mem.Allocator, tools: []const Tool, opti
     }
     if (entries.items.len == 0) return joinWith(a, sections.items, "\n\n");
 
-    const shown = try selectCatalog(a, entries.items, options.inline_budget);
-    defer a.free(shown);
+    // A catalogue that does not fit is not listed in part: its cheapest tools
+    // are not the ones the task needs, and the model takes them for all there is.
+    var cost: usize = 0;
+    for (entries.items) |entry| cost += entry.cost;
+    if (options.inline_budget) |budget| if (cost > budget) {
+        try sections.append(a, unlisted_text);
+        return joinWith(a, sections.items, "\n\n");
+    };
 
     var tool_sections: std.ArrayList([]const u8) = .empty;
     defer tool_sections.deinit(a);
     try tool_sections.append(a, "Nested tools:");
-    for (entries.items, 0..) |entry, i| {
-        if (shown[i]) try tool_sections.append(a, entry.section);
-    }
+    for (entries.items) |entry| try tool_sections.append(a, entry.section);
     try sections.append(a, try joinWith(a, tool_sections.items, "\n\n"));
     return joinWith(a, sections.items, "\n\n");
 }
+
+/// What stands in place of a catalogue that is too long.
+pub const unlisted_text = "There are more tools than fit here. Find one with `await searchTools(\"words\")` and read its arguments with `await describeTool(name)` before the first call.";
 
 /// `describeGlobals` (`tool.js:53-64`): the `Globals:` block.
 pub fn renderGlobals(a: std.mem.Allocator, options: Options) ![]u8 {
@@ -387,43 +395,12 @@ pub fn renderToolSignature(a: std.mem.Allocator, declaration: Declaration) ![]u8
     }, null);
 }
 
-/// One catalogue entry of `selectCatalog` (`tool.js:98-117`).
+/// One tool of the catalogue and what listing it costs, in tokens.
 const Entry = struct {
     name: []const u8,
     section: []const u8,
     cost: usize,
 };
-
-/// `selectCatalog` (`tool.js:98-117`) for one group: each round places the cheapest remaining
-/// tool, and the first tool that does not fit ends the loop. Pi's other groups are namespaces, and
-/// pz has no namespace source yet (P-51).
-fn selectCatalog(a: std.mem.Allocator, entries: []const Entry, budget: ?usize) ![]bool {
-    const shown = try a.alloc(bool, entries.len);
-    errdefer a.free(shown);
-    @memset(shown, false);
-    if (budget == null) {
-        @memset(shown, true);
-        return shown;
-    }
-    // `[...entries].sort((a, b) => a.cost - b.cost)`: a stable sort, so equal costs keep the
-    // catalogue order.
-    var queue: std.ArrayList(usize) = .empty;
-    defer queue.deinit(a);
-    for (entries, 0..) |_, index| try queue.append(a, index);
-    std.sort.block(usize, queue.items, entries, entryCostLess);
-    var remaining = budget.?;
-    for (queue.items) |index| {
-        const entry = entries[index];
-        if (entry.cost > remaining) break;
-        remaining -= entry.cost;
-        shown[index] = true;
-    }
-    return shown;
-}
-
-fn entryCostLess(entries: []const Entry, lhs: usize, rhs: usize) bool {
-    return entries[lhs].cost < entries[rhs].cost;
-}
 
 /// `Math.ceil(section.length / CHARS_PER_TOKEN)`.
 fn tokenCost(section: []const u8) usize {

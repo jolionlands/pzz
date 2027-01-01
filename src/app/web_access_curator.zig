@@ -1536,6 +1536,8 @@ fn followUpFor(alloc: Allocator, session: *Session, store: ?*web_access.Store, n
         }
         const id = try web_access.generateId(held_store.alloc, now_ms);
         // The record owns its id from here, and so does the store.
+        held_store.enter();
+        defer held_store.leave();
         const record_id = try held_store.retain(.{ .id = id, .kind = .search, .at_ms = now_ms, .queries = copy });
         return try searchReturnText(alloc, chosen.items, approved, record_id, web_access.max_inline_content_chars);
     }

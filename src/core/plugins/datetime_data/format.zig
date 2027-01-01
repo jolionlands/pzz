@@ -12,9 +12,9 @@ pub const Formatted = struct {
 const Zone = union(enum) { named: data.Range, fixed: i32 };
 const Date = struct { year: i64, month: usize, day: i64 };
 
-comptime {
-    @setEvalBranchQuota(4_000_000);
-    validate() catch @compileError("invalid generated datetime data");
+// A test and not a compile-time check: the compiler took half of the test build to walk these tables.
+test "the generated datetime data is valid" {
+    try validate();
 }
 
 // Names are bounded before copying; the caller retains the original spelling for the echo.

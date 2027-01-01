@@ -490,6 +490,13 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
         },
     },
     .{
+        "GoalNeedsScreen",
+        Rule{
+            .summary = "a goal works on the screen only",
+            .next = "run pz \"/goal ...\" without -p, or give the task as a prompt",
+        },
+    },
+    .{
         "PolicyLockedSystemPrompt",
         Rule{
             .summary = "policy prevents system prompt overrides",

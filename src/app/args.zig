@@ -225,6 +225,8 @@ pub const Parsed = struct {
     use_theme: ?[]const u8 = null,
     /// `--no-themes`: theme discovery is off.
     no_themes: bool = false,
+    /// `--private`: only models tagged "private" get a request.
+    private: bool = false,
     /// `--worktree <name>`: the pz worktree the run starts in (P27, the owner's
     /// `pi-worktree` 1.3.3 package). The runtime resolves and enters it; the
     /// name itself is the package's own argument, which the inventory did not
@@ -706,6 +708,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         no_mcp,
         tools,
         model,
+        model_id,
         models,
         provider,
         session_dir,
@@ -739,6 +742,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         theme,
         use_theme,
         no_themes,
+        private,
         worktree,
         preset,
         print_metadata,
@@ -781,6 +785,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         .{ "-nbt", .no_builtin_tools },
         .{ "--no-builtin-tools", .no_builtin_tools },
         .{ "--model", .model },
+        .{ "--model-id", .model_id },
         .{ "--models", .models },
         .{ "--provider", .provider },
         .{ "--session-dir", .session_dir },
@@ -821,6 +826,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         .{ "--theme", .theme },
         .{ "--use-theme", .use_theme },
         .{ "--no-themes", .no_themes },
+        .{ "--private", .private },
         .{ "--worktree", .worktree },
         .{ "--preset", .preset },
         .{ "--print-metadata", .print_metadata },
@@ -950,6 +956,14 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
                     const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingModelValue;
                     if (val.len == 0) return error.MissingModelValue;
                     try setModel(&out, val);
+                },
+                // The whole value is the id: `--model` takes what stands
+                // behind the last colon for a thinking level.
+                .model_id => {
+                    const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingModelValue;
+                    if (val.len == 0) return error.MissingModelValue;
+                    if (out.model != null) return error.DuplicateModel;
+                    out.model = val;
                 },
                 .models => {
                     const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingModelsValue;
@@ -1139,6 +1153,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
                     if (out.use_theme != null) return error.DuplicateUseTheme;
                     out.use_theme = val;
                 },
+                .private => out.private = true,
                 .no_themes => {
                     if (out.no_themes) return error.DuplicateNoThemes;
                     out.no_themes = true;
@@ -2901,6 +2916,10 @@ test "parse model splits provider id and thinking suffix" {
     try std.testing.expectError(error.MissingModelValue, parse(&.{"--model"}));
     try std.testing.expectError(error.MissingModelValue, parse(&.{"--model="}));
     try std.testing.expectError(error.InvalidModelThinking, parse(&.{ "--model", "gpt-x:turbo" }));
+    const exact = try parse(&.{ "--model-id", "vendor/flash:0731", "--thinking", "low" });
+    try std.testing.expectEqualStrings("vendor/flash:0731", exact.model.?);
+    try std.testing.expect(exact.model_thinking == null);
+    try std.testing.expectError(error.DuplicateModel, parse(&.{ "--model-id", "a", "--model", "b" }));
     try std.testing.expectError(error.InvalidModelThinking, parse(&.{ "--model", "gpt-x:" }));
     try std.testing.expectError(error.InvalidModel, parse(&.{ "--model", ":high" }));
     try std.testing.expectError(error.DuplicateModel, parse(&.{ "--model", "a", "--model", "b" }));

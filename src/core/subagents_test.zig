@@ -19,9 +19,10 @@ const tools = @import("tools.zig");
 const policy_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// The fields pz's `subagent` schema declares: the ones the tool acts on, and
-/// `action` and `capabilities` for `{action:"list"}`.
+/// `action` for `{action:"list"}`. Two more are accepted and not told to the
+/// model: `capabilities` does nothing, `maxRuntimeMs` is another name.
 const package_subagent_fields = [_][]const u8{
-    "agent",      "task",        "action",                     "capabilities", "model", "async", "timeoutMs", "maxRuntimeMs",
+    "agent",      "task",        "action",                     "model",    "async", "timeoutMs",
     "toolBudget", "usageBudget", "checkpointBeforeDeadlineMs", "worktree",
 };
 
@@ -164,17 +165,15 @@ test "P20 the two tools carry the package's names, schemas and descriptions" {
     }
     try std.testing.expect(waited.value.object.get("required") == null);
 
-    // The description is the package's own text: its execution guidance and
-    // its safety guidance.
-    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "Run one child agent on one task.") != null);
-    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "{action:\"list\"}") != null);
-    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "Wait for background subagent jobs") != null);
+    // The descriptions say what the tools do, and name nothing they do not.
+    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "Run one agent on one task") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, "{\"action\":\"list\"}") != null);
+    for ([_][]const u8{ "workflow", "chain", "lane", "mission", "schedule" }) |word|
+        try std.testing.expect(std.mem.indexOf(u8, subagents.subagent_description, word) == null);
+    try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "Wait for background jobs") != null);
     try std.testing.expect(std.mem.indexOf(u8, subagents.bg_wait_description, "{ all: true }") != null);
 
-    // The prompt snippet and the guidelines are the package's too.
-    try std.testing.expectEqualStrings("For operator-requested delegation, use subagents; list the agents first and use async:true for independent or long tasks.", subagents.subagent_prompt_snippet);
-    try std.testing.expectEqual(@as(usize, 1), subagents.subagent_prompt_guidelines.len);
-    try std.testing.expectEqualStrings("Do not invoke subagents unless the operator requested delegation directly or through applicable instructions.", subagents.subagent_prompt_guidelines[0]);
+    try std.testing.expectEqualStrings("Start agents only when the user or the project instructions ask for them.", subagents.subagent_prompt_guidelines[0]);
 }
 
 test "P20 the arguments of the two tools are the package's fields" {
@@ -814,6 +813,62 @@ test "P20 a child's request names the parent's pi profile, or that the parent is
     try std.testing.expect(!plain.native);
 }
 
+test "PZZ activity a new tool ends the text before it" {
+    var job = subagents.Job{ .id = "", .agent_id = "", .prompt = "", .request_id = "" };
+    job.updateLive(.{ .tool = "read", .detail = "a.zig", .tools = 1 });
+    job.updateLive(.{ .tool = "grep", .detail = "needle", .tools = 2, .tokens = 900 });
+    job.replying.store(true, .release);
+    // Usage alone says nothing about the text.
+    job.updateLive(.{ .tool = "grep", .detail = "needle", .tools = 2, .tokens = 950 });
+    try std.testing.expect(job.replying.load(.acquire));
+    job.updateLive(.{ .tool = "bash", .detail = "ls", .tools = 3, .tokens = 950 });
+    try std.testing.expect(!job.replying.load(.acquire));
+    job.updateLive(.{ .tool = "write", .detail = "b.zig", .tools = 4 });
+    const now = job.liveCopy();
+    try std.testing.expectEqual(@as(u32, 4), now.tools);
+    try std.testing.expectEqual(@as(u64, 950), now.tokens);
+    try std.testing.expectEqualStrings("write", now.tool.text());
+    try std.testing.expectEqualStrings("b.zig", now.detail.text());
+}
+
+test "RETRY the wait before a retry is shown until it is over" {
+    var job = subagents.Job{ .id = "", .agent_id = "", .prompt = "", .request_id = "" };
+    job.replying.store(true, .release);
+    job.updateLive(.{ .tool = rpc.Activity.retrying, .detail = "in 4s: busy" });
+    try std.testing.expect(!job.replying.load(.acquire));
+    try std.testing.expectEqualStrings("in 4s: busy", job.liveCopy().detail.text());
+    job.updateLive(.{});
+    try std.testing.expectEqualStrings("", job.liveCopy().tool.text());
+    // Usage without a tool leaves the tool that runs alone.
+    job.updateLive(.{ .tool = "read", .detail = "a.zig", .tools = 1 });
+    job.updateLive(.{ .tokens = 5 });
+    try std.testing.expectEqualStrings("read", job.liveCopy().tool.text());
+}
+
+test "PZZ activity a tool result carries the record its chat row is drawn from" {
+    const alloc = std.testing.allocator;
+    const agent_stat = @import("agent_stat.zig");
+    var job = subagents.Job{
+        .id = @constCast("subagent-4"),
+        .agent_id = @constCast("scout"),
+        .title = .from("Survey"),
+        .prompt = "",
+        .request_id = "",
+        .started_ms = 1_000,
+        .ended_ms = 73_400,
+        .err_msg = @constCast("child_failed: no lane\nmore"),
+        .live = .{ .tools = 2, .tokens = 1250 },
+    };
+    job.state.store(@backingInt(subagents.JobState.err), .release);
+    const text = try agent_stat.json(alloc, &.{&job}, false);
+    defer alloc.free(text);
+    try std.testing.expectEqualStrings(
+        "{\"agents\":[{\"agent\":\"scout\",\"id\":\"subagent-4\",\"title\":\"Survey\",\"state\":\"failed\",\"background\":false,\"model\":\"\"," ++
+            "\"tool\":\"\",\"detail\":\"\",\"tools\":2,\"tokens\":1250,\"ms\":72400,\"err\":\"child_failed: no lane\"}],\"results\":[],\"workflows\":[],\"gave_up\":false}",
+        text,
+    );
+}
+
 test "PZZ fleet interrupting either bg_wait releases the snapshot and leaves the worker running" {
     const a = std.testing.allocator;
     var harness: Harness = .{ .mode = .silent };
@@ -908,7 +963,9 @@ test "PZZ fleet native worker schema declares the actual background default and 
     const parsed = try std.json.parseFromSlice(std.json.Value, a, subagents.subagent_schema_json, .{});
     defer parsed.deinit();
     const fields = parsed.value.object.get("properties").?.object;
-    for (subagents.supported_subagent_fields) |field| try std.testing.expect(fields.contains(field));
+    // `maxRuntimeMs` is taken as another name of `timeoutMs`, and the model is told one name.
+    for (subagents.supported_subagent_fields) |field|
+        try std.testing.expectEqual(!std.mem.eql(u8, field, "maxRuntimeMs"), fields.contains(field));
     try std.testing.expect(!fields.contains("workflowScript"));
     try std.testing.expect(std.mem.indexOf(u8, fields.get("async").?.object.get("description").?.string, "default false") != null);
     const waiter = try std.json.parseFromSlice(std.json.Value, a, subagents.bg_wait_schema_json, .{});

@@ -542,7 +542,7 @@ pub fn collectEvidence(
             .agent = agent_name,
             .at = at,
             .status = jobStatus(job.getState()),
-            .model = job.model,
+            .model = job.model(),
         };
         // The worker writes the answer and the error before it publishes the
         // state, so they are read once the state is terminal.

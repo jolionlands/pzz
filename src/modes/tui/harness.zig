@@ -3985,6 +3985,51 @@ test "IR4 drawMain: slash menu rows sit between the editor border and the footer
     try std.testing.expectEqualStrings(before, closed);
 }
 
+test "GOAL the row above the editor names the goal, keeps the chat and leaves with it" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |regular| {
+        for ([_]usize{ 24, 60, 110 }) |w| {
+            var ui = try Ui.init(a, w, 16, "m", "p");
+            defer ui.deinit();
+            ui.setPiMode(true);
+            if (regular) ui.enableMainScreen();
+            var vs = try vscreen_mod.VScreen.init(a, w, 16);
+            defer vs.deinit();
+            try ui.ed.insertSlice("draft");
+            try ui.panels.setGoal(.{ .head = "\u{25b8} Goal", .text = "Make every test of the parser green and say why", .tail = "turn 4 \u{b7} 12m" });
+            var raw: [65536]u8 = undefined;
+            var out = TestBuf.init(&raw);
+            try ui.draw(&out);
+            vs.feed(out.view());
+            const row = try uxj11Find(vs, a, "\u{25b8} Goal  Make every");
+            const draft = try uxj11Find(vs, a, "draft");
+            try std.testing.expect(row.y < draft.y);
+            const line = try vs.rowText(a, row.y);
+            defer a.free(line);
+            try std.testing.expectEqual(w < 110, std.mem.indexOf(u8, line, "\u{2026}") != null);
+            if (w >= 60) try std.testing.expectEqual(row.y, (try uxj11Find(vs, a, "turn 4 \u{b7} 12m")).y);
+            // With a plan the goal is the row next to the editor.
+            try ui.panels.setPlan("plan 0/1", "1. inspect");
+            out.clear();
+            try ui.draw(&out);
+            vs.feed(out.view());
+            try std.testing.expect((try uxj11Find(vs, a, "1. inspect")).y < (try uxj11Find(vs, a, "\u{25b8} Goal")).y);
+            try ui.panels.setPlan("", "");
+            try ui.panels.setGoal(.{});
+            out.clear();
+            try ui.draw(&out);
+            vs.feed(out.view());
+            try std.testing.expectError(error.TestUnexpectedResult, uxj11Find(vs, a, "\u{25b8} Goal"));
+        }
+    }
+    // A short terminal gives its rows to the chat and the editor.
+    var small = try Ui.init(a, 40, 6, "m", "p");
+    defer small.deinit();
+    try small.panels.setGoal(.{ .head = "\u{25b8} Goal", .text = "x" });
+    try std.testing.expectEqual(@as(usize, 0), small.panels.planHeight(6));
+    try std.testing.expectEqual(@as(usize, 1), small.panels.planHeight(7));
+}
+
 test "IR4 drawMain: plan and queue widgets stay above the editor" {
     const alloc = std.testing.allocator;
     var ui = try Ui.initFull(alloc, 40, 20, "m", "p", "/tmp", "main", "dark");
@@ -5431,15 +5476,103 @@ test "PZZ fleet narrow activity keeps urgency, timeout and remainder intact" {
         var out = TestBuf.init(&raw);
         try ui.draw(&out);
         vs.feed(out.view());
-        for ([_][]const u8{ "F6  1 timed out  +2", "3s left", "timed out helper", "draft" }) |needle| {
+        for ([_][]const u8{ "1 timed out +2", "F6", "3s left", "\u{2717} helper #3", "Timed out", "draft" }) |needle| {
             _ = try uxj11Find(vs, a, needle);
         }
         ui.agents.stop_key = "Esc";
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "F6 Esc stop 1 timed out +2");
+        _ = try uxj11Find(vs, a, "1 timed out");
+        _ = try uxj11Find(vs, a, "F6 Esc stop");
         _ = try uxj11Find(vs, a, "draft");
+    }
+}
+
+test "WORKFLOW the strip leads with the workflow's phase and progress, and names its agents by their label" {
+    const a = std.testing.allocator;
+    var flow: core.workflow.Flow = .{ .name = .from("review_changes"), .phase_count = 2, .phase = 1, .queued = 1 };
+    flow.phases[0] = .from("Review");
+    flow.phases[1] = .from("Check");
+    defer flow.deinit(a);
+    var done: core.subagents.Job = .{ .id = @constCast("subagent-1"), .agent_id = @constCast("agent"), .title = .from("bugs"), .prompt = "", .request_id = "", .started_ms = 0, .ended_ms = 9_900, .timeout_ms = 1_800_000, .flow = &flow, .background = true };
+    done.state.store(@backingInt(core.subagents.JobState.done), .release);
+    var works = done;
+    works.id = @constCast("subagent-2");
+    works.title = .from("check 1");
+    works.ended_ms = null;
+    works.state.store(@backingInt(core.subagents.JobState.running), .release);
+    try flow.members.append(a, .{ .job = &done, .phase = 0 });
+    try flow.members.append(a, .{ .job = &works, .phase = 1 });
+    for ([_]bool{ false, true }) |regular| {
+        for ([_]usize{ 28, 44, 100 }) |w| {
+            var ui = try Ui.init(a, w, 20, "m", "p");
+            defer ui.deinit();
+            ui.setPiMode(true);
+            if (regular) ui.enableMainScreen();
+            var vs = try vscreen_mod.VScreen.init(a, w, 20);
+            defer vs.deinit();
+            ui.agents.add(&done, 10_000);
+            ui.agents.add(&works, 10_000);
+            ui.agents.lead(&flow);
+            ui.agents.stop_key = "Esc";
+            var raw: [65536]u8 = undefined;
+            var out = TestBuf.init(&raw);
+            try ui.draw(&out);
+            vs.feed(out.view());
+            _ = try uxj11Find(vs, a, "review_c");
+            _ = try uxj11Find(vs, a, "check 1 #2");
+            _ = try uxj11Find(vs, a, "Esc");
+            // The agent that ended is in the chat entry, not here.
+            try std.testing.expectError(error.TestUnexpectedResult, uxj11Find(vs, a, "bugs #1"));
+            if (w == 100) _ = try uxj11Find(vs, a, "review_changes \u{b7} Check, 2 of 2 \u{b7} 1 of 3 agents done");
+        }
+    }
+    // Between two agents the headline stays, and it goes with the workflow.
+    var between: AgentActivity = .{};
+    between.lead(&flow);
+    try std.testing.expectEqual(@as(usize, 1), between.height(100, 40));
+    flow.state.store(@backingInt(core.workflow.FlowState.done), .release);
+    var over: AgentActivity = .{};
+    over.lead(&flow);
+    try std.testing.expectEqual(@as(usize, 0), over.height(100, 40));
+}
+
+test "PZZ agents strip gives up second lines, then agents, before it crowds the chat" {
+    const a = std.testing.allocator;
+    var worker: core.subagents.Job = .{
+        .id = @constCast("subagent-1"),
+        .agent_id = @constCast("scout"),
+        .title = .from("Survey the 2026 KV cache papers and the ways they compress what they keep"),
+        .prompt = "",
+        .request_id = "",
+        .started_ms = 0,
+        .timeout_ms = 1_800_000,
+        .background = true,
+        .live = .{ .tool = .from("fetch_content"), .detail = .from("https://arxiv.org/html/2612.15818"), .tools = 1 },
+    };
+    var strip: AgentActivity = .{};
+    for (0..7) |_| strip.add(&worker, 70_000);
+    // Seven work, five have a row, all seven are counted.
+    try std.testing.expectEqual(@as(usize, 7), strip.running());
+    try std.testing.expectEqual(@as(usize, 12), strip.height(100, 40));
+    try std.testing.expectEqual(@as(usize, 6), strip.height(100, 20));
+    try std.testing.expectEqual(@as(usize, 6), strip.height(40, 40));
+    try std.testing.expectEqual(@as(usize, 2), strip.height(100, 6));
+    try std.testing.expectEqual(@as(usize, 0), strip.height(27, 40));
+    // At rest nothing moves, so an idle screen is not drawn again.
+    var idle: AgentActivity = .{};
+    idle.step(12_345);
+    try std.testing.expect(std.meta.eql(idle, AgentActivity{}));
+
+    for ([_]usize{ 28, 44, 60, 100, 160 }) |w| {
+        var frm = try frame.Frame.init(a, w, 12);
+        defer frm.deinit(a);
+        try strip.draw(&frm, 0, strip.height(w, 40));
+        try std.testing.expect(findAsciiSeqInFrame(&frm, "scout") != null);
+        try std.testing.expect(findAsciiSeqInFrame(&frm, "1m10s") != null);
+        try std.testing.expectEqual(w >= 48, findAsciiSeqInFrame(&frm, "Fetching arxiv.org/html/2612.15818") != null);
+        try std.testing.expectEqual(w >= 60, findAsciiSeqInFrame(&frm, "F6 details") != null);
     }
 }
 
@@ -5540,12 +5673,13 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         var worker: core.subagents.Job = .{
             .id = @constCast("subagent-21"),
             .agent_id = @constCast("worker"),
-            .model = @constCast("test-model"),
-            .prompt = @constCast("private task"),
+            .title = .from("Read the parser"),
+            .prompt = @constCast("Read the parser\nprivate detail"),
             .request_id = "",
             .started_ms = 10_000,
-            .timeout_ms = 30_000,
+            .timeout_ms = 300_000,
             .background = true,
+            .live = .{ .tool = .from("read"), .detail = .from("src/parser.zig"), .tools = 12, .tokens = 45_231 },
         };
         var old = core.subagents.Job{
             .id = @constCast("subagent-19"),
@@ -5558,23 +5692,28 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         old.state.store(@backingInt(core.subagents.JobState.err), .release);
         ui.agents.add(&old, 14_000);
         ui.agents.add(&worker, 14_000);
-        try std.testing.expectEqual(room - 3, ui.transcriptHeight());
+        // A blank row, the headline, a row an agent, and what the working one does.
+        try std.testing.expectEqual(room - 5, ui.transcriptHeight());
         var raw: [65536]u8 = undefined;
         var out = TestBuf.init(&raw);
         try ui.draw(&out);
         vs.feed(out.view());
-        for ([_][]const u8{ "F6 fleet", "1 running", "1 failed", "worker #21 BG  4s  26s left", "test-model", "scout", "pending-message", "keep this draft" }) |needle| {
+        for ([_][]const u8{
+            "1 agent running \u{b7} 1 failed", "F6 details",            "worker #21  Read the parser",
+            "12 tools \u{b7} 45.2k \u{b7} 4s",     "Reading src/parser.zig", "\u{2717} scout #19",
+            "Failed \u{b7} 7s",                 "pending-message",       "keep this draft",
+        }) |needle| {
             _ = try uxj11Find(vs, a, needle);
         }
-        try std.testing.expect(std.mem.indexOf(u8, out.view(), "private task") == null);
+        try std.testing.expect(std.mem.indexOf(u8, out.view(), "private detail") == null);
         worker.replying.store(true, .release);
         ui.agents = .{};
         ui.agents.add(&worker, 15_000);
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "replying worker");
-        _ = try uxj11Find(vs, a, "1 running");
+        _ = try uxj11Find(vs, a, "Writing the answer");
+        _ = try uxj11Find(vs, a, "1 agent running");
         _ = try uxj11Find(vs, a, "keep this draft");
         old.timed_out = true;
         ui.agents = .{};
@@ -5582,15 +5721,15 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "1 timed out");
-        _ = try uxj11Find(vs, a, "timed out scout");
+        _ = try uxj11Find(vs, a, "1 agent timed out");
+        _ = try uxj11Find(vs, a, "\u{2717} scout #19");
         worker.stop_requested.store(true, .release);
         ui.agents = .{};
         ui.agents.add(&worker, 15_000);
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "stopping");
+        _ = try uxj11Find(vs, a, "Stopping");
         worker.ended_ms = 16_000;
         worker.state.store(@backingInt(core.subagents.JobState.canceled), .release);
         ui.agents = .{};
@@ -5598,7 +5737,7 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         out.clear();
         try ui.draw(&out);
         vs.feed(out.view());
-        _ = try uxj11Find(vs, a, "1 canceled");
+        _ = try uxj11Find(vs, a, "1 agent stopped");
         ui.agents = .{};
         ui.agents.add(&worker, 26_000);
         try std.testing.expectEqual(room, ui.transcriptHeight());
@@ -5609,7 +5748,7 @@ test "PZZ fleet live activity respects editor and queue in both layouts and expi
         for (0..24) |y| {
             const row = try vs.rowText(a, y);
             defer a.free(row);
-            try std.testing.expect(std.mem.indexOf(u8, row, "F6 fleet") == null);
+            try std.testing.expect(std.mem.indexOf(u8, row, "F6 details") == null);
         }
     }
 }

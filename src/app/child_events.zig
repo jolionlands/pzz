@@ -69,10 +69,14 @@ pub const Collector = struct {
     usage: agent.Usage = .{},
     pending: agent.Usage = .{},
     track_calls: bool = true,
+    /// What the server said when the latest request failed. A later answer
+    /// clears it.
+    failure: ?[]u8 = null,
 
     pub fn deinit(self: *Collector) void {
         self.text.deinit(self.alloc);
         if (self.pi_text) |t| self.alloc.free(t);
+        if (self.failure) |t| self.alloc.free(t);
         for (self.calls.items) |call| self.alloc.free(call.name);
         self.calls.deinit(self.alloc);
     }
@@ -85,7 +89,42 @@ pub const Collector = struct {
         };
         errdefer doc.deinit();
         try one(self.alloc, doc.value, &self.text, &self.pi_text, if (self.track_calls) &self.calls else null, &self.usage, &self.pending);
+        try self.noteFailure(doc.value);
         return doc;
+    }
+
+    fn noteFailure(self: *Collector, v: std.json.Value) std.mem.Allocator.Error!void {
+        const typ = string(v, "type") orelse return;
+        const why: ?[]const u8 = if (std.mem.eql(u8, typ, "message_end")) blk: {
+            const msg = field(v, "message") orelse return;
+            if (!std.mem.eql(u8, string(msg, "role") orelse return, "assistant")) return;
+            if (!std.mem.eql(u8, string(msg, "stopReason") orelse "", "error")) break :blk null;
+            break :blk string(msg, "errorMessage") orelse "The model's answer ended with an error.";
+        } else if (std.mem.eql(u8, typ, "provider")) blk: {
+            const ev = field(v, "event") orelse return;
+            if (string(ev, "err")) |text| break :blk text;
+            if (field(ev, "text") == null and field(ev, "tool_call") == null) return;
+            break :blk null;
+        } else return;
+        const next = if (why) |text| blk: {
+            var end = @min(text.len, 4096);
+            while (end > 0 and end < text.len and (text[end] & 0xC0) == 0x80) end -= 1;
+            break :blk try self.alloc.dupe(u8, text[0..end]);
+        } else null;
+        if (self.failure) |old| self.alloc.free(old);
+        self.failure = next;
+    }
+
+    /// What the run used so far, the request that is open included.
+    pub fn spent(self: *Collector) agent.Usage {
+        flushPending(&self.usage, &self.pending);
+        return self.usage;
+    }
+
+    /// The failure the run ended with, now the caller's.
+    pub fn takeFailure(self: *Collector) ?[]u8 {
+        defer self.failure = null;
+        return self.failure;
     }
 
     pub fn finish(self: *Collector) ParseError!Parsed {
@@ -114,6 +153,78 @@ pub fn delta(v: std.json.Value) ?[]const u8 {
     const kind = string(ev, "type") orelse return null;
     if (!std.mem.eql(u8, kind, "text_delta")) return null;
     return string(ev, "delta");
+}
+
+/// The tool a record starts, in either vocabulary, with its raw arguments: an
+/// object in Pi's records, a JSON text in pz's own.
+pub const ToolStart = struct { name: []const u8, args: ?std.json.Value };
+
+pub fn toolStart(v: std.json.Value) ?ToolStart {
+    const typ = string(v, "type") orelse return null;
+    if (std.mem.eql(u8, typ, "tool_execution_start"))
+        return .{ .name = string(v, "toolName") orelse return null, .args = field(v, "args") };
+    if (!std.mem.eql(u8, typ, "provider")) return null;
+    const call = field(field(v, "event") orelse return null, "tool_call") orelse return null;
+    return .{ .name = string(call, "name") orelse return null, .args = field(call, "args") };
+}
+
+/// The wait a record announces before the same request goes out again.
+pub const RetryWait = struct { delay_ms: i64, reason: []const u8 };
+
+pub fn retryWait(v: std.json.Value) ?RetryWait {
+    const typ = string(v, "type") orelse return null;
+    if (!std.mem.eql(u8, typ, "auto_retry_start")) return null;
+    const delay = field(v, "delayMs") orelse return null;
+    return .{ .delay_ms = if (delay == .integer) delay.integer else 0, .reason = string(v, "errorMessage") orelse "" };
+}
+
+/// Whether a record ends such a wait: the new answer starts, or the last try
+/// failed. `auto_retry_end` alone comes only after the whole answer.
+pub fn retryOver(v: std.json.Value) bool {
+    const typ = string(v, "type") orelse return false;
+    return std.mem.eql(u8, typ, "turn_start") or std.mem.eql(u8, typ, "auto_retry_end");
+}
+
+/// The tokens of the provider request a record closes: what it read, cached or
+/// not, plus what it wrote. Null for a record without usage.
+pub fn requestTokens(v: std.json.Value) ?u64 {
+    var u: agent.Usage = .{};
+    const typ = string(v, "type") orelse return null;
+    if (std.mem.eql(u8, typ, "provider")) {
+        addNative(&u, field(field(v, "event") orelse return null, "usage") orelse return null);
+    } else if (std.mem.eql(u8, typ, "message_end")) {
+        const msg = field(v, "message") orelse return null;
+        const role = string(msg, "role") orelse return null;
+        if (!std.mem.eql(u8, role, "assistant")) return null;
+        addPi(&u, field(msg, "usage") orelse return null);
+    } else return null;
+    const total = u.input +| u.output +| u.cache_read +| u.cache_write;
+    return if (total == 0) null else total;
+}
+
+/// The arguments that say what a tool call works on, most telling first.
+const telling = [_][]const u8{
+    "file_path", "command", "cmd",   "pattern", "query",  "queries", "url",  "urls", "path",
+    "agent",     "task",    "tasks", "id",      "prompt", "message", "code", "name", "text",
+};
+
+/// The argument to show beside a tool's name: borrowed from `args`, or from
+/// `arena` when they are JSON text. Empty when no argument is telling.
+pub fn toolDetail(arena: std.mem.Allocator, args: ?std.json.Value) std.mem.Allocator.Error![]const u8 {
+    var value = args orelse return "";
+    if (value == .string) {
+        value = std.json.parseFromSliceLeaky(std.json.Value, arena, value.string, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Not JSON: a bare command is its own description.
+            else => return value.string,
+        };
+    }
+    for (telling) |key| {
+        var found = field(value, key) orelse continue;
+        if (found == .array and found.array.items.len != 0) found = found.array.items[0];
+        if (found == .string and found.string.len != 0) return found.string;
+    }
+    return "";
 }
 
 pub fn parse(alloc: std.mem.Allocator, bytes: []const u8) ParseError!Parsed {

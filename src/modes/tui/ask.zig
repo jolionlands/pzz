@@ -7,6 +7,7 @@ const tui_overlay = @import("overlay.zig");
 const iog = @import("iog");
 const handoff = @import("../../app/center_question.zig");
 const presence = @import("../../app/center_presence.zig");
+const Notifier = @import("../../app/turn_notify.zig").Notifier;
 const safeLabel = @import("files_widget.zig").sanitizeTerminalLabel;
 
 pub const PauseCtl = struct {
@@ -38,6 +39,8 @@ pub const AskUiCtx = struct {
     ui: *tui_harness.Ui,
     out: *std.Io.Writer,
     pause: *PauseCtl,
+    /// Tells the person that a question waits.
+    notify: ?*Notifier = null,
 
     pub const Answer = struct {
         id: []const u8,
@@ -155,6 +158,12 @@ pub const AskUiCtx = struct {
                 if (!reader.input_closed) self.ui.draw(self.out) catch {}; // cleanup: propagation impossible
             }
         }
+
+        // A question of another session was opened here by hand.
+        const notify = if (channel == .peer) null else self.notify;
+        const now_ms = core.loop.RequestClock.now;
+        if (notify) |n| try n.asks(self.ui.panels.session_name, now_ms());
+        defer if (notify) |n| n.answered(now_ms());
 
         var q_idx: usize = 0;
         var typing_other = false;

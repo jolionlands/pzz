@@ -100,6 +100,15 @@ comptime {
     _ = @import("core/tools.zig");
     // Row P20: the `pi-subagents` package's `subagent` and `bg_wait` tools.
     _ = @import("core/subagents_test.zig");
+    _ = @import("core/short_text.zig");
+    _ = @import("core/workflow.zig");
+    _ = @import("core/codemode/types.zig");
+    _ = @import("core/goal.zig");
+    _ = @import("core/model_tags.zig");
+    _ = @import("core/workflow_store.zig");
+    _ = @import("core/workflow_test.zig");
+    _ = @import("modes/tui/agent_view.zig");
+    _ = @import("app/turn_notify.zig");
     _ = @import("core/subagent_agents.zig");
     // P20 part B: the package's nineteen slash commands, native.
     _ = @import("app/subagents_cmds.zig");
@@ -121,6 +130,7 @@ comptime {
     // P23 part B: the `pi-web-access` package's four commands, two shortcuts,
     // its `web-search.json` settings and its session/cache retention.
     _ = @import("app/web_access_cmds.zig");
+    _ = @import("core/tools/plugins/web_access.zig");
     _ = @import("core/tools/plugins/web_access_activity.zig");
     _ = @import("core/tools/plugins/curator_page.zig");
     _ = @import("core/tools/plugins/curator_server_test.zig");

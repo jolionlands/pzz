@@ -29,6 +29,7 @@ const subagents = @import("../subagents.zig");
 /// Pi 1.4.0's `tool_search` tool: the BM25 ranker and the tool definition.
 pub const tool_search = @import("tool_search.zig");
 const plan_control = @import("../plan_control.zig");
+const goal_mod = @import("../goal.zig");
 const plan_guard = @import("../plan_guard.zig");
 const apply_patch_def = @import("../ext/apply_patch_def.zig");
 const pi_tools = @import("pi_tools.zig");
@@ -467,6 +468,8 @@ pub const Runtime = struct {
     todo_state: todo.State,
     todo_lock: std.Io.Mutex = .init,
     plan: plan_control.Control,
+    /// `/goal`: only the thread of the screen touches it.
+    goal: goal_mod.Control,
     /// The MCP manager whose tools join the registry. Null means no MCP
     /// tools.
     mcp: ?*mcp_manager.Manager = null,
@@ -546,6 +549,7 @@ pub const Runtime = struct {
             .activation = tools.Activation.init(opts.alloc),
             .todo_state = todo.State.init(opts.alloc),
             .plan = plan_control.Control.init(opts.alloc),
+            .goal = .{ .alloc = opts.alloc },
         };
     }
 
@@ -1065,6 +1069,7 @@ pub const Runtime = struct {
         self.freeSystemSections();
         self.codemode_cache.deinit();
         self.plan.deinit();
+        self.goal.deinit();
         self.todo_state.deinit();
         self.skill_cache.deinit(self.alloc);
         self.activation.deinit();
@@ -1399,6 +1404,7 @@ pub const Runtime = struct {
         };
         const ctx: plugin.Ctx = .{
             .alloc = self.alloc,
+            .call_id = call.id,
             .http = http,
             .env = self.plugin_env,
             .cancel = call.cancel,

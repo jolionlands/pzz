@@ -931,7 +931,13 @@ pub const Engine = struct {
             if (writes) |text| self.alloc.free(text);
         }
         if (self.done != null or self.failure != null) return;
-        const text = payload orelse "";
+        const given = payload orelse "";
+        const repaired = types.repairedJson(self.alloc, given) catch {
+            self.bridgeBroken();
+            return;
+        };
+        defer if (repaired) |text| self.alloc.free(text);
+        const text = repaired orelse given;
 
         if (ok) {
             // Pi's `parseStoreWrites` runs in the host (`execution.js:290-292`); the engine's job is

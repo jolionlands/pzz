@@ -4,6 +4,62 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Models of agents
+
+- An agent without a model of its own runs on the model of your session. It used to take the default of the settings, also after `/model`, and in a workflow the `medium` tier.
+- Tag models in the profile's `model-tags.json`, such as `private`, `fast` or `strong`. `model` takes tags in the `subagent` tool, in workflows and in agent definitions. Your own model comes first when it has them, and when one refuses the request the next one takes over.
+- `/private` and `--private` keep a session and its agents on models with the tag `private`. pz checks each request before it leaves, and sends nothing when no model fits.
+
+### Notifications
+
+- pz tells you when it ends work that took 10 seconds or more, and when a question or an approval waits. The desktop notification shows the name of the session and `done` or `needs you`, nothing of the conversation. It works in Windows Terminal 1.26 or later, WezTerm, Ghostty, kitty, foot, urxvt and iTerm2, and in tmux with `allow-passthrough`.
+- Nothing is said while the terminal is in front, if it reports that, or when you stopped the turn.
+- `"notify": "bell"` in `settings.json` rings the terminal's bell instead, for any other terminal. `"off"` turns it off, `notifyAfterMs` sets the time.
+- `notifyCommand` names a program of your own to start as well. Only your user settings can set it, not a project's.
+- A new session started with `--name` shows its name at once. It did so only after it was opened again.
+
+### Goals
+
+- `/goal <text>` sets what you want in the end. pz works on it turn after turn by itself until the model shows that it is reached, or says what it needs from you.
+- A row above the editor shows the goal, its turn and the time. `/goal pause`, `resume`, `edit` and `clear` control it, also while a turn runs. Esc pauses it at once.
+- A failed turn, two turns without a tool call and 100 turns pause it, so it cannot run in circles unseen.
+- The goal is saved with the session and survives closing pz. An opened session shows it paused.
+
+### Workflows
+
+- Ask for a workflow and pz runs one. The model writes a script that hands parts of the task to agents and combines their answers, and the new `workflow` tool runs it: phases, up to 16 agents at a time, answers checked against a schema, retries, and scripts saved by name. Scripts of the `pi-dynamic-workflows` package run too, except for what pz cannot do, which is refused with the way around it.
+- The strip shows the workflow's phase and progress, the chat keeps one entry with its phases and agents, and Esc stops all of it.
+- `/workflows` lists saved workflows and the ones of the session. `/workflows <name> [args]` runs a saved one.
+- `bg_wait` waits for a workflow in the background, and `/subagents-stop workflow-1` stops it.
+
+### Failed requests
+
+- A request that the server says it cannot serve (`invalid_request_error`) is sent twice more within six seconds, then fails with the reason. A hub answers 503 that way when no provider of a model takes tools, and pz asked for the whole retry budget, eight times over two minutes.
+- An agent whose last request failed passes on what the server said, with what it used. It could come back as done with an empty answer.
+- `codemode` no longer ends with "Sandbox bridge broken" when a script returns a text that was cut in the middle of an emoji.
+- The strip says when an agent waits to ask again, for how long and why. It said "Thinking".
+
+### What the model is told
+
+- The model is told that it works in pz. The prompt said Pi, and pointed to Pi's documentation of extensions and commands that pz does not run.
+- The skills of `pi-subagents` and `pi-dynamic-workflows` are not offered to the model: they teach options that pz's tools refuse. You can still call one by name.
+- `subagent` no longer says that there are no workflows. Its refusals point to `workflow`.
+- An agent whose definition tells it to use `contact_supervisor` hears that there is no such tool.
+- Skills are listed in one line each, and long descriptions are cut in the list.
+- The hub's rarely used tools load through `tool_search`, which is switched on when they are there. The six that start an agent on the hub and follow it are declared as before.
+- `codemode` lists the tools a script can call only when all of them fit. It used to list the shortest ones, such as mouse clicks, as if they were all.
+
+### Agents and workflows on the screen
+
+- Fixed a crash (`panic: start index 1 is larger than end index 0`) when two tools of one reply saved to the session at the same moment, such as two `fetch_content` calls. The session writer and the store of fetched pages take one save at a time now. The same race could also lose a page or save one twice.
+- Fixed agents that never started on Windows in a run with a Pi profile. Since the change under "Prompts on stdin" a child asked whether its stdin is a terminal, and on Windows that question waits for the thread that reads it.
+- The strip above the editor shows what each agent does now, its task, tools, tokens and time.
+- The inspector (F6) lists each agent with its task and time, and shows what the selected one does now.
+- `subagent` and `bg_wait` calls read as a list of agents with their task and outcome instead of arguments and receipts. They look the same after a resume.
+- `/prompt-workflow` no longer freezes the screen while it runs. Its steps show in the strip and the chat, and Esc stops it.
+- Hub workflow calls (`supervisor_*`, `subagent_*`) show their goal, progress and tasks instead of JSON.
+- An agent reports its tools and tokens to its parent only when the parent asks, so sessions started before this version keep working with agents of this one.
+
 ### Prompts on stdin
 
 - `pz --mode json -p < task.md` sends the whole file as one message. Before, every line was a turn of its own, and a line over 64 KiB ended the run. A Pi profile run reads a pipe that way without `-p` too, as Pi does.

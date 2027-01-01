@@ -76,11 +76,11 @@ pub const Pin = struct { name: []const u8, sha256_hex: []const u8 };
 /// The record is the state of the files, not a statement that the port equals them. What was
 /// compared with these bytes on 2026-12-02:
 ///
-/// - `workflow-tools.ts`: its twelve descriptions and its four `deferred` exposures are the
-///   port's (`core/tools/hub_tool.zig`).
+/// - `workflow-tools.ts`: its twelve descriptions are the port's (`core/tools/hub_tool.zig`),
+///   without the word Pi. The port defers more of the tools than the file does.
 /// - `provider-hub.ts`: six of its eight descriptions are the port's. Those of
 ///   `subagent_spawn` and `subagent_batch` begin with "Hub lane, not a pi-subagents child: "
-///   in the file and do not in the port. Its TypeBox schemas were not compared.
+///   in the file; the port says when to use `subagent` instead. Its TypeBox schemas were not compared.
 ///
 /// The argument oracle (`core/tools/hub_pi_reference.json`) ran earlier bytes of both files.
 pub const hub_sources = [_]Pin{

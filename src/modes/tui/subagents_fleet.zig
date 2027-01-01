@@ -22,6 +22,10 @@ pub const Item = struct {
     kind: Kind,
     run_id: []const u8,
     agent: []const u8,
+    /// The line that names the task.
+    title: []const u8 = "",
+    /// How long it works, or worked.
+    seconds: ?u64 = null,
     /// `running`, `queued`, `pending`, `complete`, `failed`, `stopped`, ….
     state: []const u8,
 
@@ -395,17 +399,19 @@ pub const Fleet = struct {
         _ = try ui.paint(frm, x + left_w + gap, y, x + width, right);
     }
 
-    /// `rosterLines` (`fleet.js:1197-1210`).
+    /// `› ● scout #1  Survey the papers   1m10s`. The glyph shows the state, so
+    /// the clock stands at the right; without one the state does.
     fn rosterLine(self: *const Fleet, a: Allocator, index: usize, width: usize) Allocator.Error![2]Line {
         const item = self.items[index];
         const sel = index == self.selected;
+        const told = if (item.seconds) |s| try std.fmt.allocPrint(a, "{f}", .{ui.Duration{ .seconds = s }}) else item.state;
         var left: std.ArrayListUnmanaged(Span) = .empty;
         try left.append(a, if (sel) .{ .text = "\u{203A}", .style = ui.style(.accent) } else .{ .text = " " });
         try left.append(a, .{ .text = " " });
         try left.append(a, glyph(item.state));
         try left.append(a, .{ .text = " " });
-        const room = width -| (5 + wc.strwidth(item.state));
-        const full = width >= 34 and wc.strwidth(item.agent) + 3 + wc.strwidth(item.run_id) <= room;
+        const room = width -| (5 + wc.strwidth(told));
+        const full = item.title.len == 0 and width >= 34 and wc.strwidth(item.agent) + 3 + wc.strwidth(item.run_id) <= room;
         const suffix = if (full)
             try std.fmt.allocPrint(a, " \u{00B7} {s}", .{item.run_id})
         else
@@ -413,21 +419,34 @@ pub const Fleet = struct {
         const name = item.agent[0..ui.prefixFitting(item.agent, room -| wc.strwidth(suffix))];
         try left.append(a, .{ .text = name, .style = if (sel) ui.style(.bold) else .{} });
         try left.append(a, .{ .text = suffix, .style = ui.style(.dim) });
-        const right = try a.dupe(Span, &.{.{ .text = item.state, .style = ui.style(.dim) }});
+        const used = wc.strwidth(name) + wc.strwidth(suffix);
+        if (item.title.len != 0 and used + 8 <= room) {
+            const free = room - used - 2;
+            const fits = wc.strwidth(item.title) <= free;
+            const text = if (fits) item.title else std.mem.trimEnd(u8, item.title[0..ui.prefixFitting(item.title, free - 1)], " ");
+            try left.append(a, .{ .text = "  " });
+            try left.append(a, .{ .text = text, .style = ui.style(.text) });
+            if (!fits) try left.append(a, .{ .text = "\u{2026}", .style = ui.style(.text) });
+        }
+        const right = try a.dupe(Span, &.{.{ .text = told, .style = ui.style(.dim) }});
         return .{ try left.toOwnedSlice(a), right };
     }
 
     fn detailStyle(line: []const u8) ui.Style {
-        const bold_prefixes = [_][]const u8{ "Run:", "State:", "Mode:", "Source:", "Child:", "Agent:", "Model:", "Task:" };
+        const bold_prefixes = [_][]const u8{ "Agent:", "Task:" };
         for (bold_prefixes) |prefix| {
             if (std.mem.startsWith(u8, line, prefix)) return ui.style(.bold);
         }
-        if (std.mem.startsWith(u8, line, "Transcript") or std.mem.startsWith(u8, line, "Live answer") or std.mem.startsWith(u8, line, "Result transcript tail")) return ui.style(.accent);
-        const muted_prefixes = [_][]const u8{ "Output:", "Session:", "Transcript file:", "Artifacts:" };
+        const accent_prefixes = [_][]const u8{ "State:", "Live answer", "Answer" };
+        for (accent_prefixes) |prefix| {
+            if (std.mem.startsWith(u8, line, prefix)) return ui.style(.accent);
+        }
+        if (std.mem.startsWith(u8, line, "Error:")) return ui.style(.err);
+        const muted_prefixes = [_][]const u8{ "Source:", "Elapsed:", "Took:", "Billed:", "Output:" };
         for (muted_prefixes) |prefix| {
             if (std.mem.startsWith(u8, line, prefix)) return ui.style(.muted);
         }
-        if (std.mem.startsWith(u8, line, "Transcript preview warning:")) return ui.style(.warning);
+        if (std.mem.startsWith(u8, line, "Output warning:")) return ui.style(.warning);
         return .{};
     }
 
