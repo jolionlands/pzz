@@ -126,6 +126,10 @@ fn addPiWarning(out: *Parsed, comptime fmt: []const u8, args: anytype) void {
     addPiDiagnosticKind(out, .warning, fmt, args);
 }
 
+/// Options pz gives to its own processes. The help does not name them, and a test keeps every other
+/// option in it.
+pub const internal_options = [_][]const u8{"--acp-session"};
+
 pub const Parsed = struct {
     mode: Mode = .tui,
     mode_set: bool = false,

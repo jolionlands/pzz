@@ -3413,6 +3413,11 @@ test "the help text and the parser know the same long options" {
     defer help_names.deinit(alloc);
     try helpLongOptionNames(alloc, &help_names);
 
+    for (Args.internal_options) |name| {
+        for (help_names.items) |known| try std.testing.expect(!std.mem.eql(u8, known, name));
+        try help_names.append(alloc, name);
+    }
+
     var parser_names: std.ArrayList([]const u8) = .empty;
     defer parser_names.deinit(alloc);
     try parserLongOptionNames(alloc, &parser_names);
