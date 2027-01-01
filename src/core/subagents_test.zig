@@ -1202,3 +1202,180 @@ test "PZZ-24 worktree: true branches from the parent's HEAD and removes a worktr
     defer a.free(parent_head);
     try std.testing.expectEqualStrings(head, parent_head);
 }
+
+/// A `worktree: true` fixture: a repository, a run that works in it and a child
+/// harness that is found from any directory. The test itself changes none.
+const Kids = struct {
+    a: std.mem.Allocator = std.testing.allocator,
+    dirs: agent_defs.TestDirs,
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    exe: []u8,
+    harness: Harness,
+    run: subagents.Run,
+
+    fn init(self: *Kids, mode: rpc.ChildMode) !void {
+        self.a = std.testing.allocator;
+        self.dirs = try agent_defs.TestDirs.init();
+        errdefer self.dirs.deinit();
+        self.tmp = std.testing.tmpDir(.{});
+        errdefer self.tmp.cleanup();
+        self.root = try iog.realpathAlloc(self.a, self.tmp.dir, ".");
+        errdefer self.a.free(self.root);
+        self.exe = try iog.realpathAlloc(self.a, iog.cwd(), @import("build_options").agent_child_harness_path);
+        errdefer self.a.free(self.exe);
+        try initWorktreeRepo(self.a, &self.tmp, self.root);
+        self.harness = .{ .mode = mode, .exe = self.exe };
+        self.run = subagents.Run.init(self.a, self.harness.spawner(), policy_hash);
+        errdefer self.run.deinit();
+        self.run.workdir = self.root;
+        try self.dirs.useFor(&self.run, &.{"scout"});
+    }
+
+    fn deinit(self: *Kids) void {
+        self.run.deinit();
+        self.a.free(self.exe);
+        self.a.free(self.root);
+        self.tmp.cleanup();
+        self.dirs.deinit();
+    }
+
+    fn expectGit(self: *Kids, argv: []const []const u8, want: []const u8) !void {
+        const got = try gitOut(self.a, self.root, argv);
+        defer self.a.free(got);
+        try std.testing.expectEqualStrings(want, got);
+    }
+
+    const kid_branches = [_][]const u8{ "git", "for-each-ref", "--format=%(refname:short)", "refs/heads/worktree" };
+};
+
+test "PZZ-24 worktrees and branches an earlier session kept do not block new ones" {
+    var kids: Kids = undefined;
+    try kids.init(.edit);
+    defer kids.deinit();
+    // Every session counts its agents from 1, and a worktree with work stays.
+    // The second name is free as a folder and taken as a branch.
+    try gitRun(kids.a, kids.root, &.{ "git", "worktree", "add", "-q", "-b", "worktree/subagent-1", ".worktrees/subagent-1" });
+    try gitRun(kids.a, kids.root, &.{ "git", "branch", "worktree/subagent-1-2" });
+
+    var got = try callTool(kids.a, &kids.run, "{\"agent\":\"scout\",\"task\":\"new work\",\"worktree\":true}");
+    defer got.deinit(kids.a);
+    errdefer std.debug.print("got: {s}\n", .{got.text});
+    try std.testing.expect(!got.is_err);
+    try std.testing.expect(std.mem.indexOf(u8, got.text, "\nBranch: worktree/subagent-1-3 (from ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got.text, "child: new work\nFiles: shared.txt") != null);
+    try kids.expectGit(&Kids.kid_branches, "worktree/subagent-1\nworktree/subagent-1-2\nworktree/subagent-1-3");
+}
+
+test "PZZ-24 the run stays usable while git makes a worktree" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // The hook is a shell script.
+    var kids: Kids = undefined;
+    try kids.init(.echo);
+    defer kids.deinit();
+    // A checkout that takes as long as the test wants, and 10 seconds at most.
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = ".git/hooks/post-checkout", .data = "#!/bin/sh\n" ++
+        "d=$(git rev-parse --path-format=absolute --git-common-dir)\ntouch \"$d/started\"\n" ++
+        "i=0; while [ ! -e \"$d/go\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n" });
+    try gitRun(kids.a, kids.root, &.{ "chmod", "+x", ".git/hooks/post-checkout" });
+    const started = try std.fmt.allocPrint(kids.a, "{s}/.git/started", .{kids.root});
+    defer kids.a.free(started);
+
+    const Caller = struct {
+        fn work(k: *Kids, out: *anyerror!plugin.Outcome) void {
+            out.* = callTool(k.a, &k.run, "{\"agent\":\"scout\",\"task\":\"slow\",\"worktree\":true}");
+        }
+    };
+    var out: anyerror!plugin.Outcome = undefined;
+    const thread = try std.Thread.spawn(.{}, Caller.work, .{ &kids, &out });
+    var waited: usize = 0;
+    while (!iog.pathExistsAbsolute(started) and waited < 1000) : (waited += 1) iog.sleepNs(10 * std.time.ns_per_ms) catch {};
+    // The screen takes this lock for every frame.
+    const free = kids.run.mu.tryLock();
+    if (free) kids.run.mu.unlock(iog.get());
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = ".git/go", .data = "" });
+    thread.join();
+    var got = try out;
+    defer got.deinit(kids.a);
+    try std.testing.expect(iog.pathExistsAbsolute(started));
+    try std.testing.expect(free);
+    try std.testing.expect(!got.is_err);
+}
+
+test "PZZ-24 each refused worktree keeps its own reason" {
+    var kids: Kids = undefined;
+    try kids.init(.echo);
+    defer kids.deinit();
+    const args = subagents.SubagentArgs{ .agent = "scout", .task = "x", .worktree = true };
+    const empty = try std.fmt.allocPrint(kids.a, "{s}/empty", .{kids.root});
+    defer kids.a.free(empty);
+    try gitRun(kids.a, kids.root, &.{ "git", "init", "-q", empty });
+    const gone = try std.fmt.allocPrint(kids.a, "{s}/gone", .{kids.root});
+    defer kids.a.free(gone);
+    // Calls of one reply run beside each other: both are refused before either
+    // answer is written.
+    const reasons = [_][]const u8{ "the repository has no commits yet", "not inside a git repository" };
+    var errs: [2]anyerror = undefined;
+    for (&errs, [_][]const u8{ empty, gone }) |*err, dir| {
+        kids.run.workdir = dir;
+        err.* = if (kids.run.spawnBackground(args)) |_| error.Started else |e| e;
+    }
+    for (errs, reasons) |err, why| {
+        const text = try subagents.launchFailureText(kids.a, &kids.run, err, "did not start", null);
+        defer kids.a.free(text);
+        const want = try std.fmt.allocPrint(kids.a, "subagent: `worktree: true` was refused: {s}.", .{why});
+        defer kids.a.free(want);
+        try std.testing.expectEqualStrings(want, text);
+    }
+    try std.testing.expectEqual(@as(u64, 0), kids.run.spawnCount());
+}
+
+test "PZZ-24 a launch that is refused leaves no worktree and no branch" {
+    const Deny = struct {
+        fn no(_: ?*const anyopaque, _: []const u8) bool {
+            return false;
+        }
+    };
+    var kids: Kids = undefined;
+    try kids.init(.echo);
+    defer kids.deinit();
+    const call = "{\"agent\":\"scout\",\"task\":\"x\",\"async\":true,\"worktree\":true}";
+    for (0..3) |why| {
+        kids.run.gate = if (why == 0) .{ .allows_fn = Deny.no } else null;
+        kids.run.max_spawns = if (why == 1) 0 else null;
+        kids.run.max_active_async = if (why == 2) 0 else null;
+        var got = try callTool(kids.a, &kids.run, call);
+        defer got.deinit(kids.a);
+        try std.testing.expect(got.is_err);
+        try kids.expectGit(&Kids.kid_branches, "");
+        try kids.expectGit(&.{ "git", "status", "--porcelain" }, "");
+    }
+    try std.testing.expectEqual(@as(u64, 0), kids.run.spawnCount());
+}
+
+test "PZZ-24 a long list of files and commits is cut in the answer and counted" {
+    const worktree = @import("worktree.zig");
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const s = arena.allocator();
+    const files = try s.alloc([]u8, 5000);
+    for (files, 0..) |*file, i| file.* = try std.fmt.allocPrint(s, "node_modules/pkg/file-{d:0>4}.js", .{i});
+    const commits = try s.alloc(worktree.Commit, 300);
+    for (commits, 0..) |*commit, i| commit.* = .{ .short = try s.dupe(u8, "abcdef0"), .subject = try std.fmt.allocPrint(s, "step {d}", .{i}) };
+    const job = subagents.Job{
+        .id = "",
+        .agent_id = "",
+        .prompt = "",
+        .request_id = "",
+        .timeout_ms = 1,
+        .background = false,
+        .started_ms = 0,
+        .wt_child = .{ .name = try s.dupe(u8, "k"), .path = try s.dupe(u8, "/p"), .branch = try s.dupe(u8, "worktree/k"), .base = try s.dupe(u8, "0") },
+        .wt_settled = .{ .kept = true, .commits = commits, .files = files },
+    };
+    const text = try subagents.worktreeReport(s, &job);
+    try std.testing.expect(text.len < 8 * 1024);
+    try std.testing.expect(std.mem.indexOf(u8, text, "file-0000.js, ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, " and 4900 more") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, " and 250 more") != null);
+}
