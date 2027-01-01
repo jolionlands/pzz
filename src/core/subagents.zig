@@ -1420,6 +1420,14 @@ pub const Run = struct {
         return self.usageBlockLocked(alloc, ub);
     }
 
+    /// Whether any agent works now, also one the turn waits for.
+    pub fn agentsRun(self: *Run) bool {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        for (self.jobs.items) |job| if (!job.getState().terminal()) return true;
+        return false;
+    }
+
     /// Agents that still work and were started before the session was private.
     pub fn openAgents(self: *Run) usize {
         self.mu.lockUncancelable(iog.get());

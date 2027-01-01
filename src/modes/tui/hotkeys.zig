@@ -157,6 +157,13 @@ pub const entries = [_]Entry{
         .expect = .{ .key = .shift_tab },
     },
     .{
+        .id = .permission_cycle,
+        .chord = keybindings.Chord{ .alt = true, .base = .{ .char = 'a' } },
+        .action = "Cycle permission mode",
+        .bytes = "\x1ba",
+        .expect = .{ .key = .alt_a },
+    },
+    .{
         .id = .model_cycle_forward,
         .chord = keybindings.Chord{ .ctrl = true, .base = .{ .char = 'p' } },
         .action = "Cycle model",
@@ -936,6 +943,18 @@ test "VOICE-KEY both hotkeys documents follow the dictation shortcut" {
     }
 }
 
+test "PZZ-23 both hotkeys documents name the key of the permission modes on every host" {
+    for ([_]keybindings.Os{ .windows, .wsl, .posix }) |os| for ([_]bool{ false, true }) |pi| {
+        const h = keybindings.Host{ .os = os, .kitty = false, .mouse = false };
+        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        if (pi) try writePiTextFor(&out.writer, h, 120) else try writeTextFor(&out.writer, h);
+        const at = std.mem.indexOf(u8, out.written(), "Cycle permission mode") orelse return error.MissingPermissionShortcut;
+        const line = std.mem.lastIndexOfScalar(u8, out.written()[0..at], '\n').?;
+        try std.testing.expectEqualStrings("Alt+A", std.mem.trim(u8, out.written()[line..at], "\n │"));
+    };
+}
+
 test "every advertised entry belongs to the registry" {
     // An app action that the screen shows must be the one the registry
     // picked for this host, so the screen can never drift from the table.
@@ -1029,7 +1048,7 @@ const pi_edit_rows = [_][2][]const u8{
 /// pi's Other table (`interactive-mode.js:5734-5763`). The rows pi rebinds on
 /// Windows use the Windows chords there (`core/keybindings.js:13-65`:
 /// `ctrl+q`, `alt+q`, `alt+v`, `alt+p`, no `ctrl+z` for suspend).
-fn piOtherRows(win: bool, shortcuts: ComposerKeys) [20][2][]const u8 {
+fn piOtherRows(win: bool, shortcuts: ComposerKeys) [21][2][]const u8 {
     return .{
         .{ "Tab", "Path completion / accept autocomplete" },
         .{ "Escape", "Cancel autocomplete / abort streaming" },
@@ -1037,6 +1056,7 @@ fn piOtherRows(win: bool, shortcuts: ComposerKeys) [20][2][]const u8 {
         .{ "Ctrl+D", "Exit (when editor is empty)" },
         .{ if (win) "" else "Ctrl+Z", "Suspend to background" },
         .{ "Shift+Tab", "Cycle thinking level" },
+        .{ "Alt+A", "Cycle permission mode" },
         .{ if (win) "Ctrl+P / Alt+P" else "Ctrl+P / Shift+Ctrl+P", "Cycle models" },
         .{ "Ctrl+L", "Open model selector" },
         .{ shortcuts.center, "Open command center (empty editor)" },

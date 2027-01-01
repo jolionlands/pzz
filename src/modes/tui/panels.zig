@@ -52,6 +52,9 @@ pub const Panels = struct {
     plan_label: []u8 = &.{},
     /// The session stays on private models: the footer says so.
     private: bool = false,
+    /// The permission mode the footer names. Null shows nothing: pz asks
+    /// nothing, and the person has not touched the key of the modes.
+    permission: ?core.permission.Mode = null,
     plan_widget: []u8 = &.{},
     /// The row of `/goal` above the editor. Without a head there is none.
     goal: Goal = .{},
@@ -715,8 +718,14 @@ pub const Panels = struct {
         const x_end = try rect.endX(frm);
         const right_w = cpCountSlice(right);
         const name_w = cpCountSlice(facts.session_name);
-        // The word that a session is private does not give way to the stats.
-        const min_left = @max(name_w, @intFromBool(facts.cwd.len != 0 or facts.branch.len != 0), if (self.private) "private".len else 0);
+        // The word that a session is private and the permission mode do not
+        // give way to the stats.
+        var words: [2][]const u8 = undefined;
+        const marks = self.footerMarks(&words);
+        var marks_w: usize = 0;
+        for (marks) |word| marks_w += cpCountSlice(word) + comptime cpCountSlice(spark_footer.separator);
+        marks_w -|= comptime cpCountSlice(spark_footer.separator);
+        const min_left = @max(name_w, @intFromBool(facts.cwd.len != 0 or facts.branch.len != 0), marks_w);
         const left_w = if (right_w != 0 and min_left + 2 + right_w <= rect.w) rect.w - right_w - 2 else rect.w;
         const left_end = rect.x + left_w;
         // Keep the name together when possible. Spend the remaining space on
@@ -725,8 +734,11 @@ pub const Panels = struct {
         const sep_w = comptime cpCountSlice(sep);
         const location_end = rect.x + if (name_w > 0) left_w -| (name_w + sep_w) else left_w;
         var x = rect.x;
-        if (self.private) {
-            try writePart(frm, rect.x, &x, left_end, rect.y, "private", .{ .fg = theme.get().accent });
+        for (marks, 0..) |word, at| {
+            if (at != 0) try writePart(frm, rect.x, &x, left_end, rect.y, sep, dim_st);
+            try writePart(frm, rect.x, &x, left_end, rect.y, word, .{ .fg = theme.get().accent });
+        }
+        if (marks.len != 0) {
             if (facts.cwd.len != 0) try writePart(frm, rect.x, &x, @max(x, location_end), rect.y, sep, dim_st);
         }
         try writePart(frm, rect.x, &x, @max(x, location_end), rect.y, facts.cwd, dim_st);
@@ -808,13 +820,12 @@ pub const Panels = struct {
         const x_end = try rect.endX(frm);
         var buf: [256]u8 = undefined;
         var used: usize = 0;
+        var words: [2][]const u8 = undefined;
+        const marks = self.footerMarks(&words);
         var parts = FooterParts{};
 
         // pz's plan-mode label leads the line; pi has no such field.
-        if (self.private) {
-            parts.push("private", .{ .fg = theme.get().accent });
-            parts.push("  ", dim_st);
-        }
+        parts.pushMarks(marks, dim_st);
         if (self.plan_label.len != 0) {
             parts.push(self.plan_label, .{ .fg = theme.get().accent });
             parts.push("  ", dim_st);
@@ -836,10 +847,7 @@ pub const Panels = struct {
         var bare_used: usize = 0;
         var bare = FooterParts{};
         if (!keep_meter) {
-            if (self.private) {
-                bare.push("private", .{ .fg = theme.get().accent });
-                bare.push("  ", dim_st);
-            }
+            bare.pushMarks(marks, dim_st);
             if (self.plan_label.len != 0) {
                 bare.push(self.plan_label, .{ .fg = theme.get().accent });
                 bare.push("  ", dim_st);
@@ -887,6 +895,23 @@ pub const Panels = struct {
             if (rx >= x_end) break;
             rx += try frm.write(rx, y, try clipCols(seg.text, x_end - rx), seg.st);
         }
+    }
+
+    /// The words that lead both footers: what the person has to be able to rely
+    /// on, so they keep their place when the line is too long.
+    fn footerMarks(self: *const Panels, buf: *[2][]const u8) []const []const u8 {
+        var n: usize = 0;
+        if (self.private) {
+            buf[n] = "private";
+            n += 1;
+        }
+        if (self.permission) |mode| {
+            buf[n] = switch (mode) {
+                inline else => |m| "mode: " ++ comptime core.permission.label(m),
+            };
+            n += 1;
+        }
+        return buf[0..n];
     }
 
     /// The stats pi prints, in its order: `↑in ↓out R<read> W<write>
@@ -1145,11 +1170,23 @@ const FooterPart = struct {
 /// The stats line's left side, built before it is measured: pi decides where
 /// the model goes from the width of the whole stats string.
 const FooterParts = struct {
-    items: [16]FooterPart = undefined,
+    items: [18]FooterPart = undefined,
     n: usize = 0,
+    /// The parts that fit. The permission mode brings room of its own, so it
+    /// pushes out nothing the line had before.
+    room: usize = 16,
+
+    /// Each word in the accent colour, with two columns after it.
+    fn pushMarks(self: *FooterParts, words: []const []const u8, gap: frame.Style) void {
+        for (words) |word| {
+            if (!std.mem.eql(u8, word, "private")) self.room = self.items.len;
+            self.push(word, .{ .fg = theme.get().accent });
+            self.push("  ", gap);
+        }
+    }
 
     fn push(self: *FooterParts, text: []const u8, st: frame.Style) void {
-        if (text.len == 0 or self.n >= self.items.len) return;
+        if (text.len == 0 or self.n >= self.room) return;
         self.items[self.n] = .{ .text = text, .st = st, .cols = cpCountSlice(text) };
         self.n += 1;
     }
@@ -2364,6 +2401,86 @@ test "TAGS both footers say that a session is private, also in a narrow frame" {
             try std.testing.expect(std.mem.startsWith(u8, if (spark) top else below, "@0:private"));
         }
     }
+}
+
+test "PZZ-23 both footers name the permission mode, also in a narrow frame, and nothing without one" {
+    const a = std.testing.allocator;
+    const deep_path: [300]u8 = @splat('d');
+    var panels = try Panels.initFull(a, "model", "provider", "~/work", "main");
+    defer panels.deinit();
+    panels.cost_micents = 100_000;
+    panels.has_usage = true;
+    panels.ctx_limit = 200_000;
+    var frm = try frame.Frame.init(a, 60, 2);
+    defer frm.deinit(a);
+    const Case = struct { mode: ?core.permission.Mode, word: []const u8 };
+    const cases = [_]Case{
+        .{ .mode = null, .word = "" },
+        .{ .mode = .ask, .word = "mode: ask" },
+        .{ .mode = .accept_edits, .word = "mode: accept edits" },
+        .{ .mode = .full, .word = "mode: full" },
+    };
+    for (cases) |case| {
+        panels.permission = case.mode;
+        for ([_]bool{ true, false }) |spark| for ([_]bool{ false, true }) |deep| for ([_]usize{ 60, 40, 24, 21 }) |w| {
+            panels.spark_footer = spark;
+            panels.cwd = if (deep) &deep_path else "~/work";
+            try panels.renderFooter(&frm, .{ .x = 0, .y = 0, .w = w, .h = 2 });
+            var text: [60]u8 = undefined;
+            const row: usize = if (spark) 0 else 1;
+            for (text[0..w], 0..) |*c, x| c.* = std.math.cast(u7, (try frm.cell(x, row)).cp) orelse '?';
+            errdefer std.debug.print("{s} {d}: {s}\n", .{ case.word, w, text[0..w] });
+            if (case.mode != null) {
+                try std.testing.expect(std.mem.startsWith(u8, text[0..w], case.word));
+                try std.testing.expectEqual(theme.get().accent, (try frm.cell(0, row)).style.fg);
+            } else try std.testing.expect(std.mem.indexOf(u8, text[0..w], "mode:") == null);
+        };
+    }
+    // A private session says both, the lock first.
+    panels.private = true;
+    panels.permission = .ask;
+    panels.cwd = "~/work";
+    panels.spark_footer = true;
+    try panels.renderFooter(&frm, .{ .x = 0, .y = 0, .w = 60, .h = 1 });
+    const both = try rowSegmentsAlloc(a, &frm, 0);
+    defer a.free(both);
+    try std.testing.expectEqualStrings("@0:private | @8:\u{b7} | @10:mode: | @16:ask | @20:\u{b7} | @22:~/work | @29:\u{b7} | @31:main | @38:$1.000 | @45:\u{b7} | @47:0/200K | @54:(0.0%)", both);
+}
+
+test "PZZ-23 the permission mode pushes nothing off a full stats line" {
+    const a = std.testing.allocator;
+    var panels = try Panels.initFull(a, "m", "p", "~", "");
+    defer panels.deinit();
+    panels.has_usage = true;
+    panels.tot_in = 1000;
+    panels.tot_out = 1000;
+    panels.tot_cr = 1000;
+    panels.tot_cw = 1000;
+    panels.cost_micents = 100_000;
+    panels.usage = .{ .in_tok = 10, .cache_read = 10 };
+    panels.ctx_limit = 200_000;
+    panels.cum_tok = 2000;
+    panels.pi_mode = true;
+    var frm = try frame.Frame.init(a, 160, 2);
+    defer frm.deinit(a);
+    var lines: [2][]u8 = undefined;
+    var n: usize = 0;
+    defer for (lines[0..n]) |line| a.free(line);
+    for ([_]?core.permission.Mode{ null, .ask }) |mode| {
+        panels.permission = mode;
+        try panels.renderFooter(&frm, .{ .x = 0, .y = 0, .w = 160, .h = 2 });
+        const text = try a.alloc(u8, 160 * 4);
+        defer a.free(text);
+        var len: usize = 0;
+        for (0..160) |x| len += std.unicode.utf8Encode((try frm.cell(x, 1)).cp, text[len..]) catch 0;
+        lines[n] = try a.dupe(u8, text[0..len]);
+        n += 1;
+    }
+    const rest = lines[0][0..std.mem.indexOf(u8, lines[0], "      ").?];
+    try std.testing.expect(rest.len > 40);
+    const want = try std.mem.concat(a, u8, &.{ "mode: ask   ", rest });
+    defer a.free(want);
+    try std.testing.expectEqualStrings(want, lines[1][0..@min(want.len, lines[1].len)]);
 }
 
 test "spark footer fit owns combining marks on both footer rows" {

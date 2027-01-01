@@ -43,6 +43,7 @@ pub const Key = union(enum) {
     esc: void,
     shift_tab: void,
     alt_enter: void,
+    alt_a: void,
     alt_up: void,
     alt_down: void,
     alt_b: void,
@@ -693,9 +694,10 @@ pub const Editor = struct {
     }
 
     pub fn apply(self: *Editor, key: Key) !Action {
-        // An unbound voice key must leave jump mode and yank state intact.
+        // An unbound voice key must leave jump mode and yank state intact. So
+        // must the key of the permission modes, which the app answers.
         switch (key) {
-            .alt_m, .alt_i, .alt_s, .f9 => return .none,
+            .alt_a, .alt_m, .alt_i, .alt_s, .f9 => return .none,
             else => {},
         }
         if (self.searchingHistory()) return self.historyKey(key);
@@ -870,7 +872,7 @@ pub const Editor = struct {
                 // messages in front of it when it aborts a running turn.
                 break :blk .interrupt;
             },
-            .f5, .f6, .f7, .f8, .f9, .alt_m, .alt_i, .alt_s => .none,
+            .f5, .f6, .f7, .f8, .f9, .alt_a, .alt_m, .alt_i, .alt_s => .none,
             .tab => .tab_complete,
             .page_up => .scroll_up,
             .page_down => .scroll_down,
