@@ -112,9 +112,14 @@ pub const SlowPeer = struct {
             const n = try peer.read(&buf, 10_000);
             if (n == 0) return error.ShortBody;
             self.got += n;
+            // The client counts a part once its write has returned, which can be
+            // after this thread has read the part: the count starts with it.
             if (self.clock) |clock| if (self.shown_len < self.shown.len) {
-                self.shown[self.shown_len] = clock.unsent.load(.acquire);
-                self.shown_len += 1;
+                const left = clock.unsent.load(.acquire);
+                if (left != 0 or self.shown_len != 0) {
+                    self.shown[self.shown_len] = left;
+                    self.shown_len += 1;
+                }
             };
             // Each step is a small part of the idle limit, all of them several.
             if (self.mode == .slow and self.pause(@intCast(n * 3 * idle_ms / self.want))) return;
