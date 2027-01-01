@@ -32,6 +32,9 @@ const package_bg_wait_fields = [_][]const u8{ "id", "all", "timeoutMs" };
 /// A spawner that starts pz's child-agent test harness, so the run model
 /// can be exercised without a provider.
 const Harness = struct {
+    /// The harness's absolute path, for a child that starts in another
+    /// directory. Null takes the build's own path.
+    exe: ?[]const u8 = null,
     mode: rpc.ChildMode = .echo,
     /// The pid of the last child, so a test can prove it is dead.
     pid: std.atomic.Value(i64) = .init(0),
@@ -44,7 +47,8 @@ const Harness = struct {
         const raw: *const anyopaque = context.?;
         const self: *@This() = @ptrCast(@alignCast(@constCast(raw)));
         const build_options = @import("build_options");
-        const child = try rpc.ChildProc.spawnHarnessIn(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash, cwd);
+        const exe = self.exe orelse build_options.agent_child_harness_path;
+        const child = try rpc.ChildProc.spawnHarnessIn(alloc, exe, self.mode, agent_id, hash, cwd);
         if (builtin.os.tag == .windows) {
             // The child tree is owned by a job object there; the run's own
             // cleanup is what the test checks.
@@ -1067,7 +1071,11 @@ test "PZZ-24 two worktree subagents edit the same file, both answer whole and th
     const head = try gitOut(a, root, &.{ "git", "rev-parse", "HEAD" });
     defer a.free(head);
 
-    var harness: Harness = .{ .mode = .edit };
+    // The build names the harness relative to the source tree, and this test
+    // leaves it. pz names its own binary with an absolute path.
+    const exe = try iog.realpathAlloc(a, iog.cwd(), @import("build_options").agent_child_harness_path);
+    defer a.free(exe);
+    var harness: Harness = .{ .mode = .edit, .exe = exe };
     var run = subagents.Run.init(a, harness.spawner(), policy_hash);
     defer run.deinit();
     try dirs.useFor(&run, &.{"scout"});
@@ -1164,7 +1172,9 @@ test "PZZ-24 worktree: true branches from the parent's HEAD and removes a worktr
     const head = try gitOut(a, root, &.{ "git", "rev-parse", "HEAD" });
     defer a.free(head);
 
-    var harness: Harness = .{ .mode = .echo };
+    const exe = try iog.realpathAlloc(a, iog.cwd(), @import("build_options").agent_child_harness_path);
+    defer a.free(exe);
+    var harness: Harness = .{ .mode = .echo, .exe = exe };
     var run = subagents.Run.init(a, harness.spawner(), policy_hash);
     defer run.deinit();
     try dirs.useFor(&run, &.{"scout"});
