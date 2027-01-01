@@ -1087,8 +1087,9 @@ pub const Opts = struct {
     /// A Pi profile run: send raw user/tool text without the prompt guard, skip approvals,
     /// and record missing stop events (the Pi request writer groups by response).
     pi_turns: bool = false,
-    /// PZZ-13 permission mode for a Pi run. The default (`full`) skips every
-    /// check below, so a run that names no mode behaves exactly as before.
+    /// The permission mode (`permission.zig`). The default, `full`, asks nothing
+    /// of its own: a Pi run asks nothing, a native one what it always asked.
+    /// Under the other modes the mode alone decides, in both.
     permission: permission.Policy = .{},
     /// Pi's `settings.images.blockImages` (`core/settings-manager.js:1045`
     /// `getBlockImages()`), read again for every request: the SDK's
@@ -1163,10 +1164,30 @@ pub const Approver = struct {
 
     pub const Vt = struct {
         check: *const fn (self: *Approver, key: CmdCache.Key, cached: bool) anyerror!void,
+        /// The question of a permission mode. The answer is for this one call.
+        /// Null is an approver that cannot put it to anybody.
+        ask: ?*const fn (self: *Approver, question: []const u8) anyerror!void = null,
     };
 
     pub fn check(self: *Approver, key: CmdCache.Key, cached: bool) !void {
         return self.vt.check(self, key, cached);
+    }
+
+    /// `ApprovalDenied` when the person did not say yes, `ApprovalRequired`
+    /// when there is nobody to ask.
+    pub fn ask(self: *Approver, question: []const u8) !void {
+        const f = self.vt.ask orelse return error.ApprovalRequired;
+        return f(self, question);
+    }
+
+    pub fn BindAsk(comptime T: type, comptime check_fn: fn (*T, CmdCache.Key, bool) anyerror!void, comptime ask_fn: fn (*T, []const u8) anyerror!void) type {
+        return struct {
+            pub const vt = Vt{ .check = Bind(T, check_fn).vt.check, .ask = askFn };
+            fn askFn(a: *Approver, question: []const u8) anyerror!void {
+                const self: *T = @fieldParentPtr("approver", a);
+                return ask_fn(self, question);
+            }
+        };
     }
 
     pub fn Bind(comptime T: type, comptime check_fn: fn (*T, CmdCache.Key, bool) anyerror!void) type {
@@ -3015,48 +3036,6 @@ pub const LoopCtx = struct {
     }
 };
 
-/// PZZ-13: the working folder of a run, taken from the location its approvals
-/// are keyed by: the repository root when the location names one, the working
-/// directory otherwise. Null when the run has no location yet, which leaves an
-/// `edit`/`write` to ask for.
-pub fn permissionRoot(loc: ?CmdCache.Loc) ?[]const u8 {
-    const l = loc orelse return null;
-    return switch (l) {
-        .cwd => |cwd| permission.rootOf(.{ .cwd = cwd, .repo_root = null }),
-        .repo_root => |repo_root| permission.rootOf(.{ .cwd = null, .repo_root = repo_root }),
-    };
-}
-
-/// PZZ-13: the policy a run carries. The mode is the `--permission-mode` flag
-/// when the command line named one, the `permissionMode` setting next and the
-/// `full` default when neither names a mode; the folder is `permissionRoot`.
-pub fn permissionPolicy(flag: ?permission.Mode, setting: ?permission.Mode, loc: ?CmdCache.Loc) permission.Policy {
-    return .{ .mode = permission.effective(flag, setting), .root = permissionRoot(loc) };
-}
-
-test "PZZ-21 the policy a run carries takes the flag over the setting and the folder from its location" {
-    // `--permission-mode ask` over a `permissionMode` of `full` runs as `ask`;
-    // the folder is the working directory of the run's location.
-    const from_flag = permissionPolicy(.ask, .full, .{ .cwd = "/work" });
-    try std.testing.expectEqual(permission.Mode.ask, from_flag.mode);
-    try std.testing.expectEqualStrings("/work", from_flag.root.?);
-    // No flag: the setting decides, and a repository location names the folder.
-    const from_setting = permissionPolicy(null, .accept_edits, .{ .repo_root = "/repo" });
-    try std.testing.expectEqual(permission.Mode.accept_edits, from_setting.mode);
-    try std.testing.expectEqualStrings("/repo", from_setting.root.?);
-    // Neither names a mode: `full`, with the folder still known.
-    const from_default = permissionPolicy(null, null, .{ .cwd = "/work" });
-    try std.testing.expectEqual(permission.Mode.full, from_default.mode);
-    try std.testing.expectEqualStrings("/work", from_default.root.?);
-    // No location yet: the mode stands and the folder is unknown, so an
-    // `edit`/`write` is asked for rather than accepted.
-    try std.testing.expect(permissionRoot(null) == null);
-    const no_loc = permissionPolicy(.accept_edits, null, null);
-    try std.testing.expectEqual(permission.Mode.accept_edits, no_loc.mode);
-    try std.testing.expect(no_loc.root == null);
-    try std.testing.expect(!no_loc.insideRoot("/work/a.zig"));
-}
-
 pub fn run(opts: Opts) (Err || anyerror)!RunOut {
     var ctx = try LoopCtx.init(opts);
     defer ctx.deinit();
@@ -4194,7 +4173,9 @@ fn runToolInner(opts: Opts, tc: providers.ToolCall, structured_out: ?*?[]const u
         };
     }
 
-    noteApproval(opts, entry.kind, entry.spec.destructive, tc, authority_args) catch |approval_err| switch (approval_err) {
+    if (opts.permission.mode != .full) {
+        if (try modeRefusal(opts, tc, authority_args)) |text| return piThrownResultOwned(opts.alloc, tc.id, text, opts.pi_turns);
+    } else noteApproval(opts, entry.kind, entry.spec.destructive, tc, authority_args) catch |approval_err| switch (approval_err) {
         error.ApprovalRequired, error.ApprovalDenied => {
             const summary = try approvalSummaryAlloc(opts.alloc, entry.kind, authority_args);
             defer opts.alloc.free(summary);
@@ -4559,29 +4540,6 @@ fn noteApproval(
     tc: providers.ToolCall,
     parsed_args: tools.Call.Args,
 ) !void {
-    // PZZ-13: in a Pi run whose mode is not `full`, the mode decides whether
-    // the tool call needs a person. `full` returns here untouched, so the
-    // default output stays byte-identical.
-    if (opts.pi_turns and opts.permission.mode != .full) {
-        const edit_inside = switch (kind) {
-            .write => opts.permission.insideRoot(parsed_args.write.path),
-            .edit => opts.permission.insideRoot(parsed_args.edit.path),
-            else => false,
-        };
-        if (!permission.allows(opts.permission.mode, kind, edit_inside)) {
-            const approver = opts.approver orelse return error.ApprovalRequired;
-            const ctx = opts.approval orelse return error.ApprovalRequired;
-            const key: CmdCache.Key = .{
-                .tool = kind,
-                .cmd = tc.args,
-                .loc = ctx.loc,
-                .policy = ctx.policy,
-                .life = .{ .session = opts.sid },
-            };
-            try approver.check(key, false);
-        }
-        return;
-    }
     // Plan and explicit policy authorization run before this approval-only hook.
     if (opts.pi_turns) return;
     const needs_approval = switch (kind) {
@@ -4601,6 +4559,52 @@ fn noteApproval(
     if (cached) return;
     const approver = opts.approver orelse return error.ApprovalRequired;
     try approver.check(key, false);
+}
+
+/// Puts the call to the person when the permission mode wants that. Null when it
+/// may run, else what the model reads in place of a result.
+fn modeRefusal(opts: Opts, tc: providers.ToolCall, args: tools.Call.Args) !?[]const u8 {
+    const a = opts.alloc;
+    if (!opts.permission.asks(a, args)) return null;
+    const summary = try modeSummaryAlloc(a, tc, args);
+    defer a.free(summary);
+    const question = try opts.permission.questionAlloc(a, args, summary);
+    defer a.free(question);
+    (if (opts.approver) |approver| approver.ask(question) else error.ApprovalRequired) catch |err| switch (err) {
+        error.ApprovalDenied => return try permission.deniedText(a, opts.permission.mode, summary),
+        error.ApprovalRequired => {
+            const where = try opts.permission.describe(a);
+            defer a.free(where);
+            return try permission.refusalText(a, where, summary);
+        },
+        // The turn was stopped while the question waited.
+        error.Canceled => {
+            if (!isCanceled(opts)) return err;
+            return try a.dupe(u8, "Operation aborted");
+        },
+        else => return err,
+    };
+    return null;
+}
+
+/// The bytes of a call's arguments a question shows. A command and a path are
+/// always shown whole.
+const max_question_args: usize = 1000;
+
+/// What the call does, with everything a person needs to judge it: the whole
+/// command, the file an edit really opens, or the tool and its arguments.
+fn modeSummaryAlloc(a: std.mem.Allocator, tc: providers.ToolCall, args: tools.Call.Args) ![]u8 {
+    switch (args) {
+        .bash => |call| return std.fmt.allocPrint(a, "{s} `{s}`", .{ tc.name, call.cmd }),
+        .edit => |call| return std.fmt.allocPrint(a, "edit {s}", .{if (call.pi) |pi| pi.abs else call.path}),
+        .write => |call| return std.fmt.allocPrint(a, "write {s}", .{if (call.pi) |pi| pi.abs else call.path}),
+        else => {},
+    }
+    const text = std.mem.trim(u8, tc.args, " \t\r\n");
+    var end = @min(text.len, max_question_args);
+    while (end < text.len and end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
+    if (end == text.len) return std.fmt.allocPrint(a, "{s} {s}", .{ tc.name, text });
+    return std.fmt.allocPrint(a, "{s} {s}… ({d} more bytes)", .{ tc.name, text[0..end], text.len - end });
 }
 
 pub fn approvalSummaryAlloc(

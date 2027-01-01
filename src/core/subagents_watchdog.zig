@@ -79,6 +79,7 @@ pub const ask_spec: plugin.Spec = .{
     .plan = false,
     .network = false,
     .internal = true,
+    .reads = .yes,
     .handler = executeAsk,
 };
 
@@ -91,6 +92,7 @@ pub const diff_spec: plugin.Spec = .{
     .plan = false,
     .network = false,
     .internal = true,
+    .reads = .yes,
     .handler = executeDiff,
 };
 
@@ -103,6 +105,7 @@ pub const warn_spec: plugin.Spec = .{
     .plan = false,
     .network = false,
     .internal = true,
+    .reads = .yes,
     .handler = executeWarn,
 };
 

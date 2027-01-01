@@ -134,6 +134,9 @@ comptime {
     _ = @import("core/tools/plugins/web_access_activity.zig");
     _ = @import("core/tools/plugins/curator_page.zig");
     _ = @import("core/tools/plugins/curator_server_test.zig");
+    // PZZ-22: the permission modes, at the loop and through the real binary.
+    _ = @import("core/permission.zig");
+    _ = @import("test/permission_loop_test.zig");
     // P20C: the child agent mode of pz, end to end, with the real binary.
     _ = @import("test/p20c_child_test.zig");
     // P20 on Windows: the orphan sweep of a run that started a child.

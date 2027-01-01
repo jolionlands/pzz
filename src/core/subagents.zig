@@ -2478,6 +2478,7 @@ pub const subagent_spec: plugin.Spec = .{
     .plan = false,
     // The child agent talks to a provider: `--offline` removes the tool.
     .network = true,
+    .reads = .list,
     .handler = executeSubagent,
 };
 
@@ -2491,6 +2492,7 @@ pub const bg_wait_spec: plugin.Spec = .{
     .plan = false,
     // Waiting for a job opens no connection.
     .network = false,
+    .reads = .yes,
     .handler = executeBgWait,
 };
 

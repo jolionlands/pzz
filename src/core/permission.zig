@@ -1,45 +1,40 @@
-//! PZZ-13: the permission modes of a run — ask, accept edits, full.
+//! PZZ-13: the permission modes of a run: ask, accept edits, full.
 //!
-//! `full` is the default, so a run that names no mode behaves exactly as pz
-//! did: every check here is behind `mode != .full`. `ask` asks before every
-//! command and edit. `accept edits` asks before every command and before every
-//! edit outside the working folder; a pz `edit` or `write` inside the folder is
-//! accepted when its resolved path stays inside the folder, and never through a
-//! link out of it. Reads are never asked.
+//! `full` is the default and asks nothing of its own, so a run that names no
+//! mode behaves exactly as pz did. `ask` asks before every call that is not a
+//! known read. `accept edits` asks for the same calls, except pz's own `edit`
+//! and `write` of a file inside the working folder.
 //!
-//! The mode is a capability a child agent inherits: `forChild` keeps it or
-//! lowers it, never raises it above the parent's.
+//! The mode is a limit a child agent inherits: `childMode` keeps or lowers it,
+//! never raises it.
 //!
-//! With no person to ask (`opts.approver`/`opts.approval` are null) a question
-//! is a refusal the model reads: `refusalText`.
+//! With no person to ask, a question is a refusal the model reads: `refusalText`.
 const std = @import("std");
+const builtin = @import("builtin");
+const iog = @import("iog");
 const tools = @import("tools.zig");
 
-pub const Mode = enum { ask, accept_edits, full };
+pub const Mode = enum(u8) { ask, accept_edits, full };
 
-/// Parse a mode named by the settings key `permissionMode`. The value is
-/// validated exactly like the `--permission-mode` flag value, with one
-/// difference: the setting names one mode, so it is either one of the three
-/// or the run stops with a named startup error. A number is never a mode
-/// (`std.json`'s enum tag check refuses it before this function is reached).
-///
-/// `null` is the `full` default: a settings file that names no
-/// `permissionMode` leaves the run's mode alone.
+/// The settings key. It takes the same names as `--permission-mode`.
 pub const setting_key = "permissionMode";
 
+/// The names a person can write, for an error that has to list them.
+pub const valid_names = "ask, accept-edits, full";
+
+/// Parse the value of the settings key. A value that names no mode stops the
+/// run: a typo must not quietly become `full`.
 pub fn parseSetting(text: []const u8) error{InvalidPermissionMode}!Mode {
     return parse(text) orelse error.InvalidPermissionMode;
 }
 
-/// The mode a run carries: the `--permission-mode` flag when the command
-/// line named one, the `permissionMode` setting next, the `full` default
-/// when neither names a mode.
+/// The mode of a run: the `--permission-mode` flag, then the `permissionMode`
+/// setting, then `full`.
 pub fn effective(flag: ?Mode, setting: ?Mode) Mode {
     return flag orelse setting orelse .full;
 }
 
-/// The order of the modes: 0 is the most limited. A child's mode is never
-/// above its parent's.
+/// The order of the modes: 0 is the most limited.
 pub fn rank(m: Mode) usize {
     return switch (m) {
         .ask => 0,
@@ -48,13 +43,13 @@ pub fn rank(m: Mode) usize {
     };
 }
 
-/// The mode of a child agent: `child` kept, or lowered to `parent` when the
-/// child would have more rights than the parent.
+/// The mode of a child that asks for `child` under a parent in `parent`: what
+/// it asked for, lowered to the parent's when that is less.
 pub fn childMode(parent: Mode, child: Mode) Mode {
     return if (rank(child) <= rank(parent)) child else parent;
 }
 
-/// The one-line name the footer shows and the flag takes.
+/// The name a person reads.
 pub fn label(m: Mode) []const u8 {
     return switch (m) {
         .ask => "ask",
@@ -63,15 +58,21 @@ pub fn label(m: Mode) []const u8 {
     };
 }
 
+/// The name the flag and the setting take.
+pub fn name(m: Mode) []const u8 {
+    return switch (m) {
+        .ask => "ask",
+        .accept_edits => "accept-edits",
+        .full => "full",
+    };
+}
+
 pub fn parse(text: []const u8) ?Mode {
-    if (std.mem.eql(u8, text, "ask")) return .ask;
-    if (std.mem.eql(u8, text, "accept-edits")) return .accept_edits;
-    if (std.mem.eql(u8, text, "full")) return .full;
+    for (std.enums.values(Mode)) |m| if (std.mem.eql(u8, text, name(m))) return m;
     return null;
 }
 
-/// The next mode when the operator switches the mode with the footer key:
-/// `ask` -> `accept edits` -> `full` -> `ask`.
+/// The next mode of a key that steps through them.
 pub fn cycle(m: Mode) Mode {
     return switch (m) {
         .ask => .accept_edits,
@@ -80,157 +81,155 @@ pub fn cycle(m: Mode) Mode {
     };
 }
 
-/// Whether the mode lets a tool call through without asking a person.
-///
-/// `edit_write_inside` is the resolved-path check of an `edit` or `write` (false
-/// when the path leaves the working folder, or through a link out of it). A read
-/// is never asked, so `edit_write_inside` is only read for edit-shaped kinds.
-pub fn allows(mode: Mode, kind: tools.Kind, edit_write_inside: bool) bool {
-    switch (mode) {
-        .full => return true,
-        .accept_edits => switch (kind) {
-            .edit, .write => return edit_write_inside,
-            .read, .grep, .find, .ls, .todo_read, .tool_search, .ask => return true,
-            else => return false,
-        },
-        .ask => switch (kind) {
-            .read, .grep, .find, .ls, .todo_read, .tool_search, .ask => return true,
-            else => return false,
-        },
-    }
+// The mode of the session this process runs, and the most it may be: in a child
+// agent, the mode of its parent.
+var session_mode: std.atomic.Value(Mode) = .init(.full);
+var session_limit: std.atomic.Value(Mode) = .init(.full);
+
+/// A turn reads this when it starts, and a child agent gets it when it is
+/// started, whichever tool starts it.
+pub fn current() Mode {
+    return childMode(session_limit.load(.acquire), session_mode.load(.acquire));
 }
 
-// ── The policy a run carries ────────────────────────────────────────────────
+pub fn setCurrent(m: Mode) void {
+    session_mode.store(m, .release);
+}
 
+/// What a child agent process does with the mode its parent gave it: nothing
+/// that comes later, a flag, a setting or a key, goes above it.
+pub fn limitTo(parent: Mode) void {
+    session_limit.store(childMode(session_limit.load(.acquire), parent), .release);
+}
+
+/// Whether the call is known to change nothing a person would want to be asked
+/// about. A tool pz does not know this of is not a read.
+///
+/// `todo_write` changes the run's own list in memory and nothing else. A
+/// `codemode` script can do nothing but call tools, and each of those calls
+/// comes here by itself. An MCP server's own word that a tool only reads is not
+/// knowledge, and a web request can carry out what the model has read.
+pub fn reads(args: tools.Call.Args) bool {
+    return switch (args) {
+        .read, .grep, .find, .ls, .todo_read, .todo_write, .tool_search, .ask, .skill, .codemode => true,
+        .plugin => |call| tools.plugin.readsOnly(call.name, call.args_json),
+        .write, .edit, .bash, .agent, .web, .apply_patch, .mcp => false,
+    };
+}
+
+/// The path pz's own `edit` or `write` opens, or null for every other call. A
+/// Pi run has resolved it before: `pi.abs` is the file the tool opens.
+fn editedPath(args: tools.Call.Args) ?[]const u8 {
+    return switch (args) {
+        .edit => |a| if (a.pi) |pi| pi.abs else a.path,
+        .write => |a| if (a.pi) |pi| pi.abs else a.path,
+        else => null,
+    };
+}
+
+/// The mode a run carries, and the folder its edits are judged against.
 pub const Policy = struct {
     mode: Mode = .full,
-    /// The working folder the resolved path is judged against, or null when the
-    /// run does not know it yet (then an `edit`/`write` asks).
+    /// The working folder: where the run works, not the repository around it.
+    /// Null accepts no edit.
     root: ?[]const u8 = null,
 
-    /// The mode of a child agent of this run: never above the parent's.
-    pub fn forChild(self: Policy, child: Mode) Policy {
-        return .{ .mode = childMode(self.mode, child), .root = self.root };
+    /// Whether the call needs a person's answer first.
+    pub fn asks(self: Policy, alloc: std.mem.Allocator, args: tools.Call.Args) bool {
+        if (self.mode == .full or reads(args)) return false;
+        return self.mode == .ask or !self.inFolder(alloc, args);
     }
 
-    /// The resolved path stays inside the working folder, judged on the resolved
-    /// path itself: a link out of the folder resolves out of it too.
-    pub fn insideRoot(self: Policy, resolved_abs: []const u8) bool {
+    /// An edit or write of a file inside the working folder.
+    fn inFolder(self: Policy, alloc: std.mem.Allocator, args: tools.Call.Args) bool {
         const root = self.root orelse return false;
-        if (resolved_abs.len == 0 or !std.fs.path.isAbsolute(resolved_abs)) return false;
-        const clean = std.fs.path.dirname(resolved_abs) orelse "";
-        if (std.mem.eql(u8, clean, root)) return true;
-        if (!std.mem.startsWith(u8, resolved_abs, root)) return false;
-        const rest = resolved_abs[root.len..];
-        // A sibling whose name only shares a prefix (`/workx`) is outside.
-        if (rest.len != 0 and rest[0] != std.fs.path.sep) return false;
-        return true;
+        return staysInside(alloc, root, editedPath(args) orelse return false);
     }
 
-    /// The one-line description of this policy for the refusal text: the mode
-    /// and the folder the resolved path is judged against.
+    /// Why the call needs an answer, for the person who gives it.
+    pub fn questionAlloc(self: Policy, alloc: std.mem.Allocator, args: tools.Call.Args, summary: []const u8) ![]u8 {
+        const outside = self.mode == .accept_edits and editedPath(args) != null;
+        return std.fmt.allocPrint(alloc, "Run {s}? {s}The permission mode is \"{s}\".", .{
+            summary,
+            if (outside) "The file is not inside the working folder. " else "",
+            label(self.mode),
+        });
+    }
+
+    /// The mode and the folder, for the refusal the model reads.
     pub fn describe(self: Policy, alloc: std.mem.Allocator) ![]const u8 {
         if (self.root) |root| return std.fmt.allocPrint(alloc, "mode \"{s}\" over {s}", .{ label(self.mode), root });
         return std.fmt.allocPrint(alloc, "mode \"{s}\" with no working folder known", .{label(self.mode)});
     }
 };
 
-/// The working folder of a run, from the location its approvals are keyed by:
-/// the repository root when the folder is one, the working directory otherwise.
-/// Null for a location that names neither (a run that never decided one).
-pub fn rootOf(loc: struct { cwd: ?[]const u8, repo_root: ?[]const u8 }) ?[]const u8 {
-    return loc.repo_root orelse loc.cwd;
-}
-
-/// Whether a resolved edit/write path stays inside the working folder: the
-/// prefix check first, so the ordinary case never touches the filesystem. A
-/// path that only looks inside — a link out of the folder — is settled by
-/// realpath of both sides, which resolves every link of the path.
-pub fn staysInside(
-    alloc: std.mem.Allocator,
-    policy: Policy,
-    resolved_abs: []const u8,
-    realpath: *const fn (std.mem.Allocator, []const u8) anyerror![]const u8,
-) bool {
-    if (!policy.insideRoot(resolved_abs)) return false;
-    const root = policy.root.?;
-    const real_path = realpath(alloc, resolved_abs) catch return false;
-    defer alloc.free(real_path);
-    const real_root = realpath(alloc, root) catch return false;
-    defer alloc.free(real_root);
-    return insideReal(real_root, real_path);
-}
-
-/// The realpath comparison: the resolved path is inside the resolved folder.
-fn insideReal(root: []const u8, path: []const u8) bool {
-    if (std.mem.eql(u8, root, path)) return true;
-    if (!std.mem.startsWith(u8, path, root)) return false;
-    const rest = path[root.len..];
-    if (rest.len != 0 and rest[0] != std.fs.path.sep) return false;
-    return true;
-}
-
-/// The refusal result for the no-person case: a mode says "ask", the run has
-/// no approver to ask, so the call is refused and the model reads a reason.
-/// `reason` is never empty — it carries the mode and the call that was
-/// refused — and is the text the refusal tool result carries.
-pub const Refusal = struct {
-    reason: []const u8,
-
-    /// Refuse a call in `mode`: the reason says the mode was asked for, that
-    /// there is no person to ask, and which call was refused. It is never
-    /// empty.
-    pub fn build(alloc: std.mem.Allocator, mode: Mode, summary: []const u8) !Refusal {
-        const where = try std.fmt.allocPrint(alloc, "mode \"{s}\"", .{label(mode)});
-        defer alloc.free(where);
-        const reason = try refusalText(alloc, where, summary);
-        errdefer alloc.free(reason);
-        return .{ .reason = reason };
-    }
-};
-
-/// The path a tool call would open, or null when the call carries none. Only
-/// `edit` and `write` carry the path the policy judges; everything else asks.
-pub fn openPath(kind: tools.Kind, args: tools.Call.Args) ?[]const u8 {
-    return switch (kind) {
-        .edit => args.edit.path,
-        .write => args.write.path,
-        else => null,
-    };
-}
-
-/// Whether a call may run in a mode without asking a person: the reads are
-/// free, an `edit`/`write` is free when its resolved path stays inside the
-/// working folder, and everything else asks unless the mode is `full`.
-pub const Gate = struct {
-    mode: Mode,
-    policy: Policy,
-
-    pub fn permits(
-        self: Gate,
-        alloc: std.mem.Allocator,
-        kind: tools.Kind,
-        args: tools.Call.Args,
-        realpath: *const fn (std.mem.Allocator, []const u8) anyerror![]const u8,
-    ) bool {
-        if (self.mode == .full) return true;
-        if (openPath(kind, args)) |path| {
-            return staysInside(alloc, self.policy, path, realpath);
-        }
-        return allows(self.mode, kind, false);
-    }
-};
-
-/// The refusal a run gives the model when a mode says "ask" and there is no
-/// person to ask: the reason the call was refused, in the shape a tool result
-/// carries. `summary` is the one-line description of the call and `where` the
-/// mode and the folder the call was judged against (`Policy.describe`).
+/// What the model reads when a call needs an answer and there is nobody to
+/// give it.
 pub fn refusalText(alloc: std.mem.Allocator, where: []const u8, summary: []const u8) ![]const u8 {
     return std.fmt.allocPrint(
         alloc,
         "approval required: pz runs in {s} and there is no person to ask. {s} was refused; the model may continue without it or ask the operator to switch the mode.",
         .{ where, summary },
     );
+}
+
+/// What the model reads when the person was asked and did not approve.
+pub fn deniedText(alloc: std.mem.Allocator, mode: Mode, summary: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(
+        alloc,
+        "approval denied: the person was asked and did not approve {s} (permission mode \"{s}\"). Do not try it again in another way.",
+        .{ summary, label(mode) },
+    );
+}
+
+/// Whether `path` is a file inside `root` once every link on the way is
+/// followed. A file that does not exist yet is judged by the nearest folder
+/// above it that does. Anything that cannot be settled is not inside.
+pub fn staysInside(alloc: std.mem.Allocator, root: []const u8, path: []const u8) bool {
+    if (path.len == 0 or !isPlain(path, builtin.os.tag == .windows)) return false;
+    const full = std.fs.path.resolve(alloc, &.{ root, path }) catch return false;
+    defer alloc.free(full);
+    const real_root = iog.realpathAlloc(alloc, iog.cwd(), root) catch return false;
+    defer alloc.free(real_root);
+    var at: []const u8 = full;
+    while (true) {
+        if (iog.realpathAlloc(alloc, iog.cwd(), at)) |real| {
+            defer alloc.free(real);
+            return within(real_root, real, builtin.os.tag == .windows);
+        } else |err| if (err != error.FileNotFound) return false;
+        // Something is here and leads nowhere: a link without a target, which
+        // a write would create wherever it points.
+        if (iog.cwd().statFile(iog.get(), at, .{ .follow_symlinks = false })) |_| return false else |err| if (err != error.FileNotFound) return false;
+        at = std.fs.path.dirname(at) orelse return false;
+    }
+}
+
+/// A path whose text says where it leads. `..` behind a link leads elsewhere
+/// than the text says. Windows drops dots and spaces at the end of a name, so
+/// `.. ` climbs too, and a colon after the drive names a stream of a file.
+fn isPlain(path: []const u8, windows: bool) bool {
+    if (std.mem.indexOfScalar(u8, path, 0) != null) return false;
+    const drive = windows and path.len >= 2 and path[1] == ':';
+    const rest = if (drive) path[2..] else path;
+    if (windows and std.mem.indexOfScalar(u8, rest, ':') != null) return false;
+    var parts = std.mem.tokenizeAny(u8, rest, if (windows) "/\\" else "/");
+    while (parts.next()) |part| {
+        if (std.mem.eql(u8, part, "..")) return false;
+        if (windows and part.len > 1 and std.mem.trimEnd(u8, part, ". ").len == 0) return false;
+    }
+    return true;
+}
+
+/// Whether the resolved `path` is the resolved `root` or below it. Windows
+/// takes the letters of a name without their case; a name it finds equal beyond
+/// ASCII counts as another one here, and the person is asked.
+fn within(root: []const u8, path: []const u8, windows: bool) bool {
+    const seps = if (windows) "/\\" else "/";
+    const base = std.mem.trimEnd(u8, root, seps);
+    if (path.len < base.len) return false;
+    const head = path[0..base.len];
+    if (!(if (windows) std.ascii.eqlIgnoreCase(head, base) else std.mem.eql(u8, head, base))) return false;
+    return path.len == base.len or std.mem.indexOfScalar(u8, seps, path[base.len]) != null;
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -243,112 +242,232 @@ test "PZZ-21 default full, flag and setting parsing and validation, child clamp"
     try std.testing.expectEqual(Mode.ask, effective(.ask, .full));
     try std.testing.expectEqual(Mode.accept_edits, effective(null, .accept_edits));
     // The flag and the setting parse the same three names and nothing else.
-    try std.testing.expectEqual(Mode.ask, parseSetting("ask").?);
-    try std.testing.expectEqual(Mode.accept_edits, parseSetting("accept-edits").?);
-    try std.testing.expectEqual(Mode.full, parseSetting("full").?);
+    try std.testing.expectEqual(Mode.ask, try parseSetting("ask"));
+    try std.testing.expectEqual(Mode.accept_edits, try parseSetting("accept-edits"));
+    try std.testing.expectEqual(Mode.full, try parseSetting("full"));
     try std.testing.expectError(error.InvalidPermissionMode, parseSetting("yes"));
     try std.testing.expectError(error.InvalidPermissionMode, parseSetting(""));
     try std.testing.expectError(error.InvalidPermissionMode, parseSetting("full "));
-    // A child's effective mode is never raised above its parent's.
-    try std.testing.expectEqual(Mode.ask, (Policy{ .mode = .ask, .root = "/w" }).forChild(.full).mode);
-    try std.testing.expectEqual(Mode.accept_edits, (Policy{ .mode = .accept_edits, .root = "/w" }).forChild(.full).mode);
-    try std.testing.expectEqual(Mode.full, (Policy{ .mode = .full, .root = "/w" }).forChild(.ask).mode);
-    // The no-person refusal carries a reason the model can read; it is not empty.
-    const refusal = try Refusal.build(std.testing.allocator, .ask, "bash: ls");
-    defer std.testing.allocator.free(refusal.reason);
-    try std.testing.expect(refusal.reason.len > 0);
-    try std.testing.expect(std.mem.indexOf(u8, refusal.reason, "mode \"ask\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, refusal.reason, "no person to ask") != null);
-    try std.testing.expect(std.mem.indexOf(u8, refusal.reason, "bash: ls") != null);
+    for (std.enums.values(Mode)) |m| {
+        try std.testing.expectEqual(m, parse(name(m)).?);
+        try std.testing.expect(std.mem.indexOf(u8, valid_names, name(m)) != null);
+    }
+    try std.testing.expectEqualStrings("accept edits", label(.accept_edits));
+    try std.testing.expectEqual(Mode.accept_edits, cycle(.ask));
+    try std.testing.expectEqual(Mode.full, cycle(.accept_edits));
+    try std.testing.expectEqual(Mode.ask, cycle(.full));
 }
 
 test "PZZ-13 mode order: a child never has more rights than its parent" {
-    try std.testing.expectEqual(Mode.full, childMode(.full, .accept_edits));
-    try std.testing.expectEqual(Mode.full, childMode(.full, .ask));
-    try std.testing.expectEqual(Mode.accept_edits, childMode(.accept_edits, .ask));
+    // A child that asks for less than its parent has gets what it asked for.
+    try std.testing.expectEqual(Mode.accept_edits, childMode(.full, .accept_edits));
+    try std.testing.expectEqual(Mode.ask, childMode(.full, .ask));
+    try std.testing.expectEqual(Mode.ask, childMode(.accept_edits, .ask));
     try std.testing.expectEqual(Mode.accept_edits, childMode(.accept_edits, .accept_edits));
     // A child that would raise the mode is lowered to the parent's.
     try std.testing.expectEqual(Mode.ask, childMode(.ask, .accept_edits));
     try std.testing.expectEqual(Mode.ask, childMode(.ask, .full));
-    const child = (Policy{ .mode = .accept_edits, .root = "/w" }).forChild(.full);
-    try std.testing.expectEqual(Mode.accept_edits, child.mode);
-    const raised = (Policy{ .mode = .ask, .root = "/w" }).forChild(.full);
-    try std.testing.expectEqual(Mode.ask, raised.mode);
+    try std.testing.expectEqual(Mode.accept_edits, childMode(.accept_edits, .full));
+    for (std.enums.values(Mode)) |parent| for (std.enums.values(Mode)) |child| {
+        const got = childMode(parent, child);
+        try std.testing.expect(rank(got) <= rank(parent) and rank(got) <= rank(child));
+    };
 }
 
-test "PZZ-13 a resolved path through a link out of the folder is not inside" {
-    const p = Policy{ .mode = .accept_edits, .root = "/work" };
-    try std.testing.expect(p.insideRoot("/work/src/app.zig"));
-    try std.testing.expect(p.insideRoot("/work"));
-    // A link inside the folder whose target resolves out of it.
-    try std.testing.expect(!p.insideRoot("/elsewhere/target.zig"));
-    // A sibling of the root that only shares its name prefix is outside.
-    try std.testing.expect(!p.insideRoot("/workx/y"));
-    // No known root: nothing is accepted.
-    try std.testing.expect(!(Policy{ .mode = .accept_edits, .root = null }).insideRoot("/work/a"));
-    try std.testing.expect(!allows(.accept_edits, .write, false));
-    try std.testing.expect(allows(.accept_edits, .edit, true));
-    // Reads are never asked, in every mode but full they are the only free ones.
-    try std.testing.expect(allows(.ask, .read, false));
-    try std.testing.expect(!allows(.ask, .bash, false));
-    try std.testing.expect(allows(.full, .bash, false));
-    try std.testing.expectEqualStrings("accept edits", label(.accept_edits));
-    try std.testing.expectEqual(Mode.accept_edits, parse("accept-edits").?);
-    try std.testing.expectEqual(Mode.full, parse("full").?);
-    try std.testing.expect(parse("yes") == null);
-    try std.testing.expectEqual(Mode.accept_edits, cycle(.ask));
-    try std.testing.expectEqual(Mode.full, cycle(.accept_edits));
-    try std.testing.expectEqual(Mode.ask, cycle(.full));
-    const where = try (Policy{ .mode = .ask, .root = "/w" }).describe(std.testing.allocator);
-    defer std.testing.allocator.free(where);
+test "PZZ-22 a process limited to its parent's mode cannot go above it" {
+    const mode_before = session_mode.load(.acquire);
+    const limit_before = session_limit.load(.acquire);
+    defer {
+        session_mode.store(mode_before, .release);
+        session_limit.store(limit_before, .release);
+    }
+    for (std.enums.values(Mode)) |parent| for (std.enums.values(Mode)) |own| {
+        session_limit.store(.full, .release);
+        limitTo(parent);
+        // A second limit can lower the first and not lift it.
+        limitTo(.full);
+        setCurrent(own);
+        try std.testing.expectEqual(childMode(parent, own), current());
+    };
+}
+
+test "PZZ-13 the refusal names the mode, the folder and the call" {
+    const a = std.testing.allocator;
+    const where = try (Policy{ .mode = .ask, .root = "/w" }).describe(a);
+    defer a.free(where);
     try std.testing.expectEqualStrings("mode \"ask\" over /w", where);
-    const text = try refusalText(std.testing.allocator, where, "bash: ls");
-    defer std.testing.allocator.free(text);
+    const text = try refusalText(a, where, "bash: ls");
+    defer a.free(text);
     try std.testing.expectEqualStrings("approval required: pz runs in mode \"ask\" over /w and there is no person to ask. bash: ls was refused; the model may continue without it or ask the operator to switch the mode.", text);
 }
 
-// A gate asks for a call it cannot settle on the path alone; the probes below
-// answer for a fixed table and refuse the paths they do not know.
-test "PZZ-13 a gate asks for a call it cannot settle on the path alone" {
+/// One call of every kind that is not a file edit, with what `ask` and
+/// `accept edits` have to do with it.
+const kind_cases = [_]struct { args: tools.Call.Args, asked: bool }{
+    .{ .args = .{ .read = .{ .path = "/elsewhere/a.zig" } }, .asked = false },
+    .{ .args = .{ .grep = .{ .pattern = "x", .path = "/" } }, .asked = false },
+    .{ .args = .{ .find = .{ .name = "x", .path = "/" } }, .asked = false },
+    .{ .args = .{ .ls = .{ .path = "/" } }, .asked = false },
+    .{ .args = .{ .todo_read = .{} }, .asked = false },
+    .{ .args = .{ .todo_write = .{ .todos = &.{} } }, .asked = false },
+    .{ .args = .{ .tool_search = .{ .query = "x" } }, .asked = false },
+    .{ .args = .{ .ask = .{ .questions = &.{} } }, .asked = false },
+    .{ .args = .{ .skill = .{ .name = "x" } }, .asked = false },
+    // Each call of a script is judged by itself.
+    .{ .args = .{ .codemode = .{ .code = "await tools.bash({})" } }, .asked = false },
+    .{ .args = .{ .plugin = .{ .name = "recall" } }, .asked = false },
+    .{ .args = .{ .plugin = .{ .name = "subagent", .args_json = "{\"action\":\"list\"}" } }, .asked = false },
+    .{ .args = .{ .plugin = .{ .name = "subagent", .args_json = "{\"agent\":\"a\",\"task\":\"t\"}" } }, .asked = true },
+    .{ .args = .{ .plugin = .{ .name = "subagent", .args_json = "{\"action\":\"list\",\"agent\":\"a\",\"task\":\"t\"}" } }, .asked = true },
+    .{ .args = .{ .plugin = .{ .name = "subagent", .args_json = "{\"action\":\"list\"" } }, .asked = true },
+    .{ .args = .{ .plugin = .{ .name = "web_search" } }, .asked = true },
+    .{ .args = .{ .plugin = .{ .name = "memory", .args_json = "{\"action\":\"search\"}" } }, .asked = true },
+    .{ .args = .{ .plugin = .{ .name = "a tool pz has never heard of" } }, .asked = true },
+    .{ .args = .{ .bash = .{ .cmd = "ls" } }, .asked = true },
+    .{ .args = .{ .agent = .{ .agent_id = "a", .prompt = "t" } }, .asked = true },
+    .{ .args = .{ .web = .{ .method = .GET, .url = "https://example.test" } }, .asked = true },
+    .{ .args = .{ .apply_patch = .{ .input = "" } }, .asked = true },
+    .{ .args = .{ .mcp = .{ .server = "s", .tool = "read_only_it_says" } }, .asked = true },
+};
+
+test "PZZ-22 reads never ask, and a tool pz does not know does" {
     const a = std.testing.allocator;
-    // A realpath that answers the folder and a link out of it.
-    const probe = struct {
-        fn run(alloc: std.mem.Allocator, path: []const u8) ![]const u8 {
-            if (std.mem.eql(u8, path, "/work")) return alloc.dupe(u8, "/work");
-            if (std.mem.eql(u8, path, "/work/link")) return alloc.dupe(u8, "/elsewhere/link");
-            if (std.mem.eql(u8, path, "/work/link/target.zig")) return alloc.dupe(u8, "/elsewhere/target.zig");
-            if (std.mem.eql(u8, path, "/work/src")) return alloc.dupe(u8, "/work/src");
-            return alloc.dupe(u8, path);
+    for (kind_cases) |case| {
+        errdefer std.debug.print("{any}\n", .{case.args});
+        for ([_]Mode{ .ask, .accept_edits }) |mode|
+            try std.testing.expectEqual(case.asked, (Policy{ .mode = mode, .root = "/" }).asks(a, case.args));
+        try std.testing.expect(!(Policy{ .mode = .full }).asks(a, case.args));
+    }
+}
+
+test "PZZ-22 only accept edits lets an edit inside the folder through" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "work/src");
+    try iog.writeFile(tmp.dir, "work/src/a.zig", "a");
+    try iog.writeFile(tmp.dir, "outside.txt", "o");
+    const root = try iog.realpathAlloc(a, tmp.dir, "work");
+    defer a.free(root);
+    const inside = try std.fs.path.join(a, &.{ root, "src", "a.zig" });
+    defer a.free(inside);
+    const outside = try iog.realpathAlloc(a, tmp.dir, "outside.txt");
+    defer a.free(outside);
+    const edits = [_]struct { path: []const u8, in: bool }{ .{ .path = inside, .in = true }, .{ .path = outside, .in = false } };
+    for (edits) |case| {
+        const calls = [_]tools.Call.Args{
+            .{ .write = .{ .path = case.path, .content = "x" } },
+            .{ .edit = .{ .path = case.path, .edits = &.{} } },
+            // A Pi run: `path` is the policy's spelling, `abs` what is opened.
+            .{ .write = .{ .path = "src/a.zig", .content = "x", .pi = .{ .shown = "src/a.zig", .abs = case.path } } },
+            .{ .edit = .{ .path = "src/a.zig", .edits = &.{}, .pi = .{ .shown = "src/a.zig", .abs = case.path } } },
+        };
+        for (calls) |args| {
+            try std.testing.expect((Policy{ .mode = .ask, .root = root }).asks(a, args));
+            try std.testing.expectEqual(!case.in, (Policy{ .mode = .accept_edits, .root = root }).asks(a, args));
+            try std.testing.expect(!(Policy{ .mode = .full, .root = root }).asks(a, args));
+            // No folder is known: nothing is inside it.
+            try std.testing.expect((Policy{ .mode = .accept_edits }).asks(a, args));
         }
-    }.run;
-    const inside = struct {
-        fn run(alloc: std.mem.Allocator, path: []const u8) ![]const u8 {
-            _ = path;
-            return alloc.dupe(u8, "/work");
-        }
-    }.run;
-    // No person, no approver: a call the mode refuses is a refusal with the
-    // mode and the call in it, the text the model reads.
-    const no_person = Gate{ .mode = .ask, .policy = .{ .mode = .ask, .root = "/work" } };
-    try std.testing.expect(no_person.permits(a, .write, .{ .write = .{ .path = "/work/src/a.zig", .content = "x" } }, probe));
-    // The path stays inside on its own spelling: accepted without a realpath of
-    // a path outside, and the folder is still resolved so a link is caught.
-    try std.testing.expect(no_person.permits(a, .write, .{ .write = .{ .path = "/work/src/a.zig", .content = "x" } }, inside));
-    // A link out of the folder: the resolved spelling is outside, so it asks.
-    try std.testing.expect(!no_person.permits(a, .write, .{ .write = .{ .path = "/work/link/target.zig", .content = "x" } }, probe));
-    // A `bash` call carries no path: it always asks in `ask` mode.
-    try std.testing.expect(!no_person.permits(a, .bash, .{ .bash = .{ .cmd = "ls" } }, probe));
-    try std.testing.expect(!no_person.permits(a, .read, .{ .read = .{ .path = "/elsewhere/a.zig" } }, probe) == false);
-    // `full` lets everything through, whatever the path or the folder.
-    const full = Gate{ .mode = .full, .policy = .{ .mode = .full, .root = null } };
-    try std.testing.expect(full.permits(a, .bash, .{ .bash = .{ .cmd = "ls" } }, probe));
-    try std.testing.expect(full.permits(a, .write, .{ .write = .{ .path = "/elsewhere/a.zig", .content = "x" } }, probe));
-    // The working folder a run takes from its approval location.
-    try std.testing.expectEqualStrings("/repo", rootOf(.{ .cwd = "/work", .repo_root = "/repo" }).?);
-    try std.testing.expectEqualStrings("/work", rootOf(.{ .cwd = "/work", .repo_root = null }).?);
-    try std.testing.expect(rootOf(.{ .cwd = null, .repo_root = null }) == null);
-    // The path a call opens.
-    try std.testing.expectEqualStrings("/w/a.zig", openPath(.edit, .{ .edit = .{ .path = "/w/a.zig", .edits = &.{} } }).?);
-    try std.testing.expectEqualStrings("/w/a.zig", openPath(.write, .{ .write = .{ .path = "/w/a.zig", .content = "x" } }).?);
-    try std.testing.expect(openPath(.bash, .{ .bash = .{ .cmd = "ls" } }) == null);
+    }
+}
+
+test "PZZ-22 a path is inside the folder by where it leads" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "repo/sub/deep", "repo/other", "repo/subx" }) |dir| try iog.makePath(tmp.dir, dir);
+    try iog.writeFile(tmp.dir, "repo/sub/a.txt", "a");
+    try iog.writeFile(tmp.dir, "repo/other/x.txt", "x");
+    // Started in /repo/sub: the repository around it is not the folder.
+    const root = try iog.realpathAlloc(a, tmp.dir, "repo/sub");
+    defer a.free(root);
+    const Case = struct { path: []const u8, in: bool };
+    for ([_]Case{
+        .{ .path = "a.txt", .in = true },
+        .{ .path = "./deep/../a.txt", .in = false },
+        // A new file, and one whose folders are new as well.
+        .{ .path = "new.txt", .in = true },
+        .{ .path = "deep/new/er/file.txt", .in = true },
+        .{ .path = "..a/file..txt", .in = true },
+        .{ .path = "../other/x.txt", .in = false },
+        .{ .path = "../other/new.txt", .in = false },
+        .{ .path = "new/../../other/new.txt", .in = false },
+        .{ .path = "../subx/new.txt", .in = false },
+        // `a.txt` is a file, so nothing can be below it.
+        .{ .path = "a.txt/new.txt", .in = false },
+        .{ .path = "", .in = false },
+        .{ .path = "a\x00b", .in = false },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.path});
+        try std.testing.expectEqual(case.in, staysInside(a, root, case.path));
+        if (case.path.len == 0) continue;
+        const abs = try std.fs.path.join(a, &.{ root, case.path });
+        defer a.free(abs);
+        try std.testing.expectEqual(case.in, staysInside(a, root, abs));
+    }
+    const sibling = try iog.realpathAlloc(a, tmp.dir, "repo/subx");
+    defer a.free(sibling);
+    try std.testing.expect(!staysInside(a, root, sibling));
+    try std.testing.expect(!staysInside(a, "/no/such/folder/pz", "a.txt"));
+}
+
+test "PZZ-22 a link out of the folder is outside, whether its target exists or not" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // a link needs a privilege there
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work/src", "elsewhere" }) |dir| try iog.makePath(tmp.dir, dir);
+    try iog.writeFile(tmp.dir, "elsewhere/x.txt", "x");
+    const io = iog.get();
+    var work = try tmp.dir.openDir(io, "work", .{});
+    defer work.close(io);
+    try work.symLink(io, "../elsewhere", "out", .{});
+    try work.symLink(io, "../elsewhere/x.txt", "file", .{});
+    try work.symLink(io, "../elsewhere/not-yet.txt", "dangling", .{});
+    try work.symLink(io, "../nowhere", "gone", .{});
+    try work.symLink(io, "loop", "loop", .{});
+    try work.symLink(io, "src", "alias", .{});
+    try tmp.dir.symLink(io, "work", "door", .{});
+    const root = try iog.realpathAlloc(a, tmp.dir, "work");
+    defer a.free(root);
+    for ([_]struct { path: []const u8, in: bool }{
+        .{ .path = "out/x.txt", .in = false },
+        .{ .path = "out/new.txt", .in = false },
+        .{ .path = "out/new/er.txt", .in = false },
+        .{ .path = "file", .in = false },
+        .{ .path = "dangling", .in = false },
+        .{ .path = "gone/new.txt", .in = false },
+        .{ .path = "loop", .in = false },
+        .{ .path = "loop/new.txt", .in = false },
+        // Through the link and back up: the text says `work`, the file is not there.
+        .{ .path = "out/../new.txt", .in = false },
+        // A link that stays inside is not a way out.
+        .{ .path = "alias/new.txt", .in = true },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.path});
+        try std.testing.expectEqual(case.in, staysInside(a, root, case.path));
+    }
+    // The folder itself may be reached through a link.
+    const door = try std.fmt.allocPrint(a, "{s}/../door", .{root});
+    defer a.free(door);
+    try std.testing.expect(staysInside(a, door, "new.txt"));
+    try std.testing.expect(!staysInside(a, door, "out/new.txt"));
+}
+
+test "PZZ-22 the names of Windows: case, separators, and what climbs" {
+    try std.testing.expect(within("C:\\Work", "c:\\WORK\\a.txt", true));
+    try std.testing.expect(within("C:\\Work\\", "C:\\work", true));
+    try std.testing.expect(within("C:\\", "c:\\a.txt", true));
+    try std.testing.expect(!within("C:\\Work", "C:\\Workx\\a.txt", true));
+    try std.testing.expect(!within("C:\\Work", "D:\\Work\\a.txt", true));
+    try std.testing.expect(!within("/work", "/WORK/a.txt", false));
+    try std.testing.expect(within("/", "/a.txt", false));
+    try std.testing.expect(isPlain("C:\\work\\a..b\\.c", true));
+    for ([_][]const u8{ "C:\\work\\..\\x", "a/../x", "a\\.. \\x", "a\\...\\x", "a\\. .\\x", "C:\\work\\a.txt:stream", "a.txt:stream" }) |path| {
+        errdefer std.debug.print("{s}\n", .{path});
+        try std.testing.expect(!isPlain(path, true));
+    }
+    // All of these are ordinary names elsewhere.
+    for ([_][]const u8{ "a/.. /x", "a/.../x", "a.txt:stream", "a\\..\\x" }) |path| try std.testing.expect(isPlain(path, false));
 }
