@@ -157,6 +157,9 @@ pub const Launch = struct {
 const Session = struct {
     server: *Server,
     child: std.process.Child,
+    /// Its input. Only the thread of `serve` uses it. It is not in `child`, whose files `relay`
+    /// closes when the process has ended.
+    stdin: ?std.Io.File = null,
     thread: std.Thread = undefined,
 
     // ---- under `server.mu` -------------------------------------------------
@@ -175,7 +178,14 @@ const Session = struct {
     /// The process has closed its output: nothing more comes and nobody reads its input.
     over: bool = false,
 
+    fn closeStdin(self: *Session) void {
+        const stdin = self.stdin orelse return;
+        stdin.close(iog.get());
+        self.stdin = null;
+    }
+
     fn deinit(self: *Session) void {
+        self.closeStdin();
         const alloc = self.server.alloc;
         for ([_]?[]u8{ self.sid, self.pending, self.servers, self.failure }) |owned| if (owned) |text| alloc.free(text);
         for (self.modes.items) |id| alloc.free(id);
@@ -475,6 +485,9 @@ const Server = struct {
                 .stderr = .inherit,
             }),
         };
+        session.stdin = session.child.stdin;
+        session.child.stdin = null;
+        errdefer session.closeStdin();
         errdefer session.child.kill(io);
         session.thread = try std.Thread.spawn(.{}, Session.relay, .{session});
         self.sessions.appendAssumeCapacity(session);
@@ -554,7 +567,7 @@ const Server = struct {
     /// The client's own line. A session that cannot be written to is ending, and `relay` answers
     /// its request when its output ends.
     fn send(_: *Server, session: *Session, line: []const u8) void {
-        const stdin = session.child.stdin.?;
+        const stdin = session.stdin.?;
         iog.fileWriteAll(stdin, line) catch |err| return std.log.warn("acp: a session does not read: {s}", .{@errorName(err)});
         iog.fileWriteAll(stdin, "\n") catch |err| std.log.warn("acp: a session does not read: {s}", .{@errorName(err)});
     }
@@ -584,10 +597,7 @@ const Server = struct {
     /// is killed.
     fn stop(self: *Server) void {
         const io = iog.get();
-        for (self.sessions.items) |session| if (session.child.stdin) |stdin| {
-            stdin.close(io);
-            session.child.stdin = null;
-        };
+        for (self.sessions.items) |session| session.closeStdin();
         if (!self.waitOver(self.launch.stop_ms)) {
             self.mu.lockUncancelable(io);
             for (self.sessions.items) |session| if (!session.over) {
@@ -1087,6 +1097,36 @@ test "PZZ-18 set_mode gives no more than the limit, and says why" {
     try testing.expectEqual(core.permission.Mode.ask, core.permission.current());
     try testing.expect(try setMode(arena, "accept-edits", .accept_edits, "") == null);
     try testing.expectEqual(core.permission.Mode.accept_edits, core.permission.current());
+}
+
+/// A client that says its lines at once and leaves after `wait_ns`.
+const Leaving = struct {
+    reader: std.Io.Reader = .{ .vtable = &.{ .stream = stream }, .buffer = &.{}, .seek = 0, .end = 0 },
+    text: []const u8,
+    wait_ns: u64,
+
+    fn stream(reader: *std.Io.Reader, out: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const self: *Leaving = @fieldParentPtr("reader", reader);
+        if (self.text.len == 0) {
+            iog.sleepNs(self.wait_ns) catch {};
+            return error.EndOfStream;
+        }
+        const n = try out.write(limit.slice(@constCast(self.text)));
+        self.text = self.text[n..];
+        return n;
+    }
+};
+
+test "PZZ-18 a session that dies just as the client leaves does not take pz with it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    // The client leaves a little later each time, so that some of them meet the end of the process.
+    for (0..400) |round| {
+        var client: Leaving = .{ .text = script_new, .wait_ns = round * 5 * std.time.ns_per_us };
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try serve(testing.allocator, &client.reader, &out.writer, .{ .exe = "/bin/true", .args = &.{}, .images = true });
+        try testing.expect(std.mem.endsWith(u8, out.written(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"The session's process ended. Its stderr says more.\"}}\n"));
+    }
 }
 
 fn expectPrompt(params: []const u8, images: bool, want: []const u8) !void {
