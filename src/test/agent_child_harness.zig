@@ -87,6 +87,8 @@ pub fn main(init: std.process.Init) !void {
             .hello => {},
             .run => |run| {
                 if (mode == .scripted) {
+                    // Work that is not committed yet when the child ends.
+                    if (std.mem.indexOf(u8, run.prompt, "WRITE") != null) try iog.writeFile(iog.cwd(), shared_file, run.prompt);
                     if (std.mem.indexOf(u8, run.prompt, "DIE") != null) return;
                     if (std.mem.indexOf(u8, run.prompt, "HANG") != null) continue;
                     if (std.mem.indexOf(u8, run.prompt, "REFUSE") != null or std.mem.endsWith(u8, run.model orelse "", "/refuses")) {

@@ -1379,3 +1379,311 @@ test "PZZ-24 a long list of files and commits is cut in the answer and counted" 
     try std.testing.expect(std.mem.indexOf(u8, text, " and 4900 more") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, " and 250 more") != null);
 }
+
+// ---------------------------------------------------------------------------
+// PZZ-25: how a worktree ends. Work stays and is listed however its child
+// ended, a worktree without work goes, and a refusal or a gap is said in words.
+// ---------------------------------------------------------------------------
+
+/// Waits until the file is there. The child writes it, so the child works.
+fn waitForFile(path: []const u8) !void {
+    var waited: usize = 0;
+    while (!iog.pathExistsAbsolute(path)) : (waited += 1) {
+        if (waited == 2000) return error.ChildWroteNothing;
+        iog.sleepNs(10 * std.time.ns_per_ms) catch {};
+    }
+}
+
+/// What `/worktree-list` says in `root`.
+fn worktreeList(alloc: std.mem.Allocator, root: []const u8) ![]u8 {
+    const worktree = @import("worktree.zig");
+    var host = worktree.Host.init(alloc, worktree.system_runner);
+    defer host.deinit();
+    var repo = try worktree.openAt(&host, root);
+    defer repo.deinit();
+    const reply = try worktree.runIn(alloc, &host, &repo, .worktree_list, "");
+    errdefer alloc.free(reply.text);
+    try std.testing.expect(reply.ok);
+    return reply.text;
+}
+
+fn expectHas(text: []const u8, part: []const u8) !void {
+    errdefer std.debug.print("no \"{s}\" in:\n{s}\n", .{ part, text });
+    try std.testing.expect(std.mem.indexOf(u8, text, part) != null);
+}
+
+/// The folder `.worktrees/<id>` of a fixture, and the file a child left there.
+const Left = struct {
+    dir: []u8,
+    file: []u8,
+
+    fn init(kids: *Kids, id: []const u8) !Left {
+        const dir = try std.fmt.allocPrint(kids.a, "{s}/.worktrees/{s}", .{ kids.root, id });
+        errdefer kids.a.free(dir);
+        return .{ .dir = dir, .file = try std.fmt.allocPrint(kids.a, "{s}/shared.txt", .{dir}) };
+    }
+
+    fn deinit(self: Left, kids: *Kids) void {
+        kids.a.free(self.dir);
+        kids.a.free(self.file);
+    }
+
+    /// The work is on disk as the child wrote it, and `/worktree-list` has it.
+    fn expectKept(self: Left, kids: *Kids, content: []const u8) !void {
+        const got = try readFixture(kids.a, self.file);
+        defer kids.a.free(got);
+        try std.testing.expectEqualStrings(content, got);
+        const listed = try worktreeList(kids.a, kids.root);
+        defer kids.a.free(listed);
+        try expectHas(listed, self.dir);
+    }
+
+    fn expectGone(self: Left, kids: *Kids) !void {
+        try std.testing.expect(!iog.pathExistsAbsolute(self.dir));
+        const listed = try worktreeList(kids.a, kids.root);
+        defer kids.a.free(listed);
+        try std.testing.expect(std.mem.indexOf(u8, listed, self.dir) == null);
+        try kids.expectGit(&Kids.kid_branches, "");
+    }
+};
+
+test "PZZ-25 an aborted child's work stays and is listed, and a clean worktree is removed" {
+    const Turn = struct {
+        fn work(kids: *Kids, json: []const u8, cancel: *CancelFlag, out: *anyerror!plugin.Outcome) void {
+            out.* = call(kids, json, cancel);
+        }
+        fn call(kids: *Kids, json: []const u8, cancel: *CancelFlag) !plugin.Outcome {
+            var args = try std.json.parseFromSlice(std.json.Value, kids.a, json, .{});
+            defer args.deinit();
+            var ctx: plugin.Ctx = .{ .alloc = kids.a, .subagents = &kids.run, .cancel = &cancel.cancel_src };
+            return subagents.executeSubagent(&ctx, args.value);
+        }
+    };
+    const How = enum { esc, stop, quit };
+    for ([_]How{ .esc, .stop, .quit }) |how| for ([_]bool{ true, false }) |writes| {
+        var kids: Kids = undefined;
+        try kids.init(.scripted);
+        defer kids.deinit();
+        const left = try Left.init(&kids, "subagent-1");
+        defer left.deinit(&kids);
+        const task: []const u8 = if (writes) "WRITE HANG" else "HANG";
+        const json = try std.fmt.allocPrint(kids.a, "{{\"agent\":\"scout\",\"task\":\"{s}\",\"worktree\":true,\"async\":{}}}", .{ task, how != .esc });
+        defer kids.a.free(json);
+
+        const text = switch (how) {
+            // Esc in the turn that waits for the agent.
+            .esc => blk: {
+                var cancel = CancelFlag{};
+                var out: anyerror!plugin.Outcome = undefined;
+                const thread = try std.Thread.spawn(.{}, Turn.work, .{ &kids, json, &cancel, &out });
+                const wrote = waitForFile(if (writes) left.file else left.dir);
+                cancel.canceled.store(true, .release);
+                thread.join();
+                const got = try out;
+                errdefer got.deinit(kids.a);
+                try wrote;
+                try std.testing.expect(got.is_err);
+                try expectHas(got.text, "was stopped before it answered");
+                break :blk got;
+            },
+            .stop, .quit => blk: {
+                var started = try callTool(kids.a, &kids.run, json);
+                defer started.deinit(kids.a);
+                try std.testing.expect(!started.is_err);
+                if (writes) try waitForFile(left.file);
+                if (how == .stop) try kids.run.stop("subagent-1") else kids.run.stopAndJoin();
+                const got = try callWait(kids.a, &kids.run, "{\"id\":\"subagent-1\",\"timeoutMs\":30000}");
+                errdefer got.deinit(kids.a);
+                try expectHas(got.text, "scout [subagent-1] canceled");
+                break :blk got;
+            },
+        };
+        var got = text;
+        defer got.deinit(kids.a);
+        errdefer std.debug.print("after {s}, {s}:\n{s}\n", .{ @tagName(how), task, got.text });
+        try expectHas(got.text, left.dir);
+        if (writes) {
+            try expectHas(got.text, "\nWorktree kept: it has changes (nothing was merged).\nCommits: none\nFiles: shared.txt");
+            try left.expectKept(&kids, task);
+        } else {
+            try expectHas(got.text, "\nWorktree removed: it had no changes.");
+            try left.expectGone(&kids);
+        }
+    };
+}
+
+test "PZZ-25 a crashed child's work stays and is listed, and a clean worktree is removed" {
+    var kids: Kids = undefined;
+    try kids.init(.scripted);
+    defer kids.deinit();
+    const clean = try Left.init(&kids, "subagent-1");
+    defer clean.deinit(&kids);
+    var nothing = try callTool(kids.a, &kids.run, "{\"agent\":\"scout\",\"task\":\"DIE\",\"worktree\":true}");
+    defer nothing.deinit(kids.a);
+    try std.testing.expect(nothing.is_err);
+    try expectHas(nothing.text, "child_exited");
+    try expectHas(nothing.text, "\nWorktree removed: it had no changes.");
+    try clean.expectGone(&kids);
+
+    const dirty = try Left.init(&kids, "subagent-2");
+    defer dirty.deinit(&kids);
+    var got = try callTool(kids.a, &kids.run, "{\"agent\":\"scout\",\"task\":\"WRITE DIE\",\"worktree\":true}");
+    defer got.deinit(kids.a);
+    try std.testing.expect(got.is_err);
+    try expectHas(got.text, "child_exited");
+    try expectHas(got.text, "\nWorktree kept: it has changes (nothing was merged).\nCommits: none\nFiles: shared.txt");
+    try dirty.expectKept(&kids, "WRITE DIE");
+}
+
+test "PZZ-25 what a killed pz leaves is listed by the next session, which works beside it" {
+    const worktree = @import("worktree.zig");
+    var kids: Kids = undefined;
+    try kids.init(.scripted);
+    defer kids.deinit();
+    const left = try Left.init(&kids, "subagent-1");
+    defer left.deinit(&kids);
+    var started = try callTool(kids.a, &kids.run, "{\"agent\":\"scout\",\"task\":\"WRITE HANG\",\"worktree\":true,\"async\":true}");
+    defer started.deinit(kids.a);
+    try std.testing.expect(!started.is_err);
+    try waitForFile(left.file);
+
+    // Nothing has settled: the repository is as a killed pz leaves it. The next
+    // session knows only what is on disk.
+    try left.expectKept(&kids, "WRITE HANG");
+    var next = subagents.Run.init(kids.a, kids.harness.spawner(), policy_hash);
+    defer next.deinit();
+    next.workdir = kids.root;
+    try kids.dirs.useFor(&next, &.{"scout"});
+    var got = try callTool(kids.a, &next, "{\"agent\":\"scout\",\"task\":\"SAY:done\",\"worktree\":true}");
+    defer got.deinit(kids.a);
+    try std.testing.expect(!got.is_err);
+    try expectHas(got.text, "done\n\nWorktree: subagent-1-2 (");
+    try expectHas(got.text, "\nWorktree removed: it had no changes.");
+    try left.expectKept(&kids, "WRITE HANG");
+
+    // The person cannot remove it by mistake either.
+    var host = worktree.Host.init(kids.a, worktree.system_runner);
+    defer host.deinit();
+    var repo = try worktree.openAt(&host, kids.root);
+    defer repo.deinit();
+    const refused = try worktree.runIn(kids.a, &host, &repo, .worktree_destroy, "subagent-1");
+    defer kids.a.free(refused.text);
+    try std.testing.expect(!refused.ok);
+    try expectHas(refused.text, "has 1 uncommitted change(s)");
+    try left.expectKept(&kids, "WRITE HANG");
+}
+
+test "PZZ-25 worktree: true outside a git repository is refused in plain words and starts nothing" {
+    const a = std.testing.allocator;
+    // The test directory lies in pz's own repository, so this one does not.
+    var env = try iog.environMap(a);
+    defer env.deinit();
+    const base = env.get("TMPDIR") orelse env.get("TEMP") orelse "/tmp";
+    var seed: [8]u8 = undefined;
+    iog.randomBytes(&seed);
+    const dir = try std.fmt.allocPrint(a, "{s}/pz-no-repo-{x}", .{ base, std.mem.readInt(u64, &seed, .little) });
+    defer a.free(dir);
+    try iog.makePath(iog.cwd(), dir);
+    defer std.Io.Dir.cwd().deleteTree(iog.get(), dir) catch {};
+
+    var kids: Kids = undefined;
+    try kids.init(.echo);
+    defer kids.deinit();
+    kids.run.workdir = dir;
+    for ([_][]const u8{
+        "{\"agent\":\"scout\",\"task\":\"x\",\"worktree\":true}",
+        "{\"agent\":\"scout\",\"task\":\"x\",\"worktree\":true,\"async\":true}",
+    }) |json| {
+        var got = try callTool(a, &kids.run, json);
+        defer got.deinit(a);
+        try std.testing.expect(got.is_err);
+        try std.testing.expectEqualStrings("subagent: `worktree: true` was refused: not inside a git repository.", got.text);
+    }
+    try std.testing.expectEqual(@as(u64, 0), kids.run.spawnCount());
+    try std.testing.expect(!kids.harness.spawned());
+    var opened = try std.Io.Dir.openDirAbsolute(iog.get(), dir, .{ .iterate = true });
+    defer opened.close(iog.get());
+    var it = opened.iterate();
+    try std.testing.expect((try it.next(iog.get())) == null);
+
+    // Without the option the same agent runs there.
+    var plain = try callTool(a, &kids.run, "{\"agent\":\"scout\",\"task\":\"x\"}");
+    defer plain.deinit(a);
+    try std.testing.expectEqualStrings("echo:x", plain.text);
+}
+
+test "PZZ-25 the result says that the parent's uncommitted files are not in the worktree" {
+    var kids: Kids = undefined;
+    try kids.init(.edit);
+    defer kids.deinit();
+    // Git can be told to keep quiet about new files. They are missing all the same.
+    try gitRun(kids.a, kids.root, &.{ "git", "config", "status.showUntrackedFiles", "no" });
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = "base.txt", .data = "changed\n" });
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = "new.txt", .data = "new\n" });
+
+    var got = try callTool(kids.a, &kids.run, "{\"agent\":\"scout\",\"task\":\"w\",\"worktree\":true}");
+    defer got.deinit(kids.a);
+    try std.testing.expect(!got.is_err);
+    const line = "\nParent had 2 uncommitted path(s); those changes are not in the worktree.";
+    try expectHas(got.text, "\nFiles: shared.txt" ++ line);
+    try std.testing.expect(std.mem.endsWith(u8, got.text, line));
+    // And it is so: the child's copy has neither, and the parent still has both.
+    try kids.expectGit(&.{ "git", "-C", ".worktrees/subagent-1", "ls-files", "--cached", "--others" }, "base.txt\nshared.txt");
+    const copy = try std.fmt.allocPrint(kids.a, "{s}/.worktrees/subagent-1/base.txt", .{kids.root});
+    defer kids.a.free(copy);
+    const content = try readFixture(kids.a, copy);
+    defer kids.a.free(content);
+    try std.testing.expectEqualStrings("fixture\n", content);
+    try kids.expectGit(&.{ "git", "diff", "--name-only" }, "base.txt");
+
+    // A background agent says it too, where its answer is collected.
+    var started = try callTool(kids.a, &kids.run, "{\"agent\":\"scout\",\"task\":\"b\",\"worktree\":true,\"async\":true}");
+    defer started.deinit(kids.a);
+    var waited = try callWait(kids.a, &kids.run, "{\"id\":\"subagent-2\",\"timeoutMs\":30000}");
+    defer waited.deinit(kids.a);
+    try expectHas(waited.text, line);
+}
+
+test "PZZ-25 a kept worktree does not show in the parent's status and is not added with it" {
+    var kids: Kids = undefined;
+    try kids.init(.edit);
+    defer kids.deinit();
+    // The person's own rules stay, also without a line end after the last one.
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = ".git/info/exclude", .data = "*.mine" });
+    for (0..2) |_| {
+        var got = try callTool(kids.a, &kids.run, "{\"agent\":\"scout\",\"task\":\"w\",\"worktree\":true}");
+        defer got.deinit(kids.a);
+        try std.testing.expect(!got.is_err);
+        try expectHas(got.text, "\nWorktree kept: ");
+    }
+    try kids.expectGit(&.{ "git", "status", "--porcelain" }, "");
+    try gitRun(kids.a, kids.root, &.{ "git", "add", "-A" });
+    try kids.expectGit(&.{ "git", "diff", "--cached", "--name-only" }, "");
+    // The child's own new files are seen in its worktree.
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = ".worktrees/subagent-1/more.txt", .data = "x\n" });
+    try kids.expectGit(&.{ "git", "-C", ".worktrees/subagent-1", "status", "--porcelain" }, "?? more.txt");
+    // Something else the person keeps there is still theirs to add.
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = ".worktrees/notes.txt", .data = "x\n" });
+    try kids.expectGit(&.{ "git", "ls-files", "--others", "--exclude-standard" }, ".worktrees/notes.txt");
+    const path = try std.fmt.allocPrint(kids.a, "{s}/.git/info/exclude", .{kids.root});
+    defer kids.a.free(path);
+    const rules = try readFixture(kids.a, path);
+    defer kids.a.free(rules);
+    try std.testing.expectEqualStrings("*.mine\n/.worktrees/subagent-*/\n", rules);
+}
+
+test "PZZ-25 a repository that ignores the worktrees keeps its exclude file as it is" {
+    var kids: Kids = undefined;
+    try kids.init(.echo);
+    defer kids.deinit();
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = ".gitignore", .data = ".worktrees/\n" });
+    try kids.tmp.dir.writeFile(iog.get(), .{ .sub_path = ".git/info/exclude", .data = "*.mine\n" });
+    var got = try callTool(kids.a, &kids.run, "{\"agent\":\"scout\",\"task\":\"w\",\"worktree\":true}");
+    defer got.deinit(kids.a);
+    try std.testing.expect(!got.is_err);
+    const path = try std.fmt.allocPrint(kids.a, "{s}/.git/info/exclude", .{kids.root});
+    defer kids.a.free(path);
+    const rules = try readFixture(kids.a, path);
+    defer kids.a.free(rules);
+    try std.testing.expectEqualStrings("*.mine\n", rules);
+}

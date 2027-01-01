@@ -1465,6 +1465,7 @@ pub const Run = struct {
         defer host.deinit();
         var repo = try worktree.openAt(&host, self.workdir);
         defer repo.deinit();
+        try worktree.hide(&host, &repo, "subagent-");
         var buf: [64]u8 = undefined;
         for (1..max_names + 1) |n| {
             const name = (if (n == 1)

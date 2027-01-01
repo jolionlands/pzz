@@ -657,7 +657,7 @@ pub const ChildMode = enum {
 
     /// The prompt says what the child does, so that one workflow can have
     /// agents that answer, fail and hang: `SAY:<text to the end of the line>`,
-    /// `DIE`, `HANG`, `REFUSE` or a model `.../refuses` (its model takes no such request); anything else answers `model|thinking|exclude_tools`.
+    /// `DIE`, `HANG`, `WRITE` (leaves `shared.txt` uncommitted, before either of the two), `REFUSE` or a model `.../refuses` (its model takes no such request); anything else answers `model|thinking|exclude_tools`.
     scripted,
 
     /// The child exits when the run arrives, without a frame: the parent's

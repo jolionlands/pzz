@@ -799,11 +799,12 @@ pub const Child = struct {
     }
 };
 
-/// How many paths `git status --porcelain` reports in `dir`, skipping the
-/// worktree root pz owns: creating a worktree under the repository would
-/// otherwise count as an uncommitted change of the parent every time.
+/// How many paths of the parent are not committed, untracked files included
+/// whatever `status.showUntrackedFiles` says, skipping the worktree root pz
+/// owns: creating a worktree under the repository would otherwise count as an
+/// uncommitted change of the parent every time.
 fn parentChangedPaths(host: *Host, repo: *const Repo) Error!usize {
-    const ran = try git(host, repo.top, &.{ "status", "--porcelain" });
+    const ran = try git(host, repo.top, &.{ "status", "--porcelain", "--untracked-files=normal" });
     defer ran.deinit(host.alloc);
     if (!ran.ok()) {
         try host.remember(ran.stderr);
@@ -835,6 +836,55 @@ fn parentChangedPaths(host: *Host, repo: *const Repo) Error!usize {
         count += 1;
     }
     return count;
+}
+
+/// Keeps the child worktrees whose names start with `start` out of
+/// the repository they lie in: they would show as untracked there, `git add
+/// -A` would commit each one as a submodule, and a search would find every
+/// file again in every copy. The rule goes into `.git/info/exclude`, which is
+/// never committed. A repository that ignores them already stays as it is.
+pub fn hide(host: *Host, repo: *const Repo, start: []const u8) Error!void {
+    const probe = std.fmt.allocPrint(host.alloc, "{s}/{s}/{s}1/", .{ stripTrailing(repo.root_dir), stripTrailing(repo.dir), start }) catch return error.OutOfMemory;
+    defer host.alloc.free(probe);
+    const ran = try git(host, repo.root_dir, &.{ "check-ignore", "-q", "--", probe });
+    defer ran.deinit(host.alloc);
+    // 0 is ignored, 1 is not, and 128 is a path in no working tree.
+    if (ran.code != 1) return;
+
+    var rule: std.ArrayListUnmanaged(u8) = .empty;
+    defer rule.deinit(host.alloc);
+    try rule.append(host.alloc, '/');
+    for (stripTrailing(repo.dir)) |c| switch (c) {
+        '*', '?', '[' => try rule.appendSlice(host.alloc, &.{ '\\', c }),
+        '\\' => try rule.append(host.alloc, '/'),
+        else => try rule.append(host.alloc, c),
+    };
+    try rule.print(host.alloc, "/{s}*/", .{start});
+    addRule(host.alloc, repo.common_dir, rule.items) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        try host.remember("cannot write .git/info/exclude");
+        return error.GitFailed;
+    };
+}
+
+/// Adds one line to `info/exclude`, once. What is in the file is not touched.
+fn addRule(alloc: Allocator, common_dir: []const u8, rule: []const u8) !void {
+    const dir = try std.fmt.allocPrint(alloc, "{s}/info", .{stripTrailing(common_dir)});
+    defer alloc.free(dir);
+    // A repository made without git's template has no `info`.
+    try iog.makePath(iog.cwd(), dir);
+    const path = try std.fmt.allocPrint(alloc, "{s}/exclude", .{dir});
+    defer alloc.free(path);
+    const file = try iog.createFileAbsolute(path, .{ .truncate = false, .read = true });
+    defer iog.close(file);
+    const old = try iog.readFileAllocHandle(alloc, file, 1024 * 1024);
+    defer alloc.free(old);
+    var lines = std.mem.tokenizeAny(u8, old, "\r\n");
+    while (lines.next()) |line| if (std.mem.eql(u8, line, rule)) return;
+    const gap: []const u8 = if (old.len == 0 or old[old.len - 1] == '\n') "" else "\n";
+    const text = try std.mem.concat(alloc, u8, &.{ gap, rule, "\n" });
+    defer alloc.free(text);
+    try file.writePositionalAll(iog.get(), text, old.len);
 }
 
 /// Make a worktree for a child agent: a new branch from the parent's HEAD.
