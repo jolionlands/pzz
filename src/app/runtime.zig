@@ -12763,7 +12763,7 @@ fn runRpc(
         }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
         // A command can start agents without a turn before it.
-        if (tools_rt.subagents) |agents| try setAgentsModel(agents, tctx.native_route, provider_label, model);
+        if (tools_rt.subagents) |agents| try setAgentsModel(agents, ts.tctx.native_route, provider_label, model);
 
         const RpcCmd = enum { history, settings, export_html, bash, abort_bash, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
