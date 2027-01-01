@@ -8,7 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - `pz --mode acp` makes pz an agent of the Agent Client Protocol (version 1), which editors such as Zed speak. You get the model's words and thoughts, each tool call with its result, and the context and cost of the session.
 - Each session works in the folder the editor names, with that folder's settings, and several can work at once. Cancel stops the model and its tools, and so does closing the editor.
-- Not yet: asking the editor for permission, opening an old session from the editor, and the MCP servers the editor names. See `docs/acp-mode.md`.
+- pz asks the editor for permission: when the permission mode asks, for an MCP tool nobody has approved, and for a plugin tool that confirms first. You allow the call once, allow the same one for the session, or reject it. "The same one" is the same command, the same file, or the same tool with the same arguments.
+- The editor shows the three permission modes and switches between them, also while a turn runs. Without a setting the mode is `full`, as everywhere else.
+- No answer within ten minutes is a no (`rpcUiTimeoutMs`). Cancel and closing the editor end an open question with its turn.
+- Not yet: opening an old session from the editor, and the MCP servers the editor names. See `docs/acp-mode.md`.
 
 ### Permission modes
 

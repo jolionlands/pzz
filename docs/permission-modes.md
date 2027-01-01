@@ -100,7 +100,9 @@ Several calls at once are asked about one after the other. When you deny one, th
 model reads that you did, and goes on.
 
 In `--mode rpc` with a Pi profile the client gets the question as an
-`extension_ui_request` (see [RPC mode](rpc-mode.md)).
+`extension_ui_request` (see [RPC mode](rpc-mode.md)). In `--mode acp` the client
+gets it as a `session/request_permission`, can allow the same call for the whole
+session, and can change the mode (see [ACP mode](acp-mode.md#permissions)).
 
 Print mode, JSON mode, native RPC mode and agents have nobody to ask. The call is refused, and
 the model reads the mode and the reason. No key changes the mode there, and no
