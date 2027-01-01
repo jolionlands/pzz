@@ -27,7 +27,9 @@ collapsed. Ctrl+O expands it.
 The **footer** has two lines. The first carries the working directory and the
 git branch, if there is one. The second carries the token counts, the cost,
 the context gauge, the background job counters, the turn count, and the model
-and the provider on the right.
+and the provider on the right. It starts with the
+[permission mode](permission-modes.md#in-the-terminal) when pz asks about
+something, or when you have switched the mode with Alt+A.
 
 ## The startup screen
 

@@ -129,6 +129,7 @@ and bare substrings.
 -xt, --exclude-tools <LIST>
 -nt, --no-tools
 -nbt, --no-builtin-tools
+    --permission-mode <ask|accept-edits|full>
 ```
 
 The names are `read`, `write`, `bash`, `edit`, `grep`, `find`, `ls`, `agent`,
@@ -136,6 +137,10 @@ The names are `read`, `write`, `bash`, `edit`, `grep`, `find`, `ls`, `agent`,
 named ones, `--exclude-tools` disables them, `--no-tools` disables all of them,
 and `--no-builtin-tools` disables the built-ins while leaving the tools that
 are not built in (the MCP tools) alone.
+
+`--permission-mode` says which calls pz asks you about first. The default is
+`full`: none. In the terminal Alt+A switches it. See
+[Permission modes](permission-modes.md).
 
 The help text lists nine of the eleven names. The two it omits, `agent` and
 `web`, are accepted.

@@ -15,6 +15,7 @@ executable you can copy onto a locked-down machine.
 - [Settings](settings.md) - the global and project settings files.
 - [Providers](providers.md) - the built-in providers and how to authenticate.
 - [Security](security.md) - project trust, policy, sandboxing, and the audit trail.
+- [Permission modes](permission-modes.md) - what pz asks you about before it does it.
 
 ## Configuration
 

@@ -3,6 +3,7 @@ const std = @import("std");
 const hubnames = @import("names.zig");
 const iog = @import("iog");
 const policy = @import("policy.zig");
+const permission = @import("permission.zig");
 const providers = @import("providers.zig");
 const Deadline = @import("providers/deadline.zig").Deadline;
 pub const RequestClock = @import("providers/deadline.zig").RequestClock;
@@ -1086,6 +1087,10 @@ pub const Opts = struct {
     /// A Pi profile run: send raw user/tool text without the prompt guard, skip approvals,
     /// and record missing stop events (the Pi request writer groups by response).
     pi_turns: bool = false,
+    /// The permission mode (`permission.zig`). The default, `full`, asks nothing
+    /// of its own: a Pi run asks nothing, a native one what it always asked.
+    /// Under the other modes the mode alone decides, in both.
+    permission: permission.Policy = .{},
     /// Pi's `settings.images.blockImages` (`core/settings-manager.js:1045`
     /// `getBlockImages()`), read again for every request: the SDK's
     /// `convertToLlm` wrapper checks it each time (`core/sdk.js:165`, "Check
@@ -1159,10 +1164,30 @@ pub const Approver = struct {
 
     pub const Vt = struct {
         check: *const fn (self: *Approver, key: CmdCache.Key, cached: bool) anyerror!void,
+        /// The question of a permission mode. The answer is for this one call.
+        /// Null is an approver that cannot put it to anybody.
+        ask: ?*const fn (self: *Approver, question: []const u8) anyerror!void = null,
     };
 
     pub fn check(self: *Approver, key: CmdCache.Key, cached: bool) !void {
         return self.vt.check(self, key, cached);
+    }
+
+    /// `ApprovalDenied` when the person did not say yes, `ApprovalRequired`
+    /// when there is nobody to ask.
+    pub fn ask(self: *Approver, question: []const u8) !void {
+        const f = self.vt.ask orelse return error.ApprovalRequired;
+        return f(self, question);
+    }
+
+    pub fn BindAsk(comptime T: type, comptime check_fn: fn (*T, CmdCache.Key, bool) anyerror!void, comptime ask_fn: fn (*T, []const u8) anyerror!void) type {
+        return struct {
+            pub const vt = Vt{ .check = Bind(T, check_fn).vt.check, .ask = askFn };
+            fn askFn(a: *Approver, question: []const u8) anyerror!void {
+                const self: *T = @fieldParentPtr("approver", a);
+                return ask_fn(self, question);
+            }
+        };
     }
 
     pub fn Bind(comptime T: type, comptime check_fn: fn (*T, CmdCache.Key, bool) anyerror!void) type {
@@ -4148,7 +4173,10 @@ fn runToolInner(opts: Opts, tc: providers.ToolCall, structured_out: ?*?[]const u
         };
     }
 
-    noteApproval(opts, entry.kind, entry.spec.destructive, tc, authority_args) catch |approval_err| switch (approval_err) {
+    const rule = opts.permission.now();
+    if (rule.mode != .full) {
+        if (try modeRefusal(opts, rule, tc, authority_args)) |text| return piThrownResultOwned(opts.alloc, tc.id, text, opts.pi_turns);
+    } else noteApproval(opts, entry.kind, entry.spec.destructive, tc, authority_args) catch |approval_err| switch (approval_err) {
         error.ApprovalRequired, error.ApprovalDenied => {
             const summary = try approvalSummaryAlloc(opts.alloc, entry.kind, authority_args);
             defer opts.alloc.free(summary);
@@ -4532,6 +4560,52 @@ fn noteApproval(
     if (cached) return;
     const approver = opts.approver orelse return error.ApprovalRequired;
     try approver.check(key, false);
+}
+
+/// Puts the call to the person when the permission mode wants that. Null when it
+/// may run, else what the model reads in place of a result.
+fn modeRefusal(opts: Opts, rule: permission.Policy, tc: providers.ToolCall, args: tools.Call.Args) !?[]const u8 {
+    const a = opts.alloc;
+    if (!rule.asks(a, args)) return null;
+    const summary = try modeSummaryAlloc(a, tc, args);
+    defer a.free(summary);
+    const question = try rule.questionAlloc(a, args, summary);
+    defer a.free(question);
+    (if (opts.approver) |approver| approver.ask(question) else error.ApprovalRequired) catch |err| switch (err) {
+        error.ApprovalDenied => return try permission.deniedText(a, rule.mode, summary),
+        error.ApprovalRequired => {
+            const where = try rule.describe(a);
+            defer a.free(where);
+            return try permission.refusalText(a, where, summary);
+        },
+        // The turn was stopped while the question waited.
+        error.Canceled => {
+            if (!isCanceled(opts)) return err;
+            return try a.dupe(u8, "Operation aborted");
+        },
+        else => return err,
+    };
+    return null;
+}
+
+/// The bytes of a call's arguments a question shows. A command and a path are
+/// always shown whole.
+const max_question_args: usize = 1000;
+
+/// What the call does, with everything a person needs to judge it: the whole
+/// command, the file an edit really opens, or the tool and its arguments.
+fn modeSummaryAlloc(a: std.mem.Allocator, tc: providers.ToolCall, args: tools.Call.Args) ![]u8 {
+    switch (args) {
+        .bash => |call| return std.fmt.allocPrint(a, "{s} `{s}`", .{ tc.name, call.cmd }),
+        .edit => |call| return std.fmt.allocPrint(a, "edit {s}", .{if (call.pi) |pi| pi.abs else call.path}),
+        .write => |call| return std.fmt.allocPrint(a, "write {s}", .{if (call.pi) |pi| pi.abs else call.path}),
+        else => {},
+    }
+    const text = std.mem.trim(u8, tc.args, " \t\r\n");
+    var end = @min(text.len, max_question_args);
+    while (end < text.len and end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
+    if (end == text.len) return std.fmt.allocPrint(a, "{s} {s}", .{ tc.name, text });
+    return std.fmt.allocPrint(a, "{s} {s}… ({d} more bytes)", .{ tc.name, text[0..end], text.len - end });
 }
 
 pub fn approvalSummaryAlloc(

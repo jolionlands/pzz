@@ -6070,6 +6070,16 @@ fn execWithIoTuiHooksOwned(
     if (publish_session) blackhole_cmd.setEnabled(run_cmd.profile != null and
         if (run_cmd.profile) |*profile| plugin_enable.commandPackageEnabled(profile, blackhole_cmd.package_name, .{ .no_extensions = run_cmd.no_extensions }) else false);
     if (publish_session) blackhole_cmd.setAgentDir(if (run_cmd.profile) |*profile| profile.profile_dir else null);
+    // The mode of this session, for its turns and for every agent it starts. A
+    // run inside this one, as the watchdog's review, keeps the session's.
+    const permission_before = core.permission.current();
+    defer if (publish_session) core.permission.setCurrent(permission_before);
+    if (publish_session) {
+        const configured = core.permission.effective(run_cmd.cfg.permission_flag, run_cmd.cfg.permission_mode);
+        // Another project in this process: its settings do not lift a mode the
+        // person lowered with the key.
+        core.permission.setCurrent(if (run_cmd.project_switch) |projects| projects.startMode(configured) else configured);
+    }
     if (run_cmd.worktree) |name| {
         const entered = try core_worktree.enter(alloc, name);
         alloc.free(entered);
@@ -7312,6 +7322,7 @@ fn runPrint(
         .messages = if (audit_hooks.watchdog_messages) |bridge| bridge.source() else null,
         .tool_execution_sequential = audit_hooks.run_hooks.tool_execution_sequential,
         .pi_turns = run_cmd.profile != null,
+        .permission = .{ .mode = core.permission.current(), .root = turn.cwd, .profile_dir = if (run_cmd.profile) |*profile| profile.profile_dir else null },
         .pi_keep_failed = pi_keep_failed,
         .pi_retry = run_cmd.pi_retry,
         .sleeper = &print_sleeper.sleeper,
@@ -7384,10 +7395,12 @@ const ApprovalAnswer = struct {
 };
 
 const HookApprover = struct {
-    approver: core.loop.Approver = .{ .vt = &core.loop.Approver.Bind(@This(), @This().check).vt },
+    approver: core.loop.Approver = .{ .vt = &core.loop.Approver.BindAsk(@This(), @This().check, @This().ask).vt },
     alloc: std.mem.Allocator,
     hook: *core.tools.builtin.AskHook,
     cache: *core.loop.CmdCache,
+    /// Tools of one batch ask from threads of their own: one question at a time.
+    mu: std.Io.Mutex = .init,
 
     fn check(self: *@This(), key: core.loop.CmdCache.Key, cached: bool) !void {
         if (cached) return;
@@ -7400,7 +7413,30 @@ const HookApprover = struct {
             .{summary},
         );
         defer self.alloc.free(question);
+        if (!try self.approved(question)) return error.ApprovalDenied;
+        try self.cache.add(key);
+    }
 
+    /// A permission mode asks (`core/permission.zig`). The answer is for this
+    /// call alone, so nothing goes into the cache.
+    fn ask(self: *@This(), question: []const u8) !void {
+        try self.mu.lock(iog.get());
+        defer self.mu.unlock(iog.get());
+        const yes = while (true) {
+            break self.approved(question) catch |err| switch (err) {
+                // Another tool's question is on the screen. When the turn is
+                // stopped the hook says so, and the wait ends.
+                error.AlreadyRunning => {
+                    try iog.sleepNs(20 * std.time.ns_per_ms);
+                    continue;
+                },
+                else => return err,
+            };
+        };
+        if (!yes) return error.ApprovalDenied;
+    }
+
+    fn approved(self: *@This(), question: []const u8) !bool {
         const options = [_]core.tools.Call.AskArgs.Option{
             .{ .label = "Approve" },
             .{ .label = "Deny" },
@@ -7424,10 +7460,8 @@ const HookApprover = struct {
         });
         defer parsed.deinit();
 
-        if (parsed.value.cancelled) return error.ApprovalDenied;
-        if (parsed.value.answers.len == 0) return error.ApprovalDenied;
-        if (parsed.value.answers[0].index != 0) return error.ApprovalDenied;
-        try self.cache.add(key);
+        if (parsed.value.cancelled or parsed.value.answers.len == 0) return false;
+        return parsed.value.answers[0].index == 0;
     }
 };
 
@@ -7469,6 +7503,53 @@ const PluginConfirmCtx = struct {
         return .yes;
     }
 };
+
+test "PZZ-22 a mode's question waits for the screen, and a yes is not remembered" {
+    const alloc = std.testing.allocator;
+    const Stub = struct {
+        ask_hook: core.tools.builtin.AskHook = .{ .vt = &core.tools.builtin.AskHook.Bind(@This(), @This().run).vt },
+        answer: []const u8 = "{\"cancelled\":false,\"answers\":[{\"id\":\"approve\",\"answer\":\"Approve\",\"index\":0}]}",
+        /// How often another tool's question is in the way first.
+        busy: usize = 0,
+        fail: ?anyerror = null,
+        asks: usize = 0,
+
+        fn run(self: *@This(), args: core.tools.Call.AskArgs) anyerror![]u8 {
+            if (self.busy != 0) {
+                self.busy -= 1;
+                return error.AlreadyRunning;
+            }
+            if (self.fail) |err| return err;
+            self.asks += 1;
+            const q = args.questions[0];
+            try std.testing.expectEqualStrings("Approval required", q.header);
+            try std.testing.expectEqualStrings("Run bash `ls`?", q.question);
+            try std.testing.expectEqualStrings("Approve", q.options[0].label);
+            try std.testing.expectEqualStrings("Deny", q.options[1].label);
+            try std.testing.expect(q.options.len == 2 and !q.allow_other);
+            return std.testing.allocator.dupe(u8, self.answer);
+        }
+    };
+    var stub: Stub = .{ .busy = 2 };
+    var cache = core.loop.CmdCache.init(alloc);
+    defer cache.deinit();
+    var impl = HookApprover{ .alloc = alloc, .hook = &stub.ask_hook, .cache = &cache };
+    try impl.approver.ask("Run bash `ls`?");
+    try impl.approver.ask("Run bash `ls`?");
+    try std.testing.expectEqual(@as(usize, 2), stub.asks);
+    try std.testing.expectEqual(@as(usize, 0), cache.count());
+    for ([_][]const u8{
+        "{\"cancelled\":false,\"answers\":[{\"id\":\"approve\",\"answer\":\"Deny\",\"index\":1}]}",
+        "{\"cancelled\":true,\"answers\":[]}",
+        "{\"cancelled\":false,\"answers\":[]}",
+    }) |answer| {
+        stub.answer = answer;
+        try std.testing.expectError(error.ApprovalDenied, impl.approver.ask("Run bash `ls`?"));
+    }
+    // A stopped turn is not an answer.
+    stub.fail = error.Canceled;
+    try std.testing.expectError(error.Canceled, impl.approver.ask("Run bash `ls`?"));
+}
 
 test "P14-CONFIRM the TUI approval overlay asks with the host and the remote command" {
     const alloc = std.testing.allocator;
@@ -8741,6 +8822,10 @@ fn runTui(
     try syncPlanUi(&ui, &tools_rt.plan);
     try syncGoalUi(&ui, &tools_rt.goal);
     ui.panels.private = core.model_tags.process.isOn();
+    // A run without a project to go to keeps the person's choice here.
+    var own_project: cli.ProjectSwitch = .{ .alloc = alloc };
+    const picked_mode = &(run_cmd.project_switch orelse &own_project).picked_mode;
+    ui.panels.permission = shownPermission(picked_mode.* != null);
 
     // Set terminal title (OSC 0): pi's `updateTerminalTitle` on a Pi-profile
     // run, pz's own cwd title natively. The helper skips a repeat, so this
@@ -9490,6 +9575,11 @@ fn runTui(
                     if (ui.ov == null and fleet_enabled and bindings.opensFleet(key)) {
                         const panel = try subagents_panels.openFleet(alloc, tools_rt.subagents, fleetControls(pol));
                         ui.ov = .{ .items = &.{}, .title = "Subagents", .kind = .subagents, .subagents = panel };
+                        try ui.draw(out);
+                        continue;
+                    }
+                    if (key == .alt_a and ui.ov == null) {
+                        try permissionKey(alloc, &ui, picked_mode, permissionCap(&run_cmd.cfg), if (tools_rt.subagents) |run| run.agentsRun() else false);
                         try ui.draw(out);
                         continue;
                     }
@@ -12807,10 +12897,12 @@ fn runRpc(
     try ts.init(alloc, home, &run_cmd, &sink_impl, &output_mutex, responder, in, out, provider, store, pol, tools_rt, audit_hooks, is_oauth, native_route, active_compaction);
     defer ts.deinit();
     const confirm_before = tools_rt.plugin_confirm;
+    var rpc_approver = HookApprover{ .alloc = alloc, .hook = &ts.ui.ask_hook, .cache = &ts.cmd_cache };
     if (run_cmd.profile != null) {
         tools_rt.ask_hook = &ts.ui.ask_hook;
         tools_rt.plugin_confirm = &ts.ui.confirm;
         ts.tctx.notices = ts.ui.notices();
+        ts.tctx.approver = &rpc_approver.approver;
     }
     defer if (run_cmd.profile != null) {
         tools_rt.ask_hook = null;
@@ -14284,6 +14376,40 @@ fn syncPlanUi(ui: *tui_harness.Ui, control: *core.plan_control.Control) !void {
     var state = try control.snapshot();
     defer state.deinit();
     try syncPlanStateUi(ui, &state);
+}
+
+/// The mode the footer names. Nobody who leaves the modes alone sees a word of
+/// them: `full` shows only once the person has used the key.
+fn shownPermission(picked: bool) ?core.permission.Mode {
+    const mode = core.permission.current();
+    return if (mode != .full or picked) mode else null;
+}
+
+/// The most the key may give, and why. A policy that locks the command line
+/// refuses `--permission-mode`, so the key does not reach past the settings.
+const PermissionCap = struct { mode: core.permission.Mode, why: []const u8 };
+
+fn permissionCap(cfg: *const config.Config) PermissionCap {
+    const own = core.permission.effective(cfg.permission_flag, cfg.permission_mode);
+    const parent = core.permission.limit();
+    if (cfg.policy_lock.cli and core.permission.rank(own) < core.permission.rank(parent))
+        return .{ .mode = own, .why = "a policy locks the command line" };
+    return .{ .mode = parent, .why = "the agent that started this one works in that mode" };
+}
+
+/// One press of the key. The mode counts from the next tool call, also in a turn
+/// that runs: the loop reads it before each one.
+fn permissionKey(alloc: std.mem.Allocator, ui: *tui_harness.Ui, picked: *?core.permission.Mode, cap: PermissionCap, agents: bool) !void {
+    const to = core.permission.step(core.permission.current(), cap.mode);
+    core.permission.setCurrent(to.mode);
+    picked.* = to.mode;
+    ui.panels.permission = shownPermission(true);
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    try out.writer.print("Permission mode: {s}, from the next tool call on.", .{core.permission.label(to.mode)});
+    if (to.kept_out != null) try out.writer.print(" It does not go above \"{s}\" here: {s}.", .{ core.permission.label(cap.mode), cap.why });
+    if (agents) try out.writer.writeAll(" Agents that run now keep the mode they started in.");
+    try ui.tr.piShowStatus(out.written());
 }
 
 /// The row above the editor while a goal is not reached.
@@ -20380,6 +20506,120 @@ test "UX10 pi-profile slash menu: Tab completes the command and closes the menu"
     // space, and the menu is closed.
     try std.testing.expectEqualStrings("/model ", driver.text_buf[0..driver.text_len]);
     try std.testing.expect(!driver.menu_after);
+}
+
+test "PZZ-23 the key switches the mode, and another project of the process does not raise it" {
+    const alloc = std.testing.allocator;
+    const Mode = core.permission.Mode;
+    const Driver = struct {
+        presses: usize,
+        pressed: usize = 0,
+        typed: bool = false,
+        start: ?Mode = null,
+        shown: ?Mode = null,
+        mode: Mode = .full,
+        status: [256]u8 = undefined,
+        status_len: usize = 0,
+        draft_ok: bool = false,
+
+        fn next(raw: *anyopaque, view: *const TuiTestView) tui_input.Event {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            if (!self.typed) {
+                self.typed = true;
+                self.start = view.ui.panels.permission;
+                return .{ .paste = "draft" };
+            }
+            if (self.pressed < self.presses) {
+                self.pressed += 1;
+                return .{ .key = .alt_a };
+            }
+            self.shown = view.ui.panels.permission;
+            self.mode = core.permission.current();
+            self.draft_ok = std.mem.eql(u8, view.ui.editorText(), "draft");
+            const blocks = view.ui.tr.blocks.items;
+            if (blocks.len != 0 and blocks[blocks.len - 1].pi_status) {
+                const text = blocks[blocks.len - 1].buf.items;
+                self.status_len = @min(text.len, self.status.len);
+                @memcpy(self.status[0..self.status_len], text[0..self.status_len]);
+            }
+            return .err;
+        }
+
+        fn scopeExit(_: *anyopaque, _: *const TuiTestView) void {}
+    };
+    const before = core.permission.current();
+    const from_next_call = ", from the next tool call on.";
+    const Visit = struct { setting: ?Mode, flag: ?Mode = null, locked: bool = false, start: ?Mode, presses: usize = 0, mode: Mode, shown: ?Mode, status: []const u8 = "" };
+    // One process each: the projects it goes to one after the other.
+    const processes = [_][]const Visit{
+        &.{
+            // Nobody touches the modes: nothing shows.
+            .{ .setting = null, .start = null, .mode = .full, .shown = null },
+            .{ .setting = .full, .start = null, .mode = .full, .shown = null },
+            .{ .setting = .accept_edits, .start = .accept_edits, .mode = .accept_edits, .shown = .accept_edits },
+            // The setting of the project before is no choice of the person.
+            .{ .setting = null, .start = null, .presses = 1, .mode = .ask, .shown = .ask, .status = "Permission mode: ask" ++ from_next_call },
+            // Lowered with the key: neither a setting nor a flag lifts it.
+            .{ .setting = .full, .start = .ask, .mode = .ask, .shown = .ask },
+            .{ .setting = .ask, .flag = .full, .start = .ask, .presses = 1, .mode = .accept_edits, .shown = .accept_edits, .status = "Permission mode: accept edits" ++ from_next_call },
+            .{ .setting = null, .start = .accept_edits, .presses = 1, .mode = .full, .shown = .full, .status = "Permission mode: full" ++ from_next_call },
+            // Raised with the key: that is for the project it was done in.
+            .{ .setting = .ask, .start = .ask, .mode = .ask, .shown = .ask },
+            .{ .setting = null, .start = .full, .mode = .full, .shown = .full },
+        },
+        // A policy that locks the command line locks the key too, upwards.
+        &.{.{ .setting = .accept_edits, .locked = true, .start = .accept_edits, .presses = 1, .mode = .ask, .shown = .ask, .status = "Permission mode: ask" ++ from_next_call ++ " It does not go above \"accept edits\" here: a policy locks the command line." }},
+    };
+    for (processes) |visits| {
+        var projects: cli.ProjectSwitch = .{ .alloc = alloc };
+        for (visits, 0..) |visit, at| {
+            errdefer std.debug.print("visit {d}: {any}\n", .{ at, visit });
+            var fixture = try UxPiFixture.init(alloc);
+            defer fixture.deinit(alloc);
+            var run = try fixture.run(alloc, null);
+            defer run.cfg.deinit(alloc);
+            defer run.profile.?.deinit();
+            run.project_switch = &projects;
+            run.cfg.permission_mode = visit.setting;
+            run.cfg.permission_flag = visit.flag;
+            run.cfg.policy_lock.cli = visit.locked;
+            var driver = Driver{ .presses = visit.presses };
+            const hooks: TuiTestHooks = .{ .context = &driver, .next_event = Driver.next, .scope_exit = Driver.scopeExit };
+            var input = std.Io.Reader.fixed("");
+            var output: std.Io.Writer.Allocating = .init(alloc);
+            defer output.deinit();
+            const sid = try execWithIoTuiHooks(alloc, run, &input, &output.writer, .{}, .{ .live = true, .raw_mode = false, .test_hooks = &hooks });
+            defer alloc.free(sid);
+            try std.testing.expectEqual(visit.start, driver.start);
+            try std.testing.expectEqual(visit.mode, driver.mode);
+            try std.testing.expectEqual(visit.shown, driver.shown);
+            try std.testing.expectEqualStrings(visit.status, driver.status[0..driver.status_len]);
+            try std.testing.expect(driver.draft_ok);
+            // The run gives the mode back when it ends.
+            try std.testing.expectEqual(before, core.permission.current());
+        }
+    }
+}
+
+test "PZZ-23 the key says what keeps the mode down and that running agents keep theirs" {
+    const alloc = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(alloc, 80, 24, "m", "p");
+    defer ui.deinit();
+    const before = core.permission.current();
+    defer core.permission.setCurrent(before);
+    core.permission.setCurrent(.ask);
+    var picked: ?core.permission.Mode = null;
+    const cap: PermissionCap = .{ .mode = .accept_edits, .why = permissionCap(&.{ .model = undefined, .provider = undefined, .session_dir = undefined, .mode = .tui }).why };
+    for ([_][]const u8{
+        "Permission mode: accept edits, from the next tool call on. Agents that run now keep the mode they started in.",
+        "Permission mode: ask, from the next tool call on. It does not go above \"accept edits\" here: the agent that started this one works in that mode. Agents that run now keep the mode they started in.",
+    }, [_]core.permission.Mode{ .accept_edits, .ask }) |text, mode| {
+        try permissionKey(alloc, &ui, &picked, cap, true);
+        try std.testing.expectEqualStrings(text, ui.tr.piStatusText().?);
+        try std.testing.expectEqual(mode, core.permission.current());
+        try std.testing.expectEqual(mode, picked.?);
+        try std.testing.expectEqual(mode, ui.panels.permission.?);
+    }
 }
 
 test "UX10 pi-profile slash menu: Enter completes the command and submits it" {
@@ -33295,6 +33535,12 @@ pub const TurnCtx = struct {
             .steering = if (self.pending) |queue| queue.source() else null,
             .tool_execution_sequential = self.audit_hooks.run_hooks.tool_execution_sequential,
             .pi_turns = self.pi_turns,
+            .permission = .{
+                .mode = core.permission.current(),
+                .root = turn.cwd,
+                .live = true,
+                .profile_dir = if (self.audit_hooks.profile_auth) |path| std.fs.path.dirname(path) else null,
+            },
             .pi_block_images = block_images.source(),
             .pi_keep_failed = self.pi_keep_failed,
             .pi_retry = self.pi_retry,

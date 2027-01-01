@@ -18,6 +18,7 @@ actually reports.
 | Toggle the tool output | Ctrl+O | Ctrl+O |
 | Toggle the thinking blocks | Ctrl+T | Ctrl+T |
 | Cycle the thinking level | Shift+Tab | Shift+Tab |
+| Cycle the [permission mode](permission-modes.md#in-the-terminal): ask, accept edits, full | Alt+A | Alt+A |
 | Queue a follow-up message | Ctrl+Q | Alt+Enter |
 | Restore the queued messages | Alt+Q | Alt+Up |
 | Copy the message to the clipboard | Ctrl+X | Ctrl+X |
@@ -37,6 +38,10 @@ Three of these differ on Windows for a reason:
   not survive the ConPTY key mapping. Ctrl+Q also works on POSIX.
 - **Paste an image from the clipboard** is Alt+V on Windows, because the
   terminal takes Ctrl+V for its own paste. Ctrl+V also works on POSIX.
+
+**Cycle the permission mode** works during a turn too, and counts from its next
+tool call. Like every Alt shortcut it needs the Option key to send Alt (Meta) in
+a macOS terminal. Start pz with `--permission-mode` where that is not possible.
 
 **Redo** has no Windows chord. Ctrl+Shift+Z needs a terminal that speaks the
 Kitty keyboard protocol, and pz does not advertise it when the terminal does

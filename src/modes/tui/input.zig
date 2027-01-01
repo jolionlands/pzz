@@ -1281,9 +1281,10 @@ pub const Reader = struct {
                 if (data.len > 2 and (data[1] == '[' or data[1] == 'O') and interruptsKey(data[2]))
                     break :sw self.abandon(2);
                 // Windows VT and classic terminals encode Alt as an ESC prefix.
-                // Uppercase here can mean Alt+Shift and must not start capture.
+                // Uppercase here can mean Alt+Shift and must not start capture
+                // or change the permission mode.
                 if (std.ascii.isLower(data[1])) {
-                    if (voiceAltKey(data[1])) |key| {
+                    if (altKey(data[1])) |key| {
                         self.pos += 2;
                         break :sw .{ .key = key };
                     }
@@ -2643,8 +2644,9 @@ fn mapModelCycleSeq(seq: []const u8) ?Event {
     return null;
 }
 
-fn voiceAltKey(cp: u21) ?editor.Key {
+fn altKey(cp: u21) ?editor.Key {
     return switch (cp) {
+        'a', 'A' => .alt_a,
         'm', 'M' => .alt_m,
         'i', 'I' => .alt_i,
         's', 'S' => .alt_s,
@@ -2694,7 +2696,7 @@ fn mapCsiParam(seq: []const u8) Event {
         for (digits) |ch| if (!std.ascii.isDigit(ch)) return .none;
         const cp = std.fmt.parseInt(u21, digits, 10) catch return .none;
         if (cp == 127) return .{ .key = .ctrl_w };
-        if (voiceAltKey(cp)) |key| return .{ .key = key };
+        if (altKey(cp)) |key| return .{ .key = key };
         return .none;
     }
     if (std.mem.eql(u8, seq, "27;5;45~")) return .{ .key = .ctrl_z };
@@ -2839,7 +2841,7 @@ fn parseKittyKey(params: []const u8) ?editor.Key {
     if (alt and !shift and !ctrl) {
         // Allow Caps Lock and Num Lock, but no other modifier with Alt.
         if (actual & 0x3f == 2) {
-            if (voiceAltKey(cp)) |key| return key;
+            if (altKey(cp)) |key| return key;
         }
         return switch (cp) {
             'b', 'B' => .alt_b,
@@ -3242,6 +3244,31 @@ test "VOICE-KEY split Alt shortcuts decode once and leave the draft intact" {
             try std.testing.expect(reader.parseOne() == null);
         }
     }
+}
+
+test "PZZ-23 Alt+A decodes in every encoding and leaves the draft, jump mode and yank alone" {
+    var ed = editor.Editor.initComposer(std.testing.allocator);
+    defer ed.deinit();
+    try ed.setText("draft");
+    ed.jump_mode = true;
+    for ([_][]const u8{ "\x1ba", "\x1b[97;3u", "\x1b[65;3:1u", "\x1b[97;195u", "\x1b[27;3;97~" }) |bytes| for (1..bytes.len) |split| {
+        var reader = Reader.init(invalid_test_fd);
+        defer reader.deinit();
+        reader.inject(bytes[0..split]);
+        try std.testing.expect(reader.parseOne() == null);
+        reader.inject(bytes[split..]);
+        const event = reader.parseOne() orelse return error.TestUnexpectedResult;
+        try expectKey(event, .alt_a);
+        try std.testing.expect((try ed.apply(event.key)) == .none);
+        try std.testing.expectEqualStrings("draft", ed.text());
+        try std.testing.expect(ed.jump_mode);
+    };
+    // Shift, another modifier, a key that is let go, and a paste are not it.
+    for ([_][]const u8{ "97;4u", "97;7u", "97;11u", "97;3:3u", "27;4;97~" }) |seq| try std.testing.expect(mapCsiParam(seq) == .none);
+    var reader = Reader.init(invalid_test_fd);
+    defer reader.deinit();
+    reader.inject("\x1b[200~\x1ba\x1b[201~");
+    try std.testing.expectEqualStrings("\x1ba", reader.parseOne().?.paste);
 }
 
 test "VOICE-KEY other modifiers, releases, physical Escape and pasted chords stay distinct" {

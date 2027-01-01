@@ -165,6 +165,7 @@ Every key of pz's own settings file, and what it means:
 | `syslog_transport` | `udp` or `tcp`. Defaults to `udp`. |
 | `syslog_buf_cap` | The forwarding buffer capacity. Defaults to 64. |
 | `mcpStart` | When the MCP servers start: `"lazy"` (the default) or `"eager"`. See below. |
+| `permissionMode` | What pz asks you about: `"ask"`, `"accept-edits"` or `"full"` (the default). A project's file can lower your mode and not raise it. `--permission-mode` wins, and Alt+A changes it for the running pz. See [Permission modes](permission-modes.md). |
 | `rpcUiTimeoutMs` | How long a question to the client of a `--mode rpc` run waits for its answer, in milliseconds. Defaults to 600000. `0` waits until the turn is aborted. See [RPC mode](rpc-mode.md#answering-the-questions-of-a-pi-session). |
 | `notify` | How pz tells you that a turn ended or that it needs an answer: `"auto"` (the default), `"bell"` or `"off"`. See below. |
 | `notifyAfterMs` | How long pz has to work before the end is worth telling, in milliseconds. Defaults to 10000. `0` tells every end. |

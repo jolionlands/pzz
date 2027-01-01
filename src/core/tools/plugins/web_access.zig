@@ -667,6 +667,7 @@ pub const get_search_content = plugin.Spec{
     .ext = .{ .package = package_name },
     .plan = false,
     .network = false,
+    .reads = .yes,
     .handler = runGetSearchContent,
 };
 

@@ -23,6 +23,7 @@ const pi_retry_settings = @import("pi_retry_settings.zig");
 const QueueModes = @import("pi_queue_modes.zig").Modes;
 const pi_image_settings = @import("pi_image_settings.zig");
 const pi_mode = @import("pi_mode.zig");
+const permission = @import("../core/permission.zig");
 const pi_context = @import("../core/pi_context.zig");
 const mcp_tool = @import("../core/tools/mcp_tool.zig");
 const profile_startup = @import("profile_startup.zig");
@@ -240,6 +241,9 @@ fn blankPaths() [Args.max_paths][]const u8 {
 pub const ProjectSwitch = struct {
     alloc: std.mem.Allocator,
     pending: ?Target = null,
+    /// The permission mode the person last picked with the key, in any project
+    /// of this process. Null when nobody used it.
+    picked_mode: ?permission.Mode = null,
 
     pub const Session = union(enum) { fresh, saved: []const u8 };
 
@@ -276,6 +280,12 @@ pub const ProjectSwitch = struct {
             },
         };
         self.pending = .{ .dir = dir, .session = owned };
+    }
+
+    /// The mode a project starts in: what its flag and settings say, but never
+    /// more than the person picked before. Raising it again takes the key.
+    pub fn startMode(self: *const ProjectSwitch, configured: permission.Mode) permission.Mode {
+        return permission.childMode(self.picked_mode orelse .full, configured);
     }
 
     pub fn take(self: *ProjectSwitch) ?Target {
@@ -2468,6 +2478,10 @@ pub const help_text =
     \\  -nt, --no-tools             Disable all tools
     \\      --plan                 Start in read-only Plan mode
     \\      --patch-mode <MODE>    Patch editing: auto, on or off (default: auto)
+    \\      --permission-mode <MODE>
+    \\                             What pz asks about: ask (every command and edit),
+    \\                             accept-edits (edits in the working folder run) or full
+    \\                             (default: full). Alt+A switches it in the terminal
     \\  -nbt, --no-builtin-tools    Disable the built-in tools (other tools stay enabled)
     \\  -e, --extension <PATH>      MCP server definition file or directory
     \\                             (can be used multiple times)

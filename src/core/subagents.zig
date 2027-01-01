@@ -1517,6 +1517,14 @@ pub const Run = struct {
         job.wt_error = host.alloc.dupe(u8, why) catch null;
     }
 
+    /// Whether any agent works now, also one the turn waits for.
+    pub fn agentsRun(self: *Run) bool {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        for (self.jobs.items) |job| if (!job.getState().terminal()) return true;
+        return false;
+    }
+
     /// Agents that still work and were started before the session was private.
     pub fn openAgents(self: *Run) usize {
         self.mu.lockUncancelable(iog.get());
@@ -2664,6 +2672,7 @@ pub const subagent_spec: plugin.Spec = .{
     .plan = false,
     // The child agent talks to a provider: `--offline` removes the tool.
     .network = true,
+    .reads = .list,
     .handler = executeSubagent,
 };
 
@@ -2677,6 +2686,7 @@ pub const bg_wait_spec: plugin.Spec = .{
     .plan = false,
     // Waiting for a job opens no connection.
     .network = false,
+    .reads = .yes,
     .handler = executeBgWait,
 };
 
