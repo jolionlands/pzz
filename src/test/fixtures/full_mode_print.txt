@@ -1,0 +1,3 @@
+all through
+--- stderr
+--- exit 0
