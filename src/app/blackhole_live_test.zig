@@ -561,12 +561,16 @@ fn adapterTurn(a: std.mem.Allocator, stall: *Stall, idle_ms: u64, cancel: ?prov.
 }
 
 fn firstTurn(ad: *prov.ProviderAdapter) !@import("blackhole_loop_model.zig").Turn {
+    return turnOf(ad, "u");
+}
+
+fn turnOf(ad: *prov.ProviderAdapter, user: []const u8) !@import("blackhole_loop_model.zig").Turn {
     const cfg: bh.Config = .{};
     try ad.transport().begin(ad.transport().ctx, .{
         .stage = .observer,
         .model = null,
         .system = "s",
-        .user = "u",
+        .user = user,
         .tool_name = "record_observations",
         .tool_description = "d",
         .tool_schema_json = "{}",
@@ -851,4 +855,38 @@ test "PZZ idle carries the Blackhole watch from headers to the response body" {
 test "PZZ idle accepts partial Blackhole headers and SSE lines and honors zero" {
     try IdlePeer.check(.partial);
     try IdlePeer.check(.disabled);
+}
+
+test "PZZ-10 a Blackhole request that leaves slowly keeps its idle budget for the answer" {
+    const slow = @import("../core/providers/send_idle_test.zig");
+    const compat = @import("../core/providers/openai_compat.zig");
+    const a = std.testing.allocator;
+    var peer = try slow.SlowPeer.init(.slow);
+    defer peer.listen.deinit();
+    var buf: [64]u8 = undefined;
+    const base = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/v1", .{peer.listen.port()});
+    var client = try compat.Client.init(a, .{
+        .dialect = .chat_completions,
+        .base_url = base,
+        .api_key = "loopback-only",
+        .pi = .{ .id = "m", .provider = "sess", .base_url = base, .context_window = 32000, .max_tokens = 4096 },
+    });
+    defer client.deinit();
+    var ad = prov.ProviderAdapter.init(a, &client.provider, "sess", "m");
+    defer ad.deinit();
+    ad.idle_timeout_ms = slow.idle_ms;
+    const user = try a.alloc(u8, slow.body_bytes);
+    defer a.free(user);
+    @memset(user, 'u');
+    const start = net.awakeMs();
+    const thread = try std.Thread.spawn(.{}, slow.SlowPeer.run, .{&peer});
+    const result = turnOf(&ad, user);
+    peer.done.set(iog.get());
+    thread.join();
+    const turn = try result;
+    if (turn == .fail) std.debug.print("Blackhole turn failed: {s}\n", .{turn.fail});
+    try std.testing.expect(turn == .text);
+    try std.testing.expectEqualStrings("UPLOAD_DONE", turn.text);
+    try std.testing.expectEqual(peer.want, peer.got);
+    try std.testing.expect(net.awakeMs() - start > 2 * slow.idle_ms);
 }

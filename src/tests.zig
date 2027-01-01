@@ -149,6 +149,7 @@ comptime {
     _ = @import("windows_provider_regression_tests.zig");
     _ = @import("core/providers/net_connect.zig");
     _ = @import("core/providers/net_connect_test.zig");
+    _ = @import("core/providers/send_idle_test.zig");
     _ = @import("core/providers/pi_http_error_test.zig");
     _ = @import("core/providers/openai.zig");
     _ = @import("core/providers/models.zig");

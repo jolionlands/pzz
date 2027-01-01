@@ -15,6 +15,9 @@ pub const RequestClock = struct {
     stamp: std.atomic.Value(i64) = .init(0),
     /// Absolute awake time of the current socket read's idle deadline.
     idle_until: std.atomic.Value(i64) = .init(0),
+    /// Bytes of the request the peer has not acknowledged yet. Zero once it
+    /// has all of them, and the wait for the answer begins.
+    unsent: std.atomic.Value(u64) = .init(0),
 
     pub fn read(self: *const RequestClock) i64 {
         return self.stamp.load(.acquire);
@@ -109,7 +112,8 @@ pub const Deadline = struct {
         };
     }
 
-    /// The timer is armed per network read, even for incomplete SSE lines.
+    /// The timer is armed per network read, even for incomplete SSE lines, and
+    /// per write of the request: an uplink that stands still is a wait too.
     /// Only an earlier deadline needs to wake the watcher. Later reads can
     /// reuse its existing wait and it will recheck under the same lock.
     pub fn enterRead(self: *Deadline) error{Canceled}!void {
@@ -121,6 +125,18 @@ pub const Deadline = struct {
         self.read_limit = now +| self.idle_ms;
         if (self.clock) |c| c.idle_until.store(self.read_limit, .release);
         if (self.read_limit < self.wake_at) self.changed.signal(io);
+    }
+
+    /// Bytes of the request arrived while a read or write waits. They restart
+    /// the idle limit, but never revive one that has run out.
+    pub fn progress(self: *Deadline) error{Canceled}!void {
+        const io = iog.get();
+        self.mu.lockUncancelable(io);
+        defer self.mu.unlock(io);
+        const now = nowMs();
+        if (self.state.load(.acquire) != .running or now >= @min(self.limit, self.read_limit)) return error.Canceled;
+        self.read_limit = now +| self.idle_ms;
+        if (self.clock) |c| c.idle_until.store(self.read_limit, .release);
     }
 
     pub fn leaveRead(self: *Deadline) void {
@@ -146,6 +162,7 @@ pub const Deadline = struct {
         }
         if (self.clock) |c| {
             c.idle_until.store(0, .release);
+            c.unsent.store(0, .release);
             c.stamp.store(0, .release);
         }
         self.clock = null;

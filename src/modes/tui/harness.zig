@@ -3,6 +3,7 @@ const std = @import("std");
 const iog = @import("iog");
 const hotkeys = @import("hotkeys.zig");
 const core = @import("../../core.zig");
+const formatSize = @import("../../core/tools/pi_exec.zig").formatSize;
 /// P27: whether this run publishes the owner's `pi-worktree` commands. The
 /// runtime sets that answer once per run; the picker reads it here.
 pub const editor = @import("editor.zig");
@@ -1340,7 +1341,8 @@ pub const Ui = struct {
 
     fn requestStatus(self: *Ui, stamp: i64, now: i64) []const u8 {
         const tool = stamp == 0;
-        const label: []const u8 = if (self.manual_compaction == .running) "Compacting" else if (tool) "Tool" else if (stamp < 0) "Streaming" else "Waiting";
+        const unsent = if (stamp > 0) self.request_clock.unsent.load(.acquire) else 0;
+        const label: []const u8 = if (self.manual_compaction == .running) "Compacting" else if (tool) "Tool" else if (stamp < 0) "Streaming" else if (unsent != 0) "Sending" else "Waiting";
         const since = if (tool) self.tool_since_ms else @as(i64, @intCast(@abs(stamp)));
         const elapsed: u64 = @intCast(@max(0, now - since));
         var buf: [48]u8 = undefined;
@@ -1351,6 +1353,11 @@ pub const Ui = struct {
             "";
         const key = if (self.manual_compaction == .running) "Esc" else self.tr.retry_stop_key;
         const seconds = elapsed / 1000;
+        if (unsent != 0 and key.len != 0) {
+            var size: [32]u8 = undefined;
+            const full = std.fmt.bufPrint(&self.wait_buf, "{s} {d}s" ++ separator ++ "{s} to go{s} | {s} to stop", .{ label, seconds, formatSize(&size, unsent), left, key }) catch "";
+            if (full.len != 0 and visibleCells(full) + 7 <= self.frm.w) return full;
+        }
         if (key.len != 0) {
             const full = std.fmt.bufPrint(&self.wait_buf, "{s} {d}s{s} | {s} to stop", .{ label, seconds, left, key }) catch "";
             if (full.len != 0 and visibleCells(full) + 7 <= self.frm.w) return full;
@@ -5378,6 +5385,41 @@ test "PZZ HTTP idle deadline keeps a countdown on narrow screens" {
     defer ui.deinit();
     ui.request_clock.idle_until.store(303000, .release);
     try std.testing.expectEqualStrings("Streaming idle 300s left", ui.requestStatus(-3000, 3000));
+}
+
+test "PZZ-10 a request on its way says what is left to send until the peer has it" {
+    var ui = try Ui.init(std.testing.allocator, 104, 12, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    ui.panels.run_state = .streaming;
+    ui.request_clock.idle_until.store(303_000, .release);
+    ui.request_clock.unsent.store(825_344, .release);
+    const text = ui.requestStatus(1000, 3000);
+    try std.testing.expect(std.mem.startsWith(u8, text, "Sending 2s | 806.0KB to go | idle 300s left | "));
+    try std.testing.expect(std.mem.endsWith(u8, text, " to stop"));
+    // An answer can start before the whole body is acknowledged.
+    try std.testing.expect(std.mem.startsWith(u8, ui.requestStatus(-1000, 3000), "Streaming 2s | idle 300s left"));
+    ui.manual_compaction = .running;
+    try std.testing.expect(std.mem.startsWith(u8, ui.requestStatus(1000, 3000), "Compacting 2s | 806.0KB to go | idle "));
+    ui.manual_compaction = .off;
+
+    const now = core.loop.RequestClock.now();
+    ui.request_clock.stamp.store(now, .release);
+    ui.request_clock.idle_until.store(now + 30_000, .release);
+    var raw: [65536]u8 = undefined;
+    var out = TestBuf.init(raw[0..]);
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "806.0KB to go") != null);
+    ui.request_clock.unsent.store(0, .release);
+    try ui.draw(&out);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "Waiting ") != null);
+    try std.testing.expect(findAsciiSeqInFrame(&ui.frm, "to go") == null);
+
+    var small = try Ui.init(std.testing.allocator, 32, 12, "m", "p");
+    defer small.deinit();
+    small.request_clock.unsent.store(825_344, .release);
+    small.request_clock.idle_until.store(303_000, .release);
+    try std.testing.expectEqualStrings("Sending idle 300s left", small.requestStatus(1000, 3000));
 }
 
 test "PZZ HTTP idle timeout reports the same peer outcome as total expiry" {

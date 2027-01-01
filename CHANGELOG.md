@@ -38,6 +38,7 @@ All notable changes to this project will be documented in this file.
 - An agent whose last request failed passes on what the server said, with what it used. It could come back as done with an empty answer.
 - `codemode` no longer ends with "Sandbox bridge broken" when a script returns a text that was cut in the middle of an emoji.
 - The strip says when an agent waits to ask again, for how long and why. It said "Thinking".
+- A long request on a slow uplink no longer ends in `HTTP idle timeout` while the server is still receiving it. The idle limit starts when the server has the whole request, and while it leaves the status line says `Sending` and how much is to go. An upload that stands still for the idle limit ends with the timeout, also when it used to hang.
 
 ### What the model is told
 
