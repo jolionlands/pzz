@@ -975,6 +975,8 @@ test "IR7 PTY: SIGTERM restores the terminal" {
     defer fx.deinit();
     var env = try H.baseEnv(alloc, fx.home);
     defer env.deinit();
+    // A terminal that shows notifications, so pz asks it for its focus.
+    try env.put("WT_SESSION", "1");
     if (comptime is_win) {
         harness.conpty.screen_cols = cols;
         harness.conpty.screen_rows = rows;
@@ -1017,6 +1019,8 @@ test "IR7 PTY: SIGTERM restores the terminal" {
     try std.testing.expect(std.mem.indexOf(u8, bytes[pop..], "\r\n\x1b[?25h\x1b[?2004l") != null);
     try std.testing.expect(std.mem.endsWith(u8, bytes, "\r\n\x1b[?25h\x1b[?2004l"));
     try std.testing.expect(std.mem.indexOf(u8, bytes, "To resume this session:") == null);
+    const focus = std.mem.indexOf(u8, bytes, "\x1b[?1004h") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOfPos(u8, bytes, focus, "\x1b[?1004l") != null);
 }
 
 test "IR7 PTY: the external editor round trip replays the frame" {
@@ -1034,6 +1038,7 @@ test "IR7 PTY: the external editor round trip replays the frame" {
     defer fx.deinit();
     var env = try H.baseEnv(alloc, fx.home);
     defer env.deinit();
+    try env.put("WT_SESSION", "1");
     if (comptime is_win) {
         harness.conpty.screen_cols = cols;
         harness.conpty.screen_rows = rows;
@@ -1099,6 +1104,12 @@ test "IR7 PTY: the external editor round trip replays the frame" {
     };
     try std.testing.expect(replay_at > restart_at);
     try std.testing.expectEqual(@as(usize, 1), count(bytes, "\x1b[2J\x1b[H\x1b[3J"));
+    // The editor does not get the focus reports pz asked for: off before it,
+    // on again after it, and off at the exit.
+    try std.testing.expect((std.mem.indexOf(u8, bytes, "\x1b[?1004l") orelse bytes.len) < stop_at);
+    try std.testing.expect((std.mem.lastIndexOf(u8, bytes, "\x1b[?1004h") orelse 0) > restart_at);
+    try std.testing.expectEqual(@as(usize, 2), count(bytes, "\x1b[?1004h"));
+    try std.testing.expectEqual(@as(usize, 2), count(bytes, "\x1b[?1004l"));
 }
 
 test "IR1 PTY: pz --tui-mode regular streams 80 lines into scrollback and uses no alt screen or mouse" {

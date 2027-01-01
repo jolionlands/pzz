@@ -135,7 +135,7 @@ test "MCP management retry recovers after sign-in and retains published tools" {
         gate: Gate = .{ .vt = &Gate.Bind(@This(), decide).vt },
         manager: *Manager,
         calls: usize = 0,
-        fn decide(self: *@This(), _: []const u8, _: []const u8) !Decision {
+        fn decide(self: *@This(), _: Request) !Decision {
             // An interactive gate can block on a human while another server
             // finishes discovery. It must never hold the publication lock.
             const startup = self.manager.startup.?;
@@ -249,8 +249,20 @@ pub const Decision = enum {
     deny,
     /// The call may run once; nothing is remembered.
     allow_once,
-    /// The call may run and the approval is persisted.
+    /// The call may run and the approval is persisted, for the run's project
+    /// (`StartOptions.project`).
     allow_always,
+};
+
+/// One tool call the gate decides about.
+pub const Request = struct {
+    server: []const u8,
+    tool: []const u8,
+    /// The JSON object the model sent; empty means no arguments.
+    args_json: []const u8 = "",
+    /// Whether `allow_always` is kept. False for a server of the working
+    /// directory, which asks every time.
+    can_remember: bool = true,
 };
 
 /// The approval gate. A manager without a gate approves nothing.
@@ -258,22 +270,22 @@ pub const Gate = struct {
     vt: *const Vt,
 
     pub const Vt = struct {
-        decide: *const fn (self: *Gate, server: []const u8, tool: []const u8) anyerror!Decision,
+        decide: *const fn (self: *Gate, req: Request) anyerror!Decision,
     };
 
-    pub fn decide(self: *Gate, server: []const u8, tool: []const u8) anyerror!Decision {
-        return self.vt.decide(self, server, tool);
+    pub fn decide(self: *Gate, req: Request) anyerror!Decision {
+        return self.vt.decide(self, req);
     }
 
     /// Binds a concrete type to the gate, the same shape the other pz
     /// vtables use.
-    pub fn Bind(comptime T: type, comptime decide_fn: fn (*T, []const u8, []const u8) anyerror!Decision) type {
+    pub fn Bind(comptime T: type, comptime decide_fn: fn (*T, Request) anyerror!Decision) type {
         return struct {
             pub const vt = Vt{ .decide = decideFn };
 
-            fn decideFn(g: *Gate, server: []const u8, tool: []const u8) anyerror!Decision {
+            fn decideFn(g: *Gate, req: Request) anyerror!Decision {
                 const self: *T = @fieldParentPtr("gate", g);
-                return decide_fn(self, server, tool);
+                return decide_fn(self, req);
             }
         };
     }
@@ -758,6 +770,9 @@ pub const StartOptions = struct {
     trust_path: ?[]const u8 = null,
     /// Where the persistent pin store lives. Null means nothing is pinned.
     pin_path: ?[]const u8 = null,
+    /// The root directory of the run's project (`trust.Store.project`),
+    /// borrowed for the manager's life. Null keeps approvals for every project.
+    project: ?[]const u8 = null,
     /// The `mcp.json` document's `autoEnableCodemode` (Pi 1.4.0 `extensions/mcp/config.js:28`):
     /// whether a server with `codemode` exposure activates the codemode tool. Recording it here is
     /// all pz does with it so far; the codemode tool itself is P-51.
@@ -919,7 +934,8 @@ pub const Manager = struct {
         // already approves is pinned with the definition the server
         // publishes now, and a tool whose pin does not match that
         // definition is withheld.
-        const trust_store = if (opts.trust_path) |p| trust.Store.load(alloc, p) else trust.Store{ .alloc = alloc };
+        var trust_store = if (opts.trust_path) |p| trust.Store.load(alloc, p) else trust.Store{ .alloc = alloc };
+        trust_store.project = opts.project;
         var pin_store = if (opts.pin_path) |p| pins.Store.load(alloc, p) else pins.Store{ .alloc = alloc };
 
         for (cfgs) |raw| {
@@ -1100,6 +1116,7 @@ pub const Manager = struct {
         }
 
         var trust_store = if (opts.trust_path) |p| trust.Store.load(alloc, p) else trust.Store{ .alloc = alloc };
+        trust_store.project = opts.project;
         errdefer trust_store.deinit();
         var pin_store = if (opts.pin_path) |p| pins.Store.load(alloc, p) else pins.Store{ .alloc = alloc };
         errdefer pin_store.deinit();
@@ -1858,7 +1875,7 @@ pub const Manager = struct {
             if (!srv.cfg.project_scoped and self.trust.isApproved(srv.rec, tool)) return true;
         }
         const gate = self.gate orelse return false;
-        const decision = gate.decide(server, tool) catch return false;
+        const decision = gate.decide(.{ .server = server, .tool = tool, .can_remember = !srv.cfg.project_scoped }) catch return false;
         return decision != .deny;
     }
 
@@ -2000,6 +2017,30 @@ pub const Manager = struct {
         return !srv.cfg.project_scoped and self.trust.isApproved(srv.rec, tool);
     }
 
+    /// The gate's answer. A run without a gate approves nothing.
+    fn askGate(self: *Manager, req: Request) !Decision {
+        const gate = self.gate orelse return .deny;
+        return gate.decide(req);
+    }
+
+    /// Keeps an approval for the run's project: in this session and in the
+    /// store's file. The file is read again first, because another session may
+    /// have written an approval of its own since this one started. A file that
+    /// cannot be read is left alone. The caller holds the publication lock.
+    fn remember(self: *Manager, rec: config.TrustRecord, tool: []const u8) !void {
+        try self.trust.approveHere(rec, tool);
+        if (self.trust.path.len == 0) return;
+        var file = trust.Store.load(self.trust.alloc, self.trust.path);
+        defer file.deinit();
+        if (file.load_error) |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+        file.project = self.trust.project;
+        try file.approveHere(rec, tool);
+        try file.save();
+    }
+
     /// Runs one tool on its server.
     ///
     /// `args_json` is the raw JSON object the model sent. An empty string
@@ -2021,11 +2062,14 @@ pub const Manager = struct {
         // process starts for a call that is denied, and it is kept for the
         // approval below instead of asking twice.
         var asked: ?Decision = null;
+        const question: Request = .{ .server = server, .tool = tool, .args_json = args_json, .can_remember = !srv.cfg.project_scoped };
         if (srv.idle()) {
             if (self.refuseDeclared(srv, tool)) |why| return .{ .refused = why };
             if (!srv.cfg.preapproved and !self.approvedInStore(srv, tool)) {
-                const gate = self.gate orelse return .{ .refused = .not_approved };
-                const decision = gate.decide(server, tool) catch return .{ .refused = .gate_failed };
+                const decision = self.askGate(question) catch |err| switch (err) {
+                    error.Canceled => return error.Canceled,
+                    else => return .{ .refused = .gate_failed },
+                };
                 if (decision == .deny) return .{ .refused = .not_approved };
                 asked = decision;
             }
@@ -2103,9 +2147,9 @@ pub const Manager = struct {
                 break :approved true;
             };
             if (!approved) {
-                const decision = asked orelse decision: {
-                    const gate = self.gate orelse return .{ .refused = .not_approved };
-                    break :decision gate.decide(server, tool) catch return .{ .refused = .gate_failed };
+                const decision = asked orelse self.askGate(question) catch |err| switch (err) {
+                    error.Canceled => return error.Canceled,
+                    else => return .{ .refused = .gate_failed },
                 };
                 switch (decision) {
                     .deny => return .{ .refused = .not_approved },
@@ -2114,10 +2158,9 @@ pub const Manager = struct {
                         self.lockPublication();
                         defer self.unlockPublication();
                         // A project-scoped server is not written to the store.
-                        if (!srv.cfg.project_scoped) {
-                            self.trust.approve(srv.rec, tool) catch {};
-                            self.trust.save() catch {};
-                        }
+                        if (!srv.cfg.project_scoped) self.remember(srv.rec, tool) catch |err| {
+                            std.log.warn("mcp: cannot keep the approval of {s}/{s}: {s}", .{ server, tool, @errorName(err) });
+                        };
                         // The pin holds the definition the approval was given
                         // for, so a later change is caught.
                         self.pins.set(server, tool, hash) catch |err| {

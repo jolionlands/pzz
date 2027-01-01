@@ -74,6 +74,9 @@ pub const Store = struct {
 
     /// What the event means to the watchdog.
     fn watch(self: *Store, event: core.session.Event) !void {
+        // A record a tool saves for itself arrives on that tool's thread and
+        // says nothing to the watchdog, whose turn state is the turn's alone.
+        if (event.data == .noop) return;
         const rt = runtime() orelse return;
         try self.watchWithRuntime(rt, event);
     }

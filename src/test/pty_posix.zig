@@ -57,6 +57,8 @@ pub fn baseEnv(alloc: std.mem.Allocator, home_abs: []const u8) !std.process.Envi
         "PI_CODING_AGENT_DIR", "PZ_NATIVE",
     };
     for (drop) |key| _ = env.swapRemove(key);
+    // Nor does the terminal the tests are started from decide how pz notifies.
+    for ([_][]const u8{ "WT_SESSION", "TMUX", "TERM_PROGRAM", "LC_TERMINAL", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "WEZTERM_PANE" }) |key| _ = env.swapRemove(key);
     try env.put("HOME", home_abs);
     try env.put("TERM", "xterm-256color");
     try env.put("COLUMNS", "100");
@@ -4530,10 +4532,13 @@ test "P20-A PTY: /subagents-fleet lists a run the model started" {
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
         .{ .inject = "go\r" },
         .{ .wait_for = .{ .text = "started it", .timeout_ms = 30000 } },
+        // The chat names the agent and its task, not the call's JSON.
+        .{ .wait_for = .{ .text = "worker #1  say hi", .visible = true } },
+        .{ .snapshot = "chat" },
         .{ .sleep = 600 },
         .{ .inject = "/subagents-fleet\n" },
         .{ .wait_for = .{ .text = "Subagent fleet inspector", .timeout_ms = 8000 } },
-        .{ .wait_for = .{ .text = "worker \u{00B7} subagent-1", .timeout_ms = 5000 } },
+        .{ .wait_for = .{ .text = "worker #1", .timeout_ms = 5000 } },
         .{ .sleep = 600 },
         .{ .snapshot = "fleet" },
         .{ .inject = "q" },
@@ -4547,16 +4552,19 @@ test "P20-A PTY: /subagents-fleet lists a run the model started" {
         provider_cmd,
     }, &steps);
     defer out.deinit(alloc);
-    try std.testing.expect(out.snapshots.len >= 1);
-    const grid = out.snapshots[0].grid;
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    const chat = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, chat, "async=true") == null);
+    try std.testing.expect(std.mem.indexOf(u8, chat, "Async: worker") == null);
+    const grid = out.snapshots[1].grid;
     try std.testing.expect(std.mem.indexOf(u8, grid, "Subagent fleet inspector") != null);
     // The run the model started is the one row, and its detail is the
     // package's layout for a background run.
-    try std.testing.expect(std.mem.indexOf(u8, grid, "worker \u{00B7} subagent-1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "Run: subagent-1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "Mode: single") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "Step: 0 (worker)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, grid, "Transcript tail") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "worker #1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Task: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "State: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "Source: background \u{B7} #1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, grid, "nswer") != null);
 }
 
 test "P20 PTY: the subagent tool refuses an unknown agent and the model is told which exist" {
@@ -5093,6 +5101,571 @@ test "B5-REFRESH PTY: /hub-refresh reads the hub's live catalog and reports its 
     try std.testing.expect(std.mem.indexOf(u8, cache, "qwen4-35b-a3b") != null);
 }
 
+test "WORKFLOW PTY: the model calls the tool, the chat shows the phases and the model gets the result" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    // The second request carries the tool's result, and only then does the
+    // model answer.
+    const provider_cmd =
+        "req=$(cat); " ++
+        "if printf '%s' \"$req\" | grep -q 'sum is 42'; then " ++
+        "printf 'text:it said forty-two\\nstop:done\\n'; " ++
+        "else printf '%s\\n' " ++
+        "'tool_call:call_1|workflow|{\"script\":\"export const meta = { name: `add_up`, description: `Adds two numbers`, phases: [`Add`, `Tell`] }; phase(`Add`); const n = args.a + args.b; phase(`Tell`); return `sum is ${n}`\",\"args\":{\"a\":40,\"b\":2},\"save\":true}' " ++
+        "'stop:tool'; fi";
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "go\r" },
+        .{ .wait_for = .{ .text = "it said forty-two", .timeout_ms = 30000 } },
+        .{ .snapshot = "chat" },
+        .{ .inject = "/workflows\r" },
+        .{ .wait_for = .{ .text = "In this session:", .visible = true } },
+        .{ .snapshot = "list" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", provider_cmd }, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    const chat = out.snapshots[0].grid;
+    errdefer std.debug.print("{s}\n", .{chat});
+    for ([_][]const u8{ "\u{2713} Workflow add_up  Adds two numbers", "  Add", "  Tell", "Done", "sum is 42" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, chat, part) != null);
+    try std.testing.expect(std.mem.indexOf(u8, chat, "export const") == null);
+    const list = out.snapshots[1].grid;
+    try std.testing.expect(std.mem.indexOf(u8, list, "- add_up: Adds two numbers") != null);
+    try std.testing.expect(std.mem.indexOf(u8, list, "- workflow-1 add_up \u{b7} done \u{b7} 0 agents") != null);
+}
+
+test "WORKFLOW PTY: /workflows runs a saved script live, with its phase and progress above the editor" {
+    try savedWorkflow(false);
+}
+
+test "WORKFLOW PTY: Esc stops a saved script and its agent" {
+    try savedWorkflow(true);
+}
+
+fn savedWorkflow(stop: bool) !void {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    const SlowSse = @import("pty_stream_test.zig").SlowSse;
+    var stub = SlowSse{
+        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+        .serves = if (stop) 1 else 2,
+        .words = &.{"worker-finished"},
+        .gap_ms = 10,
+        .header_delay_ms = if (stop) 5000 else 1500,
+    };
+    defer stub.server.deinit(iog.get());
+    const models = try std.fmt.allocPrint(
+        alloc,
+        "{{\"providers\":{{\"stub\":{{\"baseUrl\":\"http://127.0.0.1:{d}/v1\",\"api\":\"openai-completions\",\"apiKey\":\"test\"," ++
+            "\"models\":[{{\"id\":\"stub-1\",\"contextWindow\":32000,\"maxTokens\":4096}}]}}}}}}",
+        .{stub.port()},
+    );
+    defer alloc.free(models);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+    try tmp.dir.createDirPath(iog.get(), "profile/workflows/saved");
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/workflows/saved/survey.json", .data =
+        \\{"name":"survey","description":"Look, then judge","scriptPath":"survey.js"}
+    });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/workflows/saved/survey.js", .data =
+        \\export const meta = { name: 'survey', description: 'Look, then judge', phases: [{ title: 'Look' }, { title: 'Judge' }] }
+        \\phase('Look')
+        \\const seen = await agent(`Look at ${args}`, { label: 'look around' })
+        \\phase('Judge')
+        \\const said = await agent(`Judge: ${seen}`, { label: 'judge it', agentType: 'worker' })
+        \\return `The verdict: ${said}`
+    });
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&stub});
+    defer stub.pokeJoin(thread);
+    ux11PinScreen(110, 30);
+    defer ux11RestoreScreen();
+    const start = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "/workflows survey the docs\r" },
+        .{ .wait_for = .{ .text = "survey \u{b7} Look, 1 of 2 \u{b7} 0 of 1 agent done", .visible = true, .timeout_ms = 10000 } },
+        .{ .wait_for = .{ .text = "look around #1", .visible = true } },
+        .{ .snapshot = "live" },
+    };
+    const finish = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Judge, 2 of 2 \u{b7} 1 of 2 agents done", .visible = true, .timeout_ms = 10000 } },
+        .{ .wait_for = .{ .text = "The verdict: worker-finished", .visible = true, .timeout_ms = 10000 } },
+        .{ .snapshot = "over" },
+        .{ .inject = "\x03\x03" },
+    };
+    const halt = [_]InteractiveStep{
+        .{ .inject = "a draft" },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "was stopped before it finished", .visible = true, .timeout_ms = 10000 } },
+        .{ .snapshot = "over" },
+        .{ .inject = "\x03\x03\x03" },
+    };
+    var steps: std.ArrayListUnmanaged(InteractiveStep) = .empty;
+    defer steps.deinit(alloc);
+    try steps.appendSlice(alloc, &start);
+    try steps.appendSlice(alloc, if (stop) &halt else &finish);
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, steps.items);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Esc stop") != null);
+    const over = out.snapshots[1].grid;
+    errdefer std.debug.print("{s}\n", .{over});
+    try std.testing.expect(std.mem.indexOf(u8, over, if (stop) "a draft" else "Workflow \"survey\" finished (2 agents, ") != null);
+}
+
+/// A profile whose model works on a goal: its first turn only starts, and the
+/// second one shows that the goal is reached.
+const goal_provider =
+    "req=$(cat); " ++
+    "if printf '%s' \"$req\" | grep -q 'This is turn 2'; then " ++
+    "printf 'text:All checked. \\ntext:GOAL REACHED: it says forty-two\\nstop:done\\n'; " ++
+    "elif printf '%s' \"$req\" | grep -q 'The user set a goal'; then " ++
+    "sleep 1; printf 'text:I made a start\\nstop:done\\n'; " ++
+    "else printf 'text:plain answer\\nstop:done\\n'; fi";
+
+test "GOAL PTY: a goal starts the next turn by itself until the model shows that it is reached" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "/goal\r" },
+        .{ .wait_for = .{ .text = "No goal is set.", .visible = true } },
+        .{ .inject = "/goal Make it say forty-two\r" },
+        .{ .wait_for = .{ .text = "Goal  Make it say forty-two", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "keepdraft" },
+        .{ .wait_for = .{ .text = "Goal, turn 2", .visible = true, .timeout_ms = 10000 } },
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 10000 } },
+        .{ .sleep = 700 },
+        .{ .snapshot = "reached" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider }, &steps);
+    defer out.deinit(alloc);
+    const grid = out.snapshots[0].grid;
+    errdefer std.debug.print("{s}\n", .{grid});
+    for ([_][]const u8{ "\u{25b8} Goal set: Make it say forty-two", "I made a start", "\u{25b8} Goal, turn 2", "\u{2713} Goal reached \u{b7} 2 turns \u{b7} ", "it says forty-two", "keepdraft" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, grid, part) != null);
+    // It ends there, and the row above the editor is gone.
+    for ([_][]const u8{ "turn 3", "Goal  Make it" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, grid, part) == null);
+}
+
+/// A model that answers by the number of its request, so that a test can talk in
+/// between. `answers` are the lines of a `case`.
+fn talkingGoal(answers: []const u8, steps: []const InteractiveStep, saved: ?*std.ArrayListUnmanaged(u8)) !InteractiveOut {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 44);
+    defer ux11RestoreScreen();
+    const provider_cmd = try std.fmt.allocPrint(alloc, "cat >/dev/null; echo x >> {s}/n; case $(wc -l < {s}/n | tr -d ' ') in {s} *) printf 'text:extra turn\\nstop:done\\n';; esac", .{ home, home, answers });
+    defer alloc.free(provider_cmd);
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--provider-cmd", provider_cmd }, steps);
+    errdefer out.deinit(alloc);
+    // The session files, one after another.
+    if (saved) |list| {
+        var dir = try tmp.dir.openDir(iog.get(), "profile/sessions", .{ .iterate = true });
+        defer dir.close(iog.get());
+        var walk = try dir.walk(alloc);
+        defer walk.deinit();
+        while (try walk.next(iog.get())) |entry| {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".jsonl")) continue;
+            const text = try dir.readFileAlloc(iog.get(), entry.path, alloc, .limited(1 << 20));
+            defer alloc.free(text);
+            try list.appendSlice(alloc, text);
+        }
+    }
+    return out;
+}
+
+test "GOAL PTY: words in between are answered, an answer lets a blocked goal go on, and /new has none" {
+    const alloc = std.testing.allocator;
+    var saved: std.ArrayListUnmanaged(u8) = .empty;
+    defer saved.deinit(alloc);
+    var out = try talkingGoal(
+        "1) sleep 2; printf 'text:one step\\nstop:done\\n';; " ++
+            "2) printf 'text:It is noon\\nstop:done\\n';; " ++
+            "3) printf 'text:GOAL BLOCKED: the key\\nstop:done\\n';; " ++
+            "4) printf 'text:Thanks for the key\\nstop:done\\n';; " ++
+            "5) printf 'text:GOAL REACHED: it is open\\nstop:done\\n';; " ++
+            "6) sleep 3; printf 'text:second goal\\nstop:done\\n';;",
+        &.{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            // The first line of a new session is a goal.
+            .{ .inject = "/goal Open the box\r" },
+            .{ .wait_for = .{ .text = "Goal  Open the box", .visible = true, .timeout_ms = 8000 } },
+            .{ .inject = "what time is it\r" },
+            .{ .wait_for = .{ .text = "The goal needs you: the key", .visible = true, .timeout_ms = 15000 } },
+            .{ .sleep = 1200 },
+            .{ .snapshot = "blocked" },
+            .{ .inject = "it is 7\r" },
+            .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 10000 } },
+            .{ .snapshot = "reached" },
+            .{ .inject = "/goal Second thing\r" },
+            .{ .wait_for = .{ .text = "Goal  Second thing", .visible = true, .timeout_ms = 8000 } },
+            .{ .sleep = 300 },
+            .{ .inject = "\x1b" },
+            .{ .wait_for = .{ .text = "Goal paused: You stopped it.", .visible = true, .timeout_ms = 8000 } },
+            .{ .inject = "/new\r" },
+            .{ .sleep = 1200 },
+            .{ .inject = "/goal\r" },
+            .{ .wait_for = .{ .text = "No goal is set.", .visible = true, .timeout_ms = 8000 } },
+            .{ .snapshot = "new" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 900 },
+        },
+        &saved,
+    );
+    defer out.deinit(alloc);
+    errdefer for (out.snapshots) |shot| std.debug.print("== {s}\n{s}\n", .{ shot.label, shot.grid });
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "It is noon") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Goal needs you  Open the box") != null);
+    // Blocked means that nothing goes on by itself.
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Thanks") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "Thanks for the key") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[2].grid, "Goal paused  Second") == null);
+    // The goal of a turn stands before the message that waited for its end.
+    const turn = std.mem.indexOf(u8, saved.items, "\"state\":\"active\",\"goal\":\"Open the box\",\"note\":\"\",\"turns\":1") orelse return error.TurnNotSaved;
+    const waited = std.mem.indexOf(u8, saved.items, "what time is it") orelse return error.MessageNotSaved;
+    try std.testing.expect(turn < waited);
+}
+
+test "GOAL PTY: a goal that is set while a turn runs survives leaving pz at once" {
+    const alloc = std.testing.allocator;
+    var saved: std.ArrayListUnmanaged(u8) = .empty;
+    defer saved.deinit(alloc);
+    var out = try talkingGoal(
+        "1) printf 'text:hello there\\nstop:done\\n';; " ++
+            "2) sleep 20; printf 'text:late\\nstop:done\\n';;",
+        &.{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "hi\r" },
+            .{ .wait_for = .{ .text = "hello there", .visible = true, .timeout_ms = 10000 } },
+            .{ .inject = "take your time\r" },
+            .{ .wait_for = .{ .text = "escape to stop", .visible = true, .timeout_ms = 8000 } },
+            // The text stands below the command.
+            .{ .inject = "\x1b[200~/goal\nOnly while it runs\x1b[201~" },
+            .{ .sleep = 300 },
+            .{ .inject = "\r" },
+            .{ .wait_for = .{ .text = "Goal set: Only while it runs", .visible = true, .timeout_ms = 8000 } },
+            .{ .snapshot = "set" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 1500 },
+        },
+        &saved,
+    );
+    defer out.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, saved.items, "\"goal\":\"Only while it runs\"") != null);
+}
+
+test "TAGS PTY: /run after /model starts a real agent on the new model, with a colon in its id" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    const SlowSse = @import("pty_stream_test.zig").SlowSse;
+    var stub = SlowSse{
+        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+        .serves = 2,
+        .words = &.{"model-answered"},
+        .gap_ms = 10,
+    };
+    defer stub.server.deinit(iog.get());
+    const models = try std.fmt.allocPrint(alloc,
+        \\{{"providers":{{"out":{{"baseUrl":"http://127.0.0.1:{d}/v1","api":"openai-completions","apiKey":"k","models":[{{"id":"open"}}]}},
+        \\"box":{{"baseUrl":"http://127.0.0.1:{d}/v1","api":"openai-completions","apiKey":"k","models":[{{"id":"own:0731"}}]}}}}}}
+    , .{ stub.port(), stub.port() });
+    defer alloc.free(models);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/model-tags.json", .data = "{\"tags\":{\"private\":[\"box/own:0731\"]}}" });
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&stub});
+    ux11PinScreen(110, 44);
+    defer ux11RestoreScreen();
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "model-answered", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "/private\r" },
+        .{ .wait_for = .{ .text = "Pick one with", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "/run worker say hi\r" },
+        .{ .sleep = 1200 },
+        .{ .snapshot = "refused" },
+        .{ .inject = "/model box/own:0731\r" },
+        .{ .sleep = 900 },
+        .{ .inject = "/run worker say hi\r" },
+        .{ .sleep = 4000 },
+        .{ .snapshot = "ran" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = blk: {
+        defer stub.pokeJoin(thread);
+        break :blk try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--model", "out/open" }, &steps);
+    };
+    defer out.deinit(alloc);
+    errdefer std.debug.print("grid:\n{s}\n{s}\n", .{ out.snapshots[0].grid, out.snapshots[1].grid });
+    // `/private` says it, and `/run` says it again instead of an error's name.
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.snapshots[0].grid, "out/open is not tagged"));
+    const request = stub.second_request[0..stub.second_len];
+    try std.testing.expect(std.mem.indexOf(u8, request, "\"model\":\"own:0731\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, request, "say hi") != null);
+}
+
+test "TAGS PTY: a private session sends nothing outside, says so, and stays private when it is opened again" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    // Two providers on one server: only the second one is tagged. It answers
+    // two requests, so one that got past the lock takes the last answer away.
+    const SlowSse = @import("pty_stream_test.zig").SlowSse;
+    var stub = SlowSse{
+        .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
+        .serves = 2,
+        .words = &.{"model-answered"},
+        .gap_ms = 10,
+    };
+    defer stub.server.deinit(iog.get());
+    const models = try std.fmt.allocPrint(alloc,
+        \\{{"providers":{{"out":{{"baseUrl":"http://127.0.0.1:{d}/v1","api":"openai-completions","apiKey":"k","models":[{{"id":"open"}}]}},
+        \\"box":{{"baseUrl":"http://127.0.0.1:{d}/v1","api":"openai-completions","apiKey":"k","models":[{{"id":"own"}}]}}}}}}
+    , .{ stub.port(), stub.port() });
+    defer alloc.free(models);
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/model-tags.json", .data = "{\"tags\":{\"private\":[\"box/own\"]}}" });
+    const thread = try std.Thread.spawn(.{}, SlowSse.serve, .{&stub});
+    defer stub.pokeJoin(thread);
+    ux11PinScreen(110, 44);
+    defer ux11RestoreScreen();
+    const inside = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "model-answered", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var own = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--private", "--model", "box/own" }, &inside);
+    defer own.deinit(alloc);
+    const locked = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "/private\r" },
+        .{ .wait_for = .{ .text = "out/open is not tagged", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "my secret\r" },
+        .{ .wait_for = .{ .text = "Private models: box/own.", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 600 },
+        .{ .snapshot = "locked" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--model", "out/open" }, &locked);
+    defer out.deinit(alloc);
+    // The footer says it, before the meter.
+    errdefer std.debug.print("grid:\n{s}\n", .{out.snapshots[0].grid});
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "private   \u{25b1}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "model-answered") == null);
+    // Opened again without the word, it is locked before the first request.
+    const again = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "private   \u{25b1}", .visible = true, .timeout_ms = 15000 } },
+        .{ .inject = "/new\r" },
+        .{ .sleep = 700 },
+        .{ .inject = "and now\r" },
+        .{ .wait_for = .{ .text = "This session is private, and out/open is not tagged", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "/private off\r" },
+        .{ .wait_for = .{ .text = "not private any more", .visible = true, .timeout_ms = 8000 } },
+        .{ .snapshot = "opened" },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "model-answered", .visible = true, .timeout_ms = 8000 } },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var second = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--model", "out/open", "--continue" }, &again);
+    defer second.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, second.snapshots[0].grid, "private   \u{25b1}") == null);
+}
+
+test "GOAL PTY: a goal is changed, paused and dropped while a turn runs" {
+    const alloc = std.testing.allocator;
+    var out = try talkingGoal(
+        "1) sleep 5; printf 'text:GOAL REACHED: the first\\nstop:done\\n';; " ++
+            "2) sleep 4; printf 'text:a step\\nstop:done\\n';;",
+        &.{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/goal First\r" },
+            .{ .wait_for = .{ .text = "Goal  First", .visible = true, .timeout_ms = 8000 } },
+            .{ .inject = "/goal edit\r" },
+            .{ .wait_for = .{ .text = "/goal First", .visible = true } },
+            .{ .inject = " and second\r" },
+            .{ .wait_for = .{ .text = "Goal set: First and second", .visible = true } },
+            .{ .wait_for = .{ .text = "It starts when this turn ends.", .visible = true } },
+            // The turn of the first goal ends, and the second one gets its own.
+            .{ .wait_for = .{ .text = "GOAL REACHED: the first", .visible = true, .timeout_ms = 15000 } },
+            .{ .sleep = 500 },
+            .{ .inject = "/goal Pause\r" },
+            .{ .wait_for = .{ .text = "This turn still ends.", .visible = true } },
+            .{ .wait_for = .{ .text = "a step", .visible = true, .timeout_ms = 8000 } },
+            .{ .sleep = 1000 },
+            .{ .snapshot = "paused" },
+            .{ .inject = "/goal clear\r" },
+            .{ .wait_for = .{ .text = "Goal dropped.", .visible = true } },
+            .{ .snapshot = "dropped" },
+            .{ .inject = "\x03\x03\x03" },
+            .{ .sleep = 900 },
+        },
+        null,
+    );
+    defer out.deinit(alloc);
+    errdefer for (out.snapshots) |shot| std.debug.print("== {s}\n{s}\n", .{ shot.label, shot.grid });
+    const paused = out.snapshots[0].grid;
+    try std.testing.expect(std.mem.indexOf(u8, paused, "Goal reached") == null);
+    try std.testing.expect(std.mem.indexOf(u8, paused, "Goal paused  First and second") != null);
+    try std.testing.expect(std.mem.indexOf(u8, paused, "extra turn") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "Goal paused  First") == null);
+}
+
+test "GOAL PTY: a goal on the command line starts the work" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 20000 } },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "cwd/spec.md", .data = "forty-two\n" });
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider, "@spec.md", "/goal Make it say forty-two" }, &steps);
+    defer out.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "The files go with your next message.") != null);
+    // Print mode has nobody to start the next turn.
+    const refused = [_]InteractiveStep{ .{ .wait_for = .{ .text = "a goal works on the screen only", .timeout_ms = 10000 } }, .{ .sleep = 200 } };
+    var printed = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--provider-cmd", goal_provider, "-p", "/goal Make it say forty-two" }, &refused);
+    defer printed.deinit(alloc);
+}
+
+test "GOAL PTY: Esc pauses a goal, it is still there in the opened session, and it goes on when told" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try p20aProfile(&tmp);
+    const cwd = try iog.realpathAlloc(alloc, tmp.dir, "cwd");
+    defer alloc.free(cwd);
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "profile");
+    defer alloc.free(profile);
+    var env = try baseEnv(alloc, home);
+    defer env.deinit();
+    ux11PinScreen(110, 40);
+    defer ux11RestoreScreen();
+    const first = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+        .{ .inject = "hello\r" },
+        .{ .wait_for = .{ .text = "plain answer", .timeout_ms = 10000 } },
+        .{ .inject = "/goal Make it say forty-two\r" },
+        .{ .wait_for = .{ .text = "Goal  Make it say forty-two", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 300 },
+        .{ .inject = "\x1b" },
+        .{ .wait_for = .{ .text = "Goal paused: You stopped it.", .visible = true, .timeout_ms = 8000 } },
+        .{ .sleep = 1500 },
+        .{ .snapshot = "paused" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    {
+        var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--provider-cmd", goal_provider }, &first);
+        defer out.deinit(alloc);
+        const grid = out.snapshots[0].grid;
+        errdefer std.debug.print("{s}\n", .{grid});
+        try std.testing.expect(std.mem.indexOf(u8, grid, "\u{25b8} Goal paused  Make it say forty-two") != null);
+        try std.testing.expect(std.mem.indexOf(u8, grid, "Goal, turn 2") == null);
+    }
+    const again = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = "Goal paused  Make it say forty-two", .visible = true, .timeout_ms = 15000 } },
+        .{ .sleep = 1500 },
+        .{ .snapshot = "opened" },
+        .{ .inject = "/goal resume\r" },
+        .{ .wait_for = .{ .text = "Goal reached", .visible = true, .timeout_ms = 12000 } },
+        .{ .snapshot = "reached" },
+        .{ .inject = "\x03\x03\x03" },
+        .{ .sleep = 900 },
+    };
+    var out = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--continue", "--provider-cmd", goal_provider }, &again);
+    defer out.deinit(alloc);
+    errdefer for (out.snapshots) |shot| std.debug.print("{s}\n", .{shot.grid});
+    // Opening a session starts no work.
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Goal, turn") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "it says forty-two") != null);
+}
+
 test "PZZ fleet PTY live background F6 opens in a draft, inspects and follows completion" {
     try pzzLiveFleet(.background);
 }
@@ -5129,7 +5702,11 @@ test "PZZ fleet PTY resize protects a hidden draft and shows the stop target" {
     try pzzLiveFleet(.resize);
 }
 
-fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stale, stream, scroll, resize }) !void {
+test "PZZ workflow PTY the steps run live beside a draft and the last answer closes it" {
+    try pzzLiveFleet(.workflow);
+}
+
+fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stale, stream, scroll, resize, workflow }) !void {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5148,7 +5725,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
     @memset(&detail, "working through the list\\n");
     var stub = SlowSse{
         .server = try (try iog.net.parseIp("127.0.0.1", 0)).listen(iog.get(), .{ .reuse_address = true }),
-        .serves = if (mode == .scroll) 2 else 1,
+        .serves = if (mode == .scroll or mode == .workflow) 2 else 1,
         .raw = if (mode == .scroll) &detail else &.{},
         .thinking = if (mode == .stream) &.{"NEVERREVEAL"} else &.{},
         .words = if (mode == .stream) &.{ "visible-prefix", "worker-finished" } else &.{"worker-finished"},
@@ -5156,6 +5733,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         .header_delay_ms = switch (mode) {
             .stream => 200,
             .scroll => 0,
+            .workflow => 1500,
             .resize => 5000,
             else => 3200,
         },
@@ -5182,23 +5760,23 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker first --bg\r" },
-            .{ .wait_for = .{ .text = "1 done", .timeout_ms = 10000 } },
+            .{ .wait_for = .{ .text = "1 agent done", .timeout_ms = 10000 } },
             .{ .inject = "/run worker second --bg\r" },
-            .{ .wait_for = .{ .text = "2 done", .timeout_ms = 10000 } },
+            .{ .wait_for = .{ .text = "2 agents done", .timeout_ms = 10000 } },
             .{ .inject = "\x1b[17~" },
             .{ .wait_for = .{ .text = "1/2  Esc close", .visible = true } },
             .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
             .{ .snapshot = "tail" },
             .{ .inject = "\x1b[5~\x1b[5~" },
-            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = true } },
+            .{ .wait_for = .{ .text = "Task: second", .visible = true } },
             .{ .wait_for = .{ .text = "worker-finished1", .visible = false } },
             .{ .snapshot = "top" },
             .{ .inject = "J" },
-            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = false } },
+            .{ .wait_for = .{ .text = "Task: second", .visible = false } },
             .{ .wait_for = .{ .text = "Source: background", .visible = true } },
             .{ .snapshot = "line down" },
             .{ .inject = "K" },
-            .{ .wait_for = .{ .text = "Run: subagent-2", .visible = true } },
+            .{ .wait_for = .{ .text = "Task: second", .visible = true } },
             .{ .inject = "\x1b[6~\x1b[6~" },
             .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
             .{ .snapshot = "page down" },
@@ -5209,7 +5787,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
             .{ .wait_for = .{ .text = "1/2  Esc close", .visible = true } },
             .{ .wait_for = .{ .text = "worker-finished1", .visible = true } },
             .{ .inject = "q" },
-            .{ .wait_for = .{ .text = "F6 fleet", .visible = true } },
+            .{ .wait_for = .{ .text = "F6 details", .visible = true } },
             .{ .inject = "\x03\x03" },
         };
         var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
@@ -5222,11 +5800,38 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         }
         return;
     }
+    if (mode == .workflow) {
+        try tmp.dir.createDirPath(iog.get(), "profile/prompts");
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/prompts/first.md", .data = "---\ndescription: Look around\nsubagent: worker\n---\nLook around.\n" });
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/prompts/second.md", .data = "---\ndescription: Check it\nsubagent: worker\n---\nCheck {previous}\n" });
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/prompts/both.md", .data = "---\nchain: first -> second\n---\nunused\n" });
+        const steps = [_]InteractiveStep{
+            .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
+            .{ .inject = "/prompt-workflow both\r" },
+            .{ .wait_for = .{ .text = "worker #1  1/2 first: Look around", .timeout_ms = 8000, .visible = true } },
+            // The screen takes keys while a step works.
+            .{ .inject = "keepdraft" },
+            .{ .wait_for = .{ .text = "keepdraft", .timeout_ms = 1000, .visible = true } },
+            .{ .wait_for = .{ .text = "Step 1 of 2 done: first", .timeout_ms = 12000, .visible = true } },
+            .{ .wait_for = .{ .text = "worker #2  2/2 second: Check it", .timeout_ms = 8000, .visible = true } },
+            .{ .snapshot = "second" },
+            .{ .wait_for = .{ .text = "worker-finished1", .timeout_ms = 12000, .visible = true } },
+            .{ .snapshot = "end" },
+            .{ .inject = "\x03\x03\x03" },
+        };
+        var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session" }, &steps);
+        defer result.deinit(alloc);
+        try std.testing.expect(result.term == .exited and result.term.exited == 0);
+        try std.testing.expectEqual(@as(usize, 2), result.snapshots.len);
+        try std.testing.expect(std.mem.indexOf(u8, result.snapshots[0].grid, "Esc stop") != null);
+        for (result.snapshots) |shot| try std.testing.expect(std.mem.indexOf(u8, shot.grid, "keepdraft") != null);
+        return;
+    }
     if (mode == .resize) {
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker wait --bg\r" },
-            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  wait", .timeout_ms = 8000 } },
             .{ .inject = "\x1b[17~" },
             .{ .wait_for = .{ .text = "Subagent fleet inspector" } },
             .{ .inject = "skeep" },
@@ -5248,7 +5853,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
             .{ .resize = .{ .cols = 120, .rows = 40 } },
             .{ .wait_for = .{ .text = "worker-finished", .timeout_ms = 10000, .visible = true } },
             .{ .inject = "q" },
-            .{ .wait_for = .{ .text = "1 done", .visible = true } },
+            .{ .wait_for = .{ .text = "1 agent done", .visible = true } },
             .{ .inject = "\x03\x03" },
         };
         var result = try runPtyInteractive(alloc, cwd, &env, &.{ "--pi-profile", profile, "--no-session", "--tui-mode", "fullscreen" }, &steps);
@@ -5260,7 +5865,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker summarize notes --bg\r" },
-            .{ .wait_for = .{ .text = "replying", .timeout_ms = 10000 } },
+            .{ .wait_for = .{ .text = "Writing the answer", .timeout_ms = 10000 } },
             .{ .inject = "\x1b[17~" },
             .{ .wait_for = .{ .text = "Live answer", .timeout_ms = 5000 } },
             .{ .wait_for = .{ .text = "visible-prefix", .timeout_ms = 5000 } },
@@ -5298,7 +5903,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker summarize notes --bg\r" },
-            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  summarize notes", .timeout_ms = 8000 } },
             .{ .inject = "\x1b[17~" },
             .{ .wait_for = .{ .text = "Subagent fleet inspector", .timeout_ms = 5000 } },
             .{ .inject = "s" },
@@ -5327,7 +5932,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker summarize notes\r" },
-            .{ .wait_for = .{ .text = "worker #1 FG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  summarize notes", .timeout_ms = 8000 } },
             .{ .inject = "\x1b[200~/quit\x1b[201~" },
             .{ .sleep = 120 },
             .{ .inject = "\x15/subagents-fleet\r" },
@@ -5350,11 +5955,11 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker[timeoutMs=1500] summarize notes --bg\r" },
-            .{ .wait_for = .{ .text = "worker #1 BG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  summarize notes", .timeout_ms = 8000 } },
             .{ .resize = .{ .cols = 28, .rows = 24 } },
             .{ .wait_for = .{ .text = "s left", .visible = true } },
             .{ .inject = "unfinished" },
-            .{ .wait_for = .{ .text = "1 timed out", .visible = true, .timeout_ms = 10000 } },
+            .{ .wait_for = .{ .text = "1 agent timed out", .visible = true, .timeout_ms = 10000 } },
             .{ .snapshot = "deadline" },
             .{ .resize = .{ .cols = 120, .rows = 40 } },
             .{ .inject = "\x1b[17~" },
@@ -5369,7 +5974,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         defer result.deinit(alloc);
         const shots = result.snapshots;
         try std.testing.expectEqual(@as(usize, 2), shots.len);
-        try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "1 timed out") != null);
+        try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "1 agent timed out") != null);
         try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "unfinished") != null);
         try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "State: timed out") != null);
         return;
@@ -5378,7 +5983,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         const steps = [_]InteractiveStep{
             .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
             .{ .inject = "/run worker summarize notes\r" },
-            .{ .wait_for = .{ .text = "worker #1 FG", .timeout_ms = 8000 } },
+            .{ .wait_for = .{ .text = "worker #1  summarize notes", .timeout_ms = 8000 } },
             .{ .snapshot = "working" },
             .{ .inject = "newdraft" },
             .{ .sleep = 160 },
@@ -5401,14 +6006,14 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
         try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "Esc stop") != null);
         try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "Timeout in") != null);
         try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, "newdraft") != null);
-        const final = if (mode == .stop) "1 canceled" else "1 done";
+        const final = if (mode == .stop) "1 agent stopped" else "1 agent done";
         try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, final) != null);
         return;
     }
     const steps = [_]InteractiveStep{
         .{ .wait_for = .{ .text = "startup help", .timeout_ms = 15000 } },
         .{ .inject = "/run worker summarize notes --bg\r" },
-        .{ .wait_for = .{ .text = "1 running", .timeout_ms = 8000 } },
+        .{ .wait_for = .{ .text = "1 agent running", .timeout_ms = 8000 } },
         .{ .inject = "keepdraft" },
         .{ .sleep = 180 },
         .{ .snapshot = "active" },
@@ -5440,8 +6045,8 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
     defer result.deinit(alloc);
     const shots = result.snapshots;
     try std.testing.expectEqual(@as(usize, 5), shots.len);
-    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "F6 fleet") != null);
-    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "worker #1 BG") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "F6 details") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "worker #1  summarize notes") != null);
     try std.testing.expect(std.mem.indexOf(u8, shots[0].grid, "non-interactive run") == null);
     try std.testing.expect(std.mem.indexOf(u8, shots[1].grid, "Timeout in") != null);
     try std.testing.expect(std.mem.indexOf(u8, shots[2].grid, "summarize notes") != null);
@@ -5449,7 +6054,7 @@ fn pzzLiveFleet(mode: enum { background, foreground, stop, timeout, locked, stal
     try std.testing.expect(std.mem.indexOf(u8, shots[3].grid, "complete") != null);
     try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "keepdraft") != null);
     try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "fleet-only") == null);
-    try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "1 done") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shots[4].grid, "1 agent done") != null);
 }
 
 test "PZZ native agent status PTY an unavailable child settles in one failed row" {

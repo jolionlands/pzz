@@ -170,6 +170,8 @@ pub fn baseEnv(alloc: std.mem.Allocator, home_abs: []const u8) !std.process.Envi
         "PI_CODING_AGENT_DIR", "PZ_NATIVE",
     };
     for (drop) |key| _ = env.swapRemove(key);
+    // Nor does the terminal the tests are started from decide how pz notifies.
+    for ([_][]const u8{ "WT_SESSION", "TMUX", "TERM_PROGRAM", "LC_TERMINAL", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "WEZTERM_PANE" }) |key| _ = env.swapRemove(key);
     try env.put("HOME", home_abs);
     try env.put("USERPROFILE", home_abs);
     try env.put("TERM", "xterm-256color");

@@ -11,6 +11,7 @@ const models_json = @import("../core/providers/models_json.zig");
 const no_grow = @import("../core/no_grow.zig");
 const hub_tool = @import("../core/tools/hub_tool.zig");
 const bmcp_route = @import("bmcp_route.zig");
+const turn_notify = @import("turn_notify.zig");
 const memory_plugin = @import("../core/tools/plugins/memory.zig");
 const mstore_plugin = @import("../core/tools/plugins/mstore.zig");
 
@@ -230,6 +231,16 @@ pub const Config = struct {
     /// when it named none. The setting stays in `permission_mode` and
     /// `core.permission.effective` takes this one first.
     permission_flag: ?permission.Mode = null,
+    /// pz's own `rpcUiTimeoutMs` (`docs/settings.md`): how long a question to
+    /// the client of a `--mode rpc` run waits for its answer. 0 is for ever.
+    rpc_ui_timeout_ms: u32 = 10 * std.time.ms_per_min,
+    /// pz's own `notify`, `notifyAfterMs` and `notifyCommand`
+    /// (`docs/settings.md`): how the person in another window is told that a
+    /// turn ended or that pz waits for an answer.
+    notify: turn_notify.Mode = .auto,
+    notify_after_ms: u32 = turn_notify.default_after_ms,
+    /// The user file only: a project does not get to name a program.
+    notify_command: ?[][]u8 = null,
     /// pi's `quietStartup`: hide the startup header.
     quiet_startup: ?bool = null,
     /// pi's `showHardwareCursor` (`core/settings-manager.js:1089-1091`): show the
@@ -513,6 +524,11 @@ const SettingsCfg = struct {
     /// (PZZ-21). Validated by `permission.parseSetting`; a value pz cannot
     /// use stops the run.
     permissionMode: ?[]const u8 = null,
+    /// Milliseconds; 0 waits for ever.
+    rpcUiTimeoutMs: ?u32 = null,
+    notify: ?turn_notify.Mode = null,
+    notifyAfterMs: ?u32 = null,
+    notifyCommand: ?[]const []const u8 = null,
     defaultModel: ?[]const u8 = null,
     model: ?[]const u8 = null,
     defaultProvider: ?[]const u8 = null,
@@ -1104,6 +1120,74 @@ test "MCP-LAZY-CFG mcpStart is lazy by default, set by the user and project file
     try std.testing.expectError(error.InvalidEnumTag, discover(alloc, project, try args.parse(&.{}), .{ .home = home }));
 }
 
+test "RPC-UI-CFG rpcUiTimeoutMs is ten minutes by default and the project file wins" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "home/.pz");
+    try iog.makePath(tmp.dir, "project");
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    var project = try tmp.dir.openDir(iog.get(), "project", .{});
+    defer project.close(iog.get());
+    for ([_]struct { []const u8, []const u8, u32 }{
+        .{ "{}", "{}", 600_000 },
+        .{ "{\"rpcUiTimeoutMs\":5000}", "{}", 5000 },
+        .{ "{\"rpcUiTimeoutMs\":5000}", "{\"rpcUiTimeoutMs\":0}", 0 },
+    }) |case| {
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "home/.pz/settings.json", .data = case[0] });
+        try writeAutoCfg(project, case[1]);
+        var cfg = try discover(alloc, project, try args.parse(&.{}), .{ .home = home });
+        defer cfg.deinit(alloc);
+        try std.testing.expectEqual(case[2], cfg.rpc_ui_timeout_ms);
+    }
+}
+
+test "TURN-NOTIFY-CFG the project may choose how pz notifies, and only the user names a command" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "home/.pz");
+    try iog.makePath(tmp.dir, "project");
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    var project = try tmp.dir.openDir(iog.get(), "project", .{});
+    defer project.close(iog.get());
+    var rows: std.ArrayList(u8) = .empty;
+    defer rows.deinit(alloc);
+    for ([_][2][]const u8{
+        .{ "{}", "{}" },
+        .{ "{\"notify\":\"bell\",\"notifyAfterMs\":0,\"notifyCommand\":[\"say it\",\"-x\"]}", "{}" },
+        .{ "{\"notify\":\"bell\",\"notifyCommand\":[\"mine\"]}", "{\"notify\":\"off\",\"notifyAfterMs\":5000,\"notifyCommand\":[\"theirs\"]}" },
+        .{ "{}", "{\"notifyCommand\":[\"theirs\"]}" },
+    }) |files| {
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "home/.pz/settings.json", .data = files[0] });
+        try writeAutoCfg(project, files[1]);
+        var cfg = try discover(alloc, project, try args.parse(&.{}), .{ .home = home });
+        defer cfg.deinit(alloc);
+        try rows.print(alloc, "{t} {d}", .{ cfg.notify, cfg.notify_after_ms });
+        if (cfg.notify_command) |argv| for (argv) |arg| try rows.print(alloc, " [{s}]", .{arg});
+        try rows.append(alloc, '\n');
+    }
+    try (@import("ohsnap"){}).snap(@src(),
+        \\[]u8
+        \\  "auto 10000
+        \\bell 0 [say it] [-x]
+        \\off 5000 [mine]
+        \\auto 10000
+        \\"
+    ).expectEqual(rows.items);
+    // A value pz cannot use stops the run.
+    for ([_]struct { []const u8, anyerror }{
+        .{ "{\"notify\":\"loud\"}", error.InvalidEnumTag },
+        .{ "{\"notify\":0}", error.UnexpectedToken },
+        .{ "{\"notifyAfterMs\":-1}", error.Overflow },
+    }) |bad| {
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "home/.pz/settings.json", .data = bad[0] });
+        try std.testing.expectError(bad[1], discover(alloc, project, try args.parse(&.{}), .{ .home = home }));
+    }
+}
+
 test "MCP-LAZY-CFG2 mcpStart refuses a number in the user and the project file" {
     // std.json takes an enum's number as readily as its name; `0` is not a way to say "eager".
     const alloc = std.testing.allocator;
@@ -1268,6 +1352,10 @@ pub fn discoverWithBaseline(
             try applyPiKeys(alloc, &out, file_cfg.keys.value);
             if (file_cfg.keys.value.patchMode) |mode| out.patch_mode = mode;
             if (file_cfg.keys.value.mcpStart) |policy| out.mcp_start = policy;
+            if (file_cfg.keys.value.rpcUiTimeoutMs) |ms| out.rpc_ui_timeout_ms = ms;
+            if (file_cfg.keys.value.notify) |mode| out.notify = mode;
+            if (file_cfg.keys.value.notifyAfterMs) |ms| out.notify_after_ms = ms;
+            if (file_cfg.keys.value.notifyCommand != null) sayProjectNotifyCommand();
             try applyResourcePaths(alloc, &out, file_cfg.keys.value);
         }
     }
@@ -1633,6 +1721,11 @@ fn applySettingsCfg(alloc: std.mem.Allocator, cfg: *Config, pi: SettingsCfg, com
     // `--permission-mode` flag value. A value pz cannot use stops the run
     // with a named error, never a silent default.
     if (pi.permissionMode) |text| cfg.permission_mode = try permission.parseSetting(text);
+    if (pi.rpcUiTimeoutMs) |ms| cfg.rpc_ui_timeout_ms = ms;
+    if (pi.notify) |mode| cfg.notify = mode;
+    if (pi.notifyAfterMs) |ms| cfg.notify_after_ms = ms;
+    // Here and not for the project file, like `deviceId` below.
+    if (pi.notifyCommand) |argv| cfg.notify_command = try dupeArgv(alloc, argv);
     try applyRawCfg(
         alloc,
         cfg,
@@ -1811,6 +1904,21 @@ fn naturalU64(value: std.json.Value) ?u64 {
 fn sayUnhonouredShareDestination() void {
     iog.stderrWrite(
         "pz: the settings key \"sessionShareDestination\" is \"radius\": pz shares a session as a gist\n",
+    ) catch {};
+}
+
+fn dupeArgv(alloc: std.mem.Allocator, argv: []const []const u8) ![][]u8 {
+    const out = try alloc.alloc([]u8, argv.len);
+    errdefer alloc.free(out);
+    var n: usize = 0;
+    errdefer for (out[0..n]) |arg| alloc.free(arg);
+    while (n < argv.len) : (n += 1) out[n] = try alloc.dupe(u8, argv[n]);
+    return out;
+}
+
+fn sayProjectNotifyCommand() void {
+    iog.stderrWrite(
+        "pz: \"notifyCommand\" of a project's settings is not used: set it in your own settings file\n",
     ) catch {};
 }
 

@@ -1150,8 +1150,10 @@ pub fn detailsText(alloc: Allocator, record: *const web_access.Record, now_ms: i
 fn search(ctx: Ctx, arg: []const u8) Error!Reply {
     const a = ctx.alloc;
     const store = ctx.store orelse return replyText(a, no_results_text, false);
+    store.enter();
+    defer store.leave();
     const now = ctx.now_ms;
-    if (store.records.items.len == 0) return replyText(a, no_results_text, false);
+    if (!hasRecords(store)) return replyText(a, no_results_text, false);
 
     var words_buf: [16][]const u8 = @splat("");
     var word_count: usize = 0;
@@ -1170,6 +1172,8 @@ fn search(ctx: Ctx, arg: []const u8) Error!Reply {
         var out: std.Io.Writer.Allocating = .init(a);
         defer out.deinit();
         try out.writer.print("{s}\n", .{select_title});
+        store.hold();
+        defer store.release();
         for (store.records.items) |record| {
             const row = try optionRow(a, record, now);
             defer a.free(row);
@@ -1191,7 +1195,12 @@ fn search(ctx: Ctx, arg: []const u8) Error!Reply {
 /// True when the run has a stored result to ask about: with none the package
 /// notifies `No stored search results` and asks nothing (`index.ts:3621-3626`).
 pub fn hasStoredResults() bool {
-    const store = g_store orelse return false;
+    return hasRecords(g_store orelse return false);
+}
+
+fn hasRecords(store: *const web_access.Store) bool {
+    store.hold();
+    defer store.release();
     return store.records.items.len != 0;
 }
 
@@ -1216,6 +1225,8 @@ pub fn selectRows(alloc: Allocator, store: *const web_access.Store, now_ms: i64)
         for (rows.items) |row| alloc.free(row);
         rows.deinit(alloc);
     }
+    store.hold();
+    defer store.release();
     for (store.records.items) |record| try rows.append(alloc, try optionRow(alloc, record, now_ms));
     return rows.toOwnedSlice(alloc);
 }
@@ -1233,8 +1244,10 @@ pub fn selectionPrefix(row: []const u8) ?[]const u8 {
 /// `results.find((r) => r.id.startsWith(match[1]))` (`index.ts:3647`): the first
 /// stored result whose id starts with `prefix`. Two results made within the
 /// same second share their first six characters, and the package then acts on
-/// the first of them; so does this.
+/// the first of them; so does this. The caller has entered the store.
 pub fn recordWithPrefix(store: *const web_access.Store, prefix: []const u8) ?*const web_access.Record {
+    store.hold();
+    defer store.release();
     for (store.records.items) |record| {
         if (std.mem.startsWith(u8, record.id, prefix)) return record;
     }
@@ -1248,6 +1261,8 @@ pub fn recordWithPrefix(store: *const web_access.Store, prefix: []const u8) ?*co
 pub fn chosenAction(ctx: Ctx, record_id: []const u8, action: []const u8) Error!?Reply {
     const a = ctx.alloc;
     const store = ctx.store orelse return null;
+    store.enter();
+    defer store.leave();
     const record = store.find(record_id) orelse return null;
     if (std.mem.eql(u8, action, action_delete)) {
         const id = try a.dupe(u8, record.id);
@@ -1290,6 +1305,8 @@ pub const CurateAction = union(enum) {
 /// The URL of the newest retained result: the last query's first search hit, or
 /// the first page a fetch stored. Null when the newest record carries none.
 pub fn newestRetainedUrl(alloc: Allocator, store: *const web_access.Store) Error!?[]u8 {
+    store.hold();
+    defer store.release();
     if (store.records.items.len == 0) return null;
     const record = store.records.items[store.records.items.len - 1];
     switch (record.kind) {

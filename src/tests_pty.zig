@@ -53,6 +53,10 @@ comptime {
     // JUICE-B: the owner's juice pass for the tool, code and diff blocks
     // (UXJ-3, UXJ-8, UXJ-11), driven through a real terminal.
     _ = @import("test/pty_ux_juice_b_test.zig");
+    // A comment of the /readfiles viewer becomes a draft and then a message.
+    _ = @import("test/pty_files_comment_test.zig");
+    // The notification at the end of a turn and at a question.
+    _ = @import("test/pty_turn_notify_test.zig");
 
     // UXJ-10 (P-10): the exit screen says the session was saved, with its
     // message count.
@@ -64,6 +68,7 @@ comptime {
     _ = @import("test/pty_uxj14_test.zig");
     // Plan batch 3: twelve configured MCP servers start none of them until a tool is used.
     _ = @import("test/pty_mcp_lazy_test.zig");
+    _ = @import("test/pty_mcp_approval_test.zig");
     // CM10-WIN: the Windows sign-off checklist of the codemode row, driven
     // through a ConPTY on the Windows host. Its tests are ConPTY-only (the
     // `conpty` module does not exist on POSIX), so the file is imported only

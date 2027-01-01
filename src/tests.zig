@@ -100,6 +100,15 @@ comptime {
     _ = @import("core/tools.zig");
     // Row P20: the `pi-subagents` package's `subagent` and `bg_wait` tools.
     _ = @import("core/subagents_test.zig");
+    _ = @import("core/short_text.zig");
+    _ = @import("core/workflow.zig");
+    _ = @import("core/codemode/types.zig");
+    _ = @import("core/goal.zig");
+    _ = @import("core/model_tags.zig");
+    _ = @import("core/workflow_store.zig");
+    _ = @import("core/workflow_test.zig");
+    _ = @import("modes/tui/agent_view.zig");
+    _ = @import("app/turn_notify.zig");
     _ = @import("core/subagent_agents.zig");
     // P20 part B: the package's nineteen slash commands, native.
     _ = @import("app/subagents_cmds.zig");
@@ -121,6 +130,7 @@ comptime {
     // P23 part B: the `pi-web-access` package's four commands, two shortcuts,
     // its `web-search.json` settings and its session/cache retention.
     _ = @import("app/web_access_cmds.zig");
+    _ = @import("core/tools/plugins/web_access.zig");
     _ = @import("core/tools/plugins/web_access_activity.zig");
     _ = @import("core/tools/plugins/curator_page.zig");
     _ = @import("core/tools/plugins/curator_server_test.zig");
@@ -465,6 +475,7 @@ comptime {
     _ = @import("core/mcp/trust.zig");
     _ = @import("core/mcp/manager.zig");
     _ = @import("core/mcp/loader.zig");
+    _ = @import("app/mcp_gate.zig");
     _ = @import("core/tools/mcp_tool.zig");
     _ = @import("core/mcp/live_test.zig");
     _ = @import("test/utf8_e2e.zig");
@@ -478,6 +489,9 @@ comptime {
     _ = @import("test/flag_parity_test.zig");
     _ = @import("test/resources_test.zig");
     _ = @import("test/resources_slice_test.zig");
+    // Pi's extension UI requests of an rpc run, over real pipes.
+    _ = @import("app/rpc_ui.zig");
+    _ = @import("test/rpc_ui_run.zig");
     _ = @import("core/tools/plugins/web_access_github_test.zig");
     // R-11: the P23 PDF reader (xref recovery, object streams, CMaps, fonts,
     // the Gemini/Datalab providers) — 97 tests that no root imported before.

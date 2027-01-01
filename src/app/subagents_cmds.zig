@@ -27,12 +27,14 @@
 const std = @import("std");
 const iog = @import("iog");
 const subagents = @import("../core/subagents.zig");
+const flows = @import("../core/workflow.zig");
 const agent_defs = @import("../core/subagent_agents.zig");
 const session_path = @import("../core/session/path.zig");
 const cost = @import("subagent_cost.zig");
 pub const paths = @import("subagent_paths.zig");
 const config_mod = @import("subagent_config.zig");
 const doctor = @import("subagent_doctor.zig");
+const Duration = @import("../modes/tui/subagents_ui.zig").Duration;
 pub const prof = @import("subagent_profiles.zig");
 pub const wd = @import("subagent_watchdog.zig");
 const wd_settings = @import("subagent_watchdog_settings.zig");
@@ -40,7 +42,8 @@ const refine_mod = @import("subagents_refine.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// The nineteen command names, exactly as the package spells them.
+/// The nineteen command names, exactly as the package spells them, and pz's own
+/// `workflows`.
 pub const names = [_][]const u8{
     "subagents",
     "run",
@@ -54,6 +57,7 @@ pub const names = [_][]const u8{
     "subagents-stop",
     "subagents-steer",
     "prompt-workflow",
+    "workflows",
     "subagents-models",
     "subagents-profiles",
     "subagents-load-profile",
@@ -77,6 +81,8 @@ pub const Command = enum {
     subagents_stop,
     subagents_steer,
     prompt_workflow,
+    /// pz's own: the scripts of the `workflow` tool.
+    workflows,
     subagents_models,
     subagents_profiles,
     subagents_load_profile,
@@ -99,6 +105,7 @@ const command_map = std.StaticStringMap(Command).initComptime(.{
     .{ "subagents-stop", .subagents_stop },
     .{ "subagents-steer", .subagents_steer },
     .{ "prompt-workflow", .prompt_workflow },
+    .{ "workflows", .workflows },
     .{ "subagents-models", .subagents_models },
     .{ "subagents-profiles", .subagents_profiles },
     .{ "subagents-load-profile", .subagents_load_profile },
@@ -129,6 +136,7 @@ pub fn commandName(kind: Command) []const u8 {
         .subagents_stop => "subagents-stop",
         .subagents_steer => "subagents-steer",
         .prompt_workflow => "prompt-workflow",
+        .workflows => "workflows",
         .subagents_models => "subagents-models",
         .subagents_profiles => "subagents-profiles",
         .subagents_load_profile => "subagents-load-profile",
@@ -170,6 +178,7 @@ pub fn description(kind: Command) []const u8 {
         .subagents_steer => "Steer a live async subagent run with a message, or one child of it with --child <child-id>",
         // prompt-workflows.js:236
         .prompt_workflow => "Run a prompt template through native pi-subagents: /prompt-workflow <name> [args]",
+        .workflows => "List saved workflows and the ones of this session, or run a saved one",
         // slash-commands.js:850
         .subagents_models => "Show model mappings for discovered subagents",
         // slash-commands.js:867
@@ -205,6 +214,7 @@ pub fn argumentHint(kind: Command) []const u8 {
         .subagents_steer => "<run-id> [--child <child-id>] <message>",
         // prompt-workflows.js:236
         .prompt_workflow => "<name> [args]",
+        .workflows => "[name] [args]",
         // slash-commands.js:860
         .subagents_models => "[agent-name]",
         // slash-commands.js:887
@@ -542,6 +552,8 @@ pub const Ctx = struct {
     /// The run's child agents; null when the run has no `subagent` tool.
     run: ?*subagents.Run = null,
     foreground: ?*Foreground = null,
+    /// A turn runs or messages wait: work in the foreground has to wait too.
+    busy: bool = false,
     fleet_controls: FleetControls = .{},
     /// True when a TUI is attached, which decides the branches the package
     /// answers with a picker.
@@ -633,6 +645,7 @@ fn executeIn(ctx: Ctx, kind: Command, arg: []const u8) ExecError!Reply {
         .subagents_stop => try stopCommand(ctx, arg),
         .subagents_steer => try steerCommand(ctx, arg),
         .prompt_workflow => try promptWorkflow(ctx, arg),
+        .workflows => try workflowsCommand(ctx, arg),
         .subagents_models => try modelsReport(ctx, arg),
         .subagents_profiles => try profilesReport(ctx),
         .subagents_load_profile => try loadProfile(ctx, arg),
@@ -668,7 +681,7 @@ const models_usage = "Usage: /subagents-models [agent-name]";
 const run_usage = "Usage: /run <agent>[timeoutMs=ms] [task] [--bg] [--fork]";
 /// The tool text pz answers an unsupported management action with
 /// (`core/subagents.zig`, `executeSubagent`).
-const no_action_text = "subagent: `action` is not supported by pz's native subagent tool, which runs one child agent with no workflow, mission or management action.";
+const no_action_text = "This run has no agents.";
 /// `/subagents-watchdog`'s usage line (`register-main.js:362-363`).
 fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\r' or c == '\n';
@@ -1330,6 +1343,7 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     var args = subagents.SubagentArgs{
         .agent = matches[0].name,
         .task = child_task,
+        .title = task,
         .model = parsed.config.model,
         .timeout_ms = timeout,
         .background = flags.bg,
@@ -1338,7 +1352,7 @@ fn runCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     };
     // The child gets the definition the command found: its prompt, its model
     // when the line names none, its thinking level.
-    subagents.applyDefinition(&args, matches[0]);
+    try subagents.applyDefinition(a, &args, matches[0]);
     return launch(ctx, run, args);
 }
 
@@ -1834,6 +1848,36 @@ pub fn childWatchdogOf(job: *subagents.Job) ?*wd.ChildWatchdog {
     return seam.child;
 }
 
+/// What the rules say about the model the agent starts on. A rule judges a
+/// model and not the tag that stands for it, and one that blocks is left out
+/// when another model has the tag.
+fn firstViolation(a: Allocator, run: *subagents.Run, rules: wd_settings.Rules, args: subagents.SubagentArgs) Error!?LaunchViolation {
+    var scratch = std.heap.ArenaAllocator.init(a);
+    defer scratch.deinit();
+    // A refusal comes from the launch itself, with its reason.
+    const models = switch (try run.modelsFor(scratch.allocator(), args.model)) {
+        .models => |list| list,
+        .refused => return null,
+    };
+    var first: ?LaunchViolation = null;
+    for (models) |name| {
+        const violation = (try launchViolation(a, rules, args.agent, name)) orelse return null;
+        if (!(try ruleText(scratch.allocator(), rules, violation)).blocked) return violation;
+        if (first == null) first = violation;
+    }
+    return first;
+}
+
+/// Why an agent did not start: the reason a person can act on, where there is
+/// one.
+fn startFailure(a: Allocator, run: *subagents.Run, err: anyerror, comptime what: []const u8) Error!Launch {
+    if (err == error.LaunchRuleBlocked) if (run.takeRuleVerdict()) |verdict| {
+        defer run.alloc.free(verdict.text);
+        return .{ .reply = .{ .text = try a.dupe(u8, verdict.text), .is_error = true } };
+    };
+    return .{ .reply = .{ .text = try std.fmt.allocPrint(a, what ++ " ({s}).", .{@errorName(err)}), .is_error = true } };
+}
+
 fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!Launch {
     const a = ctx.alloc;
     var candidate = args;
@@ -1846,7 +1890,7 @@ fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) E
     }
     // Rules apply to every launch without a model call (rules.js:55-64).
     if (try launchRules(ctx)) |rules| {
-        if (try launchViolation(a, rules, candidate.agent, candidate.model)) |violation| {
+        if (try firstViolation(a, run, rules, candidate)) |violation| {
             const verdict = try ruleText(a, rules, violation);
             defer a.free(verdict.text);
             if (verdict.blocked) return .{ .reply = .{
@@ -1863,24 +1907,58 @@ fn launchDetached(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) E
     return launchRun(ctx, run, candidate);
 }
 
-/// Only a direct interactive /run installs this slot. Workflows and the
-/// tool API still return their result to their caller synchronously.
+/// The child an interactive run waits for while its screen stays alive: the one
+/// of a `/run`, or the current step of a `/prompt-workflow`. The tool API still
+/// returns its result to its caller synchronously.
 pub const Foreground = struct {
     job: ?*subagents.Job = null,
+    /// The prompt workflow whose step `job` is.
+    chain: ?*Chain = null,
+    /// The workflow script of `/workflows <name>`. The run owns it.
+    flow: ?*flows.Flow = null,
+
+    /// Whether a slash command still works. A new turn has to wait for it.
+    pub fn busy(self: *const Foreground) bool {
+        return self.job != null or self.flow != null;
+    }
+
+    /// The person stopped it and it has not ended yet.
+    pub fn stopping(self: *const Foreground) bool {
+        if (self.chain) |chain| if (chain.stopped) return true;
+        if (self.flow) |flow| if (flow.stop_requested.load(.acquire)) return true;
+        return if (self.job) |job| job.stop_requested.load(.acquire) else false;
+    }
+
+    pub fn deinit(self: *Foreground) void {
+        if (self.chain) |chain| chain.destroy();
+        self.chain = null;
+    }
 
     pub fn poll(self: *Foreground, a: Allocator) Error!?Reply {
+        if (self.flow) |flow| {
+            const state = flow.getState();
+            if (state.live()) return null;
+            self.flow = null;
+            return .{ .text = try a.dupe(u8, flow.result), .is_error = state != .done };
+        }
         const job = self.job orelse return null;
         const state = job.getState();
         if (job.isBackground()) {
             self.job = null;
-            return null;
+            const chain = self.chain orelse return null;
+            defer self.deinit();
+            const left = chain.plan.steps.len - chain.at - 1;
+            if (left == 0) return null;
+            return .{ .text = try std.fmt.allocPrint(a, "Step {d} of {d} was detached, so the workflow ends here. Not started: {d} step{s}.", .{
+                chain.at + 1, chain.plan.steps.len, left, if (left == 1) "" else "s",
+            }) };
         }
         if (!state.terminal()) return null;
         job.joinForeground();
         self.job = null;
         // Terminal fields are immutable and belong to the run. Render the
         // answer directly without copying all of the child's output twice.
-        return try foregroundReply(a, job.output_path, .{
+        const reply = try foregroundReply(a, job.output_path, .{
             .text = job.result orelse "",
             .output = job.output.items,
             .state = state,
@@ -1889,13 +1967,139 @@ pub const Foreground = struct {
             .output_reference = job.output_reference,
             .output_error = job.output_error,
             .output_mode = job.output_mode,
+            .job_id = job.id,
         });
+        const chain = self.chain orelse return reply;
+        const total = chain.plan.steps.len;
+        if (state == .done and chain.at + 1 == total) {
+            self.deinit();
+            return reply;
+        }
+        defer a.free(reply.text);
+        // The child may have answered while the stop was on its way. The person
+        // stopped the workflow, not the answer.
+        if (state != .done or chain.stopped or job.stop_requested.load(.acquire)) {
+            defer self.deinit();
+            if (total == 1) return .{ .text = try a.dupe(u8, reply.text), .is_error = true };
+            return .{
+                .text = try std.fmt.allocPrint(a, "The workflow stopped at step {d} of {d} ({s}).\n{s}", .{ chain.at + 1, total, chain.plan.steps[chain.at].name, reply.text }),
+                .is_error = true,
+            };
+        }
+        return try chain.next(a, self, job);
     }
 
+    /// Stops the child, and with it the workflow it is a step of.
     pub fn stop(self: *Foreground) void {
+        if (self.chain) |chain| chain.stopped = true;
+        if (self.flow) |flow| flow.stop_requested.store(true, .release);
         if (self.job) |job| {
             if (job.isLiveForeground()) job.stop_requested.store(true, .release);
         }
+    }
+};
+
+/// What the steps of one prompt workflow share.
+const Plan = struct {
+    steps: []const Workflow,
+    words: []const []const u8,
+    /// `--subagent`: the agent every step plays.
+    agent: ?[]const u8,
+    fork: bool,
+    fresh: bool,
+
+    /// The call of one step. `previous` is what the step before it answered.
+    fn call(self: Plan, a: Allocator, ctx: Ctx, index: usize, previous: []const u8) Error!subagents.SubagentArgs {
+        const step = self.steps[index];
+        const task = try substituteArgs(a, step.body, self.words);
+        defer a.free(task);
+        const replaced = try std.mem.replaceOwned(u8, a, task, "{previous}", previous);
+        defer a.free(replaced);
+        // `workflowParams` (`prompt-workflows.js:209-222`): the runtime's
+        // `--fork` wins over `--fresh`, which wins over the workflow's own
+        // frontmatter; the agent is the override or the step's own.
+        const context = if (self.fork) WorkflowContext.fork else if (self.fresh) WorkflowContext.fresh else step.context;
+        const about = if (step.description.len == 0) step.name else try std.fmt.allocPrint(a, "{s}: {s}", .{ step.name, step.description });
+        return .{
+            .agent = self.agent orelse step.agent,
+            .task = try childTask(a, ctx, trimmed(replaced), context == .fork, .none, null, true),
+            .title = if (self.steps.len == 1) about else try std.fmt.allocPrint(a, "{d}/{d} {s}", .{ index + 1, self.steps.len, about }),
+            .model = step.model,
+        };
+    }
+};
+
+/// A prompt workflow an interactive run works through, one child at a time.
+/// It owns everything its later steps read: the command that started it is long
+/// over by then.
+const Chain = struct {
+    arena: std.heap.ArenaAllocator,
+    ctx: Ctx,
+    plan: Plan,
+    at: usize = 0,
+    /// The person pressed stop: no further step starts.
+    stopped: bool = false,
+
+    fn create(gpa: Allocator, ctx: Ctx, plan: Plan) Error!*Chain {
+        const chain = try gpa.create(Chain);
+        errdefer gpa.destroy(chain);
+        chain.* = .{ .arena = std.heap.ArenaAllocator.init(gpa), .ctx = ctx, .plan = plan };
+        errdefer chain.arena.deinit();
+        const a = chain.arena.allocator();
+        const steps = try a.alloc(Workflow, plan.steps.len);
+        for (steps, plan.steps) |*copy, step| copy.* = .{
+            .name = try a.dupe(u8, step.name),
+            .description = try a.dupe(u8, step.description),
+            .body = try a.dupe(u8, step.body),
+            .file_path = try a.dupe(u8, step.file_path),
+            .agent = try a.dupe(u8, step.agent),
+            .model = if (step.model) |model| try a.dupe(u8, model) else null,
+            .context = step.context,
+        };
+        const said = try a.alloc([]const u8, plan.words.len);
+        for (said, plan.words) |*copy, word| copy.* = try a.dupe(u8, word);
+        chain.plan.steps = steps;
+        chain.plan.words = said;
+        if (plan.agent) |name| chain.plan.agent = try a.dupe(u8, name);
+        chain.ctx = .{
+            .alloc = a,
+            .cwd = try a.dupe(u8, ctx.cwd),
+            .agent_dir = if (ctx.agent_dir) |dir| try a.dupe(u8, dir) else null,
+            .run = ctx.run,
+            .foreground = ctx.foreground,
+            .has_ui = ctx.has_ui,
+            .session_dir = if (ctx.session_dir) |dir| try a.dupe(u8, dir) else null,
+            .session_id = if (ctx.session_id) |id| try a.dupe(u8, id) else null,
+        };
+        return chain;
+    }
+
+    fn destroy(self: *Chain) void {
+        const gpa = self.arena.child_allocator;
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+
+    fn launchStep(self: *Chain, previous: []const u8) Error!Launch {
+        const a = self.arena.allocator();
+        return launchDetached(self.ctx, self.ctx.run.?, try self.plan.call(a, self.ctx, self.at, previous));
+    }
+
+    /// Reports the step that ended and starts the one after it.
+    fn next(self: *Chain, a: Allocator, slot: *Foreground, job: *subagents.Job) Error!Reply {
+        const step = self.plan.steps[self.at];
+        const total = self.plan.steps.len;
+        const seconds: u64 = @intCast(@divFloor(@max(0, (job.ended_ms orelse job.started_ms) - job.started_ms), 1000));
+        const done = self.at + 1;
+        self.at += 1;
+        // `previous = step${index}.output` (`prompt-workflows.js:214`): the next
+        // step gets the child's own answer, not the line shown for it.
+        const launched = try self.launchStep(job.result orelse "");
+        const text_out = try std.fmt.allocPrint(a, "\u{2713} Step {d} of {d} done: {s} ({f}){s}{s}", .{
+            done, total, step.name, Duration{ .seconds = seconds }, if (launched.reply.text.len == 0) "" else "\n", launched.reply.text,
+        });
+        if (launched.reply.is_error) slot.deinit();
+        return .{ .text = text_out, .is_error = launched.reply.is_error };
     }
 };
 
@@ -1906,10 +2110,7 @@ fn launchRun(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!
     // dropped rather than reported twice.
     defer if (run.takeRuleVerdict()) |verdict| run.alloc.free(verdict.text);
     if (args.background) {
-        const job_id = run.spawnBackground(args) catch |err| return .{ .reply = .{
-            .text = try std.fmt.allocPrint(a, "subagent: the child agent did not start ({s}).", .{@errorName(err)}),
-            .is_error = true,
-        } };
+        const job_id = run.spawnBackground(args) catch |err| return startFailure(a, run, err, "subagent: the child agent did not start");
         const notice = if (ctx.foreground != null)
             try std.fmt.allocPrint(a, "Async: {s} [{s}]\nRunning in the background.", .{ args.agent, job_id })
         else
@@ -1918,16 +2119,10 @@ fn launchRun(ctx: Ctx, run: *subagents.Run, args: subagents.SubagentArgs) Error!
     }
     if (ctx.foreground) |slot| {
         if (slot.job != null) return .{ .reply = try text(a, "A foreground child is already running.", true) };
-        slot.job = run.startForeground(args, null) catch |err| return .{ .reply = .{
-            .text = try std.fmt.allocPrint(a, "Subagent did not start ({s}).", .{@errorName(err)}),
-            .is_error = true,
-        } };
+        slot.job = run.startForeground(args, null) catch |err| return startFailure(a, run, err, "Subagent did not start");
         return .{ .reply = try text(a, "", false) };
     }
-    const outcome = run.runForeground(args, null) catch |err| return .{ .reply = .{
-        .text = try std.fmt.allocPrint(a, "subagent: the child agent did not run ({s}).", .{@errorName(err)}),
-        .is_error = true,
-    } };
+    const outcome = run.runForeground(args, null) catch |err| return startFailure(a, run, err, "subagent: the child agent did not run");
     defer run.alloc.free(outcome.text);
     defer run.alloc.free(outcome.output);
     defer if (outcome.err_msg) |message| run.alloc.free(message);
@@ -2442,6 +2637,11 @@ fn stopCommand(ctx: Ctx, arg: []const u8) Error!Reply {
         // `<run-id> <child-id>` names one child of a fan-out; pz has one child
         // per job, so a child id addresses nothing.
         if (w.len == 2) return .{ .text = try std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{id}) };
+        if (run.findFlow(id)) |flow| {
+            const live = flow.getState().live();
+            if (live) flow.stop_requested.store(true, .release);
+            return .{ .text = try std.fmt.allocPrint(a, "{s}", .{if (live) "Stopping the workflow and its agents." else "That workflow has already ended."}) };
+        }
         const job = run.findJob(id) orelse return .{ .text = try std.fmt.allocPrint(a, "No current-session async run found for '{s}'.", .{id}) };
         if (job.getState().terminal()) return .{ .text = try std.fmt.allocPrint(a, "Subagent run '{s}' is not running.", .{id}) };
         run.stop(id) catch |err| return .{
@@ -2459,8 +2659,15 @@ fn stopCommand(ctx: Ctx, arg: []const u8) Error!Reply {
     if (ctx.run) |run| {
         const jobs = try run.snapshotJobs(a);
         defer a.free(jobs);
+        for (try run.snapshotFlows(a)) |flow| {
+            if (!flow.getState().live()) continue;
+            if (targets == 0) try out.appendSlice(a, "Subagent stop targets:\n");
+            targets += 1;
+            try out.print(a, "\n- {s} · {s} · running", .{ flow.id.text(), flow.nameNow().text() });
+            try out.print(a, "\n  slash: /subagents-stop {s}", .{flow.id.text()});
+        }
         for (jobs) |job| {
-            if (job.getState().terminal()) continue;
+            if (job.getState().terminal() or job.flow != null) continue;
             if (targets == 0) try out.appendSlice(a, "Subagent stop targets:\n");
             targets += 1;
             try out.print(a, "\n- {s} · {s} · running", .{ job.id, job.agent_id });
@@ -2682,6 +2889,76 @@ fn substituteArgs(a: Allocator, template: []const u8, args: []const []const u8) 
     return std.mem.replaceOwned(u8, a, all, "$@", joined.items);
 }
 
+/// `/workflows`: what is saved and what ran in this session. With a name it
+/// runs the saved script and shows its answer; the words behind the name are
+/// the script's `args`: JSON when they read as JSON, else one text.
+fn workflowsCommand(ctx: Ctx, arg: []const u8) Error!Reply {
+    const a = ctx.alloc;
+    const run = ctx.run orelse return text(a, "This run has no agents, so it has no workflows.", true);
+    const dirs = run.agent_dirs orelse return text(a, "This run has no profile folder, so it has no saved workflows.", true);
+    const line = trimmed(arg);
+    if (line.len == 0) return workflowsList(a, run, dirs);
+    const end = std.mem.indexOfAny(u8, line, " \t\r\n") orelse line.len;
+    const name = line[0..end];
+    const words_after = trimmed(line[end..]);
+    if (ctx.busy) return text(a, "Finish the active turn and queued messages before running a workflow.", true);
+    const args: std.json.Value = if (words_after.len == 0) .null else std.json.parseFromSliceLeaky(std.json.Value, a, words_after, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => .{ .string = words_after },
+    };
+    var call: std.json.ObjectMap = .empty;
+    try call.put(a, "name", .{ .string = name });
+    if (args != .null) try call.put(a, "args", args);
+    const started = flows.launch(a, run, .{ .object = call }, .{ .detached = ctx.foreground != null }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .text = try std.fmt.allocPrint(a, "The workflow did not start ({s}).", .{@errorName(err)}), .is_error = true },
+    };
+    const flow = switch (started) {
+        .refused => |why| return text(a, why, true),
+        .flow => |flow| flow,
+    };
+    if (ctx.foreground) |slot| {
+        slot.flow = flow;
+        return text(a, "", false);
+    }
+    return text(a, flow.result, flow.getState() != .done);
+}
+
+fn workflowsList(a: Allocator, run: *subagents.Run, dirs: subagents.AgentDirs) Error!Reply {
+    const saved = flows.listSaved(a, dirs) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .text = try std.fmt.allocPrint(a, "The saved workflows cannot be read ({s}).", .{@errorName(err)}), .is_error = true },
+    };
+    const ran = try run.snapshotFlows(a);
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    if (saved.len == 0 and ran.len == 0)
+        return text(a, "No workflow is saved yet. Ask for one in plain words, for example \"make a workflow that reviews my changes, and save it\".", false);
+    if (saved.len != 0) {
+        try out.appendSlice(a, "Saved workflows (run one with /workflows <name> [args]):");
+        for (saved) |one| {
+            try out.print(a, "\n- {s}", .{one.name});
+            if (one.description.len != 0) try out.print(a, ": {s}", .{try agent_defs.firstLine(a, one.description)});
+        }
+    }
+    if (ran.len != 0) {
+        if (out.items.len != 0) try out.appendSlice(a, "\n\n");
+        try out.appendSlice(a, "In this session:");
+        const now = iog.unixMilli();
+        for (ran) |flow| {
+            const seen = try flows.record(a, flow, now);
+            const took = try subagents.formatDuration(a, @intCast(seen.ms));
+            try out.print(a, "\n- {s} {s} \u{b7} {s} \u{b7} {d} agent{s} \u{b7} {s}", .{ seen.id, seen.name, switch (seen.state) {
+                .running => "working",
+                .done => "done",
+                .failed => "failed",
+                .stopped => "stopped",
+            }, seen.agents.len, if (seen.agents.len == 1) "" else "s", took });
+            if (seen.state.live()) try out.print(a, " \u{b7} stop: /subagents-stop {s}", .{seen.id});
+        }
+    }
+    return .{ .text = out.items };
+}
+
 fn promptWorkflow(ctx: Ctx, arg: []const u8) Error!Reply {
     const a = ctx.alloc;
     const shell = try shellWords(a, arg);
@@ -2752,56 +3029,40 @@ fn promptWorkflow(ctx: Ctx, arg: []const u8) Error!Reply {
         try steps.append(a, workflow);
     }
     if (steps.items.len == 0) return .{ .text = try std.fmt.allocPrint(a, "Unknown prompt workflow: {s}", .{name}), .is_error = true };
+    const plan = Plan{ .steps = steps.items, .words = args.items, .agent = agent_override, .fork = fork, .fresh = fresh };
+    // A chain is one child per step, so only a one-step workflow has a job the
+    // run can carry in the background.
+    const background = bg and steps.items.len == 1;
+    if (ctx.foreground) |slot| if (!background) {
+        if (ctx.busy) return text(a, "Finish the active turn and queued messages before starting a workflow.", true);
+        if (slot.job != null) return text(a, "A foreground child is already running.", true);
+        const chain = try Chain.create(run.alloc, ctx, plan);
+        errdefer chain.destroy();
+        const launched = try chain.launchStep("");
+        const reply = Reply{ .text = try a.dupe(u8, launched.reply.text), .is_error = launched.reply.is_error };
+        if (reply.is_error) chain.destroy() else slot.chain = chain;
+        return reply;
+    };
     var previous: []const u8 = "";
     var previous_owned: ?[]u8 = null;
     defer if (previous_owned) |owned| a.free(owned);
-    var last: Reply = undefined;
-    for (steps.items, 0..) |step, index| {
-        const task = try substituteArgs(a, step.body, args.items);
-        defer a.free(task);
-        const replaced = try std.mem.replaceOwned(u8, a, task, "{previous}", previous);
-        defer a.free(replaced);
-        // `workflowParams` (`prompt-workflows.js:209-222`): the runtime's
-        // `--fork` wins over `--fresh`, which wins over the workflow's own
-        // frontmatter; the agent is the override or the step's own.
-        const step_context = if (fork) WorkflowContext.fork else if (fresh) WorkflowContext.fresh else step.context;
-        const child_task = try childTask(
-            a,
-            ctx,
-            trimmed(replaced),
-            step_context == .fork,
-            .none,
-            null,
-            true,
-        );
-        const child_args = subagents.SubagentArgs{
-            .agent = agent_override orelse step.agent,
-            .task = child_task,
-            .model = step.model,
-            // A chain is one child per step, so only a one-step workflow has a
-            // job the run can carry in the background.
-            .background = bg and steps.items.len == 1,
-        };
+    for (0..steps.items.len) |index| {
+        var child_args = try plan.call(a, ctx, index, previous);
+        child_args.background = background;
         const launched = try launchDetached(ctx, run, child_args);
-        if (launched.reply.is_error) {
+        const over = launched.reply.is_error or background or index + 1 == steps.items.len;
+        if (over) {
             if (launched.output) |output| a.free(output);
             return launched.reply;
         }
-        if (child_args.background) {
-            if (launched.output) |output| a.free(output);
-            return launched.reply;
-        }
-        last = launched.reply;
-        if (index + 1 < steps.items.len) {
-            // `previous = step${index}.output` (`prompt-workflows.js:214`): the
-            // next step's `{previous}` is this child's own output, not the line
-            // the command shows for it.
-            if (previous_owned) |owned| a.free(owned);
-            previous_owned = launched.output;
-            previous = if (launched.output) |output| output else "";
-        } else if (launched.output) |output| a.free(output);
+        // `previous = step${index}.output` (`prompt-workflows.js:214`): the
+        // next step's `{previous}` is this child's own output, not the line
+        // the command shows for it.
+        if (previous_owned) |owned| a.free(owned);
+        previous_owned = launched.output;
+        previous = if (launched.output) |output| output else "";
     }
-    return last;
+    unreachable;
 }
 
 // ---------------------------------------------------------------------------
@@ -3569,12 +3830,17 @@ pub const Fixture = struct {
     }
 };
 
+fn expectReplyError(reply: Reply, want: []const u8) !void {
+    try std.testing.expect(reply.is_error);
+    try std.testing.expectEqualStrings(want, reply.text);
+}
+
 pub fn expectReply(reply: Reply, want: []const u8) !void {
     try std.testing.expectEqualStrings(want, reply.text);
 }
 
-test "P20B the package's nineteen commands are the ones the dispatcher knows" {
-    try std.testing.expectEqual(@as(usize, 19), names.len);
+test "P20B the package's nineteen commands and pz's /workflows are the ones the dispatcher knows" {
+    try std.testing.expectEqual(@as(usize, 20), names.len);
     for (names) |name| {
         const kind = commandNamed(name) orelse return error.TestUnexpectedResult;
         try std.testing.expectEqualStrings(name, commandName(kind));
@@ -3756,6 +4022,39 @@ test "P20B /subagents-stop stops a running job and answers its own targets when 
     // With nothing running the package's message is the answer.
     const idle = try execute(ctx, .subagents_stop, "");
     try expectReply(idle, "No active current-session async runs or scheduled subagent runs to stop.");
+}
+
+test "WORKFLOW /workflows lists and /subagents-stop ends a workflow with its agent" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var harness = Harness{ .mode = .silent };
+    var run = subagents.Run.init(fixture.alloc(), harness.spawner(), test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    run.agent_dirs = .{ .cwd = ctx.cwd, .agent_dir = ctx.agent_dir };
+    try expectReply(try execute(ctx, .workflows, ""), "No workflow is saved yet. Ask for one in plain words, for example \"make a workflow that reviews my changes, and save it\".");
+    try expectReply(try execute(ctx, .workflows, "nope"), "workflow: No saved workflow is named \"nope\". None is saved yet: pass `script`, and `save: true` to keep it.");
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, fixture.alloc(), "{\"script\":\"export const meta = { name: 'long' }\\nreturn agent('wait', { label: 'look' })\"}", .{});
+    const flow = (try flows.launch(fixture.alloc(), &run, args, .{ .background = true })).flow;
+    const deadline = iog.unixMilli() + 20_000;
+    // The workflow counts its agent a moment after the run has it.
+    while (iog.unixMilli() < deadline) : (try iog.sleepNs(5 * std.time.ns_per_ms)) {
+        flow.hold();
+        defer flow.release();
+        if (flow.members.items.len != 0) break;
+    }
+    const targets = try execute(ctx, .subagents_stop, "");
+    try expectReply(targets, "Subagent stop targets:\n\n- workflow-1 · long · running\n  slash: /subagents-stop workflow-1");
+    const seen = try execute(ctx, .workflows, "");
+    errdefer std.debug.print("got: {s}\n", .{seen.text});
+    try std.testing.expect(std.mem.startsWith(u8, seen.text, "In this session:\n- workflow-1 long \u{b7} working \u{b7} 1 agent \u{b7} "));
+    try std.testing.expect(std.mem.endsWith(u8, seen.text, " \u{b7} stop: /subagents-stop workflow-1"));
+    try expectReply(try execute(ctx, .subagents_stop, "workflow-1"), "Stopping the workflow and its agents.");
+    try std.testing.expect(try flows.wait(flow, deadline, null));
+    try std.testing.expectEqual(flows.FlowState.stopped, flow.getState());
+    try std.testing.expect(run.jobList()[0].getState().terminal());
+    try expectReply(try execute(ctx, .subagents_stop, "workflow-1"), "That workflow has already ended.");
 }
 
 test "P20B /subagents-steer hands the message to the child" {
@@ -4686,6 +4985,73 @@ test "PZZ fleet foreground slash work yields to the UI, publishes once and remai
         try std.testing.expect(fg.job == null);
         try std.testing.expect(try fg.poll(ctx.alloc) == null);
     }
+}
+
+test "PZZ workflow steps run one after the other while the screen polls, and a stop ends the chain" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workerAgent();
+    try fixture.write("project/.pi/prompts/first.md", "---\ndescription: Look around\nsubagent: worker\n---\nFirst {previous}$@.");
+    try fixture.write("project/.pi/prompts/second.md", "---\nsubagent: worker\n---\nSecond, after: {previous}");
+    try fixture.write("project/.pi/prompts/both.md", "---\nchain: first -> second\n---\nunused");
+    var harness = Harness{ .mode = .echo };
+    var run = subagents.Run.init(std.testing.allocator, harness.spawner(), test_policy_hash);
+    defer run.deinit();
+    var ctx = fixture.ctx();
+    ctx.run = &run;
+    var fg = Foreground{};
+    defer fg.deinit();
+    ctx.foreground = &fg;
+    const Wait = struct {
+        fn reply(slot: *Foreground, a: Allocator) !Reply {
+            const deadline = iog.unixMilli() + 20_000;
+            while (iog.unixMilli() < deadline) {
+                if (try slot.poll(a)) |answer| return answer;
+                try iog.sleepNs(10 * std.time.ns_per_ms);
+            }
+            return error.MissingReply;
+        }
+    };
+    const started = try execute(ctx, .prompt_workflow, "both here");
+    try expectReply(started, "");
+    try std.testing.expectEqualStrings("1/2 first: Look around", fg.job.?.title.text());
+    const busy = try execute(ctx, .prompt_workflow, "both");
+    try std.testing.expect(busy.is_error);
+    const step = try Wait.reply(&fg, ctx.alloc);
+    try std.testing.expect(!step.is_error);
+    try std.testing.expect(std.mem.startsWith(u8, step.text, "\u{2713} Step 1 of 2 done: first ("));
+    try std.testing.expectEqualStrings("2/2 second: Second, after: {previous}", fg.job.?.title.text());
+    try expectReply(try Wait.reply(&fg, ctx.alloc), "echo:Second, after: echo:First here.");
+    try std.testing.expect(fg.job == null and fg.chain == null);
+
+    harness.mode = .silent;
+    _ = try execute(ctx, .prompt_workflow, "both");
+    fg.stop();
+    const stopped = try Wait.reply(&fg, ctx.alloc);
+    try std.testing.expect(stopped.is_error);
+    try std.testing.expect(std.mem.startsWith(u8, stopped.text, "The workflow stopped at step 1 of 2 (first).\n"));
+    try std.testing.expect(fg.job == null and fg.chain == null);
+    try std.testing.expectEqual(@as(u64, 3), run.spawnCount());
+    // An answer that is there before the stop arrives does not start the next step.
+    harness.mode = .echo;
+    _ = try execute(ctx, .prompt_workflow, "both late");
+    const job = fg.job.?;
+    const deadline = iog.unixMilli() + 20_000;
+    while (!job.getState().terminal() and iog.unixMilli() < deadline) try iog.sleepNs(5 * std.time.ns_per_ms);
+    try std.testing.expectEqual(subagents.JobState.done, job.getState());
+    fg.stop();
+    const late = try Wait.reply(&fg, ctx.alloc);
+    try expectReplyError(late, "The workflow stopped at step 1 of 2 (first).\necho:First late.");
+    try std.testing.expectEqual(@as(u64, 4), run.spawnCount());
+    try std.testing.expect(fg.job == null and fg.chain == null);
+
+    // Beside a turn the list still answers and a background run still starts.
+    ctx.busy = true;
+    const refused = try execute(ctx, .prompt_workflow, "both");
+    try std.testing.expect(refused.is_error and std.mem.startsWith(u8, refused.text, "Finish the active turn"));
+    try std.testing.expect(!(try execute(ctx, .prompt_workflow, "list")).is_error);
+    try std.testing.expect(!(try execute(ctx, .prompt_workflow, "first now --bg")).is_error);
+    try std.testing.expectEqual(@as(u64, 5), run.spawnCount());
 }
 
 test "PZZ fleet foreground slot hands a detached worker to the run without consuming its result" {

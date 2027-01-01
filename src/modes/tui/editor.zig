@@ -512,6 +512,28 @@ pub const Editor = struct {
         self.last_was_kill = false;
     }
 
+    /// Add a block of text under the message being written, as one undoable
+    /// edit, with the cursor after it. Like dictation it stays visible, and it
+    /// must not name a paste the message holds back.
+    pub fn appendBlock(self: *Editor, block: []const u8) !void {
+        if (!std.unicode.utf8ValidateSlice(block)) return error.InvalidUtf8;
+        const cur = self.cur;
+        errdefer self.cur = cur;
+        self.cur = self.buf.items.len;
+        if (self.pi_markers) try self.checkDictationMarkers(block, false, false);
+        const body = std.mem.trimEnd(u8, self.text(), " \t\r\n");
+        const gap: []const u8 = if (body.len == 0) "" else "\n\n";
+        // Nothing can fail after taking the undo snapshot.
+        try self.buf.ensureUnusedCapacity(self.alloc, gap.len + block.len);
+        try self.snapshot(.other);
+        self.buf.items.len = body.len;
+        self.buf.appendSliceAssumeCapacity(gap);
+        self.buf.appendSliceAssumeCapacity(block);
+        self.cur = self.buf.items.len;
+        self.yank_mark = null;
+        self.last_was_kill = false;
+    }
+
     /// Insert a bracketed paste (UX-08). A Pi-profile editor goes through pi's
     /// own handlePaste rule; native pz types the text in place.
     pub fn paste(self: *Editor, raw: []const u8) !void {
@@ -1752,6 +1774,31 @@ test "ctrl-] cancel with non-char key" {
         \\[]u8
         \\  "text=hello|cur=0|hist_len=0|hist_idx=null|kr_len=0|jump=false"
     ).expectEqual(snap);
+}
+
+test "VIEWER-COMMENT a block goes under the message as one undoable edit" {
+    const alloc = std.testing.allocator;
+    var ed = Editor.initComposer(alloc);
+    defer ed.deinit();
+    ed.pi_markers = true;
+    try ed.appendBlock("a.zig:1\n> x\n\nwhy?");
+    try std.testing.expectEqualStrings("a.zig:1\n> x\n\nwhy?", ed.text());
+    try ed.setText("Look at this: \n");
+    _ = try ed.apply(.home);
+    try ed.appendBlock("a.zig:1\n> x\n\nwhy?");
+    try std.testing.expectEqualStrings("Look at this:\n\na.zig:1\n> x\n\nwhy?", ed.text());
+    try std.testing.expectEqual(ed.text().len, ed.cursor());
+    _ = try ed.apply(.ctrl_z);
+    try std.testing.expectEqualStrings("Look at this: \n", ed.text());
+
+    // A quoted line cannot stand for a paste the message holds back.
+    try ed.paste("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n");
+    const before = try alloc.dupe(u8, ed.text());
+    defer alloc.free(before);
+    try std.testing.expectError(error.VoicePasteMarker, ed.appendBlock("a.zig:1\n> [paste #1 +13 lines]\n\nhm"));
+    try std.testing.expectEqualStrings(before, ed.text());
+    try ed.appendBlock("a.zig:1\n> [paste]\n\nhm");
+    try std.testing.expect(std.mem.endsWith(u8, ed.text(), "\n\na.zig:1\n> [paste]\n\nhm"));
 }
 
 test "VOICE-EDIT cannot split, repeat or assemble a stored paste marker" {

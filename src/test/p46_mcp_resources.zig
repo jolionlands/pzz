@@ -21,7 +21,7 @@ const shared = @import("../core/tools/shared.zig");
 
 const Approval = struct {
     gate: manager.Gate = .{ .vt = &manager.Gate.Bind(@This(), decide).vt },
-    fn decide(_: *@This(), _: []const u8, _: []const u8) !manager.Decision {
+    fn decide(_: *@This(), _: manager.Request) !manager.Decision {
         return .allow_once;
     }
 };

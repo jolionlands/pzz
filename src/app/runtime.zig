@@ -80,6 +80,7 @@ const hub_activity = @import("hub_activity.zig");
 /// Row P19: the owner's `pi-files-widget-overlay` 0.6.2 `/readfiles`, native.
 const files_activity = @import("files_activity.zig");
 const files_widget = @import("../modes/tui/files_widget.zig");
+const mcp_gate = @import("mcp_gate.zig");
 const tui_startup_anim = @import("../modes/tui/startup_anim.zig");
 const center_index = @import("center_index.zig");
 const center_presence = @import("center_presence.zig");
@@ -87,6 +88,7 @@ const center_sessions = @import("center_sessions.zig");
 const tui_mcp = @import("tui_mcp.zig");
 const tui_keys = @import("tui_keys.zig");
 const tui_voice = @import("tui_voice.zig");
+const turn_notify = @import("turn_notify.zig");
 const tui_voice_models = @import("tui_voice_models.zig");
 const StartupVcs = @import("startup_vcs.zig").Candidates;
 const blackhole_overlay = @import("../modes/tui/blackhole_overlay.zig");
@@ -173,6 +175,7 @@ const pi_model_choice = @import("pi_model_choice.zig");
 /// P18: the owner's `pi-spark` 0.23.1 package, native.
 const spark = @import("spark.zig");
 const core = @import("../core.zig");
+const pi_errors = @import("../core/pi_errors.zig");
 const core_worktree = @import("../core/worktree.zig");
 /// P20 part B: the nineteen commands of the owner's `pi-subagents` 0.73.1
 /// package, native.
@@ -843,6 +846,8 @@ const NativeRoute = struct {
     /// The selected Pi profile's `auth.json`: the credentials pi reads for a
     /// provider id (`pi_auth.zig`). Null outside a Pi profile run.
     pi_auth: ?*PiAuth = null,
+    /// Keeps a private session on private models.
+    lock: *const core.model_tags.Lock = &core.model_tags.process,
 
     fn init(alloc: std.mem.Allocator, runtime: *NativeProviderRuntime, ready: *bool, registry: *const models_json.Registry, hooks: core.providers.auth.Hooks, api_key: ?[]const u8, el: ?*event_loop.EventLoop, provider: []const u8, model: []const u8, missing: *core.providers.Provider) !NativeRoute {
         const provider_copy = try alloc.dupe(u8, resolveProviderForModel(provider, model));
@@ -861,6 +866,37 @@ const NativeRoute = struct {
         if (self.cli_credential) |credential| self.alloc.free(credential.provider);
         self.alloc.free(self.current_provider);
         self.alloc.free(self.current_model);
+    }
+
+    /// Where a request for `model` really goes, the way `selectMode` picks it:
+    /// the provider and the id it is called with.
+    fn destination(self: *const NativeRoute, provider_name: []const u8, model: []const u8) core.providers.model_id.Target {
+        const provider = resolveProviderForModel(provider_name, model);
+        if (self.prepared_hub != null and hubnames.isHub(provider)) return .{ .provider = provider, .id = model };
+        if (resolveCustomSelection(self.registry, provider, model)) |sel| return .{ .provider = sel.entry.name, .id = sel.model_id };
+        return .{ .provider = provider, .id = models_json.parseModelSpec(model).id };
+    }
+
+    const Passage = union(enum) { to: core.providers.model_id.Target, refused: []const u8 };
+
+    /// What a private session does with a request for `model`. The id that is
+    /// checked is the one that is sent: `default`, a pattern and a level in the
+    /// name stand for another one.
+    fn passage(self: *const NativeRoute, a: std.mem.Allocator, provider_name: []const u8, model: []const u8) !Passage {
+        const to = self.destination(provider_name, model);
+        const provider = to.provider orelse "";
+        if (try self.lock.blocks(a, provider, to.id)) |why| return .{ .refused = why };
+        const again = self.destination(provider, to.id);
+        if (!std.mem.eql(u8, again.provider orelse "", provider) or !std.mem.eql(u8, again.id, to.id))
+            return .{ .refused = "This session is private, and the name of its model can mean two models. Pick it with /model." };
+        return .{ .to = .{ .provider = provider, .id = to.id } };
+    }
+
+    /// The same for the model a turn names, which can be a reference with the
+    /// provider in it (`model_id.IdProvider`).
+    fn turnModel(self: *const NativeRoute, provider: []const u8, model: []const u8) core.providers.model_id.Target {
+        const named = core.providers.model_id.target(self.registry.models, provider, model);
+        return self.destination(named.provider orelse provider, named.id);
     }
 
     fn select(self: *NativeRoute, provider_name: []const u8, model: []const u8) !void {
@@ -978,7 +1014,19 @@ const NativeRoute = struct {
                 next = try hubRequest(req, prepared);
             }
         }
-        try self.select(provider_name, next.model);
+        // The last check before anything leaves pz: every request of this
+        // process to a model comes through here.
+        if (self.lock.isOn()) {
+            var scratch = std.heap.ArenaAllocator.init(self.alloc);
+            defer scratch.deinit();
+            switch (try self.passage(scratch.allocator(), provider_name, next.model)) {
+                .refused => |why| return textStream(self.alloc, why),
+                .to => |to| {
+                    next.model = to.id;
+                    try self.select(to.provider.?, to.id);
+                },
+            }
+        } else try self.select(provider_name, next.model);
         return if (self.ready.*) self.runtime.providerPtr().start(next) else self.missing.start(next);
     }
 
@@ -987,6 +1035,24 @@ const NativeRoute = struct {
     fn endpointName(self: *NativeRoute, buf: []u8) ?[]const u8 {
         if (self.ready.*) return self.runtime.providerPtr().endpointName(buf);
         return self.missing.endpointName(buf);
+    }
+};
+
+/// `--provider-cmd` behind the lock of a private session.
+const LockedProgram = struct {
+    provider: core.providers.Provider = .{ .vt = &core.providers.Provider.Bind(@This(), start).vt },
+    alloc: std.mem.Allocator,
+    inner: *core.providers.Provider,
+    label: []const u8,
+    lock: *const core.model_tags.Lock = &core.model_tags.process,
+
+    fn start(self: *LockedProgram, req: core.providers.Request) !*core.providers.Stream {
+        if (self.lock.isOn()) {
+            var scratch = std.heap.ArenaAllocator.init(self.alloc);
+            defer scratch.deinit();
+            if (try self.lock.blocks(scratch.allocator(), req.provider orelse self.label, req.model)) |why| return textStream(self.alloc, why);
+        }
+        return self.inner.start(req);
     }
 };
 
@@ -1995,6 +2061,13 @@ const MissingProviderStream = struct {
 /// that names it (the start's own line), then the stop. It owns the line.
 fn missingModelStream(alloc: std.mem.Allocator, id: []const u8, file_only: bool) !*core.providers.Stream {
     const msg = try hubMissingText(alloc, id, file_only);
+    defer alloc.free(msg);
+    return textStream(alloc, msg);
+}
+
+/// A turn that fails with `text` and sends nothing.
+fn textStream(alloc: std.mem.Allocator, text: []const u8) !*core.providers.Stream {
+    const msg = try alloc.dupe(u8, text);
     errdefer alloc.free(msg);
     const stream = try alloc.create(MissingProviderStream);
     stream.* = .{ .alloc = alloc, .msg = msg, .owned = true };
@@ -4164,6 +4237,10 @@ const RpcReq = struct {
     since: RpcField = .{},
     name: ?std.json.Value = null,
     count: ?usize = null,
+    /// The three ways an `extension_ui_response` answers (`rpc-types.d.ts`).
+    value: RpcField = .{},
+    confirmed: RpcField = .{},
+    cancelled: RpcField = .{},
 };
 
 /// Per-run hooks used by native embedded agents. The caller owns the state and
@@ -4752,6 +4829,8 @@ const McpServers = struct {
     hub_route: ?hub.Route = null,
     trust_path: ?[]u8 = null,
     pin_path: ?[]u8 = null,
+    /// The project an "Allow always in this project" answer is kept for.
+    project: ?[]u8 = null,
     /// Lazy start: `<home>/.pz/mcp-tool-cache.json`, the tool cache the
     /// manager reads and writes. Null under `mcpStart: "eager"` and without a
     /// home directory.
@@ -4794,6 +4873,8 @@ const McpServers = struct {
         self.trust_path = null;
         if (self.pin_path) |path| self.alloc.free(path);
         self.pin_path = null;
+        if (self.project) |path| self.alloc.free(path);
+        self.project = null;
         if (self.cache_path) |path| self.alloc.free(path);
         self.cache_path = null;
     }
@@ -5368,6 +5449,11 @@ fn startMcpServers(alloc: std.mem.Allocator, run_cmd: cli.Run, home: ?[]const u8
         try std.fs.path.join(alloc, &.{ h, core.mcp.pins.pin_rel_path })
     else
         null;
+    {
+        const cwd = try iog.realpathAlloc(alloc, iog.cwd(), ".");
+        defer alloc.free(cwd);
+        out.project = try mcp_gate.projectRootAlloc(alloc, cwd);
+    }
     // Lazy start (`mcpStart`, pz's default): a server that runs a process
     // starts on first use, its tools declared from the tool cache. The cache
     // sits beside the pin file, in pz's own state directory and never in the
@@ -5403,6 +5489,7 @@ fn startMcpServers(alloc: std.mem.Allocator, run_cmd: cli.Run, home: ?[]const u8
         .agent_dir = if (run_cmd.profile) |profile| profile.profile_dir else null,
         .trust_path = out.trust_path,
         .pin_path = out.pin_path,
+        .project = out.project,
         // `extensions/mcp/config.js:28`: the last document that names `autoEnableCodemode` decides.
         .auto_enable_codemode = autoEnableCodemode(if (run_cmd.prepared_mcp) |found| found.loaded else loaded.items),
         .hub = if (hub_connection) |connection|
@@ -5505,6 +5592,196 @@ fn pluginEnvLookup(_: ?*const anyopaque, name: []const u8) ?[]const u8 {
 
 fn pluginEnvLookupOwned(_: ?*const anyopaque, alloc: std.mem.Allocator, name: []const u8) error{OutOfMemory}!?[]u8 {
     return envz.lookupOwned(alloc, name);
+}
+
+/// Brings the chat rows of `subagent` calls up to their jobs. True when a row
+/// changed. A row that is up to date costs one lookup a scan.
+fn followAgents(alloc: std.mem.Allocator, tr: *tui_transcript.Transcript, run: *core.subagents.Run) !bool {
+    const jobs = try run.snapshotJobs(alloc);
+    defer alloc.free(jobs);
+    var changed = false;
+    for (jobs, 0..) |job, n| {
+        if (job.call_id.len == 0) continue;
+        const state = core.agent_stat.stateOf(job);
+        const row: tui_transcript.AgentRow = if (state.live()) .working else if (state == .done) .done else .failed;
+        // Some providers count their calls from one again in every reply. A
+        // call that has not returned belongs to the newest job of its id.
+        const newest = for (jobs[n + 1 ..]) |later| {
+            if (std.mem.eql(u8, later.call_id, job.call_id)) break false;
+        } else true;
+        const at = tr.agentRow(.agent, job.call_id, job.id, job.started_ms, newest) orelse continue;
+        if (tr.agentShown(at, row, 0)) continue;
+        const details = try core.agent_stat.json(alloc, &.{job}, false);
+        defer alloc.free(details);
+        try tr.followAgent(at, job.id, row, 0, details);
+        changed = true;
+    }
+    const flows = try run.snapshotFlows(alloc);
+    defer alloc.free(flows);
+    for (flows, 0..) |flow, n| {
+        if (flow.call_id.len == 0) continue;
+        const state = flow.getState();
+        const row: tui_transcript.AgentRow = if (state.live()) .working else if (state == .done) .done else .failed;
+        const newest = for (flows[n + 1 ..]) |later| {
+            if (std.mem.eql(u8, later.call_id, flow.call_id)) break false;
+        } else true;
+        const at = tr.agentRow(.flow, flow.call_id, flow.id.text(), flow.started_ms, newest) orelse continue;
+        const step = flow.step();
+        if (tr.agentShown(at, row, step)) continue;
+        const details = try core.workflow.json(alloc, flow);
+        defer alloc.free(details);
+        try tr.followAgent(at, flow.id.text(), row, step, details);
+        changed = true;
+    }
+    return changed;
+}
+
+test "PZZ agent rows follow their own job after a resume and when call ids repeat" {
+    const alloc = std.testing.allocator;
+    var harness = subagents_cmds.Harness{};
+    var run = core.subagents.Run.init(alloc, harness.spawner(), subagents_cmds.test_policy_hash);
+    defer run.deinit();
+    const Fixture = struct {
+        fn add(owner: *core.subagents.Run, id: []const u8, title: []const u8) !*core.subagents.Job {
+            const job = try alloc.create(core.subagents.Job);
+            errdefer alloc.destroy(job);
+            job.* = .{ .id = "", .agent_id = "", .prompt = "", .request_id = "", .background = true, .started_ms = iog.unixMilli(), .title = .from(title) };
+            errdefer {
+                alloc.free(job.id);
+                alloc.free(job.agent_id);
+                alloc.free(job.call_id);
+            }
+            job.id = try alloc.dupe(u8, id);
+            job.agent_id = try alloc.dupe(u8, "scout");
+            // The Google route names the first call of every reply like this.
+            job.call_id = try alloc.dupe(u8, "google_call_1");
+            try owner.jobs.append(alloc, job);
+            return job;
+        }
+        fn call(tr: *tui_transcript.Transcript, name: []const u8) !void {
+            try tr.append(.{ .tool_call = .{ .id = "google_call_1", .name = name, .args = "{\"agent\":\"scout\",\"task\":\"Look\"}" } });
+        }
+        fn result(tr: *tui_transcript.Transcript, job: *core.subagents.Job) !void {
+            const details = try core.agent_stat.json(alloc, &.{job}, false);
+            defer alloc.free(details);
+            try tr.append(.{ .tool_result = .{ .id = "google_call_1", .output = "Async: scout", .details_json = details } });
+        }
+        fn expect(tr: *tui_transcript.Transcript, at: usize, want: []const u8) !void {
+            const got = tr.blocks.items[at].text();
+            if (std.mem.indexOf(u8, got, want) == null) {
+                std.debug.print("row {d}: {s}\n", .{ at, got });
+                return error.WrongRow;
+            }
+        }
+    };
+    var tr = tui_transcript.Transcript.init(alloc);
+    defer tr.deinit();
+    tr.pi = true;
+    try Fixture.call(&tr, "subagent");
+    const first = try Fixture.add(&run, "subagent-1", "First task");
+    try Fixture.result(&tr, first);
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    first.started_ms -= 10_000;
+    // The second reply's call is drawn before its job exists. The job of the
+    // first reply has the same call id and must not take the row.
+    try Fixture.call(&tr, "subagent");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, 1, "\u{25cf} scout  Look\n  \u{2514} Working");
+    const second = try Fixture.add(&run, "subagent-2", "Second task");
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, 0, "scout #1  First task\n  \u{2514} Working in the background");
+    try Fixture.expect(&tr, 1, "scout #2  Second task\n  \u{2514} Working in the background");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+    try Fixture.result(&tr, second);
+    // A later call of another tool under the same id is not an agent's row.
+    try Fixture.call(&tr, "read");
+    first.ended_ms = first.started_ms + 5_000;
+    first.state.store(@backingInt(core.subagents.JobState.done), .release);
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, 0, "scout #1  First task\n  \u{2514} Done \u{b7} 5s");
+    try Fixture.expect(&tr, 1, "Working in the background");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+
+    // `/resume` draws the saved rows again; the jobs of this run still work.
+    var again = tui_transcript.Transcript.init(alloc);
+    defer again.deinit();
+    again.pi = true;
+    for ([_]*core.subagents.Job{ first, second }) |job| {
+        try Fixture.call(&again, "subagent");
+        try Fixture.result(&again, job);
+    }
+    try std.testing.expect(try followAgents(alloc, &again, &run));
+    try Fixture.expect(&again, 0, "Done \u{b7} 5s");
+    try Fixture.expect(&again, 1, "scout #2  Second task\n  \u{2514} Working in the background");
+    // A workflow's row follows its phases and agents, by the same call id.
+    const flow = try run.addFlow(.{ .name = .from("review"), .phase_count = 1, .phase = 0, .started_ms = iog.unixMilli() }, "wf_call");
+    flow.phases[0] = .from("Look");
+    try tr.append(.{ .tool_call = .{ .id = "wf_call", .name = "workflow", .args = "{\"script\":\"x\"}" } });
+    const at = tr.blocks.items.len - 1;
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, at, "\u{25cf} Workflow review\n  Look");
+    try std.testing.expect(!try followAgents(alloc, &tr, &run));
+    try flow.members.append(alloc, .{ .job = second, .phase = 0 });
+    try std.testing.expect(try followAgents(alloc, &tr, &run));
+    try Fixture.expect(&tr, at, "  Look\n    \u{25cf} Second task");
+    flow.state.store(@backingInt(core.workflow.FlowState.done), .release);
+    // `/new` leaves no rows to follow.
+    var empty = tui_transcript.Transcript.init(alloc);
+    defer empty.deinit();
+    empty.pi = true;
+    try std.testing.expect(!try followAgents(alloc, &empty, &run));
+    second.ended_ms = second.started_ms;
+    second.state.store(@backingInt(core.subagents.JobState.canceled), .release);
+}
+
+test "GOAL the words of /goal are read on its line and below it, and nothing typed is lost" {
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "/goal", "" },              .{ "/goal  \n", "" },            .{ " /goal a b \n", "a b" },
+        .{ "/goal\nfirst\nsecond", "first\nsecond" }, .{ "/goals a", null }, .{ "say /goal a", null },
+    }) |case| {
+        const got = goalLine(case[0]);
+        if (case[1]) |want| try std.testing.expectEqualStrings(want, got.?) else try std.testing.expect(got == null);
+    }
+    // RPC and the queue leave it to the composer.
+    try std.testing.expect(reservedLocalAction("/goal a b") and !reservedLocalAction("/goals"));
+    const alloc = std.testing.allocator;
+    var ui = try tui_harness.Ui.init(alloc, 80, 24, "m", "p");
+    defer ui.deinit();
+    ui.setPiMode(true);
+    var plan = core.plan_control.Control.init(alloc);
+    defer plan.deinit();
+    var goal: core.goal.Control = .{ .alloc = alloc };
+    defer goal.deinit();
+    const Say = struct {
+        fn last(view: *tui_harness.Ui, want: []const u8) !void {
+            const got = view.tr.blocks.items[view.tr.blocks.items.len - 1].text();
+            errdefer std.debug.print("got: {s}\n", .{got});
+            try std.testing.expect(std.mem.startsWith(u8, got, want));
+        }
+    };
+    try goalCommand(alloc, &ui, &goal, &plan, " \n", false);
+    try Say.last(&ui, "No goal is set.");
+    try goalCommand(alloc, &ui, &goal, &plan, "clear", false);
+    try Say.last(&ui, "No goal is set.");
+    const long: [core.goal.max_text + 1]u8 = @splat('x');
+    try goalCommand(alloc, &ui, &goal, &plan, &long, false);
+    try Say.last(&ui, "The goal is longer than 8 KB.");
+    try std.testing.expect(!goal.has());
+    try std.testing.expectEqual("/goal ".len + long.len, ui.ed.text().len);
+    try goalCommand(alloc, &ui, &goal, &plan, "Make it work\nand fast", false);
+    try std.testing.expectEqualStrings("Make it work", ui.panels.goal.text);
+    try goalCommand(alloc, &ui, &goal, &plan, "PAUSE\n", false);
+    try std.testing.expectEqualStrings("Make it work\nand fast", goal.text);
+    try std.testing.expectEqual(core.goal.State.paused, goal.state);
+    try goalCommand(alloc, &ui, &goal, &plan, "resume", true);
+    try Say.last(&ui, "Going on with the goal. It starts when this turn ends.");
+    // It ended a turn to wait for agents. The person does not want to wait.
+    goal.idle = 1;
+    try goalCommand(alloc, &ui, &goal, &plan, "resume", false);
+    try std.testing.expect(goal.due(true));
+    try goalCommand(alloc, &ui, &goal, &plan, "clear", false);
+    try std.testing.expectEqual(@as(usize, 0), ui.panels.goal.head.len);
+    try std.testing.expect(goal.unsaved);
 }
 
 /// Row P09: the session store the run writes to, with the activity capture
@@ -5973,7 +6250,9 @@ fn execWithIoTuiHooksOwned(
     try enableEmbeddedPlugins(&plugin_state, audit_hooks.run_hooks);
     var pi_tools_sel: ?pi_mode.Tools = if (run_cmd.profile != null) try selectPiTools(alloc, &run_cmd, &plugin_state, mcpDiscovery(
         &mcp_servers,
-        run_cmd.mode == .tui and (tui_hooks.live orelse isTtyFd(resolveStdinFd(tui_hooks.stdin_fd))),
+        // Somebody can answer: the person at the terminal, or the program an
+        // rpc run asks (`rpc_ui.zig`).
+        run_cmd.mode == .rpc or (run_cmd.mode == .tui and (tui_hooks.live orelse isTtyFd(resolveStdinFd(tui_hooks.stdin_fd)))),
     )) else null;
     defer if (pi_tools_sel) |*selected| selected.deinit();
     var plugin_client: plugin_http.Client = .{ .ca_file = run_cmd.cfg.ca_file };
@@ -6011,6 +6290,15 @@ fn execWithIoTuiHooksOwned(
         .cwd = subagents_cwd,
         .agent_dir = if (run_cmd.profile) |*profile| profile.profile_dir else null,
     };
+    // One lock for the process: a run inside this one keeps it as it is.
+    if (publish_session) {
+        core.model_tags.process.start(run_cmd.private, if (run_cmd.profile) |*profile| profile.profile_dir else null);
+    }
+    // The folder is this run's. Without one a private session sends nothing.
+    defer if (publish_session) {
+        core.model_tags.process.agent_dir = null;
+    };
+    subagents_run.lock = &core.model_tags.process;
     // The children run in this run's profile, or native when it is native.
     subagents_run.child_profile = if (run_cmd.profile) |*profile| .{ .dir = profile.profile_dir } else .native;
     // §6 R-15: the package applies its watchdog launch rules to every launch
@@ -6116,6 +6404,14 @@ fn execWithIoTuiHooksOwned(
     }, &resource_cmds);
     defer tools_rt.deinit();
     try configureRunTools(&tools_rt, audit_hooks.run_hooks);
+    // An MCP tool nobody approved is asked about where the run has somebody to
+    // ask, and refused where it has not.
+    var mcp_asker = mcp_gate.Asker{ .alloc = alloc, .tools = &tools_rt };
+    defer mcp_asker.deinit();
+    if (mcp_servers.mgr) |mgr| mgr.gate = &mcp_asker.gate;
+    defer if (mcp_servers.mgr) |mgr| {
+        mgr.gate = null;
+    };
 
     // P22: the `pi-apply-patch` gate's `auto` mode follows the selected model, as the
     // installed extension's `model_select` hook does. A GPT model activates `apply_patch`;
@@ -6328,6 +6624,8 @@ fn execWithIoTuiHooksOwned(
             fresh_session = false;
             persisted_selection = try session_view.selection(alloc, saved, null);
             restored_plan = try tools_rt.plan.restoreSelected(saved, core.session.document.leaf(saved));
+            tools_rt.goal = try core.goal.Control.restored(tools_rt.goal.alloc, saved, core.session.document.leaf(saved));
+            if (publish_session) core.model_tags.process.opened(core.model_tags.marked(saved));
             if (!run_cmd.model_set) if (persisted_selection.model) |model| {
                 run_cmd.cfg.model = model;
             };
@@ -6585,6 +6883,9 @@ fn execWithIoTuiHooksOwned(
         if (tools_rt.pi != null) tools_rt.pi.?.image_resize = native_route.?.imageResize();
     }
 
+    // Each turn of a screen or RPC run says it again (`TurnCtx`).
+    try setAgentsModel(&subagents_run, if (native_route) |*route| route else null, run_cmd.cfg.provider, resolveDefault(run_cmd.cfg.model));
+
     var model_auth: NativeModelAuth = .{
         .registry = &registry,
         .hooks = hooks.auth(),
@@ -6624,6 +6925,10 @@ fn execWithIoTuiHooksOwned(
     // A provider is called with the id of the model the session names: pz
     // names a model "provider/id" when it selects one, and a provider is
     // called with the id alone, the way pi calls it.
+    // A program that stands for the provider (`--provider-cmd`) has no route
+    // to check the lock on the way out.
+    var locked_program: LockedProgram = .{ .alloc = alloc, .inner = provider, .label = run_cmd.cfg.provider };
+    if (run_cmd.cfg.provider_cmd != null) provider = &locked_program.provider;
     var id_provider = core.providers.model_id.IdProvider.init(provider, registry.models);
     provider = &id_provider.provider;
 
@@ -6747,6 +7052,8 @@ fn execWithIoTuiHooksOwned(
                 pi_info.header = .{ .id = sid, .timestamp = &pi_stamp, .cwd = pi_cwd_owned orelse "" };
             }
         }
+        // Nothing starts the next turn there, so the words would only reach the model.
+        if (run_cmd.mode != .tui) if (run_cmd.prompt) |text| if (goalLine(text) != null) return error.GoalNeedsScreen;
         switch (run_cmd.mode) {
             .print => try runPrint(
                 alloc,
@@ -6970,6 +7277,7 @@ fn runPrint(
         .cancel = audit_hooks.run_hooks.cancel,
     };
     defer memory_hooks.deinit();
+    if (publish_session) try core.model_tags.process.save(store, sid, iog.unixMilli());
     const loop_result = core.loop.run(.{
         .alloc = alloc,
         .sid = sid,
@@ -8026,7 +8334,12 @@ fn runTui(
     {
         const saved_name = try sessionNameAlloc(alloc, session_dir_path, sid.*, no_session);
         defer if (saved_name) |n| alloc.free(n);
-        if (saved_name) |n| try ui.panels.setSessionName(n);
+        if (saved_name) |n| try ui.panels.setSessionName(n) else if (run_cmd.session_name) |n| {
+            // `--name` of a session that has no file yet: it gets one with its first message.
+            const safe = try ensureUtf8OrSanitize(alloc, core.jstext.trim(n));
+            defer if (safe.owned) |o| alloc.free(o);
+            try ui.panels.setSessionName(safe.text);
+        }
     }
     var title_name: ?[]u8 = null;
     defer if (title_name) |n| alloc.free(n);
@@ -8101,8 +8414,19 @@ fn runTui(
     defer presence.deinit();
     try presence.select(sid.*);
     var raw_on = false;
+    // A signed policy can forbid the command, like every program pz starts.
+    const notify_argv: []const []const u8 = run_cmd.cfg.notify_command orelse &.{};
+    var notifier: turn_notify.Notifier = .{
+        .mode = run_cmd.cfg.notify,
+        .after_ms = run_cmd.cfg.notify_after_ms,
+        .terminal = .detect(&envz.lookup),
+        .command = if (notify_argv.len != 0 and pol.allowsCmdKind(std.fs.path.basename(notify_argv[0]), null, "notify")) notify_argv else &.{},
+        .home = home,
+        .out = out,
+    };
 
     defer {
+        notifier.stop() catch {}; // cleanup: propagation impossible
         // The run owns the exit path again: the defer below writes the same
         // bytes in Pi's order, and a signal racing it must not write twice.
         tui_term.disarmExitRestore();
@@ -8196,6 +8520,11 @@ fn runTui(
     var reader = tui_input.Reader.init(stdin_fd);
     defer reader.deinit();
     reader.draw_fd = tui_hooks.draw_fd;
+    if (is_tty) {
+        notifier.focus = &reader.focus;
+        ask_ui_ctx.notify = &notifier;
+        try notifier.start();
+    }
     var prompt_ask_ctx = PromptAskCtx{
         .ask_ui = &ask_ui_ctx,
         .reader = &reader,
@@ -8259,7 +8588,7 @@ fn runTui(
     else
         run_cmd.thinking;
     var popts = thinking.toProviderOpts();
-    var selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .catalog = model_catalog, .models = &registry };
+    var selection_refs = SelectionRefs{ .lock = &core.model_tags.process, .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .goal = &tools_rt.goal, .catalog = model_catalog, .models = &registry };
     selection_refs.presence = &presence;
     selection_refs.memory = tui_hooks.memory;
     selection_refs.attachment = &pasted_image;
@@ -8369,6 +8698,7 @@ fn runTui(
     // while it loaded the profile.
     if (cycle_reg.notice) |n| try ui.tr.infoText(n);
     if (spark.startupNotice()) |notice| try ui.tr.infoText(notice);
+    if (notify_argv.len != 0 and notifier.command.len == 0) try ui.tr.infoText("blocked by policy: notifyCommand");
     if (cycle_scope.skipped > 0) {
         const word: []const u8 = if (cycle_scope.skipped == 1) "entry" else "entries";
         const msg = try std.fmt.allocPrint(alloc, "--models: ignored {d} {s} with no matching model", .{ cycle_scope.skipped, word });
@@ -8382,6 +8712,8 @@ fn runTui(
         try warn_file.interface.flush();
     }
     try syncPlanUi(&ui, &tools_rt.plan);
+    try syncGoalUi(&ui, &tools_rt.goal);
+    ui.panels.private = core.model_tags.process.isOn();
 
     // Set terminal title (OSC 0): pi's `updateTerminalTitle` on a Pi-profile
     // run, pz's own cwd title natively. The helper skips a repeat, so this
@@ -8446,6 +8778,7 @@ fn runTui(
     }
 
     var foreground: subagents_cmds.Foreground = .{};
+    defer foreground.deinit();
     var initial_live_prompt: ?[]u8 = null;
     defer if (initial_live_prompt) |text| alloc.free(text);
     if (run_cmd.prompt) |prompt| {
@@ -8474,7 +8807,16 @@ fn runTui(
         const init_startup = init_refusal == null and init_expanded == null and is_tty and
             std.mem.eql(u8, slashCommandName(prompt) orelse "", "startup");
         if (init_startup) try runStartupCmd(alloc, &ui, pol.allowsCmd("startup"), home, contextOpts(&run_cmd), resource_cmds.skills, startup_details);
-        const cmd: CmdRes = if (init_refusal != null or init_startup) .handled else if (init_expanded != null) .unhandled else try handleSlashCommandWithStore(
+        // `pz "/goal ..."`: the loop below starts the work.
+        const init_words = if (init_refusal == null and init_expanded == null and is_tty) goalLine(prompt) else null;
+        const init_goal = init_words != null;
+        if (init_words) |words| {
+            if (pol.allowsCmd("goal")) {
+                try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, words, false);
+                if (run_cmd.fileArgSlice().len != 0) try ui.tr.infoText("The files go with your next message. Name them in the goal, and the model reads them.");
+            } else try ui.tr.infoText("blocked by policy: /goal");
+        }
+        const cmd: CmdRes = if (init_refusal != null or init_startup or init_goal) .handled else if (init_expanded != null) .unhandled else try handleSlashCommandWithStore(
             store,
             .{
                 .ui = &ui,
@@ -8641,6 +8983,9 @@ fn runTui(
         // UXJ-14: the MCP status row (`connecting`, the check line, or the
     // failures) lives across the run and is driven by the frame tick.
     var mcp_status = McpStatusRow{};
+    // Runs after the last turn is joined: what was set while it ran is not lost.
+    defer saveGoalAtExit(alloc, &tools_rt.goal, store, sid);
+    defer savePrivateAtExit(alloc, store, sid);
     var live_turn = try LiveTurn.init(alloc);
         defer live_turn.deinit();
         live_turn.watchdog = audit_hooks.watchdog_messages;
@@ -8733,6 +9078,10 @@ fn runTui(
         };
 
         live_tctx.approver = &live_approver_impl.approver;
+        // Like the others, an MCP approval is answered in this terminal and not
+        // from another session's dashboard.
+        tools_rt.approval_ask = &live_ask_ctx.ask_hook;
+        defer tools_rt.approval_ask = null;
         var pending = PendingQueue{ .commands = resource_cmds };
         defer pending.deinit(alloc);
         pending.bind(alloc, &live_tctx, &live_turn);
@@ -8802,6 +9151,13 @@ fn runTui(
         var next_presence_scan: i64 = 0;
         var next_fleet_scan: i64 = 0;
         var test_events_processed: usize = 0;
+        // What the goal has to know about the turn that runs.
+        var goal_tail: core.goal.Tail = .{};
+        var goal_from: i64 = 0;
+        var goal_save_at: i64 = 0;
+        var private_save_at: i64 = 0;
+        var goal_held = false;
+        var turn_from: @FieldType(core.goal.Turn, "from") = .person;
         while (true) {
             if (try foreground.poll(alloc)) |reply| {
                 defer alloc.free(reply.text);
@@ -8823,16 +9179,22 @@ fn runTui(
                 } else if (foreground.job) |job| {
                     next.key = "";
                     next.add(job, iog.unixMilli());
+                } else if (foreground.flow) |flow| {
+                    next.key = "";
+                    next.lead(flow);
                 }
-                if (foreground.job != null) next.stop_key = bindings.label(.stop_turn);
-                if (!std.meta.eql(ui.agents, next)) {
-                    ui.agents = next;
-                    if (ui.ov == null) try ui.draw(out);
+                if (foreground.busy()) next.stop_key = bindings.label(.stop_turn);
+                next.step(iog.unixMilli());
+                var changed = !std.meta.eql(ui.agents, next);
+                ui.agents = next;
+                if (tools_rt.subagents) |run| {
+                    if (try followAgents(alloc, &ui.tr, run)) changed = true;
                 }
+                if (changed and ui.ov == null) try ui.draw(out);
             }
             try presence.select(sid.*);
             if (presence.lease) |*lease| try lease.setTerminalTitle(title_name orelse "");
-            const run_state: center_presence.State = if (live_turn.isBusy() or foreground.job != null) .working else .ready;
+            const run_state: center_presence.State = if (live_turn.isBusy() or foreground.busy()) .working else .ready;
             if (presence.lease) |*lease| {
                 try lease.setName(ui.panels.session_name);
                 const stamp = ui.request_clock.read();
@@ -8876,15 +9238,60 @@ fn runTui(
                     try ui.draw(out);
                 }
             }
-            if (!dictation.active() and !voice_models.active() and foreground.job == null and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
+            if (!dictation.active() and !voice_models.active() and !foreground.busy() and try startIdleWatchdog(&live_turn, &live_tctx, &sink_impl.mode_sink, .{
                 .sid = sid.*,
                 .model = model,
                 .provider_label = provider_label,
                 .provider_opts = popts,
                 .system_prompt = sys_prompt,
             })) {
+                turn_from = .notice;
                 retried_overflow = false;
                 ui.panels.run_state = .streaming;
+                try ui.draw(out);
+            }
+            // What a command changed, and what could not be saved: no turn writes now.
+            if (tools_rt.goal.unsaved and !live_turn.isBusy() and settings_turn.current == null and core.loop.RequestClock.now() >= goal_save_at) {
+                if (try saveGoal(&ui, &tools_rt.goal, store, sid.*, &goal_save_at)) try ui.draw(out);
+            }
+            // The same for the lock; a session that was opened can turn it on.
+            if (ui.panels.private != core.model_tags.process.isOn()) {
+                ui.panels.private = !ui.panels.private;
+                try ui.draw(out);
+            }
+            if (core.model_tags.process.unsaved() and !live_turn.isBusy() and settings_turn.current == null and core.loop.RequestClock.now() >= private_save_at) {
+                core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| {
+                    if (private_save_at == 0) try noteSessionWriteErr(&ui, @errorName(err));
+                    private_save_at = core.loop.RequestClock.now() +| 1000;
+                    try ui.draw(out);
+                };
+            }
+            const agents_work = tools_rt.goal.has() and (if (tools_rt.subagents) |run| run.works() else false);
+            const held = !live_turn.isBusy() and tools_rt.goal.due(false) and !tools_rt.goal.due(agents_work);
+            if (held != goal_held) {
+                goal_held = held;
+                try syncGoalUi(&ui, &tools_rt.goal);
+                if (held) try ui.panels.setGoal(.{ .head = "\u{25b8} Goal", .text = tools_rt.goal.firstLine(), .tail = "waits for the agents" });
+                try ui.draw(out);
+            }
+            // Nothing else runs or waits, and nothing is open on the screen.
+            if (tools_rt.goal.due(agents_work) and !live_turn.isBusy() and !foreground.busy() and settings_turn.current == null and pending.total() == 0 and
+                tools_rt.plan.mode() != .plan and ui.ov == null and !dictation.active() and !voice_models.active())
+            {
+                goal_tail = .{};
+                goal_from = iog.unixMilli();
+                const started = try startGoalTurn(alloc, &ui, &tools_rt.goal, &live_turn, &live_tctx, .{
+                    .sid = sid.*,
+                    .model = model,
+                    .provider_label = provider_label,
+                    .provider_opts = popts,
+                    .system_prompt = sys_prompt,
+                });
+                if (started) {
+                    turn_from = .goal;
+                    retried_overflow = false;
+                    ui.panels.run_state = .streaming;
+                }
                 try ui.draw(out);
             }
             if (builtin.is_test) if (tui_hooks.test_hooks) |hooks| {
@@ -8905,7 +9312,7 @@ fn runTui(
             // P23-C: `pi-web-access` re-reads the new session's retained results on
             // `session_start` (`/resume`, `/fork`, `/new`; `index.ts:1813`).
             try web_access_cmds.syncSession(sid.*, iog.unixMilli());
-            if (!dictation.active() and !voice_models.active() and foreground.job == null) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
+            if (!dictation.active() and !voice_models.active() and !foreground.busy()) try pollWebCurator(alloc, &ui, &pending, input_mode, &live_turn, &live_tctx, sid.*, model, provider_label, popts, sys_prompt, &retried_overflow);
 
             // pi's `/resume` selector reads its rows in slices: one per pass,
             // and no wait for a key while files are left.
@@ -8913,6 +9320,15 @@ fn runTui(
                 _ = try reportLoadFailures(alloc, &ui);
                 try ui.draw(out);
             };
+            try notifier.poll(.{
+                .busy = live_turn.isBusy() or foreground.busy() or goal_held,
+                .stopped = if (foreground.busy()) foreground.stopping() else live_turn.cancel_flag.isCanceled(),
+                .waits = tools_rt.goal.state == .blocked or (ui.ov != null and ui.ov.?.kind == .plan),
+            }, ui.panels.session_name, core.loop.RequestClock.now());
+            if (notifier.commandFailed()) {
+                try ui.tr.infoText("The notification command did not start. Check notifyCommand in your settings.");
+                try ui.draw(out);
+            }
             reader.wait_override_ms = if (dictation.active() or voice_models.active()) 50 else loopWaitMs(startup_anim.active, &ui);
             const ev = if (builtin.is_test and tui_hooks.test_hooks != null and tui_hooks.test_hooks.?.next_event != null)
                 tui_hooks.test_hooks.?.next_event.?(tui_hooks.test_hooks.?.context, &test_view)
@@ -8931,7 +9347,7 @@ fn runTui(
                     else => continue,
                 }
             }
-            const voice_busy = live_turn.isBusy() or settings_turn.current != null or foreground.job != null or pending.total() != 0;
+            const voice_busy = live_turn.isBusy() or settings_turn.current != null or foreground.busy() or pending.total() != 0;
             if (voice_models.active()) {
                 const now = core.loop.RequestClock.now();
                 const typeahead = try reader.voiceTypeahead();
@@ -9005,7 +9421,7 @@ fn runTui(
                     // submission dispatch. Accepting a match only fills the editor.
                     if (ui.ov == null and ui.ed.searchingHistory()) {
                         _ = try ui.onKey(key);
-                        if (!ui.ed.searchingHistory() and foreground.job == null) {
+                        if (!ui.ed.searchingHistory() and !foreground.busy()) {
                             ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                             try ui.updatePreview();
                         }
@@ -9052,7 +9468,7 @@ fn runTui(
                     }
                     // Do not start a parent turn or change sessions underneath
                     // a foreground slash command. Keep the draft editable.
-                    if (foreground.job != null and ui.ov == null) {
+                    if (foreground.busy() and ui.ov == null) {
                         // The line checked here is the line submitted. Stale slash
                         // or path choices must never replace it on Enter.
                         ui.picker = null;
@@ -9156,7 +9572,7 @@ fn runTui(
                                         try ui.tr.infoText(reason);
                                     } else if (center_presence.samePathText(cwd_path, project)) {
                                         try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
-                                        if (startFreshSession(alloc, sid, run_cmd.profile != null, &tools_rt.plan, &ui, session_dir_path, &pasted_image)) |_| {
+                                        if (startFreshSession(alloc, sid, run_cmd.profile != null, &tools_rt.plan, &tools_rt.goal, &ui, session_dir_path, &pasted_image)) |_| {
                                             try showNewSessionFolder(&ui, cwd_path);
                                             try setTerminalTitle(alloc, out, run_cmd.profile != null, ui.panels.session_name, safe_cwd.text, &title_name);
                                             try runtimeCtlAudit(&ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .ok, null, &.{});
@@ -9258,7 +9674,20 @@ fn runTui(
                         // closes the viewer, clears a query, or closes the
                         // overlay.
                         if (ui.ov.?.files) |files| {
-                            if (files.handleKey(key) == .close) {
+                            const action = files.handleKey(key);
+                            // A finished comment is a draft: it waits in the
+                            // message editor for the person to send it.
+                            if (try files.takeDraft()) |draft| {
+                                defer alloc.free(draft);
+                                ui.ed.appendBlock(draft) catch |err| switch (err) {
+                                    error.VoicePasteMarker => {
+                                        files.commented_until = 0;
+                                        try ui.tr.infoText("The quoted line reads like a pasted block in your message, so the comment was not added.");
+                                    },
+                                    else => return err,
+                                };
+                            }
+                            if (action == .close) {
                                 ui.ov.?.deinit(alloc);
                                 ui.ov = null;
                             }
@@ -9876,6 +10305,8 @@ fn runTui(
                         try ui.draw(out);
                         continue;
                     };
+                    // A command can start agents without a turn before it.
+                    if ((pre orelse alternate) != null) if (tools_rt.subagents) |agents| try setAgentsModel(agents, native_rt, provider_label, model);
                     // `/startup`: the full startup help and loaded resources
                     // the summary startup condensed (every hotkey, context
                     // file, skill, extension and warning of the start).
@@ -9885,6 +10316,34 @@ fn runTui(
                         ui.picker = null;
                         try ui.updatePreview();
                         try runStartupCmd(alloc, &ui, pol.allowsCmd("startup"), home, contextOpts(&run_cmd), resource_cmds.skills, startup_details);
+                        try ui.draw(out);
+                        continue;
+                    };
+                    // `/goal` answers while a turn runs too: a goal is set or paused at any time.
+                    if (pre orelse alternate) |prompt| if (goalLine(prompt)) |words| {
+                        defer if (pre) |text| alloc.free(text);
+                        ui.ed.clear();
+                        ui.picker = null;
+                        const busy = live_turn.isBusy() or settings_turn.current != null;
+                        if (pol.allowsCmd("goal")) {
+                            try goalCommand(alloc, &ui, &tools_rt.goal, &tools_rt.plan, words, busy);
+                            // The row was drawn anew: the loop says again that the goal waits.
+                            goal_held = false;
+                            if (pasted_image.part != null) try ui.tr.infoText("The picture goes with your next message.");
+                        } else try ui.tr.infoText("blocked by policy: /goal");
+                        try ui.updatePreview();
+                        try ui.draw(out);
+                        continue;
+                    };
+                    if (pre orelse alternate) |prompt| if (std.mem.eql(u8, slashCommandName(prompt) orelse "", "private")) {
+                        defer if (pre) |text| alloc.free(text);
+                        const own: core.providers.model_id.Target = if (native_rt) |route| route.turnModel(provider_label, model) else .{ .provider = provider_label, .id = model };
+                        ui.ed.clear();
+                        ui.picker = null;
+                        if (pol.allowsCmd("private")) {
+                            try privateCommand(alloc, &ui, &core.model_tags.process, tools_rt.subagents, own, slashArgument(prompt));
+                        } else try ui.tr.infoText("blocked by policy: /private");
+                        try ui.updatePreview();
                         try ui.draw(out);
                         continue;
                     };
@@ -9900,7 +10359,7 @@ fn runTui(
                         continue;
                     };
                     // Pi: Alt+Enter while idle behaves like Enter.
-                    const rendered = if (foreground.job != null) null else if (pre orelse alternate) |text| draftExpansion(alloc, text, resource_cmds) catch |err| {
+                    const rendered = if (foreground.busy()) null else if (pre orelse alternate) |text| draftExpansion(alloc, text, resource_cmds) catch |err| {
                         if (pre) |owned| alloc.free(owned);
                         return err;
                     } else null;
@@ -9951,7 +10410,7 @@ fn runTui(
                             // expanded text is what the model receives.
                             const expansion = if (rendered) |text|
                                 resources.Expansion{ .text = text }
-                            else if (foreground.job != null or tui_editor.isLoginCommand(prompt))
+                            else if (foreground.busy() or tui_editor.isLoginCommand(prompt))
                                 resources.Expansion{}
                             else
                                 try resources.expandResourceCommandReported(alloc, prompt, resource_cmds);
@@ -10006,7 +10465,7 @@ fn runTui(
                                 provider,
                             );
                             if (reader.input_closed or cmd == .quit) return;
-                            if (cmd == .unhandled and foreground.job != null) {
+                            if (cmd == .unhandled and foreground.busy()) {
                                 try ui.ed.setText(prompt);
                                 try ui.tr.infoText("The command is unavailable while the foreground child is running. Your draft was kept.");
                                 try ui.draw(out);
@@ -10408,11 +10867,13 @@ fn runTui(
                             // rule 3). Fullscreen and native pz keep their old
                             // behaviour: the cell renderer repaints on the
                             // next draw.
+                            try notifier.stop();
                             try ui.stopOutput(out);
                             tui_term.restore(stdin_fd);
                             const ed_result = openExtEditor(alloc, run_cmd.tmp_dir, run_cmd.cfg.external_editor, ui.editorText());
                             _ = tui_term.enableRaw(stdin_fd);
                             try ui.restartOutput(out);
+                            try notifier.start();
                             if (ed_result) |maybe_txt| {
                                 if (maybe_txt) |txt| {
                                     defer alloc.free(txt);
@@ -10694,7 +11155,9 @@ fn runTui(
                         // call's input with the result; pz's two provider
                         // events are paired by the call id.
                         switch (pev) {
+                            .text => |text| goal_tail.add(text),
                             .tool_call => |tc| {
+                                goal_tail.tool();
                                 _ = files_tracker.noteCall(tc.id, tc.name, tc.args) catch false;
                             },
                             .tool_result => |tr| {
@@ -10710,13 +11173,21 @@ fn runTui(
                     if (live_turn.takeCompletion(.rendered)) |done| {
                         ui.joinedTurn();
                         // Pi mode: the loop owns overflow recovery (Pi's classification, one compact-and-retry).
-                        const retry_overflow = !done.keepDrafts() and run_cmd.profile == null and shouldRetryOverflow(alloc, &live_turn, model, retried_overflow);
+                        const overflow_usage = OverflowUsage{
+                            .used_tokens = if (ui.panels.has_usage) ui.panels.cum_tok else 0,
+                            .context_window = ui.panels.ctx_limit,
+                            .requested_output = if (live_turn.last_req) |req| req.provider_opts.max_out orelse 0 else 0,
+                            .has_usage = ui.panels.has_usage,
+                        };
+                        const retry_overflow = !done.keepDrafts() and run_cmd.profile == null and shouldRetryOverflow(alloc, &live_turn, model, retried_overflow, overflow_usage);
+                        const continue_limit = !retry_overflow and !done.keepDrafts() and run_cmd.profile == null and shouldContinueOutputLimit(alloc, &live_turn, model, retried_overflow, overflow_usage);
                         // Normal terminal ownership ends after actual join and
                         // before fallible Plan/UI/automatic-compaction work.
                         // Eligible overflow ownership remains for its separate
                         // retry decision and subsequent B2 qualification.
-                        if (!retry_overflow) settings_turn.finishJoined(&live_turn);
+                        if (!retry_overflow and !continue_limit) settings_turn.finishJoined(&live_turn);
                         try finishPlanUi(&ui, &tools_rt.plan, done.err_name == null);
+                        const goal_ms: u64 = if (turn_from == .goal) @intCast(@max(0, iog.unixMilli() - goal_from)) else 0;
                         var compact_out: AutoCompactOutcome = .skipped;
                         const surface = ManualSurface{
                             .reader = &reader,
@@ -10726,6 +11197,46 @@ fn runTui(
                             .native_route = native_rt,
                             .retry = live_tctx.pi_retry,
                         };
+
+                        // A reply cut at its output limit with context room is
+                        // continued once, without compacting or resubmitting
+                        // the original prompt.
+                        if (continue_limit) {
+                            const cont_req = (try live_turn.cloneReq(alloc)) orelse return error.TestUnexpectedResult;
+                            defer {
+                                var req = cont_req;
+                                req.deinit(alloc);
+                            }
+                            try ui.tr.infoText("[output limit reached: continuing the reply]");
+                            live_turn.start(&live_tctx, .{
+                                .sid = cont_req.sid,
+                                .prompt = output_limit_continuation,
+                                .model = cont_req.model,
+                                .provider_label = cont_req.provider_label,
+                                .provider_opts = cont_req.provider_opts,
+                                .system_prompt = cont_req.system_prompt,
+                                .image = null,
+                                .settings_operation = null,
+                                .captured_input = false,
+                            }) catch |start_err| {
+                                const detail = try report.inlineMsg(alloc, start_err);
+                                defer alloc.free(detail);
+                                const msg = try std.fmt.allocPrint(alloc, "[continuation start failed: {s}]", .{detail});
+                                defer alloc.free(msg);
+                                try ui.tr.infoText(msg);
+                                ui.panels.run_state = .idle;
+                                try flushBgDone(alloc, &ui, &bg_mgr);
+                                try syncBgFooter(alloc, &ui, &bg_mgr);
+                                try ui.draw(out);
+                                continue;
+                            };
+                            retried_overflow = true;
+                            ui.panels.run_state = .streaming;
+                            try flushBgDone(alloc, &ui, &bg_mgr);
+                            try syncBgFooter(alloc, &ui, &bg_mgr);
+                            try ui.draw(out);
+                            continue;
+                        }
 
                         // A max-output stop can have no error. Make one decision
                         // before starting any summary so an interrupted overflow
@@ -10779,6 +11290,29 @@ fn runTui(
                             if (compact_out != .stopped and compact_out != .interrupted) try done.reportError(&ui);
                         }
 
+                        {
+                            // A turn that is sent again after a compaction does not come here.
+                            const stopped = live_turn.cancel_flag.canceled.load(.acquire);
+                            const failed = done.err_name != null or live_turn.last_stop == .err;
+                            const change = tools_rt.goal.finish(.{
+                                .end = if (stopped) .stopped else if (failed) .failed else .done,
+                                .from = turn_from,
+                                .tools = goal_tail.tools,
+                                .ms = goal_ms,
+                                .text = if (!failed or stopped) goal_tail.said() else if (live_turn.last_err) |why| pi_errors.saidText(why) else done.err_name orelse "The turn failed.",
+                            });
+                            turn_from = .person;
+                            goal_tail = .{};
+                            // The next turn would start the same compaction again.
+                            if (compact_out == .interrupted and tools_rt.goal.due(false)) tools_rt.goal.pause("A compaction was stopped.");
+                            // Before a queued message starts: its turn comes after this state.
+                            if (tools_rt.goal.unsaved) _ = try saveGoal(&ui, &tools_rt.goal, store, sid.*, &goal_save_at);
+                            try syncGoalUi(&ui, &tools_rt.goal);
+                            if (try tools_rt.goal.news(alloc, change)) |text| {
+                                defer alloc.free(text);
+                                try infoTextSafe(alloc, &ui, text);
+                            }
+                        }
                         const completion = done.afterCompaction(compact_out);
                         if (try finishPending(&ui, input_mode, &pending, completion)) {
                             ui.panels.run_state = .idle;
@@ -10845,7 +11379,7 @@ fn runTui(
                     if (tui_hooks.exit_on_idle and !live_turn.isBusy() and pending.total() == 0) return;
                 },
                 .model_next, .model_prev => {
-                    if (ui.ed.searchingHistory() or foreground.job != null) continue;
+                    if (ui.ed.searchingHistory() or foreground.busy()) continue;
                     if (ui.ov) |overlay| if (overlay.subagents != null) continue;
                     if (ui.ov) |overlay| if (overlay.kind == .keys or overlay.kind == .image or overlay.kind == .mcp or overlay.center != null) continue;
                     if (try settings_turn.refuseControl(&ui)) {
@@ -10919,6 +11453,10 @@ fn runTui(
                             try ui.draw(out);
                             continue;
                         }
+                        if (ov.files) |files| if (try files.paste(text)) {
+                            try ui.draw(out);
+                            continue;
+                        };
                         if (ov.kind == .keys or ov.kind == .image or ov.kind == .mcp) continue;
                         if (ov.kind == .settings) {
                             if (ov.isSettings()) {
@@ -10935,7 +11473,7 @@ fn runTui(
                             error.InvalidUtf8 => try ui.tr.infoText("[paste: invalid UTF-8]"),
                             else => return err,
                         };
-                        if (!ui.ed.searchingHistory() and foreground.job == null) {
+                        if (!ui.ed.searchingHistory() and !foreground.busy()) {
                             ui.arg_src = resolveArgSrc(ui.ed.text(), scope_models, picker_models);
                             try ui.updatePreview();
                         }
@@ -11171,6 +11709,8 @@ fn startIdleWatchdog(live: *LiveTurn, turn: *TurnCtx, idle_mode: *core.loop.Mode
 }
 
 const RpcInput = @import("rpc_input.zig").RpcInput;
+const rpc_ui = @import("rpc_ui.zig");
+const RpcUi = rpc_ui.RpcUi;
 
 /// Public model metadata for the Pi RPC protocol. A provider's headers,
 /// keys and endpoint can contain credentials and stay inside the runtime.
@@ -11855,7 +12395,7 @@ fn newRpcSession(
             try core.session.document.startChild(alloc, dir, next, &doc);
         }
     }
-    try resetPlanSelection(alloc, control, null);
+    try resetPlanSelection(alloc, control, null, null);
     alloc.free(sid.*);
     sid.* = next;
     return !private and !has_parent;
@@ -12130,7 +12670,7 @@ fn runRpc(
             std.log.err("could not finish the session error stream: {s}", .{@errorName(err)});
         };
     };
-    const selection_refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
+    const selection_refs = SelectionRefs{ .lock = &core.model_tags.process, .model = &model, .model_owned = &model_owned, .provider = &provider_label, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &popts, .plan = &tools_rt.plan, .models = if (native_route) |rpc_route| rpc_route.registry else null };
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
     const approval_bind = try loadApprovalBindAlloc(alloc, home);
@@ -12188,8 +12728,24 @@ fn runRpc(
     var retry_wait: core.loop.RetryWait = .{};
     if (run_cmd.profile != null) tctx.pi_retry.retry_wait = &retry_wait;
     var turn = RpcTurn{ .input = &input, .tctx = &tctx, .events = sink_impl.pi, .catalog = rpc_catalog, .run_config = &run_cmd };
+    // Pi's extension UI requests: what a terminal would ask or show goes to the
+    // client. Only a Pi run reads stdin while a turn works.
+    var ui = RpcUi{ .responder = responder, .cancel = &turn.cancel_src, .input_ended = &input.ended, .timeout_ms = run_cmd.cfg.rpc_ui_timeout_ms };
+    const confirm_before = tools_rt.plugin_confirm;
+    if (run_cmd.profile != null) {
+        tools_rt.ask_hook = &ui.ask_hook;
+        tools_rt.plugin_confirm = &ui.confirm;
+        tctx.notices = ui.notices();
+    }
+    defer if (run_cmd.profile != null) {
+        tools_rt.ask_hook = null;
+        tools_rt.plugin_confirm = confirm_before;
+    };
     var shell_task: ?*RpcBash = null;
     defer if (shell_task) |task| task.deinit();
+    // What the loop could not save, for example a session another pz holds. It
+    // runs after the turn is joined.
+    defer savePrivateAtExit(alloc, store, sid);
     defer turn.deinit();
     // A late file probe cannot distinguish a fresh selection from a
     // previously opened document that disappeared during startup.
@@ -12201,6 +12757,10 @@ fn runRpc(
 
     while (true) {
         const busy = turn.active();
+        // A fork or a new session is private from its start, not from its
+        // first turn on. The turn, or the exit, says what does not work.
+        if (!busy and shell_task == null and core.model_tags.process.unsaved())
+            core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| if (err == error.OutOfMemory) return err;
         const next_line = if (shell_task) |task|
             (try input.nextDuringTurn(&task.done)) orelse {
                 shell_task = null;
@@ -12296,7 +12856,17 @@ fn runRpc(
             try responder.fail(req.id, null, "missing command field (cmd or type)");
             continue;
         }
+        // The answer to a question of the running turn (`rpc-mode.js:613-624`),
+        // not a command: only a response pz cannot use gets a record.
+        if (run_cmd.profile != null and std.mem.eql(u8, raw_cmd, rpc_ui.response_type)) {
+            if (try ui.answer(.{ .id = req.id, .value = req.value.value, .confirmed = req.confirmed.value, .cancelled = req.cancelled.value })) |problem| {
+                try responder.fail(req.id, raw_cmd, problem);
+            }
+            continue;
+        }
         const cmd = normalizeRpcCmd(raw_cmd, run_cmd.profile != null);
+        // A command can start agents without a turn before it.
+        if (tools_rt.subagents) |agents| try setAgentsModel(agents, tctx.native_route, provider_label, model);
 
         const RpcCmd = enum { history, settings, export_html, bash, abort_bash, prompt, steer, follow_up, abort, abort_retry, clear_queue, set_steering_mode, set_follow_up_mode, model, provider, tools, bg, login, logout, upgrade, new, @"resume", session, tree, undo, navigate_tree, fork, compact, help, commands, quit, exit, plan, plan_status };
         const rpc_map = std.StaticStringMap(RpcCmd).initComptime(.{
@@ -13642,6 +14212,165 @@ fn syncPlanUi(ui: *tui_harness.Ui, control: *core.plan_control.Control) !void {
     try syncPlanStateUi(ui, &state);
 }
 
+/// The row above the editor while a goal is not reached.
+fn syncGoalUi(ui: *tui_harness.Ui, goal: *const core.goal.Control) !void {
+    if (!goal.has() or goal.state == .reached) return ui.panels.setGoal(.{});
+    var buf: [64]u8 = undefined;
+    try ui.panels.setGoal(.{
+        .head = switch (goal.state) {
+            .active, .reached => "\u{25b8} Goal",
+            .paused => "\u{25b8} Goal paused",
+            .blocked => "\u{25b8} Goal needs you",
+        },
+        .text = goal.firstLine(),
+        .tail = if (goal.state == .paused) "/goal resume" else if (goal.turns == 0) "" else if (goal.ms == 0)
+            try std.fmt.bufPrint(&buf, "turn {d}", .{goal.turns})
+        else
+            try std.fmt.bufPrint(&buf, "turn {d} \u{b7} {f}", .{ goal.turns, core.goal.Span{ .ms = goal.ms } }),
+    });
+}
+
+/// The words behind `/goal`, on its line or below it. Null for any other text.
+fn goalLine(text: []const u8) ?[]const u8 {
+    const blank = " \t\r\n";
+    const body = std.mem.trim(u8, text, blank);
+    if (!std.mem.startsWith(u8, body, "/goal")) return null;
+    const rest = body["/goal".len..];
+    if (rest.len != 0 and std.mem.indexOfScalar(u8, blank, rest[0]) == null) return null;
+    return std.mem.trimStart(u8, rest, blank);
+}
+
+/// Saves the goal while no turn writes. Another pz can hold the session for a
+/// moment, so a failure is tried again from `again` on, and said once. Returns
+/// whether it was said now.
+fn saveGoal(ui: *tui_harness.Ui, goal: *core.goal.Control, store: *core.session.SessionStore, sid: []const u8, again: *i64) !bool {
+    goal.save(store, sid, iog.unixMilli()) catch |err| {
+        again.* = core.loop.RequestClock.now() +| 1000;
+        if (goal.failures != 5) return false;
+        try noteSessionWriteErr(ui, @errorName(err));
+        return true;
+    };
+    return false;
+}
+
+fn savePrivateAtExit(alloc: std.mem.Allocator, store: *core.session.SessionStore, sid: *const []u8) void {
+    core.model_tags.process.save(store, sid.*, iog.unixMilli()) catch |err| {
+        const note = report.cli(alloc, "save that the session is private", err) catch return;
+        defer alloc.free(note);
+        // The screen is gone. When this fails too there is nobody left to tell.
+        iog.stderrWrite(note) catch return;
+    };
+}
+
+/// `/private` and its word. What it answers goes to the chat. `own` is the
+/// model of the session as `provider/id`.
+fn privateCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, lock: *core.model_tags.Lock, agents: ?*core.subagents.Run, own: core.providers.model_id.Target, raw: []const u8) !void {
+    const word = std.mem.trim(u8, raw, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(word, "off")) {
+        const was = lock.isOn();
+        lock.set(false);
+        ui.panels.private = false;
+        return ui.tr.infoText(if (was) "This session is not private any more. Every model can get requests." else "This session is not private.");
+    }
+    const ask = std.ascii.eqlIgnoreCase(word, "status");
+    if (!ask and word.len != 0 and !std.ascii.eqlIgnoreCase(word, "on")) return ui.tr.infoText("Usage: /private [on|off|status]");
+    if (ask and !lock.isOn()) return ui.tr.infoText("This session is not private. /private keeps it on models with the tag \"private\".");
+    lock.set(true);
+    ui.panels.private = true;
+    var scratch = std.heap.ArenaAllocator.init(alloc);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    try ui.tr.infoText("This session is private: only models with the tag \"private\" get requests, from you and from agents. Web, MCP and shell tools can still reach other services. /private off ends it.");
+    if (try lock.blocks(a, own.provider orelse "", own.id)) |why| try ui.tr.infoText(try std.fmt.allocPrint(a, "{s} Pick one with /model.", .{why}));
+    const outside = if (agents) |run| run.openAgents() else 0;
+    if (outside != 0) try ui.tr.infoText(try std.fmt.allocPrint(a, "{d} {s} started before this and still can use another model. /subagents shows and stops them.", .{ outside, if (outside == 1) "agent" else "agents" }));
+}
+
+fn saveGoalAtExit(alloc: std.mem.Allocator, goal: *core.goal.Control, store: *core.session.SessionStore, sid: *const []u8) void {
+    goal.save(store, sid.*, iog.unixMilli()) catch |err| {
+        const note = report.cli(alloc, "save the goal", err) catch return;
+        defer alloc.free(note);
+        // The screen is gone. When this fails too there is nobody left to tell.
+        iog.stderrWrite(note) catch return;
+    };
+}
+
+/// `/goal` and its words. What it answers goes to the chat.
+fn goalCommand(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal.Control, plan: *const core.plan_control.Control, raw: []const u8, busy: bool) !void {
+    const Word = enum { status, pause, stop, @"resume", clear, edit };
+    const arg = std.mem.trim(u8, raw, " \t\r\n");
+    var low: [8]u8 = undefined;
+    const said = if (arg.len <= low.len) std.ascii.lowerString(&low, arg) else arg;
+    const word: ?Word = if (arg.len == 0) .status else std.meta.stringToEnum(Word, said);
+    const next = if (plan.mode() == .plan) "Plan mode is on. The goal starts when you leave it." else if (busy) "It starts when this turn ends. Esc pauses it." else "pz works on it until it is reached. Esc pauses it.";
+    if (word == null) {
+        goal.set(arg) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.TooLong => {
+                const line = try std.mem.concat(alloc, u8, &.{ "/goal ", arg });
+                defer alloc.free(line);
+                try ui.ed.setText(line);
+                return ui.tr.infoText("The goal is longer than 8 KB. Put the details into a file and name it in the goal.");
+            },
+        };
+        const text = try std.fmt.allocPrint(alloc, "\u{25b8} Goal set: {s}\n{s}", .{ goal.text, next });
+        defer alloc.free(text);
+        try infoTextSafe(alloc, ui, text);
+        return syncGoalUi(ui, goal);
+    }
+    if (!goal.has() and word != .status) return ui.tr.infoText("No goal is set. /goal <what you want in the end> sets one.");
+    switch (word.?) {
+        .status => {
+            const text = try goal.status(alloc);
+            defer alloc.free(text);
+            try infoTextSafe(alloc, ui, text);
+        },
+        .pause, .stop => if (goal.state != .active) try ui.tr.infoText("The goal is not being worked on.") else {
+            goal.pause("You paused it.");
+            try ui.tr.infoText(if (busy) "Goal paused. This turn still ends. /goal resume goes on." else "Goal paused. /goal resume goes on.");
+        },
+        // One that waits for agents goes on without them.
+        .@"resume" => if (goal.state == .active and goal.idle == 0) try ui.tr.infoText("The goal is being worked on.") else {
+            goal.goOn();
+            const text = try std.fmt.allocPrint(alloc, "Going on with the goal. {s}", .{next});
+            defer alloc.free(text);
+            try ui.tr.infoText(text);
+        },
+        .clear => {
+            goal.clear();
+            try ui.tr.infoText("Goal dropped.");
+        },
+        .edit => {
+            const line = try std.mem.concat(alloc, u8, &.{ "/goal ", goal.text });
+            defer alloc.free(line);
+            try ui.ed.setText(line);
+        },
+    }
+    try syncGoalUi(ui, goal);
+}
+
+/// Starts the goal's next turn. A start that fails pauses the goal.
+fn startGoalTurn(alloc: std.mem.Allocator, ui: *tui_harness.Ui, goal: *core.goal.Control, live: *LiveTurn, turn: *TurnCtx, opts: TurnCtx.TurnOpts) !bool {
+    const message = try goal.nextMessage();
+    defer alloc.free(message);
+    var own = opts;
+    own.start = .{ .custom = .{ .custom_type = core.goal.message_type, .text = message, .display = false } };
+    live.start(turn, own) catch |err| {
+        const why = try report.inlineMsg(alloc, err);
+        defer alloc.free(why);
+        goal.pause(why);
+        try syncGoalUi(ui, goal);
+        const text = (try goal.news(alloc, .failed)).?;
+        defer alloc.free(text);
+        try infoTextSafe(alloc, ui, text);
+        return false;
+    };
+    var buf: [40]u8 = undefined;
+    if (goal.turns > 1) try ui.tr.infoText(try std.fmt.bufPrint(&buf, "\u{25b8} Goal, turn {d}", .{goal.turns}));
+    try syncGoalUi(ui, goal);
+    return true;
+}
+
 fn finishPlanUi(ui: *tui_harness.Ui, control: *core.plan_control.Control, success: bool) !void {
     const completed = success and std.mem.startsWith(u8, ui.panels.plan_label, "plan ") and control.mode() == .normal;
     try syncPlanUi(ui, control);
@@ -13965,6 +14694,8 @@ fn handleSlashCommandWithStore(
             const rows: usize = if (resume_view) |view| view.ui.transcriptHeight() else 0;
             try writeSlashHelp(out, width, rows);
         },
+        .goal => try out.writeAll("Set a /goal in the interactive composer.\n"),
+        .private => try out.writeAll("Use /private in the interactive composer, or start pz with --private.\n"),
         .voice => try out.writeAll("Use /voice for models, /voice record to dictate or /voice key to change the shortcut in the interactive composer.\n"),
         .quit, .exit => return .quit,
         .session => {
@@ -14160,7 +14891,7 @@ fn handleSlashCommandWithStore(
                 return .handled;
             }
             try runtimeCtlAudit(ctl_audit, alloc, "new", .sess, runtimeSessResName(), null, .start, null, &.{});
-            startFreshSession(alloc, sid, pi_layout, &tools_rt.plan, if (resume_view) |view| view.ui else null, if (no_session) null else session_dir_path, if (resume_view) |view| view.refs.attachment else null) catch |err| {
+            startFreshSession(alloc, sid, pi_layout, &tools_rt.plan, &tools_rt.goal, if (resume_view) |view| view.ui else null, if (no_session) null else session_dir_path, if (resume_view) |view| view.refs.attachment else null) catch |err| {
                 const msg = try report.cli(alloc, "new session", err);
                 defer alloc.free(msg);
                 try out.writeAll(msg);
@@ -14226,7 +14957,7 @@ fn handleSlashCommandWithStore(
         // 0.73.1 package, native. A run that would not have loaded the package
         // has none of them, so the line is unknown there, exactly as it is in
         // Pi (an extension command exists only while its extension is loaded).
-        .subagents, .run, .subagent_cost, .subagents_doctor, .subagents_inspect_rpc, .subagents_guide, .subagents_refine, .subagents_fleet, .subagents_detach, .subagents_stop, .subagents_steer, .prompt_workflow, .subagents_models, .subagents_profiles, .subagents_load_profile, .subagents_refresh_provider_models, .subagents_generate_profiles, .subagents_check_profile, .subagents_watchdog => {
+        .subagents, .run, .subagent_cost, .subagents_doctor, .subagents_inspect_rpc, .subagents_guide, .subagents_refine, .subagents_fleet, .subagents_detach, .subagents_stop, .subagents_steer, .prompt_workflow, .workflows, .subagents_models, .subagents_profiles, .subagents_load_profile, .subagents_refresh_provider_models, .subagents_generate_profiles, .subagents_check_profile, .subagents_watchdog => {
             if (!subagents_cmds.published()) {
                 if (resume_view) |view| if (view.ui.pi) return .unhandled;
                 try writeTextLine(alloc, out, "unknown command: /{s}\n", .{cmd});
@@ -14238,11 +14969,12 @@ fn handleSlashCommandWithStore(
             // command runs. Only a Pi-profile run has a catalog.
             var sub_ctx = subagents_cmds.Ctx.fromGlobals(alloc);
             if (resume_view) |view| {
-                if (kind == .run and view.interactive) {
-                    if (view.new_session_busy) {
+                if ((kind == .run or kind == .prompt_workflow or kind == .workflows) and view.interactive) {
+                    if (kind == .run and view.new_session_busy) {
                         try writeTextLine(alloc, out, "Finish the active turn and queued messages before starting /run.\n", .{});
                         return .handled;
                     }
+                    sub_ctx.busy = view.new_session_busy;
                     sub_ctx.foreground = view.foreground;
                 }
                 if (kind == .subagents_fleet) sub_ctx.fleet_controls = fleetControls(pol);
@@ -16585,6 +17317,8 @@ const help_rows = [_]HelpRow{
     .{ .name = "tree", .desc = "Navigate the session's branches" },
     .{ .name = "undo", .usage = "[n]", .desc = "Rewind user turns and restore the prompt" },
     .{ .name = "plan", .usage = "[on|off|execute|stay|refine]", .desc = "Control read-only planning" },
+    .{ .name = "goal", .usage = "[text|pause|resume|edit|clear]", .desc = "Keep working until a goal is reached" },
+    .{ .name = "private", .usage = "[on|off|status]", .desc = "Keep the session on private models" },
     .{ .name = "plan:status", .desc = "Show plan steps and execution progress" },
     // P27: the four commands of the owner's `pi-worktree` 1.3.3 package, listed
     // in a run that publishes them (a native run, or a Pi-profile run whose
@@ -16608,6 +17342,7 @@ const help_rows = [_]HelpRow{
     .{ .name = "subagents-stop", .usage = "[run-id] [child-id]", .desc = "Stop a current-session async subagent run, or one child of it with /subagents-stop <run-id> <child-id>", .gate = .subagents },
     .{ .name = "subagents-steer", .usage = "<run-id> [--child <child-id>] <message>", .desc = "Steer a live async subagent run with a message, or one child of it with --child <child-id>", .gate = .subagents },
     .{ .name = "prompt-workflow", .usage = "<name> [args]", .desc = "Run a prompt template through native pi-subagents: /prompt-workflow <name> [args]", .gate = .subagents },
+    .{ .name = "workflows", .usage = "[name] [args]", .desc = "List saved workflows and the ones of this session, or run a saved one", .gate = .subagents },
     .{ .name = "subagents-models", .usage = "[agent-name]", .desc = "Show model mappings for discovered subagents", .gate = .subagents },
     .{ .name = "subagents-profiles", .desc = "List saved subagent profiles", .gate = .subagents },
     .{ .name = "subagents-load-profile", .usage = "<name>", .desc = "Load a subagent profile into ~/.pi/agent/settings.json", .gate = .subagents },
@@ -17630,6 +18365,8 @@ const SelectionRefs = struct {
     thinking: *args_mod.ThinkingLevel,
     opts: *core.providers.Opts,
     plan: ?*core.plan_control.Control = null,
+    goal: ?*core.goal.Control = null,
+    lock: ?*core.model_tags.Lock = null,
     /// The model catalog the footer reads its facts from: a Pi profile's
     /// models.json, or null on a native run.
     catalog: ?*const models_json.Registry = null,
@@ -17672,13 +18409,18 @@ const SelectionRefs = struct {
 const PreparedPlanSelection = struct {
     control: *core.plan_control.Control,
     candidate: core.plan_control.PreparedRestore,
+    goal: ?struct { control: *core.goal.Control, candidate: core.goal.Control } = null,
+    lock: ?struct { control: *core.model_tags.Lock, marked: bool } = null,
 
     fn deinit(self: *PreparedPlanSelection) void {
         self.candidate.deinit();
+        if (self.goal) |*goal| goal.candidate.deinit();
     }
 
     fn accept(self: *PreparedPlanSelection) void {
         self.control.acceptPrepared(&self.candidate);
+        if (self.goal) |*goal| std.mem.swap(core.goal.Control, goal.control, &goal.candidate);
+        if (self.lock) |lock| lock.control.opened(lock.marked);
     }
 };
 
@@ -17688,14 +18430,25 @@ fn preparePlanSelection(refs: ?SelectionRefs, doc: *const core.session.pi_format
     var candidate = try control.prepareSelected(doc, core.session.document.leaf(doc));
     errdefer candidate.deinit();
     if (ui) |view| try syncPlanStateUi(view, &candidate.state);
-    return .{ .control = control, .candidate = candidate };
+    var out: PreparedPlanSelection = .{ .control = control, .candidate = candidate };
+    if (refs.?.lock) |lock| out.lock = .{ .control = lock, .marked = core.model_tags.marked(doc) };
+    const owner = refs.?.goal orelse return out;
+    var goal = try core.goal.Control.restored(owner.alloc, doc, core.session.document.leaf(doc));
+    errdefer goal.deinit();
+    if (ui) |view| try syncGoalUi(view, &goal);
+    out.goal = .{ .control = owner, .candidate = goal };
+    return out;
 }
 
-fn resetPlanSelection(alloc: std.mem.Allocator, control: *core.plan_control.Control, ui: ?*tui_harness.Ui) !void {
+/// A new session has neither plan nor goal.
+fn resetPlanSelection(alloc: std.mem.Allocator, control: *core.plan_control.Control, goal: ?*core.goal.Control, ui: ?*tui_harness.Ui) !void {
     var prepared = core.plan_control.PreparedRestore{ .state = core.plan.State.init(alloc), .found = false };
     defer prepared.deinit();
     if (ui) |view| try syncPlanStateUi(view, &prepared.state);
+    if (ui) |view| try view.panels.setGoal(.{});
     control.acceptPrepared(&prepared);
+    if (goal) |owner| owner.deinit();
+    core.model_tags.process.opened(false);
 }
 
 /// `/undo [n]` as the installed pi-undo plugin runs it: parse, refuse while the
@@ -18351,6 +19104,8 @@ fn pickWebSelect(ctx: PanelCtx, tag: []const u8, picked: ?[]const u8) !void {
     const web = web_access_cmds.Ctx.fromGlobals(ctx.alloc);
     if (std.mem.eql(u8, tag, web_select_tag)) {
         const store = web.store orelse return closeOverlay(ctx);
+        store.enter();
+        defer store.leave();
         // `results.find((r) => r.id.startsWith(match[1]))`: no match, no second question.
         const record = web_access_cmds.recordWithPrefix(store, chosen) orelse return closeOverlay(ctx);
         const title = try web_access_cmds.actionTitle(ctx.alloc, record.id);
@@ -19317,7 +20072,7 @@ fn reservedLocalAction(text: []const u8) bool {
     const name = localDraftCommand(text) orelse return false;
     const cmd = resources.slash_cmd_map.get(name) orelse return false;
     return switch (cmd) {
-        .clone, .import, .trust, .llama, .voice => true,
+        .clone, .import, .trust, .llama, .voice, .goal, .private => true,
         else => false,
     };
 }
@@ -22771,6 +23526,59 @@ test "selected Hub runtime request applies the selected model budget and tool ca
     explicit = req;
     explicit.model = "unknown";
     try std.testing.expectError(error.SelectedModelMissing, hubRequest(explicit, &state));
+}
+
+test "TAGS a private session sends the id it checked, whatever the model was called" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = core.model_tags.file_name, .data = "{\"tags\":{\"private\":[\"box/own\",\"acme/first\"]}}" });
+    var reg = try testRegistry(a,
+        \\{"providers":{"box":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","apiKey":"k","models":[{"id":"own"},{"id":"other"}]},
+        \\"acme":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","apiKey":"k","models":[{"id":"first"},{"id":"second"}]}}}
+    );
+    defer reg.deinit();
+    var runtime: NativeProviderRuntime = undefined;
+    var ready = false;
+    var missing = MissingProvider{ .alloc = a, .msg = missing_provider_msg };
+    var route = try NativeRoute.init(a, &runtime, &ready, &reg, .{}, null, null, "seed", "seed", &missing.provider);
+    defer route.deinit();
+    var lock: core.model_tags.Lock = .{ .agent_dir = try iog.realpathAlloc(a, tmp.dir, ".") };
+    lock.set(true);
+    route.lock = &lock;
+    for ([_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "box", "own", "box/own" },         .{ "acme", "box/own", "box/own" }, .{ "acme", "default", "acme/first" },
+        .{ "acme", "fir*", "acme/first" },    .{ "box", "other", null },         .{ "acme", "second", null },
+        .{ "acme", "box/other", null },       .{ "acme", "sec*", null },         .{ "box", "nobody", null },
+        .{ "openai", "gpt-5", null },         .{ "acme", "own", null },
+    }) |case| {
+        errdefer std.debug.print("case {s} {s}\n", .{ case[0], case[1] });
+        switch (try route.passage(a, case[0], case[1])) {
+            .to => |to| try std.testing.expectEqualStrings(case[2] orelse "refused", try std.fmt.allocPrint(a, "{s}/{s}", .{ to.provider.?, to.id })),
+            .refused => |why| {
+                try std.testing.expect(case[2] == null);
+                try std.testing.expect(std.mem.indexOf(u8, why, "is not tagged \"private\". Private models: box/own, acme/first.") != null);
+            },
+        }
+    }
+    // The request itself ends there, and no client was made for the model.
+    const stream = try route.provider.start(.{ .provider = "acme", .model = "second", .msgs = &.{} });
+    defer stream.deinit();
+    try std.testing.expect(std.mem.startsWith(u8, (try stream.next()).?.err, "This session is private, and acme/second is not"));
+    try std.testing.expect(!ready);
+    // A program in the place of the provider is behind the same lock.
+    const mock_provider = @import("../test/provider_mock.zig");
+    var program = try mock_provider.ScriptedProvider.init(&.{.{ .ev = .{ .text = "answer" } }});
+    defer program.deinit();
+    var locked: LockedProgram = .{ .alloc = a, .inner = &program.provider, .label = "acme", .lock = &lock };
+    const refused = try locked.provider.start(.{ .model = "second", .msgs = &.{} });
+    defer refused.deinit();
+    try std.testing.expect(std.mem.startsWith(u8, (try refused.next()).?.err, "This session is private"));
+    const answered = try locked.provider.start(.{ .model = "first", .msgs = &.{} });
+    defer answered.deinit();
+    try std.testing.expectEqualStrings("answer", (try answered.next()).?.text);
 }
 
 test "selected Hub runtime route refreshes rotated credentials for the same model" {
@@ -26687,6 +27495,7 @@ fn startFreshSession(
     sid: *([]u8),
     pi_layout: bool,
     plan: *core.plan_control.Control,
+    goal: ?*core.goal.Control,
     ui: ?*tui_harness.Ui,
     session_dir: ?[]const u8,
     attachment: ?*PasteImage,
@@ -26699,7 +27508,7 @@ fn startFreshSession(
         try core.session.document.ensureStarted(alloc, dir, sid.*);
         try core.session.document.createEmpty(alloc, dir, next);
     }
-    try resetPlanSelection(alloc, plan, ui);
+    try resetPlanSelection(alloc, plan, goal, ui);
     if (ui) |view| try resetNewSessionView(view, next, attachment);
     alloc.free(sid.*);
     sid.* = next;
@@ -29124,16 +29933,41 @@ fn pipeToCmd(_: std.mem.Allocator, cmd: []const u8, text: []const u8, pol: *cons
 
 const compact_threshold_pct: u32 = 80;
 
+/// Facts about the stopped turn that decide whether an output-limit stop is
+/// really a context overflow.
+const OverflowUsage = struct {
+    /// Tokens in the context after the stopped response.
+    used_tokens: u64 = 0,
+    /// The model's context window, 0 when unknown.
+    context_window: u64 = 0,
+    /// The output allowance requested for the stopped response, 0 when unknown.
+    requested_output: u64 = 0,
+    /// False when the provider reported no usage for the response.
+    has_usage: bool = false,
+};
+
+/// A max-output stop is a context overflow only when the context is really
+/// near full: the usage threshold is reached, or the prompt plus the requested
+/// output no longer fits the window. A reply cut at its output limit with
+/// plenty of context room must not compact the session.
+fn maxOutputNeedsOverflow(usage: OverflowUsage) bool {
+    if (!usage.has_usage or usage.context_window == 0) return false;
+    const pct = usage.used_tokens *| 100 / usage.context_window;
+    if (pct >= compact_threshold_pct) return true;
+    return usage.used_tokens +| usage.requested_output > usage.context_window;
+}
+
 fn shouldRetryOverflow(
     alloc: std.mem.Allocator,
     live: *const LiveTurn,
     model: []const u8,
     retried: bool,
+    usage: OverflowUsage,
 ) bool {
     // Pi-profile retries stay inside core. The legacy native retry resubmits
     // a prompt; doing that for an already-durable custom start would duplicate it.
     if (live.last_req) |request| if (request.start == .custom) return false;
-    return shouldRetryOverflowState(alloc, live.last_model, live.last_stop, live.last_err, model, retried);
+    return shouldRetryOverflowState(alloc, live.last_model, live.last_stop, live.last_err, model, retried, usage);
 }
 
 fn shouldRetryOverflowState(
@@ -29143,17 +29977,54 @@ fn shouldRetryOverflowState(
     last_err: ?[]const u8,
     model: []const u8,
     retried: bool,
+    usage: OverflowUsage,
 ) bool {
     if (retried) return false;
     if (last_model) |prev_model| {
         if (!std.mem.eql(u8, prev_model, model)) return false;
     } else return false;
-    if (last_stop == .max_out) return true;
     if (last_err) |err_text| {
-        return core.providers.types.isOverflowError(alloc, err_text);
+        if (core.providers.types.isOverflowError(alloc, err_text)) return true;
     }
+    if (last_stop == .max_out) return maxOutputNeedsOverflow(usage);
     return false;
 }
+
+/// A reply cut at its output limit with context to spare continues once in a
+/// fresh turn instead of compacting the session.
+fn shouldContinueOutputLimit(
+    alloc: std.mem.Allocator,
+    live: *const LiveTurn,
+    model: []const u8,
+    retried: bool,
+    usage: OverflowUsage,
+) bool {
+    if (live.last_req) |request| if (request.start == .custom) return false;
+    return shouldContinueOutputLimitState(alloc, live.last_model, live.last_stop, live.last_err, model, retried, usage);
+}
+
+fn shouldContinueOutputLimitState(
+    alloc: std.mem.Allocator,
+    last_model: ?[]const u8,
+    last_stop: ?core.providers.StopReason,
+    last_err: ?[]const u8,
+    model: []const u8,
+    retried: bool,
+    usage: OverflowUsage,
+) bool {
+    if (retried) return false;
+    if (last_model) |prev_model| {
+        if (!std.mem.eql(u8, prev_model, model)) return false;
+    } else return false;
+    if (last_stop != .max_out) return false;
+    if (last_err) |err_text| {
+        if (core.providers.types.isOverflowError(alloc, err_text)) return false;
+    }
+    return !maxOutputNeedsOverflow(usage);
+}
+
+const output_limit_continuation =
+    "Continue from where your previous response stopped. Do not repeat what you already wrote.";
 
 const CompactRun = union(enum) {
     compacted,
@@ -29429,7 +30300,7 @@ test "PZZ native compaction interruption holds the next prompt for explicit rest
     try queue.pushSteering(a, "review draft");
     const turn = LiveTurn.Completion{};
     try std.testing.expect(turn.err_name == null);
-    try std.testing.expect(shouldRetryOverflowState(a, "m", .max_out, null, "m", false));
+    try std.testing.expect(shouldRetryOverflowState(a, "m", .max_out, null, "m", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true }));
     try std.testing.expect(queue.afterCompletion(turn.afterCompaction(.interrupted)));
     try std.testing.expect(queue.peekBatch(.{}) == null);
     var ui = try tui_harness.Ui.init(a, 80, 20, "m", "p");
@@ -32082,6 +32953,12 @@ const PiBlockImages = struct {
     }
 };
 
+/// Agents that name no model run on the one of the turn that starts them.
+fn setAgentsModel(run: *core.subagents.Run, route: ?*const NativeRoute, provider: []const u8, model: []const u8) !void {
+    const own: core.providers.model_id.Target = if (route) |r| r.turnModel(provider, model) else .{ .provider = resolveProviderForModel(provider, model), .id = resolveDefault(model) };
+    try run.setOwnModel(own.provider orelse provider, own.id);
+}
+
 const TurnCtx = struct {
     alloc: std.mem.Allocator,
     provider: *core.providers.Provider,
@@ -32344,6 +33221,8 @@ const TurnCtx = struct {
             .cancel = cancel,
         };
         defer memory_hooks.deinit();
+        if (publish_session) try core.model_tags.process.save(self.store, opts.sid, iog.unixMilli());
+        if (self.tools_rt.subagents) |agents| try setAgentsModel(agents, self.native_route, opts.provider_label, opts.model);
         const loop_result = core.loop.run(.{
             .alloc = self.alloc,
             .sid = opts.sid,
@@ -32417,7 +33296,7 @@ const Mw03c = struct {
         gate: core.mcp.manager.Gate = .{ .vt = &core.mcp.manager.Gate.Bind(@This(), decide).vt },
         calls: usize = 0,
         deny: bool = false,
-        fn decide(self: *@This(), _: []const u8, _: []const u8) !core.mcp.manager.Decision {
+        fn decide(self: *@This(), _: core.mcp.manager.Request) !core.mcp.manager.Decision {
             self.calls += 1;
             return if (self.deny) .deny else .allow_once;
         }
@@ -38116,7 +38995,7 @@ test "runtime executes tui mode path with provided prompt" {
     }
 }
 
-test "runtime tui overflow retries once with injected live stdin" {
+test "runtime tui low-usage max_out continues without compacting" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     // Pipe-injected stdin harness uses posix.pipe2 semantics; the windows TUI
     // reads a console (term.zig bridge) instead of a pipe.
@@ -38221,12 +39100,11 @@ test "runtime tui overflow retries once with injected live stdin" {
     };
     var provider_impl = RetryProvider{ .alloc = std.testing.allocator };
 
-    // Pi's overflow path is overflow -> compact -> retry once, and it compacts
-    // only when `prepareCompaction` finds something to summarise (a session
-    // with nothing old enough is dropped silently and never retried, see
-    // "C06 overflow with nothing to compact ..."). So the session must already
-    // hold an old turn before the cut point, then a recent turn big enough to
-    // be the verbatim tail; the "ping" prompt is appended after them.
+    // A max_out stop with no reported usage (unknown window for model "m")
+    // is an output-limit hit, not a context overflow: pz must not compact
+    // or resubmit "ping"; it continues the reply once. The session seed
+    // would give a real compaction something to summarise, so summary_start
+    // staying 0 proves no compaction ran.
     {
         var seed_dir = try tmp.dir.openDir(iog.get(), "sess", .{});
         defer seed_dir.close(iog.get());
@@ -38324,7 +39202,232 @@ test "runtime tui overflow retries once with injected live stdin" {
         events: []const u8,
     };
     try oh.snap(@src(),
-        \\app.runtime.test.runtime tui overflow retries once with injected live stdin.Snap
+        \\app.runtime.test.runtime tui low-usage max_out continues without compacting.Snap
+        \\  .retry_ct: u8 = 2
+        \\  .summary_start: u8 = 0
+        \\  .saw_notice: bool = true
+        \\  .saw_retry_text: bool = true
+        \\  .events: []const u8
+        \\    "prompt:old-1
+        \\text:old-reply-1
+        \\prompt:old-2
+        \\text:<92160 bytes>
+        \\prompt:ping
+        \\prompt:Continue from where your previous response stopped. Do not repeat what you already wrote.
+        \\text:retry-ok
+        \\"
+    ).expectEqual(Snap{
+        .retry_ct = provider_impl.starts,
+        .summary_start = provider_impl.summary_start,
+        .saw_notice = std.mem.indexOf(u8, plain_out, "[output limit reached: continuing the reply]") != null,
+        .saw_retry_text = std.mem.indexOf(u8, events.items, "text:retry-ok\n") != null,
+        .events = events.items,
+    });
+}
+
+test "runtime tui near-full max_out compacts and retries once" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const OhSnap = @import("ohsnap");
+    const oh = OhSnap{};
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try iog.makePath(tmp.dir, "sess");
+    const sess_abs = try iog.realpathAlloc(std.testing.allocator, tmp.dir, "sess");
+    defer std.testing.allocator.free(sess_abs);
+
+    var root = try tmp.dir.openDir(iog.get(), ".", .{});
+    defer root.close(iog.get());
+    var guard = try path_guard.CwdGuard.enter(root);
+    defer guard.deinit();
+
+    var cfg = cli.Run{
+        .mode = .tui,
+        .prompt = null,
+        .cfg = .{
+            .mode = .tui,
+            // modelCtxWindow("gemini-2.5-m") = 1048576 via built-in table.
+            .model = try std.testing.allocator.dupe(u8, "gemini-2.5-m"),
+            .provider = try std.testing.allocator.dupe(u8, "p"),
+            .session_dir = try std.testing.allocator.dupe(u8, sess_abs),
+        },
+    };
+    defer cfg.cfg.deinit(std.testing.allocator);
+
+    var stdin_pipe: [2]std.posix.fd_t = undefined;
+    const pipe_rc = std.os.linux.pipe2(&stdin_pipe, .{ .CLOEXEC = true });
+    if (std.os.linux.errno(pipe_rc) != .SUCCESS) return error.PipeFailed;
+    defer _ = std.c.close(stdin_pipe[0]);
+    defer _ = std.c.close(stdin_pipe[1]);
+
+    const RetryStream = struct {
+        stream: core.providers.Stream = .{ .vt = &core.providers.Stream.Bind(@This(), @This().next, @This().deinit).vt },
+        alloc: std.mem.Allocator,
+        evs: []const core.providers.Event,
+        idx: usize = 0,
+
+        fn next(self: *@This()) !?core.providers.Event {
+            if (self.idx >= self.evs.len) return null;
+            const ev = self.evs[self.idx];
+            self.idx += 1;
+            return ev;
+        }
+
+        fn deinit(self: *@This()) void {
+            self.alloc.destroy(self);
+        }
+    };
+
+    const RetryProvider = struct {
+        provider: core.providers.Provider = .{ .vt = &core.providers.Provider.Bind(@This(), @This().start).vt },
+        alloc: std.mem.Allocator,
+        starts: u8 = 0,
+        /// The start that carried the summarization prompt (0 = none did).
+        summary_start: u8 = 0,
+        const first = [_]core.providers.Event{
+            // 90% of 1048576: at/above the 80% compaction threshold.
+            .{ .usage = .{ .in_tok = 943_718, .out_tok = 1024, .tot_tok = 943_718 } },
+            .{
+                .stop = .{ .reason = .max_out },
+            },
+        };
+        const second = [_]core.providers.Event{
+            .{ .text = "retry-ok" },
+            .{
+                .stop = .{ .reason = .done },
+            },
+        };
+
+        const summary = [_]core.providers.Event{
+            .{ .text = "summary-ok" },
+            .{
+                .stop = .{ .reason = .done },
+            },
+        };
+
+        fn isSummaryRequest(req: core.providers.Request) bool {
+            if (req.msgs.len != 2 or req.msgs[0].role != .system) return false;
+            for (req.msgs[0].parts) |part| switch (part) {
+                .text => |t| if (std.mem.eql(u8, t, summary_types.system_prompt)) return true,
+                else => {},
+            };
+            return false;
+        }
+
+        fn start(self: *@This(), req: core.providers.Request) !*core.providers.Stream {
+            self.starts += 1;
+            const is_summary = isSummaryRequest(req);
+            if (is_summary) self.summary_start = self.starts;
+            const s = try self.alloc.create(RetryStream);
+            s.* = .{
+                .alloc = self.alloc,
+                .evs = if (is_summary) &summary else if (self.starts == 1) &first else &second,
+            };
+            return &s.stream;
+        }
+    };
+    var provider_impl = RetryProvider{ .alloc = std.testing.allocator };
+
+    // Seed an old turn plus a recent verbatim tail so compaction has
+    // something to summarise; "ping" is appended after them.
+    {
+        var seed_dir = try tmp.dir.openDir(iog.get(), "sess", .{});
+        defer seed_dir.close(iog.get());
+        var seed = try core.session.writer.Writer.init(std.testing.allocator, seed_dir, .{});
+        defer seed.deinit();
+        const big = try std.testing.allocator.alloc(u8, 90 * 1024);
+        defer std.testing.allocator.free(big);
+        @memset(big, 'x');
+        try seed.append("s1", .{ .data = .{ .prompt = .{ .text = "old-1" } } });
+        try seed.append("s1", .{ .data = .{ .text = .{ .text = "old-reply-1" } } });
+        try seed.append("s1", .{ .data = .{ .stop = .{ .reason = .done } } });
+        try seed.append("s1", .{ .data = .{ .prompt = .{ .text = "old-2" } } });
+        try seed.append("s1", .{ .data = .{ .text = .{ .text = big } } });
+        try seed.append("s1", .{ .data = .{ .stop = .{ .reason = .done } } });
+    }
+
+    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    defer pol.deinit();
+    var resource_cmds = try discoverRunResources(std.testing.allocator, &cfg, cfg.home);
+    defer resource_cmds.deinit(std.testing.allocator);
+    var tools_rt = try initRunTools(.{
+        .alloc = std.testing.allocator,
+        .tool_mask = core.tools.builtin.mask_all,
+    }, &resource_cmds);
+    defer tools_rt.deinit();
+    const dir = try tmp.dir.openDir(iog.get(), "sess", .{ .iterate = true });
+    var fs_store = try core.session.fs_store.Store.init(.{
+        .alloc = std.testing.allocator,
+        .dir = dir,
+        .flush = .{
+            .always = {},
+        },
+        .replay = .{},
+    });
+    defer fs_store.deinit();
+    var sid = try std.testing.allocator.dupe(u8, "s1");
+    defer std.testing.allocator.free(sid);
+
+    var out_buf: [32768]u8 = undefined;
+    var w_out_fbs = std.Io.Writer.fixed(&out_buf);
+
+    try runTui(
+        std.testing.allocator,
+        cfg,
+        &sid,
+        &provider_impl.provider,
+        &fs_store.session_store,
+        &pol,
+        &tools_rt,
+        &resource_cmds,
+        eofReader(),
+        &w_out_fbs,
+        "sess",
+        false,
+        null,
+        false,
+        .{},
+        .{
+            .stdin_fd = stdin_pipe[0],
+            .live = true,
+            .raw_mode = false,
+            .stop_after_completions = 1,
+            .submit_text = "ping",
+        },
+        null,
+        null,
+        null,
+    );
+
+    var session_dir = try std.Io.Dir.openDirAbsolute(iog.get(), sess_abs, .{});
+    defer session_dir.close(iog.get());
+    var rdr = try core.session.ReplayReader.init(std.testing.allocator, session_dir, sid, .{});
+    defer rdr.deinit();
+
+    var events = std.ArrayList(u8).empty;
+    defer events.deinit(std.testing.allocator);
+    while (try rdr.next()) |ev| {
+        switch (ev.data) {
+            .prompt => |p| try events.print(std.testing.allocator, "prompt:{s}\n", .{p.text}),
+            .text => |t| if (t.text.len > 64)
+                try events.print(std.testing.allocator, "text:<{d} bytes>\n", .{t.text.len})
+            else
+                try events.print(std.testing.allocator, "text:{s}\n", .{t.text}),
+            else => {}, // test only inspects .prompt and .text events
+        }
+    }
+    const plain_out = try tui_transcript.stripAnsi(std.testing.allocator, w_out_fbs.buffered());
+    defer std.testing.allocator.free(plain_out);
+
+    const Snap = struct {
+        retry_ct: u8,
+        summary_start: u8,
+        saw_notice: bool,
+        saw_retry_text: bool,
+        events: []const u8,
+    };
+    try oh.snap(@src(),
+        \\app.runtime.test.runtime tui near-full max_out compacts and retries once.Snap
         \\  .retry_ct: u8 = 3
         \\  .summary_start: u8 = 2
         \\  .saw_notice: bool = true
@@ -40865,10 +41968,10 @@ test "PZZ RPC get_commands returns Pi prompt metadata and keeps bodies private" 
     try iog.writeFile(tmp.dir, "demo.md", "---\ndescription: Demo description\n---\nTemplate body marker $1\n");
     const path = try iog.realpathAlloc(a, tmp.dir, "demo.md");
     defer a.free(path);
-    try iog.writeFile(tmp.dir, "private.md", "/login provider Template body marker");
-    const private = try iog.realpathAlloc(a, tmp.dir, "private.md");
-    defer a.free(private);
-    var templates = try @import("prompt_template.zig").loadPaths(a, &.{ path, private }, .fail);
+    try iog.writeFile(tmp.dir, "hidden.md", "/login provider Template body marker");
+    const hidden = try iog.realpathAlloc(a, tmp.dir, "hidden.md");
+    defer a.free(hidden);
+    var templates = try @import("prompt_template.zig").loadPaths(a, &.{ path, hidden }, .fail);
     defer templates.deinit(a);
     run.prompt_templates = templates.templates;
     var input = std.Io.Reader.fixed(
@@ -40890,7 +41993,7 @@ test "PZZ RPC get_commands returns Pi prompt metadata and keeps bodies private" 
     try std.testing.expect(reply.get("success").?.bool);
     const rows = reply.get("data").?.object.get("commands").?.array.items;
     try std.testing.expect(rows.len >= 2);
-    try std.testing.expectEqualStrings("private", rows[1].object.get("name").?.string);
+    try std.testing.expectEqualStrings("hidden", rows[1].object.get("name").?.string);
     try std.testing.expectEqualStrings("", rows[1].object.get("description").?.string);
     const item = rows[0].object;
     try std.testing.expectEqualStrings("demo", item.get("name").?.string);
@@ -46827,6 +47930,25 @@ test "the @file of the command line is read once, on the first turn" {
     try std.testing.expect(std.mem.indexOf(u8, store_impl.prompts[1], "second message") != null);
 }
 
+test "low-usage max_out continues without compacting and overflow still compacts" {
+    const alloc = std.testing.allocator;
+    const low = OverflowUsage{ .used_tokens = 52_400, .context_window = 524_000, .requested_output = 1024, .has_usage = true };
+    try std.testing.expect(!shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, low));
+    try std.testing.expect(shouldContinueOutputLimitState(alloc, "m", .max_out, null, "m", false, low));
+    try std.testing.expect(!shouldContinueOutputLimitState(alloc, "m", .max_out, null, "m", true, low));
+    // 80% usage is a real overflow: compact, never continue.
+    const full = OverflowUsage{ .used_tokens = 419_200, .context_window = 524_000, .requested_output = 1024, .has_usage = true };
+    try std.testing.expect(shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, full));
+    try std.testing.expect(!shouldContinueOutputLimitState(alloc, "m", .max_out, null, "m", false, full));
+    // A provider overflow error compacts regardless of reported usage.
+    try std.testing.expect(shouldRetryOverflowState(alloc, "m", null, "{\"error\":{\"code\":\"context_length_exceeded\"}}", "m", false, low));
+    try std.testing.expect(!shouldContinueOutputLimitState(alloc, "m", .max_out, "{\"error\":{\"code\":\"context_length_exceeded\"}}", "m", false, low));
+    // Prompt plus requested output exceeding the window is overflow too.
+    const tight = OverflowUsage{ .used_tokens = 10_000, .context_window = 16_000, .requested_output = 8_192, .has_usage = true };
+    try std.testing.expect(shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, tight));
+    try std.testing.expect(!shouldContinueOutputLimitState(alloc, "m", .max_out, null, "m", false, tight));
+}
+
 test "shouldRetryOverflow gates retry to real overflow in same model once" {
     const OhSnap = @import("ohsnap");
     const oh = OhSnap{};
@@ -46836,17 +47958,17 @@ test "shouldRetryOverflow gates retry to real overflow in same model once" {
 
     lt.last_model = try alloc.dupe(u8, "m-1");
     lt.last_stop = .max_out;
-    const a = shouldRetryOverflow(alloc, &lt, "m-1", false);
-    const b = shouldRetryOverflow(alloc, &lt, "m-2", false);
-    const c = shouldRetryOverflow(alloc, &lt, "m-1", true);
+    const a = shouldRetryOverflow(alloc, &lt, "m-1", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
+    const b = shouldRetryOverflow(alloc, &lt, "m-2", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
+    const c = shouldRetryOverflow(alloc, &lt, "m-1", true, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
 
     lt.last_stop = null;
     lt.last_err = try alloc.dupe(u8, "{\"error\":{\"code\":\"context_length_exceeded\"}}");
-    const d = shouldRetryOverflow(alloc, &lt, "m-1", false);
+    const d = shouldRetryOverflow(alloc, &lt, "m-1", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
 
     alloc.free(lt.last_err.?);
     lt.last_err = try alloc.dupe(u8, "400 Bad Request");
-    const e = shouldRetryOverflow(alloc, &lt, "m-1", false);
+    const e = shouldRetryOverflow(alloc, &lt, "m-1", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true });
 
     const snap = try std.fmt.allocPrint(alloc, "{any}\n{any}\n{any}\n{any}\n{any}\n", .{ a, b, c, d, e });
     defer alloc.free(snap);
@@ -46875,6 +47997,7 @@ test "shouldRetryOverflowState property: retried disables retry" {
                 args.err_text.slice(),
                 "m",
                 true,
+                .{ .used_tokens = 900, .context_window = 1000, .has_usage = true },
             );
         }
     }.prop, .{ .iterations = 300 });
@@ -46894,13 +48017,33 @@ test "shouldRetryOverflowState property: model mismatch disables retry" {
                 args.err_text.slice(),
                 "model-b",
                 false,
+                .{ .used_tokens = 900, .context_window = 1000, .has_usage = true },
             );
         }
     }.prop, .{ .iterations = 300 });
 }
 
-test "shouldRetryOverflowState property: max_out forces retry in same model" {
+test "shouldRetryOverflowState property: max_out retries only near full context" {
     const zc = @import("zcheck");
+    const alloc = std.testing.allocator;
+    const low = OverflowUsage{ .used_tokens = 52_400, .context_window = 524_000, .requested_output = 1024, .has_usage = true };
+    const full = OverflowUsage{ .used_tokens = 419_200, .context_window = 524_000, .requested_output = 1024, .has_usage = true };
+    // Low-usage max_out never retries as overflow; a provider overflow
+    // error retries regardless of usage. Near-full usage always retries.
+    try zc.check(struct {
+        fn prop(args: struct { err_text: zc.String }) bool {
+            const is_overflow = core.providers.types.isOverflowError(std.testing.allocator, args.err_text.slice());
+            return shouldRetryOverflowState(
+                std.testing.allocator,
+                "m",
+                .max_out,
+                args.err_text.slice(),
+                "m",
+                false,
+                .{ .used_tokens = 52_400, .context_window = 524_000, .requested_output = 1024, .has_usage = true },
+            ) == is_overflow;
+        }
+    }.prop, .{ .iterations = 300 });
     try zc.check(struct {
         fn prop(args: struct { err_text: zc.String }) bool {
             return shouldRetryOverflowState(
@@ -46910,9 +48053,12 @@ test "shouldRetryOverflowState property: max_out forces retry in same model" {
                 args.err_text.slice(),
                 "m",
                 false,
+                .{ .used_tokens = 419_200, .context_window = 524_000, .requested_output = 1024, .has_usage = true },
             );
         }
     }.prop, .{ .iterations = 300 });
+    try std.testing.expect(!shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, low));
+    try std.testing.expect(shouldRetryOverflowState(alloc, "m", .max_out, null, "m", false, full));
 }
 
 test "autoCompact draws compacting notice before compactor runs" {
@@ -49521,7 +50667,7 @@ test "session-undo: resume publishes ID transcript editor and settings together"
     try std.testing.expect(failures > 40);
 }
 
-test "native Plan history restores Undo tree fork and RPC selections atomically" {
+test "native Plan and goal history restores Undo tree fork and RPC selections atomically" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -49529,10 +50675,13 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
         \\{"type":"session","version":3,"id":"source","timestamp":"2026-10-20T00:00:00.000Z","cwd":"C:/work"}
         \\{"type":"message","id":"u1","parentId":null,"timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"user","content":"first question"}}
         \\{"type":"custom","id":"p1","parentId":"u1","timestamp":"2026-10-20T00:00:00.000Z","customType":"pi-plan","data":{"mode":"execute","steps":[{"step":1,"text":"First branch task","completed":false}]}}
-        \\{"type":"message","id":"a1","parentId":"p1","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}]}}
+        \\{"type":"custom","id":"g1","parentId":"p1","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-goal","data":{"state":"active","goal":"First goal","note":"","turns":2,"ms":1000}}
+        \\{"type":"message","id":"a1","parentId":"g1","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}]}}
         \\{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"user","content":"second question"}}
         \\{"type":"custom","id":"p2","parentId":"u2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pi-plan","data":{"mode":"plan","steps":[{"step":2,"text":"Second branch task","completed":false}]}}
-        \\{"type":"message","id":"a2","parentId":"p2","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"second answer"}]}}
+        \\{"type":"custom","id":"g2","parentId":"p2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-goal","data":{"state":"blocked","goal":"Second goal","note":"a key","turns":3,"ms":1000}}
+        \\{"type":"custom","id":"l2","parentId":"g2","timestamp":"2026-10-20T00:00:00.000Z","customType":"pz-private","data":{"on":true}}
+        \\{"type":"message","id":"a2","parentId":"l2","timestamp":"2026-10-20T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"second answer"}]}}
         \\
     });
     const path = try iog.realpathAlloc(alloc, tmp.dir, ".");
@@ -49541,6 +50690,19 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
     defer ui.deinit();
     var control = core.plan_control.Control.init(alloc);
     defer control.deinit();
+    var goal: core.goal.Control = .{ .alloc = alloc };
+    defer goal.deinit();
+    const Goal = struct {
+        fn expect(own: *const core.goal.Control, view: *const tui_harness.Ui, text: []const u8, state: core.goal.State) !void {
+            try std.testing.expectEqualStrings(text, own.text);
+            try std.testing.expectEqualStrings(text, view.panels.goal.text);
+            if (text.len != 0) try std.testing.expectEqual(state, own.state);
+            // Going to a point of a session starts no work.
+            try std.testing.expect(!own.due(false));
+        }
+    };
+    // Only the second branch says it, and only the person takes it back.
+    var lock: core.model_tags.Lock = .{};
     var model: []const u8 = "m";
     var provider: []const u8 = "p";
     var model_owned: ?[]u8 = null;
@@ -49549,9 +50711,11 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
     defer if (provider_owned) |text| alloc.free(text);
     var thinking: args_mod.ThinkingLevel = .off;
     var opts = thinking.toProviderOpts();
-    const refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &opts, .plan = &control };
+    const refs = SelectionRefs{ .model = &model, .model_owned = &model_owned, .provider = &provider, .provider_owned = &provider_owned, .thinking = &thinking, .opts = &opts, .plan = &control, .goal = &goal, .lock = &lock };
     try restoreSelection(alloc, path, false, "source", refs, &ui);
     try std.testing.expectEqual(core.plan.Mode.plan, control.mode());
+    try Goal.expect(&goal, &ui, "Second goal", .blocked);
+    try std.testing.expect(lock.isOn() and !lock.unsaved());
     try ui.ed.setText("unsent draft");
     const CancelNavigation = struct {
         fn check(_: *anyopaque) !bool {
@@ -49569,19 +50733,25 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
     try std.testing.expectEqual(core.plan.Mode.plan, control.mode());
     try std.testing.expectEqualStrings("unsent draft", ui.ed.text());
     try std.testing.expectEqualStrings("plan", ui.panels.plan_label);
+    try Goal.expect(&goal, &ui, "Second goal", .blocked);
     try undoTurns(alloc, &ui, path, false, "source", "", false, refs, null);
     try std.testing.expectEqualStrings("Undid last turn", p26Notice(&ui));
     try std.testing.expectEqual(core.plan.Mode.execute, control.mode());
     try std.testing.expectEqualStrings("second question", ui.ed.text());
     try std.testing.expect(std.mem.indexOf(u8, ui.panels.plan_widget, "First branch task") != null);
+    try Goal.expect(&goal, &ui, "First goal", .paused);
     try navigateForTui(alloc, &ui, path, false, "source", "a2", false, refs);
+    try Goal.expect(&goal, &ui, "Second goal", .blocked);
     try std.testing.expectEqual(core.plan.Mode.plan, control.mode());
     try std.testing.expectEqualStrings("", ui.panels.plan_widget);
     var active_sid = try alloc.dupe(u8, "source");
     defer alloc.free(active_sid);
     try forkActiveSession(alloc, &ui, path, false, &active_sid, true, "u2", refs);
     try std.testing.expect(!std.mem.eql(u8, "source", active_sid));
+    // The new session has no word of it yet, and gets it before its next turn.
+    try std.testing.expect(lock.isOn());
     try std.testing.expectEqualStrings(active_sid, ui.panels.session_id);
+    try Goal.expect(&goal, &ui, "First goal", .paused);
     var state = try control.snapshot();
     defer state.deinit();
     const snapshot = try std.fmt.allocPrint(alloc, "mode={s} label={s} step={s} prompt={s}", .{ @tagName(state.mode), ui.panels.plan_label, state.steps.items[0].text, ui.ed.text() });
@@ -49591,6 +50761,7 @@ test "native Plan history restores Undo tree fork and RPC selections atomically"
         \\  "mode=execute label=plan 0/1 step=First branch task prompt=second question"
     ).expectEqual(snapshot);
     try navigateForTui(alloc, &ui, path, false, active_sid, "@root", false, refs);
+    try Goal.expect(&goal, &ui, "", .paused);
     try std.testing.expectEqual(core.plan.Mode.normal, control.mode());
     try std.testing.expectEqualStrings("", ui.panels.plan_label);
     var out_buf: [1024]u8 = undefined;
@@ -51068,8 +52239,8 @@ test "CA1F-entry runtime preparation raw HOME agrees with prompt consumer" {
             commands.skills.len,
             core_skill.findByName(commands.skills, "raw-home") != null,
             core_skill.findByName(commands.skills, "os-home") != null,
-            std.mem.indexOf(u8, prompt, "<name>raw-home</name>") != null,
-            std.mem.indexOf(u8, prompt, "<name>os-home</name>") != null,
+            std.mem.indexOf(u8, prompt, "\n- raw-home (") != null,
+            std.mem.indexOf(u8, prompt, "\n- os-home (") != null,
         });
         defer a.free(summary);
         switch (case.selection) {
@@ -55348,8 +56519,8 @@ test "D2 Pi prompt: a run names an installed Pi of another version once, to the 
         try std.testing.expectEqualStrings("Warning: installed Pi is 1.5.0, pz was checked against Pi " ++ pi_context.mirrored_version ++ ": the profile files and the session format it shares with Pi may have changed", line);
     }
     try std.testing.expectEqual(@as(usize, 1), seen);
-    // The documentation block still points into the install; the warning itself is not prompt text.
-    try std.testing.expect(std.mem.indexOf(u8, text, "C:\\ad\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\README.md") != null);
+    // Neither the install nor the warning is prompt text.
+    try std.testing.expect(std.mem.indexOf(u8, text, "pi-coding-agent") == null);
     try std.testing.expect(std.mem.indexOf(u8, text, "installed Pi") == null);
 }
 
@@ -58741,7 +59912,7 @@ test "P20-INIT legacy native overflow retry cannot duplicate a durable custom st
     live.last_model = try a.dupe(u8, "m");
     live.last_stop = .max_out;
     live.last_req = try dupeReq(a, TurnCtx.TurnOpts{ .sid = "custom-retry", .model = "m", .start = .{ .custom = .{ .custom_type = "warning", .text = "durable" } } });
-    try std.testing.expect(!shouldRetryOverflow(a, &live, "m", false));
+    try std.testing.expect(!shouldRetryOverflow(a, &live, "m", false, OverflowUsage{ .used_tokens = 900, .context_window = 1000, .has_usage = true }));
 }
 
 const RunHookCancelFixture = struct {

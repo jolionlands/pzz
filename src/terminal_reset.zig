@@ -3,10 +3,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-/// Mouse reporting off (every mode the TUI may set), bracketed paste off, the
-/// Kitty keyboard flags popped and the cursor shown. The alternate screen is
+/// Mouse and focus reporting off (every mode the TUI may set), bracketed paste
+/// off, the Kitty keyboard flags popped and the cursor shown. The alternate screen is
 /// left as it is: in the inline layout leaving it would move the cursor.
-pub const sequence = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[<u\x1b[?25h";
+pub const sequence = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[<u\x1b[?25h";
 
 extern "kernel32" fn GetStdHandle(nStdHandle: std.os.windows.DWORD) callconv(.winapi) ?std.os.windows.HANDLE;
 extern "kernel32" fn GetConsoleMode(hConsoleHandle: std.os.windows.HANDLE, lpMode: *std.os.windows.DWORD) callconv(.winapi) c_int;

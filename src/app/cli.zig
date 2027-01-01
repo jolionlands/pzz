@@ -412,6 +412,8 @@ pub const Run = struct {
     use_theme: ?[]const u8 = null,
     /// `--no-themes`.
     no_themes: bool = false,
+    /// `--private`.
+    private: bool = false,
     /// `--worktree <name>`: the pz worktree the run starts in (P27). The
     /// runtime enters it before anything snapshots the cwd.
     worktree: ?[]const u8 = null,
@@ -1099,7 +1101,7 @@ pub fn parseForProject(
     // pi reads the piped stdin when the run has no prompt of its own, and
     // the piped text is the prompt of the turn. A run that has a prompt of
     // its own never waits on the pipe.
-    const one_message = takesOneMessage(parsed, mode);
+    const one_message = takesOneMessage(parsed, mode, prompt != null);
     var stdin_text: ?[]u8 = null;
     errdefer if (stdin_text) |text| alloc.free(text);
     if (one_message and prompt == null) {
@@ -1247,6 +1249,7 @@ pub fn parseForProject(
             .theme_paths = theme_paths,
             .use_theme = parsed.use_theme,
             .no_themes = parsed.no_themes,
+            .private = parsed.private,
             .worktree = parsed.worktree,
             .preset = parsed.preset,
             .prompt_templates = prompt_templates,
@@ -2311,10 +2314,15 @@ pub fn tuiDrawsOnStderr(profile_selected: bool, stdout_is_tty: bool) bool {
 /// `pz --mode json` without `-p` keeps pz's own reading, one prompt per line,
 /// where Pi has no meaning to follow: in a native run, and at a terminal, where
 /// Pi does not read stdin at all.
-fn takesOneMessage(parsed: Args.Parsed, mode: Args.Mode) bool {
+///
+/// A run with a prompt of its own has its message and must not look at stdin,
+/// not even to ask whether it is a terminal. The stdin of a child agent is the
+/// channel to its parent, and another thread is reading it: on Windows the
+/// question waits for that read, which ends with the run.
+fn takesOneMessage(parsed: Args.Parsed, mode: Args.Mode, has_prompt: bool) bool {
     return switch (mode) {
         .print => true,
-        .json => parsed.print or (parsed.pi_profile != null and !stdinIsTty()),
+        .json => parsed.print or (parsed.pi_profile != null and (has_prompt or !stdinIsTty())),
         .tui, .rpc => false,
     };
 }
@@ -2399,6 +2407,7 @@ pub const help_text =
     \\      --no-session            Disable session persistence
     \\  -n, --name <NAME>           Set the session display name (trimmed)
     \\      --model <MODEL>         Override model id
+    \\      --model-id <ID>         The same for an id that has a colon, without a thinking level
     \\      --models <PATTERNS>     Comma-separated model cycle list, e.g. sonnet,haiku
     \\      --provider <PROVIDER>   Override provider id
     \\      --api-key <KEY>         API key for this run (never printed or logged)
@@ -2424,6 +2433,7 @@ pub const help_text =
     \\  --no-mcp                       Disable built-in MCP support: no servers connect and no MCP tools
     \\      --skill <PATH>          Load a skill file or directory (can be used multiple times)
     \\  -ns, --no-skills            Disable skill discovery and loading
+    \\      --private               Use only models with the tag "private" in model-tags.json
     \\      --prompt-template <PATH>
     \\                             Load a prompt template file or directory (can be used
     \\                             multiple times)
@@ -3556,6 +3566,27 @@ test "P20C-win a run that names its mode never probes a terminal" {
     try std.testing.expect(tty_probes > open_before);
 }
 
+test "P20C-win the command line of a child agent never probes a terminal" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(iog.get(), "home/profile");
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const profile = try iog.realpathAlloc(alloc, tmp.dir, "home/profile");
+    defer alloc.free(profile);
+    // What `child.runTurn` puts together, for a parent with a profile and for
+    // one without. A probe here is a child that never starts on Windows.
+    const base = [_][]const u8{ "--mode", "json", "--prompt", "the child task", "--no-session" };
+    for ([_][]const []const u8{ &(base ++ [_][]const u8{ "--pi-profile", profile }), &(base ++ [_][]const u8{"--native"}) }) |argv| {
+        const before = tty_probes;
+        var cmd = try parse(alloc, tmp.dir, argv, .{ .home = home });
+        defer cmd.deinit(alloc);
+        try std.testing.expectEqualStrings("the child task", cmd.run.prompt.?);
+        try std.testing.expectEqual(before, tty_probes);
+    }
+}
+
 test "PI140-P55-redirected-stdout" {
     // Pi v1.4.0 `main.js:82-92` (`resolveAppMode`): a run whose stdout is not a
     // terminal prints one turn instead of drawing the TUI (CLI-08). A Pi
@@ -4261,7 +4292,7 @@ fn inspectionProfile(alloc: std.mem.Allocator, root: []const u8) !pi_profile.Pro
     }, .{ .context = &marker, .readFn = Reader.read });
 }
 
-test "CA1F docs helpers: inspect and run decode a valid package file URL" {
+test "CA1F docs helpers: the inspection decodes a valid package file URL and the prompt does not name it" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4274,7 +4305,8 @@ test "CA1F docs helpers: inspect and run decode a valid package file URL" {
     defer resolved.deinit();
     const expected_root = if (@import("builtin").os.tag == .windows) "C:\\Pi Package" else "/C:/Pi Package";
     var inspect_root_matches = false;
-    var run_root_matches = false;
+    // The model is not sent to Pi's documentation, wherever it is.
+    var prompt_names_root = false;
     const inspect_error: ?anyerror = if (inspectPiProfile(alloc, .{ .home = home, .pi_package_dir = "file:///C:/Pi%20Package" }, &parsed, &profile, &resolved)) |json| blk: {
         defer alloc.free(json);
         var decoded = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
@@ -4296,26 +4328,26 @@ test "CA1F docs helpers: inspect and run decode a valid package file URL" {
     })) |value| blk: {
         var built = value;
         defer built.deinit();
-        run_root_matches = std.mem.indexOf(u8, built.text, expected_root) != null;
+        prompt_names_root = std.mem.indexOf(u8, built.text, expected_root) != null;
         break :blk null;
     } else |err| err;
     const note = if (inspect_error) |err| try report.cli(alloc, "inspect Pi profile", err) else try alloc.dupe(u8, "accepted");
     defer alloc.free(note);
-    const summary = try std.fmt.allocPrint(alloc, "inspect={s}; run={s}; inspect_root={}; run_root={}; unset_note={}", .{
+    const summary = try std.fmt.allocPrint(alloc, "inspect={s}; run={s}; inspect_root={}; prompt_names_root={}; unset_note={}", .{
         if (inspect_error) |err| @errorName(err) else "accepted",
         if (run_error) |err| @errorName(err) else "accepted",
         inspect_root_matches,
-        run_root_matches,
+        prompt_names_root,
         std.mem.indexOf(u8, note, "unset") != null,
     });
     defer alloc.free(summary);
     try (@import("ohsnap"){}).snap(@src(),
         \\[]u8
-        \\  "inspect=accepted; run=accepted; inspect_root=true; run_root=true; unset_note=false"
+        \\  "inspect=accepted; run=accepted; inspect_root=true; prompt_names_root=false; unset_note=false"
     ).expectEqual(summary);
 }
 
-test "CA1F docs helpers: inspect and run share cwd and explicit tools precedence" {
+test "CA1F docs helpers: the inspection resolves a package folder from the cwd and keeps explicit tools" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4348,9 +4380,10 @@ test "CA1F docs helpers: inspect and run share cwd and explicit tools precedence
     defer alloc.free(root);
     const active = try std.json.Stringify.valueAlloc(alloc, docs.get("active_tools").?, .{});
     defer alloc.free(active);
-    const summary = try std.fmt.allocPrint(alloc, "source={s}; roots_match={}; unset_note={}; no_tools={}; active={s}", .{
+    const summary = try std.fmt.allocPrint(alloc, "source={s}; root={}; prompt_names_root={}; unset_note={}; no_tools={}; active={s}", .{
         docs.get("docs_source").?.string,
-        std.mem.eql(u8, root, docs.get("docs_root").?.string) and std.mem.indexOf(u8, built.text, root) != null,
+        std.mem.eql(u8, root, docs.get("docs_root").?.string),
+        std.mem.indexOf(u8, built.text, root) != null,
         std.mem.indexOf(u8, inspected, "PI_PACKAGE_DIR is unset") != null,
         parsed.no_tools,
         active,
@@ -4358,7 +4391,7 @@ test "CA1F docs helpers: inspect and run share cwd and explicit tools precedence
     defer alloc.free(summary);
     try (@import("ohsnap"){}).snap(@src(),
         \\[]u8
-        \\  "source=PI_PACKAGE_DIR; roots_match=true; unset_note=false; no_tools=false; active=["read"]"
+        \\  "source=PI_PACKAGE_DIR; root=true; prompt_names_root=false; unset_note=false; no_tools=false; active=["read"]"
     ).expectEqual(summary);
 }
 
@@ -4613,7 +4646,7 @@ test "CA1F inspect and run give the same sourced error for an invalid file URL P
     ).expectEqual(summary);
 }
 
-test "CA1F inspect and run resolve a relative PI_PACKAGE_DIR from the same cwd" {
+test "CA1F the inspection resolves a relative PI_PACKAGE_DIR from the cwd and the prompt does not name it" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4646,16 +4679,17 @@ test "CA1F inspect and run resolve a relative PI_PACKAGE_DIR from the same cwd" 
     defer built.deinit();
     const root = try std.fs.path.join(alloc, &.{ cwd, "vendor", "pi" });
     defer alloc.free(root);
-    const summary = try std.fmt.allocPrint(alloc, "source={s}; inspect_matches_run={}; unset_note={}", .{
+    const summary = try std.fmt.allocPrint(alloc, "source={s}; root={}; prompt_names_root={}; unset_note={}", .{
         docs.get("docs_source").?.string,
-        std.mem.eql(u8, root, docs.get("docs_root").?.string) and std.mem.indexOf(u8, built.text, root) != null,
+        std.mem.eql(u8, root, docs.get("docs_root").?.string),
+        std.mem.indexOf(u8, built.text, root) != null,
         std.mem.indexOf(u8, inspected.inspect_profile, "PI_PACKAGE_DIR is unset") != null,
     });
     defer alloc.free(summary);
     // Source-derived, oracle pending: pi-coding-agent/dist/config.js:311-315,358-366 resolves relative docs paths.
     try (@import("ohsnap"){}).snap(@src(),
         \\[]u8
-        \\  "source=PI_PACKAGE_DIR; inspect_matches_run=true; unset_note=false"
+        \\  "source=PI_PACKAGE_DIR; root=true; prompt_names_root=false; unset_note=false"
     ).expectEqual(summary);
 }
 
@@ -5371,29 +5405,29 @@ test "P44-tool-surface: the inspection lists every tool a run registers, whether
         \\tool_search declared
         \\todo_write declared
         \\todo_read declared
-        \\hub_supervisor_submit declared
-        \\hub_supervisor_status declared
-        \\hub_supervisor_results declared
-        \\hub_supervisor_cancel declared
-        \\hub_supervisor_resume declared
-        \\hub_context_read declared
-        \\hub_model_limits declared
-        \\hub_audit_calls declared
         \\hub_subagent_spawn declared
-        \\hub_subagent_batch declared
         \\hub_subagent_status declared
         \\hub_subagent_results declared
         \\hub_subagent_send declared
         \\hub_subagent_cancel declared
         \\hub_subagent_wait declared
-        \\hub_subagent_stats declared
+        \\hub_supervisor_submit deferred
+        \\hub_supervisor_status deferred
+        \\hub_supervisor_results deferred
         \\hub_supervisor_list deferred
+        \\hub_supervisor_cancel deferred
+        \\hub_supervisor_resume deferred
         \\hub_supervisor_config deferred
         \\hub_supervisor_resolve deferred
         \\hub_supervisor_configure deferred
-        \\totals: declared 23, deferred 4, tool_search declared; sums agree
+        \\hub_context_read deferred
+        \\hub_model_limits deferred
+        \\hub_audit_calls deferred
+        \\hub_subagent_batch deferred
+        \\hub_subagent_stats deferred
+        \\totals: declared 13, deferred 14, tool_search declared; sums agree
         \\hub_subagent_stats: description 84, schema 62, bytes 164
-        \\hub_subagent_spawn: description 231, schema 2245, bytes 2494"
+        \\hub_subagent_spawn: description 299, schema 2245, bytes 2562"
     ).expectEqual(rows);
 
     // `--tools` narrows the surface, and a deferred tool the run names is declared.

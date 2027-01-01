@@ -29,6 +29,7 @@ const subagents = @import("../subagents.zig");
 /// Pi 1.4.0's `tool_search` tool: the BM25 ranker and the tool definition.
 pub const tool_search = @import("tool_search.zig");
 const plan_control = @import("../plan_control.zig");
+const goal_mod = @import("../goal.zig");
 const plan_guard = @import("../plan_guard.zig");
 const apply_patch_def = @import("../ext/apply_patch_def.zig");
 const pi_tools = @import("pi_tools.zig");
@@ -227,7 +228,8 @@ pub const PiMode = struct {
     /// `deferred` (`_isActivatedOnRegistration`, `agent-session.js:2958-2961`): callable, and
     /// declared to the model only after `tool_search` loads them. None of them is in `order`.
     deferred: []const []const u8 = &.{},
-    /// The keyboard TUI owns a question handler.
+    /// The run has a question handler: the keyboard TUI, or the client of an
+    /// rpc run.
     interactive_ask: bool = false,
     /// `--tools` / `--no-tools`: MCP tools outside this list are not published.
     allow: ?[]const []const u8 = null,
@@ -439,6 +441,9 @@ pub const Runtime = struct {
     file_policy: ?*const policy_mod.Resolved,
     agent_hook: ?*agent_tool.Hook,
     ask_hook: ?*AskHook,
+    /// Where an approval is asked. Null asks with `ask_hook`; both null is a
+    /// run with nobody to ask.
+    approval_ask: ?*AskHook = null,
     policy_hash: ?[]const u8,
     skill_cache: skill.Cache,
     entries: [14]tools.Entry = undefined,
@@ -463,6 +468,8 @@ pub const Runtime = struct {
     todo_state: todo.State,
     todo_lock: std.Io.Mutex = .init,
     plan: plan_control.Control,
+    /// `/goal`: only the thread of the screen touches it.
+    goal: goal_mod.Control,
     /// The MCP manager whose tools join the registry. Null means no MCP
     /// tools.
     mcp: ?*mcp_manager.Manager = null,
@@ -542,6 +549,7 @@ pub const Runtime = struct {
             .activation = tools.Activation.init(opts.alloc),
             .todo_state = todo.State.init(opts.alloc),
             .plan = plan_control.Control.init(opts.alloc),
+            .goal = .{ .alloc = opts.alloc },
         };
     }
 
@@ -1061,6 +1069,7 @@ pub const Runtime = struct {
         self.freeSystemSections();
         self.codemode_cache.deinit();
         self.plan.deinit();
+        self.goal.deinit();
         self.todo_state.deinit();
         self.skill_cache.deinit(self.alloc);
         self.activation.deinit();
@@ -1395,6 +1404,7 @@ pub const Runtime = struct {
         };
         const ctx: plugin.Ctx = .{
             .alloc = self.alloc,
+            .call_id = call.id,
             .http = http,
             .env = self.plugin_env,
             .cancel = call.cancel,

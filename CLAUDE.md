@@ -91,7 +91,7 @@ NEVER merge a workspace without verification. After each agent completes:
 
 Never build or run tests on the laptop. Builds and tests run on a remote host.
 
-- **While iterating:** filtered runs, `zig build test -Dtest-filter=<text> --summary all`. Prove that a run is not vacuous: its test count is above the count of a filter that matches nothing, and a red test is proven by its name in an `error:` line. A filter hides compile errors in the tests it leaves out.
+- **While iterating:** filtered runs, `zig build test -Dtest-filter=<text> --summary all`. Prove that a run is not vacuous: its test count is above the count of a filter that matches nothing, and a red test is proven by its name in an `error:` line. A filter hides compile errors in the tests it leaves out. On Linux the unit suite and the terminal tests run in several processes (`tools/parallel_test_runner.zig`) and print their own counts, `N passed; N skipped; N failed.`, and a `failed: <name>` line for each red test; `PZ_TEST_JOBS=1` runs them one after the other.
 - **Before any install:** the full suite on Linux, `zig build test --summary all`, once, at the commit that is installed, with every difference from the last known counts explained. The full suite on Windows too when a Windows host is reachable; when none is, say so.
 
 ### CI agents

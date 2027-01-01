@@ -165,6 +165,10 @@ Every key of pz's own settings file, and what it means:
 | `syslog_transport` | `udp` or `tcp`. Defaults to `udp`. |
 | `syslog_buf_cap` | The forwarding buffer capacity. Defaults to 64. |
 | `mcpStart` | When the MCP servers start: `"lazy"` (the default) or `"eager"`. See below. |
+| `rpcUiTimeoutMs` | How long a question to the client of a `--mode rpc` run waits for its answer, in milliseconds. Defaults to 600000. `0` waits until the turn is aborted. See [RPC mode](rpc-mode.md#answering-the-questions-of-a-pi-session). |
+| `notify` | How pz tells you that a turn ended or that it needs an answer: `"auto"` (the default), `"bell"` or `"off"`. See below. |
+| `notifyAfterMs` | How long pz has to work before the end is worth telling, in milliseconds. Defaults to 10000. `0` tells every end. |
+| `notifyCommand` | A program to start as well, as an array: the program and its arguments. Read from the user file only. |
 
 `enabledModels` wins over `models` when both are present.
 
@@ -194,6 +198,40 @@ file and from the project file; the project file wins.
 
 ```json
 { "mcpStart": "eager" }
+```
+
+### `notify`
+
+For the time you spend in another window. pz tells you once when it ends work
+that took 10 seconds or more (`notifyAfterMs`), and once when a question or an
+approval starts to wait, however long it worked. The text is the name of the
+session (`/name`) and `done` or `needs you`. Nothing of the conversation is in
+it. A session without a name is `pz`.
+
+| Value | What you get |
+|---|---|
+| `"auto"` | A notification of your desktop, in a terminal that can show one: Windows Terminal 1.26 or later, WezTerm, Ghostty, kitty, foot, urxvt and iTerm2. Nothing in any other terminal. |
+| `"bell"` | The bell of the terminal, in every terminal. The terminal decides what that is: a sound, a flash of the taskbar or a mark on the tab. |
+| `"off"` | Nothing, and `notifyCommand` does not run. |
+
+pz says nothing while its terminal is in front, if the terminal reports that,
+nor when you stopped the turn yourself. Messages that wait in the queue and the
+turns of a goal are one piece of work with one end. Print, json and rpc runs
+and the agents pz starts never notify.
+
+Windows Terminal before 1.26 ignores the notification, and pz cannot ask it for
+its version. Use `"bell"` there. With `"bellStyle": "taskbar"` in the profile
+of Windows Terminal the bell flashes the taskbar and makes no sound. For tmux
+see [tmux](tmux.md#notifications).
+
+`notifyCommand` is started for the same events, with two more arguments: the
+name of the session and `done` or `needs you`. It runs without a shell, in your
+home directory. pz does not wait for it and ignores what it prints. A project's
+settings cannot name a command: pz says so and does not use it. A signed policy
+can forbid the command with a rule for `cmd/<program>`.
+
+```json
+{ "notify": "bell", "notifyAfterMs": 30000, "notifyCommand": ["notify-send"] }
 ```
 
 ### `hub`

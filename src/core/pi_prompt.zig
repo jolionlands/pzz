@@ -1,13 +1,16 @@
-//! Exact port of the Pi 1.4.0 system prompt, for runs with a selected Pi profile.
+//! The system prompt of runs with a selected Pi profile: the structure, the
+//! tools, the rules and the project context are those of Pi 1.4.0. Three
+//! sections are pz's own, because Pi's would tell the model about things that
+//! are not there: who it is (`preamble`), where pz is documented (`docs`), and
+//! the list of skills, which is one line per skill.
 //!
 //! * `buildState`/`buildJoined`: `dist/core/system-prompt.js` `buildSystemPromptState`
 //! * `diffSections`: `dist/core/system-prompt.js` `diffSystemPromptSections`
-//! * the skills block: `dist/core/skills.js` `formatSkillsForPrompt` and `escapeXml`
 //! * `normalizeSnippet`, `uniqueGuidelines`, `assemble`: `dist/core/agent-session.js`
 //!   `_normalizePromptSnippet`, `_normalizePromptGuidelines` and `_rebuildSystemPrompt`
 //!
 //! `pi_prompt_test.zig` replays the oracle cases of `pi_prompt_reference_140.json` byte for
-//! byte, and the section diffs of `pi_prompt_diff_140.json`. The JavaScript string rules the
+//! byte in the sections that are Pi's, and the section diffs of `pi_prompt_diff_140.json`. The JavaScript string rules the
 //! port depends on are kept explicit: a falsy (empty) custom or append prompt is absent,
 //! `trim` and `\s` use the ECMAScript white space set (`jstext.space`), and project
 //! instruction paths and contents are not escaped.
@@ -19,7 +22,7 @@ const Allocator = std.mem.Allocator;
 pub const Skill = struct {
     name: []const u8,
     description: []const u8,
-    /// Printed as `<location>`; Pi prints the native path of the SKILL.md.
+    /// The native path of the SKILL.md.
     file_path: []const u8,
     disable_model_invocation: bool = false,
 };
@@ -28,9 +31,6 @@ pub const ContextFile = struct { path: []const u8, content: []const u8 };
 
 /// A tool's one-line prompt snippet. An empty text counts as absent, as `""` does in Pi.
 pub const Snippet = struct { name: []const u8, text: []const u8 };
-
-/// The documentation paths of the installed Pi package, as Pi prints them.
-pub const Docs = struct { readme: []const u8, docs: []const u8, examples: []const u8 };
 
 /// Pi's active tools when the caller names none.
 pub const default_tools = [_][]const u8{ "read", "bash", "edit", "write" };
@@ -49,10 +49,6 @@ pub const Options = struct {
     prompt_guidelines: []const []const u8 = &.{},
     context_files: []const ContextFile = &.{},
     skills: []const Skill = &.{},
-    /// Null when no Pi package is installed: the `docs` section is then left out. Pi's paths
-    /// are `resolve(join(getPackageDir(), ...))` (config.js:361-370), the location of Pi's own
-    /// install; without one there is no path Pi would print, and pz never invents one.
-    docs: ?Docs = null,
 };
 
 const skills_head =
@@ -68,10 +64,14 @@ const skills_bash_line = "Use bash to load a skill's file when the task matches 
 const skills_indirect_line = "Load a skill's file when the task matches its description.\n";
 
 const skills_rule =
+    \\Each group below names a folder. The file of a skill is `<folder>/<name>/SKILL.md`, unless its line names another file in brackets.
     \\When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.
     \\
     \\<available_skills>
 ;
+
+/// Where a description in the list ends. The skill's own file has all of it.
+const skill_text_cap = 200;
 
 fn nonEmpty(text: ?[]const u8) ?[]const u8 {
     const value = text orelse return null;
@@ -97,20 +97,30 @@ fn skillReader(tools: []const []const u8) ?[]const u8 {
     return null;
 }
 
-fn appendXml(alloc: Allocator, out: *std.ArrayList(u8), text: []const u8) Allocator.Error!void {
-    for (text) |byte| {
-        switch (byte) {
-            '&' => try out.appendSlice(alloc, "&amp;"),
-            '<' => try out.appendSlice(alloc, "&lt;"),
-            '>' => try out.appendSlice(alloc, "&gt;"),
-            '"' => try out.appendSlice(alloc, "&quot;"),
-            '\'' => try out.appendSlice(alloc, "&apos;"),
-            else => try out.append(alloc, byte),
+/// One line of text: runs of white space become one space, and `<` cannot open
+/// or close a section of the prompt.
+fn appendLine(alloc: Allocator, out: *std.ArrayList(u8), text: []const u8, cap: usize) Allocator.Error!void {
+    const start = out.items.len;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    while (it.next()) |word| {
+        const used = out.items.len - start;
+        if (used != 0 and used + 1 + word.len > cap) return out.appendSlice(alloc, " \u{2026}");
+        if (used != 0) try out.append(alloc, ' ');
+        for (word) |byte| {
+            if (byte == '<') try out.appendSlice(alloc, "&lt;") else try out.append(alloc, byte);
         }
     }
 }
 
-/// `formatSkillsForPrompt`: nothing when every skill disables model invocation.
+/// `path` cut at its last separator, `/` or `\`: the folder and the rest.
+fn cutPath(path: []const u8) struct { []const u8, []const u8 } {
+    const at = std.mem.lastIndexOfAny(u8, path, "/\\") orelse return .{ "", path };
+    return .{ path[0..at], path[at + 1 ..] };
+}
+
+/// The skills the model may load, one line each, under the folder they are in.
+/// A new folder starts a new group, so the order of the list is the order of
+/// precedence. Nothing when no skill is for the model.
 fn appendSkills(alloc: Allocator, out: *std.ArrayList(u8), skills: []const Skill, reader: []const u8) Allocator.Error!void {
     var visible: usize = 0;
     for (skills) |skill| {
@@ -121,15 +131,24 @@ fn appendSkills(alloc: Allocator, out: *std.ArrayList(u8), skills: []const Skill
     // 1.4.0 skills.js: read / bash / indirect (a hidden reader names no tool).
     try out.appendSlice(alloc, if (std.mem.eql(u8, reader, "read")) skills_read_line else if (std.mem.eql(u8, reader, "indirect")) skills_indirect_line else skills_bash_line);
     try out.appendSlice(alloc, skills_rule);
+    var group: ?[]const u8 = null;
     for (skills) |skill| {
         if (skill.disable_model_invocation) continue;
-        try out.appendSlice(alloc, "\n  <skill>\n    <name>");
-        try appendXml(alloc, out, skill.name);
-        try out.appendSlice(alloc, "</name>\n    <description>");
-        try appendXml(alloc, out, skill.description);
-        try out.appendSlice(alloc, "</description>\n    <location>");
-        try appendXml(alloc, out, skill.file_path);
-        try out.appendSlice(alloc, "</location>\n  </skill>");
+        const parent, const file = cutPath(skill.file_path);
+        const above, const dir = cutPath(parent);
+        const own = std.mem.eql(u8, file, "SKILL.md");
+        const folder = if (own) above else parent;
+        if (group == null or !std.mem.eql(u8, group.?, folder)) {
+            try out.print(alloc, "\nIn {s}:", .{folder});
+            group = folder;
+        }
+        try out.appendSlice(alloc, "\n- ");
+        try appendLine(alloc, out, skill.name, skill_text_cap);
+        if (!own) {
+            try out.print(alloc, " ({s})", .{file});
+        } else if (!std.mem.eql(u8, dir, skill.name)) try out.print(alloc, " ({s}/SKILL.md)", .{dir});
+        try out.appendSlice(alloc, ": ");
+        try appendLine(alloc, out, skill.description, skill_text_cap);
     }
     try out.appendSlice(alloc, "\n</available_skills>");
 }
@@ -257,19 +276,16 @@ fn renderProjectContext(a: Allocator, files: []const ContextFile) Allocator.Erro
     return out.items;
 }
 
-const docs_when_asked_1 = "- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), pi packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n";
+/// Who the model works for. pz runs Pi profiles, but it is not Pi: a model that
+/// believes it is offers what Pi's packages could do.
+pub const preamble = "You are an expert coding assistant operating inside pz, a coding agent for the terminal. You help users by reading files, executing commands, editing code, and writing new files.";
 
-fn renderDocs(a: Allocator, docs: Docs) Allocator.Error![]u8 {
-    return std.fmt.allocPrint(a,
-        \\Pi documentation (read only when the user asks about pi itself, its SDK, extensions, themes, skills, or TUI):
-        \\- Main documentation: {s}
-        \\- Additional docs: {s}
-        \\- Examples: {s} (extensions, custom tools, SDK)
-        \\- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory
-        \\{s}- When working on pi topics, read the docs and examples, and follow .md cross-references before implementing
-        \\- Always read pi .md files completely and follow links to related docs (e.g., tui.md for TUI API details)
-    , .{ docs.readme, docs.docs, docs.examples, docs_when_asked_1 });
-}
+/// Where pz is described. Pi's own documentation is not: it teaches extensions
+/// and commands that pz does not run.
+pub const docs_text =
+    \\pz reads the profile, skills and sessions of Pi, but it is not Pi: Pi's documentation does not describe it, and Pi's extensions do not run in it.
+    \\What you can do here is what your tools say. When the user asks about pz itself: `/help` lists its commands, and its documentation is at https://github.com/jolionlands/pzz (docs/tui.md, docs/settings.md, CHANGELOG.md).
+;
 
 const Pending = struct { name: []const u8, text: []const u8 };
 
@@ -304,7 +320,7 @@ pub fn buildState(alloc: Allocator, in: Input14) BuildError!State {
     if (nonEmpty(o.custom_prompt)) |custom| {
         try putPending(a, &pending, "preamble", custom);
     } else {
-        try putPending(a, &pending, "preamble", "You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.");
+        try putPending(a, &pending, "preamble", preamble);
         var tools: std.ArrayList(u8) = .empty;
         var listed: usize = 0;
         for (declared) |name| {
@@ -320,8 +336,7 @@ pub fn buildState(alloc: Allocator, in: Input14) BuildError!State {
         try tools.appendSlice(a, "\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.");
         try putPending(a, &pending, "tools", tools.items);
         try putPending(a, &pending, "rules", try buildRules(a, declared, in.tool_guidelines, o.prompt_guidelines));
-        // pz never invents a doc path (Pi always has one): no installed package, no docs section.
-        if (o.docs) |docs| try putPending(a, &pending, "docs", try renderDocs(a, docs));
+        try putPending(a, &pending, "docs", docs_text);
     }
     if (nonEmpty(o.append_system_prompt)) |extra| try putPending(a, &pending, "addendum", extra);
     if (o.context_files.len > 0) try putPending(a, &pending, "project_context", try renderProjectContext(a, o.context_files));

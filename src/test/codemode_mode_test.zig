@@ -333,7 +333,7 @@ test "CM8 mode: +codemode in defaultTools or --tools activates it" {
 /// A gate that allows everything: the mock server's tools are read, never called.
 const Approval = struct {
     gate: mcp_manager.Gate = .{ .vt = &mcp_manager.Gate.Bind(@This(), decide).vt },
-    fn decide(_: *@This(), _: []const u8, _: []const u8) !mcp_manager.Decision {
+    fn decide(_: *@This(), _: mcp_manager.Request) !mcp_manager.Decision {
         return .allow_once;
     }
 };
@@ -505,12 +505,9 @@ test "CM9 describeScriptCall: mode on rewrites a declared tool's description, an
     // is not declared, so neither is rewritten.
     try testing.expectEqual(@as(usize, 2), on.descriptions.len);
     const read = on.declarationOf("read") orelse return error.TestUnexpectedResult;
-    // The row declares no `outputSchema`, so `toCodemodeDeclaration` gives it `{type:"string"}` and
-    // a call resolves to the tool's text (`tool.js:35,73-81`).
-    try testing.expectEqualStrings(
-        "Read a file from the local filesystem.\n\nCodemode: `tools.read(args)` resolves to a string.",
-        read,
-    );
+    // The row declares no `outputSchema`: a call resolves to the tool's text, which the codemode
+    // description says once for all of them.
+    try testing.expectEqualStrings("Read a file from the local filesystem.", read);
     try testing.expect(on.declarationOf("bash") != null);
     try testing.expect(on.declarationOf(codemode.CODEMODE_TOOL_NAME) == null);
     try testing.expect(on.declarationOf("mcp__docs__search") == null);

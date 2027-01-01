@@ -219,6 +219,53 @@ the command runs stays available for editing. Pasted control characters are
 part of the paste. If the 8 MiB input buffer fills, pz stops the command so
 you can review the pending input.
 
+## Goals
+
+A goal is what you want in the end. pz works on it turn after turn, without
+a new message from you, until it is reached:
+
+```text
+/goal Make every test of the parser green and explain each fix in FIXES.md
+```
+
+A row above the editor shows the goal, its turn and the time it took:
+
+```text
+ ▸ Goal  Make every test of the parser green and explain…     turn 4 · 12m
+```
+
+| Command | Action |
+| --- | --- |
+| `/goal <text>` | Set the goal and start. It takes the place of an earlier one |
+| `/goal` | Show the goal, its state and what comes next |
+| `/goal pause` or `/goal stop` | Stop after this turn. Esc stops at once |
+| `/goal resume` | Go on |
+| `/goal edit` | Put the goal into the editor |
+| `/goal clear` | Drop it |
+
+`pz "/goal <text>"` starts pz with a goal. A goal has up to 8 KB. Put more
+into a file and name it: files and pictures of a message do not go into a goal.
+Goals work on the screen only, not with `-p` or over RPC.
+
+You can write messages in between. They are answered first, and then the work
+on the goal goes on.
+
+The model ends the goal itself. It has to check every part with its tools and
+then write a last line, `GOAL REACHED:` with the proof. When only you can help,
+it writes `GOAL BLOCKED:` with what it needs. Answer in the chat, and the goal
+goes on.
+
+A turn that ends to wait for agents in the background is not asked to go on
+before they are done. The row says so, and `/goal resume` goes on without them.
+
+pz pauses a goal when a turn fails, when two turns in a row use no tool, and
+after 100 turns. `/goal resume` goes on from there. In Plan mode a goal waits
+until you leave the mode.
+
+The goal is part of the session. Open the session again and the goal is there,
+paused: opening a session starts no work. `/tree`, `/fork` and `/undo` take the
+goal of the point you go to, and `/new` starts without one.
+
 ## Watching subagents
 
 With subagents enabled, start a worker by name. For example, if your
@@ -228,14 +275,31 @@ profile defines a worker called `scout`, this gives it one minute.
 /run scout[timeoutMs=60000] Find the relevant tests --bg
 ```
 
-The status area above the editor shows up to three workers. It includes
-their IDs, mode, elapsed time and time remaining when space allows. In a
-narrow terminal the final 30 seconds take priority over elapsed time.
-Timeouts come first in the summary. A count such as `+2` means two more
-jobs have statuses that did not fit. The default and maximum run time
-are both 30 minutes.
-Completed, canceled, failed and timed-out jobs stay in the strip for ten
-seconds. The inspector keeps the 20 most recent completed background
+The status area above the editor shows up to five workers:
+
+```text
+ ⠹ 2 agents running · 1 done                          F6 details  Esc stop
+ ├ scout #1  Survey the 2026 KV cache papers   12 tools · 45.2k · 1m10s
+ │   Fetching arxiv.org/html/2612.15818
+ ├ scout #2  Compare the transform codings      8 tools · 31.0k · 1m08s
+ │   Writing the answer
+ └ ✓ reviewer #3  Check the branch                  Done · 88.4k · 4m02s
+```
+
+A row has the worker's name and number, the first line of its task, the
+tools it started, the tokens of its latest request and the elapsed time.
+The line below says what it does now. That line goes first when the
+terminal is short or narrower than 48 columns. In the last minute the time
+that is left takes the place of the counters. When not every count fits in
+the headline, timeouts and failures come first, and `+2` stands for two more
+workers. The default and maximum run time are both 30 minutes.
+
+In the chat a worker is one entry with its task. It changes once, when the
+worker ends: how it ended, what it took and, for a foreground worker, how
+its answer starts. **Ctrl+O** shows the whole task and answer. A wait for
+several workers lists each one the same way.
+Workers that are done, stopped, failed or timed out stay in the strip for
+ten seconds. The inspector keeps the 20 most recent completed background
 jobs from the current session.
 
 Open the inspector with **F6** or `/subagents-fleet`. When another binding
@@ -252,11 +316,128 @@ open on the worker list. Press Enter to read the selected worker's details.
 | D | Request a stop and confirm the target with Enter or Y |
 | Esc | Cancel the current action or close the inspector |
 
-The inspector shows the latest visible answer while a worker is replying.
-Only the selected worker's output is loaded for display. The transcript
-preview shows at most the last 200 lines within a 24 KiB window. A finishing
+For the selected worker the inspector shows its task, what it does now, where
+it runs, the time and the counters, and its answer as it is written. Only the
+selected worker's output is loaded for display. The preview shows at most the last 200 lines within a 24 KiB window. A finishing
 worker has stopped taking messages. Stop and steer controls depend on the
 current policy.
+
+`/prompt-workflow <name>` works through its steps the same way. The strip
+numbers them, as in `2/3 review`, and the chat gets a line for each step
+that is done. The editor stays available, and Esc stops the step and with it
+the workflow.
+
+## Models of agents
+
+An agent runs on the model of your session, also after `/model`. It takes
+another one when you, the model or the agent's definition names it.
+
+Nobody has to know the ids. Tag models in the profile's `model-tags.json`, the
+best one first:
+
+```json
+{
+  "tags": {
+    "private": ["hub/box/qwen", "hub/shed/deep"],
+    "fast": ["hub/flash", "hub/box/qwen"],
+    "strong": ["hub/big"]
+  }
+}
+```
+
+Write a model as `provider/id`, with the two names that `pz --list-models`
+shows. The tag names are yours; only `private` means something to pz.
+
+A tag works wherever a model does: in plain words ("use fast agents for this"),
+as `model: fast` in an agent's definition, and as `model` of the `subagent` tool
+and of `agent()` in a workflow. `private strong` asks for both tags.
+
+Your session's own model comes first when it has the tags, then the others in
+the order of the file. When a model refuses the request, the agent starts again
+on the next one, with what you told it in between. It never takes a model
+without the tags. A model that is offline is not skipped: the agent fails and
+says so. The watchdog's launch rules judge the models behind a tag, and leave
+out those they block.
+
+### Private sessions
+
+```text
+/private
+```
+
+keeps the session on models with the tag `private`, and the footer says so. pz
+checks it before each request, for your own turns, for summaries and for agents.
+A model without the tag gets nothing: the turn or the agent fails and says why.
+
+- `/private off` ends it, and so does closing pz. Nothing else does: not
+  `/undo`, `/tree` or `/new`, and not a session in another project.
+- `pz --private` starts that way. A private session is private again when you
+  open it later.
+- Agents that were already working keep their model. pz says how many there are.
+- Web, MCP and shell tools can still reach other services, and the tools of a
+  hub can start agents there on any model. Take those away with
+  `--exclude-tools` when that matters.
+- What an earlier turn sent stays sent.
+
+Tag only models that really run where you want your text to be. An id that a hub
+can send to any host is not private, however it is called. When the file is
+missing or broken, no model is private, and a private session sends nothing.
+
+## Workflows
+
+A workflow is a script that gives parts of a task to several agents and
+combines their answers. Ask for one in plain words:
+
+```text
+Make a workflow that reviews my changes for bugs, speed and tests, checks
+every finding, and save it as review.
+```
+
+The model writes the script and runs it with the `workflow` tool. While it
+runs, the strip shows its name, its phase and how many agents are done, with
+the agents below by the name the script gives them:
+
+```text
+ ⠹ review · Check, 2 of 2 · 3 of 5 agents done        F6 details  Esc stop
+ ├ bug 1    6 tools · 18.2k · 21s
+ └ bug 2    4 tools · 15.9k · 20s
+```
+
+The chat keeps one entry with the phases, each agent's outcome and the start
+of the result. **Ctrl+O** shows the script and the whole result.
+
+`/workflows` lists the saved workflows and the ones of this session.
+`/workflows review` runs a saved one, and words after the name reach the
+script as `args`. Esc stops the workflow and its agents. A workflow in the
+background stops with `/subagents-stop workflow-1`.
+
+A script is JavaScript in a sandbox without files, network or imports. It
+has `agent`, `parallel`, `pipeline`, `phase`, `log`, `args`, `cwd`,
+`workflow` and the helpers `verify`, `judgePanel`, `retry`, `gate`,
+`loopUntilDry` and `completenessCheck`. pz shares these files with the
+`pi-dynamic-workflows` package. They are in `~/.pi/workflows`, or in the
+`workflows` folder of a profile of its own:
+
+| File | What it sets |
+| --- | --- |
+| `saved/<name>.json` | A saved workflow. A save over one keeps the old one as `<name>.json.bak` |
+| `projects/<project>/saved/<name>.json` | The same for one project. It comes first |
+| `model-tiers.json` | The model behind `tier`. An agent that names no tier does not use it |
+| `settings.json` | `defaultAgentRetries`, `defaultConcurrency`, `defaultAgentTimeoutMs`, `defaultTokenBudget`, `excludeSubagentTools` |
+
+A project's own `model-tiers.json` and `settings.json` are not read, and
+neither is `.pi/workflows` inside a project: a cloned repository could
+put its own script under a name you know.
+
+An agent works in the project folder and knows only its prompt. The options
+`isolation`, `thread` and `cwd`, and `checkpoint()`, are refused with a
+message that says what to do in their place. A model that refuses an agent's
+request is not asked again. The result says which model and which tier it was.
+
+## Workflows on the hub
+
+A call that starts or reads a workflow on the hub shows its goal, a progress
+bar and its tasks instead of JSON. Ctrl+O adds the full result.
 
 Without `--bg`, a foreground worker leaves the editor available for drafting.
 Close the inspector before pressing Esc to stop the foreground run. Use
