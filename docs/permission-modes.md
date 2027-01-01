@@ -31,6 +31,29 @@ your choice, so what it says counts.
 The mode is not part of a session. Resuming or forking one takes the mode of the
 run that opens it.
 
+## In the terminal
+
+**The footer** starts with `mode: ask` or `mode: accept edits` while one of them
+is in effect. `full` shows nothing, whether it is the default or you named it:
+the screen is what it was before there were modes. Once you have used the key,
+the footer names `full` too, so you see where you are. In a narrow terminal the
+mode keeps its place and the counters give way.
+
+**Alt+A** steps from `full` to `ask`, `accept edits` and back to `full`. It works
+while a turn runs, and then counts from the next tool call. A command that is
+running is not stopped, and a question that is open still waits for your answer:
+it has the keyboard until then.
+
+- Agents that are running keep the mode they started in, and pz says so. An agent
+  that starts later gets the new mode.
+- The key does not go above a limit, and says what sets it: the mode of the agent
+  that started this pz, or a [policy](security.md) that locks the command line.
+  There it stops at what the settings say.
+- It changes this pz process, not your settings file.
+- Going to another project from the command center reads the flag and the settings
+  of that project, but never gives more than you last picked with the key. Press
+  Alt+A to raise it again.
+
 ## What is never asked about
 
 `read`, `grep`, `find`, `ls`, `tool_search`, `skill`, `ask`, the run's own todo
@@ -66,7 +89,8 @@ In `--mode rpc` with a Pi profile the client gets the question as an
 `extension_ui_request` (see [RPC mode](rpc-mode.md)).
 
 Print mode, JSON mode, native RPC mode and agents have nobody to ask. The call is refused, and
-the model reads the mode and the reason.
+the model reads the mode and the reason. No key changes the mode there, and no
+RPC command does.
 
 ## Agents
 
@@ -77,7 +101,3 @@ nothing it reads or is sent raises it. It has nobody to ask, so under `ask` it c
 
 `full` leaves the approvals of native pz as they are. Under `ask` and
 `accept-edits` the mode decides in their place.
-
-## Not there yet
-
-The footer does not show the mode, and no key changes it while pz runs.
