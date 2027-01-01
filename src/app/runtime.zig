@@ -6065,6 +6065,11 @@ fn execWithIoTuiHooksOwned(
     if (publish_session) blackhole_cmd.setEnabled(run_cmd.profile != null and
         if (run_cmd.profile) |*profile| plugin_enable.commandPackageEnabled(profile, blackhole_cmd.package_name, .{ .no_extensions = run_cmd.no_extensions }) else false);
     if (publish_session) blackhole_cmd.setAgentDir(if (run_cmd.profile) |*profile| profile.profile_dir else null);
+    // The mode of this session, for its turns and for every agent it starts. A
+    // run inside this one, as the watchdog's review, keeps the session's.
+    const permission_before = core.permission.current();
+    defer if (publish_session) core.permission.setCurrent(permission_before);
+    if (publish_session) core.permission.setCurrent(core.permission.effective(run_cmd.cfg.permission_flag, run_cmd.cfg.permission_mode));
     if (run_cmd.worktree) |name| {
         const entered = try core_worktree.enter(alloc, name);
         alloc.free(entered);
@@ -7285,6 +7290,7 @@ fn runPrint(
         .messages = if (audit_hooks.watchdog_messages) |bridge| bridge.source() else null,
         .tool_execution_sequential = audit_hooks.run_hooks.tool_execution_sequential,
         .pi_turns = run_cmd.profile != null,
+        .permission = .{ .mode = core.permission.current(), .root = turn.cwd },
         .pi_keep_failed = pi_keep_failed,
         .pi_retry = run_cmd.pi_retry,
         .sleeper = &print_sleeper.sleeper,
@@ -7357,10 +7363,12 @@ const ApprovalAnswer = struct {
 };
 
 const HookApprover = struct {
-    approver: core.loop.Approver = .{ .vt = &core.loop.Approver.Bind(@This(), @This().check).vt },
+    approver: core.loop.Approver = .{ .vt = &core.loop.Approver.BindAsk(@This(), @This().check, @This().ask).vt },
     alloc: std.mem.Allocator,
     hook: *core.tools.builtin.AskHook,
     cache: *core.loop.CmdCache,
+    /// Tools of one batch ask from threads of their own: one question at a time.
+    mu: std.Io.Mutex = .init,
 
     fn check(self: *@This(), key: core.loop.CmdCache.Key, cached: bool) !void {
         if (cached) return;
@@ -7373,7 +7381,30 @@ const HookApprover = struct {
             .{summary},
         );
         defer self.alloc.free(question);
+        if (!try self.approved(question)) return error.ApprovalDenied;
+        try self.cache.add(key);
+    }
 
+    /// A permission mode asks (`core/permission.zig`). The answer is for this
+    /// call alone, so nothing goes into the cache.
+    fn ask(self: *@This(), question: []const u8) !void {
+        try self.mu.lock(iog.get());
+        defer self.mu.unlock(iog.get());
+        const yes = while (true) {
+            break self.approved(question) catch |err| switch (err) {
+                // Another tool's question is on the screen. When the turn is
+                // stopped the hook says so, and the wait ends.
+                error.AlreadyRunning => {
+                    try iog.sleepNs(20 * std.time.ns_per_ms);
+                    continue;
+                },
+                else => return err,
+            };
+        };
+        if (!yes) return error.ApprovalDenied;
+    }
+
+    fn approved(self: *@This(), question: []const u8) !bool {
         const options = [_]core.tools.Call.AskArgs.Option{
             .{ .label = "Approve" },
             .{ .label = "Deny" },
@@ -7397,10 +7428,8 @@ const HookApprover = struct {
         });
         defer parsed.deinit();
 
-        if (parsed.value.cancelled) return error.ApprovalDenied;
-        if (parsed.value.answers.len == 0) return error.ApprovalDenied;
-        if (parsed.value.answers[0].index != 0) return error.ApprovalDenied;
-        try self.cache.add(key);
+        if (parsed.value.cancelled or parsed.value.answers.len == 0) return false;
+        return parsed.value.answers[0].index == 0;
     }
 };
 
@@ -7442,6 +7471,53 @@ const PluginConfirmCtx = struct {
         return .yes;
     }
 };
+
+test "PZZ-22 a mode's question waits for the screen, and a yes is not remembered" {
+    const alloc = std.testing.allocator;
+    const Stub = struct {
+        ask_hook: core.tools.builtin.AskHook = .{ .vt = &core.tools.builtin.AskHook.Bind(@This(), @This().run).vt },
+        answer: []const u8 = "{\"cancelled\":false,\"answers\":[{\"id\":\"approve\",\"answer\":\"Approve\",\"index\":0}]}",
+        /// How often another tool's question is in the way first.
+        busy: usize = 0,
+        fail: ?anyerror = null,
+        asks: usize = 0,
+
+        fn run(self: *@This(), args: core.tools.Call.AskArgs) anyerror![]u8 {
+            if (self.busy != 0) {
+                self.busy -= 1;
+                return error.AlreadyRunning;
+            }
+            if (self.fail) |err| return err;
+            self.asks += 1;
+            const q = args.questions[0];
+            try std.testing.expectEqualStrings("Approval required", q.header);
+            try std.testing.expectEqualStrings("Run bash `ls`?", q.question);
+            try std.testing.expectEqualStrings("Approve", q.options[0].label);
+            try std.testing.expectEqualStrings("Deny", q.options[1].label);
+            try std.testing.expect(q.options.len == 2 and !q.allow_other);
+            return std.testing.allocator.dupe(u8, self.answer);
+        }
+    };
+    var stub: Stub = .{ .busy = 2 };
+    var cache = core.loop.CmdCache.init(alloc);
+    defer cache.deinit();
+    var impl = HookApprover{ .alloc = alloc, .hook = &stub.ask_hook, .cache = &cache };
+    try impl.approver.ask("Run bash `ls`?");
+    try impl.approver.ask("Run bash `ls`?");
+    try std.testing.expectEqual(@as(usize, 2), stub.asks);
+    try std.testing.expectEqual(@as(usize, 0), cache.count());
+    for ([_][]const u8{
+        "{\"cancelled\":false,\"answers\":[{\"id\":\"approve\",\"answer\":\"Deny\",\"index\":1}]}",
+        "{\"cancelled\":true,\"answers\":[]}",
+        "{\"cancelled\":false,\"answers\":[]}",
+    }) |answer| {
+        stub.answer = answer;
+        try std.testing.expectError(error.ApprovalDenied, impl.approver.ask("Run bash `ls`?"));
+    }
+    // A stopped turn is not an answer.
+    stub.fail = error.Canceled;
+    try std.testing.expectError(error.Canceled, impl.approver.ask("Run bash `ls`?"));
+}
 
 test "P14-CONFIRM the TUI approval overlay asks with the host and the remote command" {
     const alloc = std.testing.allocator;
@@ -12732,10 +12808,12 @@ fn runRpc(
     // client. Only a Pi run reads stdin while a turn works.
     var ui = RpcUi{ .responder = responder, .cancel = &turn.cancel_src, .input_ended = &input.ended, .timeout_ms = run_cmd.cfg.rpc_ui_timeout_ms };
     const confirm_before = tools_rt.plugin_confirm;
+    var rpc_approver = HookApprover{ .alloc = alloc, .hook = &ui.ask_hook, .cache = &cmd_cache };
     if (run_cmd.profile != null) {
         tools_rt.ask_hook = &ui.ask_hook;
         tools_rt.plugin_confirm = &ui.confirm;
         tctx.notices = ui.notices();
+        tctx.approver = &rpc_approver.approver;
     }
     defer if (run_cmd.profile != null) {
         tools_rt.ask_hook = null;
@@ -33233,6 +33311,7 @@ const TurnCtx = struct {
             .steering = if (self.pending) |queue| queue.source() else null,
             .tool_execution_sequential = self.audit_hooks.run_hooks.tool_execution_sequential,
             .pi_turns = self.pi_turns,
+            .permission = .{ .mode = core.permission.current(), .root = turn.cwd },
             .pi_block_images = block_images.source(),
             .pi_keep_failed = self.pi_keep_failed,
             .pi_retry = self.pi_retry,
