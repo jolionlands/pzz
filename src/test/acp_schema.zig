@@ -29,16 +29,18 @@ const tool_call: []const Field = &.{
     .{ .name = "rawInput", .type = .any },
     .{ .name = "rawOutput", .type = .any },
 };
-const tool_call_update: []const Field = &.{
-    .{ .name = "sessionUpdate", .type = .string, .required = true },
+/// `ToolCallUpdate`, which a request for permission holds without an envelope of its own.
+const call_fields: []const Field = &.{
     .{ .name = "toolCallId", .type = .string, .required = true },
     .{ .name = "title", .type = .string },
+    .{ .name = "kind", .type = .string, .one_of = tool_kinds },
     .{ .name = "status", .type = .string, .one_of = statuses },
     .{ .name = "content", .type = .array },
     .{ .name = "locations", .type = .array },
     .{ .name = "rawInput", .type = .any },
     .{ .name = "rawOutput", .type = .any },
 };
+const tool_call_update: []const Field = @as([]const Field, &.{.{ .name = "sessionUpdate", .type = .string, .required = true }}) ++ call_fields;
 const usage_update: []const Field = &.{
     .{ .name = "sessionUpdate", .type = .string, .required = true },
     .{ .name = "used", .type = .uint, .required = true },
@@ -115,6 +117,10 @@ fn expectUpdate(update: Value) !void {
         try expectFields(update, tool_call_update)
     else
         return error.NameNotInSchema;
+    try expectCallParts(update);
+}
+
+fn expectCallParts(update: Value) !void {
     if (update.object.get("content")) |list| for (list.array.items) |entry| {
         try expectFields(entry, &.{
             .{ .name = "type", .type = .string, .required = true, .one_of = &.{"content"} },
@@ -131,7 +137,25 @@ fn expectUpdate(update: Value) !void {
     };
 }
 
-/// One line an agent wrote: a `session/update`, or an answer with a result or an error.
+/// `RequestPermissionRequest`, and the three kinds of answers pz offers.
+fn expectPermission(params: Value) !void {
+    try expectFields(params, &.{
+        .{ .name = "sessionId", .type = .string, .required = true },
+        .{ .name = "toolCall", .type = .object, .required = true },
+        .{ .name = "options", .type = .array, .required = true },
+    });
+    const call = params.object.get("toolCall").?;
+    try expectFields(call, call_fields);
+    try expectCallParts(call);
+    for (params.object.get("options").?.array.items) |option| try expectFields(option, &.{
+        .{ .name = "optionId", .type = .string, .required = true },
+        .{ .name = "name", .type = .string, .required = true },
+        .{ .name = "kind", .type = .string, .required = true, .one_of = &.{ "allow_once", "allow_always", "reject_once", "reject_always" } },
+    });
+}
+
+/// One line an agent wrote: a `session/update`, a request for permission or that it needs no
+/// answer any more, or an answer with a result or an error.
 pub fn expectLine(alloc: std.mem.Allocator, line: []const u8) !void {
     errdefer std.debug.print("not a protocol line: {s}\n", .{line});
     try testing.expect(std.unicode.utf8ValidateSlice(line));
@@ -141,13 +165,26 @@ pub fn expectLine(alloc: std.mem.Allocator, line: []const u8) !void {
     try testing.expect(message == .object);
     try testing.expectEqualStrings("2.0", (message.object.get("jsonrpc") orelse return error.RequiredFieldMissing).string);
     if (message.object.get("method")) |method| {
-        try testing.expectEqualStrings("session/update", method.string);
+        const asks = std.mem.eql(u8, method.string, "session/request_permission");
+        if (asks) {
+            try expectFields(message, &.{
+                .{ .name = "jsonrpc", .type = .string, .required = true },
+                .{ .name = "id", .type = .string, .required = true },
+                .{ .name = "method", .type = .string, .required = true },
+                .{ .name = "params", .type = .object, .required = true },
+            });
+            return expectPermission(message.object.get("params").?);
+        }
         try expectFields(message, &.{
             .{ .name = "jsonrpc", .type = .string, .required = true },
             .{ .name = "method", .type = .string, .required = true },
             .{ .name = "params", .type = .object, .required = true },
         });
         const params = message.object.get("params").?;
+        if (std.mem.eql(u8, method.string, "$/cancel_request")) return expectFields(params, &.{
+            .{ .name = "requestId", .type = .string, .required = true },
+        });
+        try testing.expectEqualStrings("session/update", method.string);
         try expectFields(params, &.{
             .{ .name = "sessionId", .type = .string, .required = true },
             .{ .name = "update", .type = .object, .required = true },
@@ -172,9 +209,25 @@ pub fn expectLine(alloc: std.mem.Allocator, line: []const u8) !void {
     if (result.object.get("stopReason")) |_| return expectFields(result, &.{
         .{ .name = "stopReason", .type = .string, .required = true, .one_of = &.{ "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled" } },
     });
-    if (result.object.get("sessionId")) |_| return expectFields(result, &.{
-        .{ .name = "sessionId", .type = .string, .required = true },
-    });
+    if (result.object.get("sessionId")) |_| {
+        try expectFields(result, &.{
+            .{ .name = "sessionId", .type = .string, .required = true },
+            .{ .name = "modes", .type = .object },
+        });
+        const modes = result.object.get("modes") orelse return;
+        try expectFields(modes, &.{
+            .{ .name = "currentModeId", .type = .string, .required = true },
+            .{ .name = "availableModes", .type = .array, .required = true },
+        });
+        for (modes.object.get("availableModes").?.array.items) |mode| try expectFields(mode, &.{
+            .{ .name = "id", .type = .string, .required = true },
+            .{ .name = "name", .type = .string, .required = true },
+            .{ .name = "description", .type = .string },
+        });
+        return;
+    }
+    // The answer to `session/set_mode` has no fields.
+    if (result.object.count() == 0) return;
     return expectFields(result, &.{
         .{ .name = "protocolVersion", .type = .uint, .required = true },
         .{ .name = "agentCapabilities", .type = .object },

@@ -501,6 +501,7 @@ comptime {
     // pz as an ACP agent: the messages, their shape, and a client over real pipes.
     _ = @import("modes/acp_event.zig");
     _ = @import("app/acp.zig");
+    _ = @import("app/acp_permission.zig");
     _ = @import("test/acp_schema.zig");
     _ = @import("test/acp_run.zig");
     _ = @import("core/tools/plugins/web_access_github_test.zig");

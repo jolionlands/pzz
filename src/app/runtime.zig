@@ -198,6 +198,7 @@ const pi_print = @import("../modes/print/pi_result.zig");
 const json_event = @import("../modes/json_event.zig");
 const acp_event = @import("../modes/acp_event.zig");
 const acp = @import("acp.zig");
+const acp_permission = @import("acp_permission.zig");
 const run_usage_mod = @import("run_usage.zig");
 /// Pi 1.4.0's rpc `{"type":"response",…}` records (CLI-12).
 const rpc_record = @import("../modes/rpc_record.zig");
@@ -12782,7 +12783,26 @@ fn runAcp(
     const responder: rpc_record.Responder = .{ .alloc = alloc, .out = out, .mutex = &output_mutex, .pi = false };
     try ts.init(alloc, run_cmd.home, &run_cmd, &sink, &output_mutex, responder, in, out, provider, store, pol, tools_rt, audit_hooks, is_oauth, native_route, start.compaction);
     defer ts.deinit();
+    // The client answers what the terminal would ask: the permission mode, an MCP tool nobody has
+    // approved, and the confirmation of a plugin tool.
+    var asker: acp_permission.Asker = .{
+        .alloc = alloc,
+        .events = &events,
+        .turn = &ts.turn.cancel_src,
+        .timeout_ms = run_cmd.cfg.rpc_ui_timeout_ms,
+    };
+    defer asker.deinit();
+    ts.tctx.approver = &asker.approver;
+    const confirm_before = tools_rt.plugin_confirm;
+    tools_rt.plugin_confirm = &asker.confirm;
+    defer tools_rt.plugin_confirm = confirm_before;
+    const gate_before = if (tools_rt.mcp) |mgr| mgr.gate else null;
+    if (tools_rt.mcp) |mgr| mgr.gate = &asker.gate;
+    defer if (tools_rt.mcp) |mgr| {
+        mgr.gate = gate_before;
+    };
     defer ts.turn.deinit();
+    const most = permissionCap(&run_cmd.cfg);
     const prompts: AcpPrompts = .{
         .pol = pol,
         .commands = launch.commands,
@@ -12799,6 +12819,9 @@ fn runAcp(
         .images = run_cmd.profile != null,
         .image_auto_resize = run_cmd.pi_image_auto_resize,
         .max_turns = run_cmd.max_turns,
+        .asker = &asker,
+        .most = most.mode,
+        .most_why = most.why,
         .context = &prompts,
         .prepare = AcpPrompts.prepare,
     });

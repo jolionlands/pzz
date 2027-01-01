@@ -5,8 +5,10 @@
 //!  * `serve` is the one the client starts. It speaks JSON-RPC over stdin and stdout, answers
 //!    `initialize`, checks every message, and starts a process for each `session/new`.
 //!  * `runSession` is that process (`--acp-session`): one session, its turns and its tools. It gets the
-//!    client's own `session/new`, `session/prompt` and `session/cancel` lines and writes the
-//!    answers and the `session/update` notifications, which `serve` passes on.
+//!    client's own `session/new`, `session/prompt`, `session/set_mode` and `session/cancel` lines
+//!    and writes the answers and the `session/update` notifications, which `serve` passes on.
+//!    It asks the client for permission (`acp_permission.zig`): the id of such a request names
+//!    the session, and `serve` gives the client's answer to that one.
 //!
 //! A session is a process because the protocol lets a connection have several of them, each in
 //! the folder its `cwd` names, and a working directory belongs to a process: settings, resources,
@@ -20,6 +22,7 @@ const std = @import("std");
 const iog = @import("iog");
 const core = @import("../core.zig");
 const wire = @import("../modes/acp_event.zig");
+const permission = @import("acp_permission.zig");
 const report = @import("report.zig");
 const rpc_images = @import("rpc_images.zig");
 const version = @import("cli.zig").version;
@@ -32,6 +35,10 @@ const Value = std.json.Value;
 /// A line of a session that is not for the client: why it could not start.
 const failed_prefix = "{\"pz\":\"failed\",\"message\":";
 
+/// Another such line: what became of the oldest open `session/set_mode`. The line of an answer
+/// belongs to the prompt alone, which can run at the same time.
+const mode_prefix = "{\"pz\":\"mode\",\"refused\":";
+
 const line_too_long = "The message is longer than 8 MiB.";
 
 // ---------------------------------------------------------------------------
@@ -42,6 +49,7 @@ const Method = enum {
     initialize,
     @"session/new",
     @"session/prompt",
+    @"session/set_mode",
     @"session/cancel",
 };
 
@@ -49,8 +57,8 @@ const Method = enum {
 const Message = union(enum) {
     request: struct { id: []const u8, method: []const u8, params: ?Value },
     notification: struct { method: []const u8, params: ?Value },
-    /// An answer. pz asks the client nothing yet.
-    response,
+    /// An answer to a request of pz. `result` is null when it is an error.
+    response: struct { id: ?Value, result: ?Value },
     invalid: struct { id: []const u8 = "null", code: wire.Code, text: []const u8 },
 };
 
@@ -73,7 +81,8 @@ fn parseMessage(arena: std.mem.Allocator, line: []const u8) error{OutOfMemory}!M
         return .{ .invalid = .{ .id = id orelse "null", .code = .invalid_request, .text = "jsonrpc must be \"2.0\"." } };
     }
     const method = object.get("method") orelse {
-        if (object.contains("result") or object.contains("error")) return .response;
+        if (object.contains("error")) return .{ .response = .{ .id = object.get("id"), .result = null } };
+        if (object.get("result")) |said| return .{ .response = .{ .id = object.get("id"), .result = said } };
         return .{ .invalid = .{ .id = id orelse "null", .code = .invalid_request, .text = "The message has no method." } };
     };
     if (method != .string) return .{ .invalid = .{ .id = id orelse "null", .code = .invalid_request, .text = "method must be a string." } };
@@ -157,6 +166,8 @@ const Session = struct {
     pending: ?[]u8,
     /// The client stopped that request.
     cancelled: bool = false,
+    /// The ids of the `session/set_mode` requests without an answer, the oldest first.
+    modes: std.ArrayListUnmanaged([]u8) = .empty,
     /// The MCP servers the client named, as one text. Null when it named none.
     servers: ?[]u8,
     /// Why the session could not start, when it said so.
@@ -167,6 +178,8 @@ const Session = struct {
     fn deinit(self: *Session) void {
         const alloc = self.server.alloc;
         for ([_]?[]u8{ self.sid, self.pending, self.servers, self.failure }) |owned| if (owned) |text| alloc.free(text);
+        for (self.modes.items) |id| alloc.free(id);
+        self.modes.deinit(alloc);
         alloc.destroy(self);
     }
 
@@ -213,6 +226,8 @@ const Session = struct {
             break :failed std.process.Child.Term{ .unknown = 0 };
         };
         if (term != .exited or term.exited != 0) std.log.warn("acp: a session {f}", .{term});
+        // `over` keeps the other thread from adding one.
+        for (self.modes.items) |id| server.fail(id, .internal_error, "The session's process ended. Its stderr says more.", null) catch server.clientGone();
         if (pending) |id| {
             defer server.alloc.free(id);
             (if (cancelled and self.sid != null)
@@ -226,7 +241,7 @@ const Session = struct {
     fn forward(self: *Session, line: []const u8) !void {
         const server = self.server;
         const io = iog.get();
-        if (std.mem.startsWith(u8, line, wire.update_prefix)) return server.write(line);
+        if (std.mem.startsWith(u8, line, wire.method_prefix)) return server.write(line);
         if (std.mem.startsWith(u8, line, wire.response_prefix)) {
             const Answer = struct { result: ?struct { sessionId: ?[]const u8 = null } = null };
             const starting = self.sid == null;
@@ -257,6 +272,16 @@ const Session = struct {
             defer said.deinit();
             self.failure = try server.alloc.dupe(u8, said.value.message);
             return;
+        }
+        if (std.mem.startsWith(u8, line, mode_prefix)) {
+            const said = try std.json.parseFromSlice(struct { refused: ?[]const u8 }, server.alloc, line, .{ .ignore_unknown_fields = true });
+            defer said.deinit();
+            server.mu.lockUncancelable(io);
+            const id = if (self.modes.items.len == 0) null else self.modes.orderedRemove(0);
+            server.mu.unlock(io);
+            const known = id orelse return;
+            defer server.alloc.free(known);
+            return if (said.value.refused) |why| server.fail(known, .invalid_params, why, null) else server.result(known, struct {}{});
         }
         // Something in the process wrote to stdout. The client gets protocol lines only.
         try iog.stderrWrite(line);
@@ -361,7 +386,7 @@ const Server = struct {
     fn handle(self: *Server, arena: std.mem.Allocator, line: []const u8) !void {
         switch (try parseMessage(arena, line)) {
             .invalid => |bad| try self.fail(bad.id, bad.code, bad.text, null),
-            .response => std.log.warn("acp: the client answered a request pz did not send", .{}),
+            .response => |said| if (self.asking(said.id)) |session| self.send(session, line) else std.log.warn("acp: the client answered a request pz did not send", .{}),
             .notification => |note| {
                 // A notification is never answered, not even an unknown one.
                 if (!self.initialized or std.meta.stringToEnum(Method, note.method) != .@"session/cancel") {
@@ -381,6 +406,7 @@ const Server = struct {
                     .initialize => unreachable,
                     .@"session/new" => try self.newSession(arena, req.id, req.params, line),
                     .@"session/prompt" => try self.prompt(req.id, req.params, line),
+                    .@"session/set_mode" => try self.setMode(req.id, req.params, line),
                     .@"session/cancel" => try self.fail(req.id, .invalid_request, "session/cancel is a notification. It has no id.", null),
                 }
             },
@@ -472,6 +498,36 @@ const Server = struct {
         if (over) return self.fail(id, .resource_not_found, "The session has ended.", sid);
         if (busy) return self.fail(id, .invalid_request, "A prompt is running in this session. Wait for its answer or cancel it.", null);
         self.send(session, line);
+    }
+
+    /// The session's process knows the modes and their limit. It can do so while a prompt runs.
+    fn setMode(self: *Server, id: []const u8, params: ?Value, line: []const u8) !void {
+        const sid = textField(params, "sessionId") orelse return self.fail(id, .invalid_params, "sessionId must be a string.", null);
+        if (textField(params, "modeId") == null) return self.fail(id, .invalid_params, "modeId must be a string.", null);
+        const session = self.find(sid) orelse return self.fail(id, .resource_not_found, "There is no such session.", sid);
+        const owned = try self.alloc.dupe(u8, id);
+        const io = iog.get();
+        self.mu.lockUncancelable(io);
+        const added = if (session.over) false else if (session.modes.append(self.alloc, owned)) |_| true else |err| {
+            self.mu.unlock(io);
+            self.alloc.free(owned);
+            return err;
+        };
+        self.mu.unlock(io);
+        if (added) return self.send(session, line);
+        self.alloc.free(owned);
+        return self.fail(id, .resource_not_found, "The session has ended.", sid);
+    }
+
+    /// The session that asked the client, by the id of its request.
+    fn asking(self: *Server, id: ?Value) ?*Session {
+        const name = id orelse return null;
+        if (name != .string) return null;
+        const session = self.find(name.string[0 .. std.mem.lastIndexOfScalar(u8, name.string, permission.id_mark) orelse return null]) orelse return null;
+        const io = iog.get();
+        self.mu.lockUncancelable(io);
+        defer self.mu.unlock(io);
+        return if (session.over) null else session;
     }
 
     /// Nothing to do for a session that is idle or unknown: the turn the client meant is over.
@@ -619,6 +675,10 @@ pub const Run = struct {
     images: bool,
     image_auto_resize: bool,
     max_turns: u16,
+    asker: *permission.Asker,
+    /// The most `session/set_mode` may give, and why.
+    most: core.permission.Mode,
+    most_why: []const u8,
     context: *const anyopaque,
     prepare: *const fn (*const anyopaque, std.mem.Allocator, []const u8) anyerror!Prepared,
 };
@@ -694,7 +754,10 @@ pub fn runSession(alloc: std.mem.Allocator, run: Run) !void {
         // The agent process has checked the line.
         const message = try parseMessage(arena.allocator(), std.mem.trim(u8, first, " \t\r\n"));
         if (message != .request) return error.AcpSessionStart;
-        try run.events.wire.result(message.request.id, .{ .sessionId = run.sid });
+        try run.events.wire.result(message.request.id, .{ .sessionId = run.sid, .modes = .{
+            .currentModeId = core.permission.name(core.permission.current()),
+            .availableModes = modes,
+        } });
     }
 
     var id: ?[]u8 = null;
@@ -733,12 +796,43 @@ pub fn runSession(alloc: std.mem.Allocator, run: Run) !void {
             // just after its end.
             .notification => |note| if (std.meta.stringToEnum(Method, note.method) == .@"session/cancel") ts.turn.requestStop(),
             .request => |req| {
-                if (ts.turn.active() or std.meta.stringToEnum(Method, req.method) != .@"session/prompt") return error.AcpUnexpectedRequest;
+                const method = std.meta.stringToEnum(Method, req.method);
+                if (method == .@"session/set_mode") {
+                    const refused = try setMode(arena.allocator(), textField(req.params, "modeId") orelse return error.AcpUnexpectedRequest, run.most, run.most_why);
+                    try run.events.aside(try std.fmt.allocPrint(arena.allocator(), "{s}{f}}}\n", .{ mode_prefix, std.json.fmt(refused, .{}) }));
+                    continue;
+                }
+                if (ts.turn.active() or method != .@"session/prompt") return error.AcpUnexpectedRequest;
                 if (try startPrompt(alloc, arena.allocator(), run, req.id, req.params)) id = try alloc.dupe(u8, req.id);
             },
-            .response, .invalid => return error.AcpUnexpectedRequest,
+            .response => |said| switch (run.asker.answer(said.id, said.result)) {
+                .taken => {},
+                .unknown => std.log.info("acp: an answer came for which no question waits", .{}),
+                .cancelled => ts.turn.requestStop(),
+            },
+            .invalid => return error.AcpUnexpectedRequest,
         }
     }
+}
+
+const ModeEntry = struct { id: []const u8, name: []const u8, description: []const u8 };
+
+/// The ids are the names `--permission-mode` takes (`docs/permission-modes.md`).
+const modes = [_]ModeEntry{
+    .{ .id = core.permission.name(.ask), .name = "Ask", .description = "Asks before every call that is not a known read." },
+    .{ .id = core.permission.name(.accept_edits), .name = "Accept edits", .description = "Edits files in the session's folder without asking. Asks before commands and everything else." },
+    .{ .id = core.permission.name(.full), .name = "Full", .description = "Runs what pz's own policy and settings allow." },
+};
+
+/// The mode counts from the next call on, as the loop reads it before each one. What comes back is
+/// why it stays what it is.
+fn setMode(arena: std.mem.Allocator, wanted: []const u8, most: core.permission.Mode, why: []const u8) !?[]const u8 {
+    const mode = core.permission.parse(wanted) orelse return "There is no such mode. The modes are " ++ core.permission.valid_names ++ ".";
+    if (core.permission.rank(mode) > core.permission.rank(most)) {
+        return try std.fmt.allocPrint(arena, "The mode of this session does not go above \"{s}\": {s}.", .{ core.permission.name(most), why });
+    }
+    core.permission.setCurrent(mode);
+    return null;
 }
 
 /// Starts the turn, or answers why there is none.
@@ -979,6 +1073,20 @@ test "PZZ-28 a session that dies or hangs still gets its request answered" {
     try expectFromScript("read line\necho '{\"pz\":\"failed\",\"message\":\"no model\"}'\nexit 1\n", script_new, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"no model\"}}\n");
     // It neither answers nor leaves when its stdin ends, so it is killed.
     try expectFromScript("exec sleep 300\n", script_new, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"The session's process ended. Its stderr says more.\"}}\n");
+}
+
+test "PZZ-18 set_mode gives no more than the limit, and says why" {
+    const before = core.permission.current();
+    defer core.permission.setCurrent(before);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    core.permission.setCurrent(.ask);
+    try testing.expectEqualStrings("The mode of this session does not go above \"accept-edits\": a policy locks the command line.", (try setMode(arena, "full", .accept_edits, "a policy locks the command line")).?);
+    try testing.expectEqualStrings("There is no such mode. The modes are ask, accept-edits, full.", (try setMode(arena, "accept edits", .full, "")).?);
+    try testing.expectEqual(core.permission.Mode.ask, core.permission.current());
+    try testing.expect(try setMode(arena, "accept-edits", .accept_edits, "") == null);
+    try testing.expectEqual(core.permission.Mode.accept_edits, core.permission.current());
 }
 
 fn expectPrompt(params: []const u8, images: bool, want: []const u8) !void {

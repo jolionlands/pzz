@@ -1,7 +1,8 @@
 //! What pz sends to an ACP client (Agent Client Protocol, protocol version 1; `docs/acp-mode.md`
 //! names the schema it was written against).
 //!
-//! `Wire` writes the JSON-RPC envelopes. `Writer` turns the loop's events (`core.loop.ModeEv`)
+//! `Wire` writes the JSON-RPC envelopes. `Writer` asks the client before a call runs
+//! (`session/request_permission`, for `app/acp_permission.zig`) and turns the loop's events (`core.loop.ModeEv`)
 //! into `session/update` notifications: message and thought chunks, tool calls and their updates,
 //! and the context and cost of the session. It also keeps what the answer to `session/prompt`
 //! needs: how the last response stopped and what went wrong.
@@ -30,7 +31,9 @@ pub const StopReason = enum { end_turn, max_tokens, max_turn_requests, cancelled
 
 /// The start of the lines pz writes, which tell a reader in another process what a line is.
 pub const response_prefix = "{\"jsonrpc\":\"2.0\",\"id\":";
-pub const update_prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",";
+/// A request or a notification: its method comes before its id.
+pub const method_prefix = "{\"jsonrpc\":\"2.0\",\"method\":";
+pub const update_prefix = method_prefix ++ "\"session/update\",";
 
 /// The JSON-RPC messages of one output. `id` is always the JSON text of the request's own id.
 pub const Wire = struct {
@@ -55,7 +58,7 @@ pub const Wire = struct {
         try line.writer.print("{s}{s},\"error\":", .{ response_prefix, id });
         const Data = struct { sessionId: []const u8 };
         try std.json.Stringify.value(.{
-            .code = @intFromEnum(code),
+            .code = @backingInt(code),
             .message = text.bytes,
             .data = if (session_id) |sid| @as(?Data, .{ .sessionId = sid }) else null,
         }, .{ .emit_null_optional_fields = false }, &line.writer);
@@ -64,10 +67,25 @@ pub const Wire = struct {
     }
 
     pub fn update(self: Wire, sid: []const u8, value: anytype) !void {
+        try self.notify("session/update", .{ .sessionId = sid, .update = value });
+    }
+
+    pub fn notify(self: Wire, comptime method: []const u8, params: anytype) !void {
+        try self.call(null, method, params);
+    }
+
+    /// A request to the client. `id` is plain text.
+    pub fn request(self: Wire, id: []const u8, comptime method: []const u8, params: anytype) !void {
+        try self.call(id, method, params);
+    }
+
+    fn call(self: Wire, id: ?[]const u8, comptime method: []const u8, params: anytype) !void {
         var line: std.Io.Writer.Allocating = .init(self.alloc);
         defer line.deinit();
-        try line.writer.print("{s}\"params\":", .{update_prefix});
-        try std.json.Stringify.value(.{ .sessionId = sid, .update = value }, .{ .emit_null_optional_fields = false }, &line.writer);
+        try line.writer.writeAll(method_prefix ++ "\"" ++ method ++ "\",");
+        if (id) |text| try line.writer.print("\"id\":{f},", .{std.json.fmt(text, .{})});
+        try line.writer.writeAll("\"params\":");
+        try std.json.Stringify.value(params, .{ .emit_null_optional_fields = false }, &line.writer);
         try line.writer.writeAll("}\n");
         try self.send(line.written());
     }
@@ -93,6 +111,27 @@ fn validText(alloc: std.mem.Allocator, text: []const u8) !Text {
     if (std.unicode.utf8ValidateSlice(text)) return .{ .bytes = text, .owned = false };
     return .{ .bytes = try std.fmt.allocPrint(alloc, "{f}", .{std.unicode.fmtUtf8(text)}), .owned = true };
 }
+
+/// The answers a question offers. The tags are the `optionId` of the protocol.
+pub const Option = enum { @"allow-once", @"allow-session", reject };
+
+/// A `session/request_permission`.
+pub const Question = struct {
+    id: []const u8 = "",
+    /// The model's id of the call.
+    call_id: []const u8,
+    /// The title of a call that a script makes. The client has one of every other.
+    title: []const u8,
+    /// The question with the whole command or path.
+    text: []const u8,
+    /// The tool, its arguments and the file it changes, when the question is about the call
+    /// itself.
+    name: []const u8 = "",
+    args: ?[]const u8 = null,
+    path: ?[]const u8 = null,
+    /// The label of `allow-session`. Null leaves it out.
+    session_option: ?[]const u8 = null,
+};
 
 const TextBlock = struct { type: []const u8 = "text", text: []const u8 };
 const ImageBlock = struct { type: []const u8 = "image", data: []const u8, mimeType: []const u8 };
@@ -145,8 +184,10 @@ const Call = struct {
     raw: []u8,
     /// The id the client knows, which is used once in a session.
     id: []u8,
+    title: []u8,
 
     fn deinit(self: Call, alloc: std.mem.Allocator) void {
+        alloc.free(self.title);
         alloc.free(self.raw);
         alloc.free(self.id);
     }
@@ -154,6 +195,8 @@ const Call = struct {
 
 pub const Writer = struct {
     wire: Wire,
+    /// Tools ask from threads of their own while the turn goes on. Held for one message or event.
+    mu: std.Io.Mutex = .init,
     sid: []const u8,
     /// The session's working directory. The protocol wants every path absolute.
     cwd: []const u8,
@@ -211,11 +254,89 @@ pub const Writer = struct {
 
     /// After each `session/prompt`, before its answer: nothing may come after that one.
     pub fn end(self: *Writer) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
         try self.failOpenCalls();
         try self.reportUsage();
     }
 
+    /// Sends the question. False when the client does not know the call, and then nothing is sent.
+    pub fn ask(self: *Writer, question: Question) !bool {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        var arena_state = std.heap.ArenaAllocator.init(self.wire.alloc);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const index = self.asking(question.call_id) orelse return false;
+        const call = self.calls.items[index];
+        // A call that a script makes is asked about at the script's own call, which keeps its
+        // kind and its input.
+        const own = std.mem.eql(u8, call.raw, question.call_id);
+        const input = if (own) question.args else null;
+        const kind = kinds.get(question.name) orelse .other;
+        const content = [_]ToolContent{.{ .content = .{ .text = .{ .text = (try validText(arena, question.text)).bytes } } }};
+        const Choice = struct { optionId: Option, name: []const u8, kind: []const u8 };
+        var options: std.ArrayListUnmanaged(Choice) = .empty;
+        try options.append(arena, .{ .optionId = .@"allow-once", .name = "Allow once", .kind = "allow_once" });
+        if (question.session_option) |label| try options.append(arena, .{ .optionId = .@"allow-session", .name = label, .kind = "allow_always" });
+        try options.append(arena, .{ .optionId = .reject, .name = "Reject", .kind = "reject_once" });
+        try self.wire.request(question.id, "session/request_permission", .{
+            .sessionId = self.sid,
+            .toolCall = .{
+                .toolCallId = call.id,
+                .title = if (own) call.title else try cutTitle(arena, (try validText(arena, question.title)).bytes),
+                .kind = if (input != null) @as(?[]const u8, @tagName(kind)) else null,
+                .status = "pending",
+                .content = @as([]const ToolContent, &content),
+                .locations = if (input != null) if (question.path) |path| try self.location(arena, kind, path) else null else null,
+                .rawInput = if (input) |args| @as(?std.json.Value, try inputOf(arena, args)) else null,
+            },
+            .options = options.items,
+        });
+        return true;
+    }
+
+    /// The call may run now.
+    pub fn resumed(self: *Writer, call_id: []const u8) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        const index = self.asking(call_id) orelse return;
+        const call = self.calls.items[index];
+        try self.wire.update(self.sid, .{
+            .sessionUpdate = "tool_call_update",
+            .toolCallId = call.id,
+            .title = if (std.mem.eql(u8, call.raw, call_id)) null else @as(?[]const u8, call.title),
+            .status = "in_progress",
+        });
+    }
+
+    /// Tells the client that a question needs no answer any more.
+    pub fn withdraw(self: *Writer, id: []const u8) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        try self.wire.notify("$/cancel_request", .{ .requestId = id });
+    }
+
+    /// A line of a session that is not for the client (`app/acp.zig`).
+    pub fn aside(self: *Writer, line: []const u8) !void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
+        try self.wire.send(line);
+    }
+
+    /// The open call a question belongs to: the one the model made, or the one whose script makes
+    /// it.
+    fn asking(self: *const Writer, call_id: []const u8) ?usize {
+        var id = call_id;
+        while (true) {
+            if (self.find(id)) |index| return index;
+            id = id[0 .. std.mem.lastIndexOf(u8, id, core.loop.nested_mark) orelse return null];
+        }
+    }
+
     pub fn push(self: *Writer, ev: core.loop.ModeEv) anyerror!void {
+        self.mu.lockUncancelable(iog.get());
+        defer self.mu.unlock(iog.get());
         switch (ev) {
             .provider => |p| switch (p) {
                 .text => |text| try self.chunk(.agent_message_chunk, text),
@@ -294,28 +415,26 @@ pub const Writer = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
+        const input = try inputOf(arena, call.args);
+        const name = (try validText(arena, call.name)).bytes;
+        const kind = kinds.get(name) orelse .other;
+        const path = argument(input, &.{ "path", "file_path" });
+        const head = try title(arena, name, path orelse argument(input, &.{ "command", "cmd", "pattern", "query", "url" }));
+
         try self.calls.ensureUnusedCapacity(alloc, 1);
         const id = added: {
             const raw = try alloc.dupe(u8, call.id);
             errdefer alloc.free(raw);
+            const kept = try alloc.dupe(u8, head);
+            errdefer alloc.free(kept);
             const id = try self.newId(call.id);
-            self.calls.appendAssumeCapacity(.{ .raw = raw, .id = id });
+            self.calls.appendAssumeCapacity(.{ .raw = raw, .id = id, .title = kept });
             break :added id;
         };
-
-        // The arguments are the model's own text. They are written again from their value: text
-        // that holds a line break between two fields would end the message early.
-        const input = std.json.parseFromSliceLeaky(std.json.Value, arena, call.args, .{ .duplicate_field_behavior = .use_last }) catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => std.json.Value{ .string = (try validText(arena, call.args)).bytes },
-        };
-        const name = (try validText(arena, call.name)).bytes;
-        const kind = kinds.get(name) orelse .other;
-        const path = argument(input, &.{ "path", "file_path" });
         try self.wire.update(self.sid, .{
             .sessionUpdate = "tool_call",
             .toolCallId = id,
-            .title = try title(arena, name, path orelse argument(input, &.{ "command", "cmd", "pattern", "query", "url" })),
+            .title = head,
             .name = name,
             .kind = @tagName(kind),
             .status = "pending",
@@ -408,6 +527,15 @@ pub const Writer = struct {
     }
 };
 
+/// The arguments are the model's own text. They are written again from their value: text that holds
+/// a line break between two fields would end the message early.
+fn inputOf(arena: std.mem.Allocator, args: []const u8) !std.json.Value {
+    return std.json.parseFromSliceLeaky(std.json.Value, arena, args, .{ .duplicate_field_behavior = .use_last }) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => .{ .string = (try validText(arena, args)).bytes },
+    };
+}
+
 /// The first of `names` the arguments hold as a text.
 fn argument(input: std.json.Value, names: []const []const u8) ?[]const u8 {
     if (input != .object) return null;
@@ -420,12 +548,18 @@ fn argument(input: std.json.Value, names: []const []const u8) ?[]const u8 {
 
 /// The tool and the first line of what it works on.
 fn title(arena: std.mem.Allocator, name: []const u8, subject: ?[]const u8) ![]const u8 {
-    const all = std.mem.trim(u8, subject orelse "", " \t\r\n");
-    const line = all[0 .. std.mem.indexOfAny(u8, all, "\r\n") orelse all.len];
+    const line = try cutTitle(arena, subject orelse "");
     if (line.len == 0) return if (name.len == 0) "tool" else name;
+    return std.fmt.allocPrint(arena, "{s}: {s}", .{ name, line });
+}
+
+/// The first line, and a mark when that is not all.
+fn cutTitle(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    const all = std.mem.trim(u8, text, " \t\r\n");
+    const line = all[0 .. std.mem.indexOfAny(u8, all, "\r\n") orelse all.len];
     var cut = @min(line.len, max_title);
     while (cut < line.len and cut > 0 and line[cut] & 0xC0 == 0x80) cut -= 1;
-    return std.fmt.allocPrint(arena, "{s}: {s}{s}", .{ name, line[0..cut], if (cut < all.len) "…" else "" });
+    return std.fmt.allocPrint(arena, "{s}{s}", .{ line[0..cut], if (cut < all.len) "…" else "" });
 }
 
 // ---------------------------------------------------------------------------
@@ -624,6 +758,12 @@ fn mapEvents(alloc: std.mem.Allocator) !void {
         .{ .err = "no" },
     };
     for (events) |ev| writer.push(.{ .provider = ev }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
+    for ([_][]const u8{ "t", "t/nested-1" }) |call_id| {
+        const sent = writer.ask(.{ .id = "s1#1", .call_id = call_id, .title = "a\xff", .text = "b\xff", .name = "read", .args = "{}", .path = "a", .session_option = "c" }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
+        try testing.expect(sent);
+        writer.resumed(call_id) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
+    }
+    writer.withdraw("s1#1") catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
     writer.end() catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
 }
 
