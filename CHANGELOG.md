@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### pz in your editor
+
+- `pz --mode acp` makes pz an agent of the Agent Client Protocol (version 1), which editors such as Zed speak. You get the model's words and thoughts, each tool call with its result, and the context and cost of the session.
+- Each session works in the folder the editor names, with that folder's settings, and several can work at once. Cancel stops the model and its tools, and so does closing the editor.
+- Not yet: asking the editor for permission, opening an old session from the editor, and the MCP servers the editor names. See `docs/acp-mode.md`.
+
 ### Models of agents
 
 - An agent without a model of its own runs on the model of your session. It used to take the default of the settings, also after `/model`, and in a workflow the `medium` tier.
