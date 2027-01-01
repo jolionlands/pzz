@@ -1,71 +1,83 @@
-# Permission modes (PZZ-13)
+# Permission modes
 
-A Pi-profile run (`--native` off, a Pi profile selected) decides for itself which tool
-calls it may make: pz reads Pi's own settings and asks nothing. That is convenient and it
-is not the shape every operator wants, so a run carries a **permission mode**.
+A permission mode says what pz asks you about before it does it. There are three.
 
-## The three modes
-
-| mode | flag / setting value | what happens |
+| Mode | Flag and setting value | What happens |
 | --- | --- | --- |
-| `full` | `--permission-mode full` (default) | every call runs. This is what pz always did; a run that names no mode is byte-for-byte the old behaviour. |
-| `accept edits` | `--permission-mode accept-edits` | a pz `edit` or `write` runs when its **resolved** path stays inside the working folder. Every other call that can change something — `bash`, `web`, `apply_patch`, `agent`, … — is asked first. |
-| `ask` | `--permission-mode ask` | every call that is not a read is asked first. |
+| full | `full` (the default) | pz asks nothing of its own. A run that names no mode does exactly what it did before there were modes. |
+| accept edits | `accept-edits` | pz's own `edit` and `write` run when the file is inside the working folder. Every other call that is not a known read is asked about first. |
+| ask | `ask` | Every call that is not a known read is asked about first. |
 
-Reads are never asked in any mode: `read`, `grep`, `find`, `ls`, `todo_read`,
-`tool_search` and `ask` are free.
+```sh
+pz --permission-mode accept-edits
+```
 
-## The resolved path
+```json
+{ "permissionMode": "ask" }
+```
 
-"Inside the working folder" is judged on the path the tool would actually open, after
-Pi's resolve (relative paths, `~`, `@file`, file URLs) — not on the model's spelling.
-A path that leaves the folder through a link resolves out of the folder too, so a
-symlink inside the working folder that points at `/elsewhere` is **outside** it and is
-asked for, even in `accept edits`. A sibling directory whose name only shares the
-folder's prefix (`/work` vs `/workx`) is outside as well.
+Any other value stops pz with an error that names the three.
 
-## Children never gain rights
+## Which value counts
 
-The mode is a capability. A child agent (`agent` tool, subagents, codemode children)
-inherits the parent's mode and can only keep or lower it: a child asked for `full`
-under an `ask` parent runs as `ask`. `permission.childMode` is the one place that
-decides it.
+The flag wins. Without it, the mode is the `permissionMode` of your own settings
+file (`~/.pz/settings.json`), and `full` when that names none.
 
-## No person to ask
+A project's `.pz/settings.json` can lower that mode and cannot raise it: a
+repository you check out does not get to give itself more rights. A value above
+yours is not used, and pz says so on stderr. A file you name with `--config` is
+your choice, so what it says counts.
 
-`ask` and `accept edits` ask through the run's approver (the same approval prompt the
-native path uses). In a headless run — `--print`, JSON mode, RPC — there is no person,
-so the question is a refusal: the call is not made and the model reads a tool error
-that names the mode and the reason, and may continue without the call.
+The mode is not part of a session. Resuming or forking one takes the mode of the
+run that opens it.
 
-## Where it is
+## What is never asked about
 
-- `src/core/permission.zig` — the mode, the order, `childMode` and `Policy.forChild`, the resolved-path check
-  and the refusal text.
-- `src/core/loop.zig` — `Opts.permission` and the check in `noteApproval`. `full`
-  returns before any of it, so the default path is unchanged.
+`read`, `grep`, `find`, `ls`, `tool_search`, `skill`, `ask`, the run's own todo
+list, and the tools that only look at what the run already has: `bg_wait`,
+`recall`, `get_search_content`, and the `list` action of `subagent`.
 
-## Status
+Everything else is asked about: shell commands, `apply_patch`, the web tools,
+starting agents and workflows, MCP and hub tools, and any tool pz does not know. An MCP
+server's own word that a tool only reads does not change that. An MCP tool nobody
+has approved yet is asked about a second time, by the [MCP approval](mcp.md).
 
-The policy, the resolved-path rule, the child rule and the refusal text are implemented
-and unit-tested (`PZZ-13 …` tests, `zig build test -Dtest-filter=PZZ-13`).
+A `codemode` script is not asked about as a whole. Each tool it calls is.
 
-The `--permission-mode` flag and the `permissionMode` settings key are in place
-(PZZ-21): the flag is parsed in `src/app/args.zig` (`args.parse`, tested by
-`PZZ-21 --permission-mode takes ask, accept-edits and full, and refuses the rest`),
-the setting is read and validated by `permission.parseSetting` in `src/app/config.zig`
-(tested by `PZZ-21 permissionMode setting defaults to full, parses, and refuses bad
-values`), and `core.permission.effective` picks the flag, then the setting, then the
-`full` default.
+## The working folder
 
-What a run still carries is `full`: the runtime does not build `loop.Opts.permission`
-from the flag and the setting yet (`loop.permissionPolicy` is the helper it calls), and
-the footer indicator and the mode-switch key are not wired. Those are the next steps,
-each on its own:
+The working folder is the directory pz works in, not the repository around it.
+Started in `repo/sub`, pz asks before it writes `repo/other/x.txt`.
 
-1. build `loop.Opts.permission` from the config's `permission_flag`/`permission_mode`
-   and the run's location at the places the runtime starts a Pi turn;
-2. judge an `edit`/`write` in the loop on the path after Pi's resolve
-   (`permission.staysInside`), not on the model's spelling;
-3. show the mode in the footer and switch it with the footer key
-   (`permission.cycle`).
+A file counts as inside by where it really is. pz follows every link on the way,
+so a link that leads out of the folder is outside. So is a link whose target
+does not exist. A new file is judged by the nearest folder above it that exists.
+
+pz judges the file just before it opens it. A program that swaps a folder for a
+link in that moment is not caught.
+
+## The question
+
+Approve or Deny. Approve is for that one call: the same command asks again.
+Several calls at once are asked about one after the other. When you deny one, the
+model reads that you did, and goes on.
+
+In `--mode rpc` with a Pi profile the client gets the question as an
+`extension_ui_request` (see [RPC mode](rpc-mode.md)).
+
+Print mode, JSON mode, native RPC mode and agents have nobody to ask. The call is refused, and
+the model reads the mode and the reason.
+
+## Agents
+
+An agent that pz starts works in the mode its parent has at that moment, and
+nothing it reads or is sent raises it. It has nobody to ask, so under `ask` it can only read.
+
+## With `--native`
+
+`full` leaves the approvals of native pz as they are. Under `ask` and
+`accept-edits` the mode decides in their place.
+
+## Not there yet
+
+The footer does not show the mode, and no key changes it while pz runs.
