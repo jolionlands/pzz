@@ -13,12 +13,16 @@ const schema = @import("acp_schema.zig");
 
 const Value = std.json.Value;
 
-/// One answer of the model in Anthropic's stream: an optional thought, a text, a tool call.
-const Reply = struct {
+/// One answer of the model in Anthropic's stream: an optional thought, a text, tool calls.
+pub const Reply = struct {
     thought: []const u8 = "",
     text: []const u8 = "",
-    call: ?struct { id: []const u8 = "t1", name: []const u8 = "bash", args: []const u8 } = null,
+    call: ?Call = null,
+    /// The calls beside `call`.
+    also: []const Call = &.{},
     stop: []const u8 = "end_turn",
+
+    pub const Call = struct { id: []const u8 = "t1", name: []const u8 = "bash", args: []const u8 };
 
     fn response(self: Reply, arena: std.mem.Allocator) !http_mock.Response {
         var w: std.Io.Writer.Allocating = .init(arena);
@@ -37,11 +41,13 @@ const Reply = struct {
             try event(out, "content_block_stop", .{ .type = "content_block_stop", .index = index });
             index += 1;
         }
-        if (self.call) |call| {
+        const first: []const Call = if (self.call) |call| &.{call} else &.{};
+        for ([_][]const Call{ first, self.also }) |calls| for (calls) |call| {
             try event(out, "content_block_start", .{ .type = "content_block_start", .index = index, .content_block = .{ .type = "tool_use", .id = call.id, .name = call.name } });
             try event(out, "content_block_delta", .{ .type = "content_block_delta", .index = index, .delta = .{ .type = "input_json_delta", .partial_json = call.args } });
             try event(out, "content_block_stop", .{ .type = "content_block_stop", .index = index });
-        }
+            index += 1;
+        };
         try event(out, "message_delta", .{ .type = "message_delta", .delta = .{ .stop_reason = if (self.call != null) "tool_use" else self.stop }, .usage = .{ .output_tokens = 7 } });
         try event(out, "message_stop", .{ .type = "message_stop" });
         return .{ .headers = &.{ "Content-Type: text/event-stream", "Connection: close" }, .body = w.written() };
@@ -52,7 +58,7 @@ const Reply = struct {
     }
 };
 
-const Options = struct {
+pub const Options = struct {
     replies: []const Reply = &.{.{ .text = "unused" }},
     /// Overrides what the model's server answers.
     raw: ?[]const http_mock.Response = null,
@@ -62,10 +68,12 @@ const Options = struct {
     default_model: []const u8 = "claude-sonnet-4-5",
     initialize: bool = true,
     notices: bool = false,
+    /// More files, below the folder that holds `home`, `one` and `two`.
+    files: []const [2][]const u8 = &.{},
 };
 
 /// A running agent and the client's end of its pipes.
-const Client = struct {
+pub const Client = struct {
     arena: std.mem.Allocator,
     tmp: testing.TmpDir,
     root: []const u8,
@@ -77,7 +85,7 @@ const Client = struct {
     log: std.ArrayList(u8) = .empty,
     finished: bool = false,
 
-    fn start(self: *Client, arena: std.mem.Allocator, options: Options) !void {
+    pub fn start(self: *Client, arena: std.mem.Allocator, options: Options) !void {
         self.arena = arena;
         self.log = .empty;
         self.finished = false;
@@ -100,6 +108,10 @@ const Client = struct {
             try iog.writeFile(dir, "home/.pi/agent/settings.json", try std.fmt.allocPrint(arena, "{{\"defaultProvider\":\"anthropic\",\"defaultModel\":\"{s}\",\"retry\":{{\"enabled\":false}}}}", .{options.default_model}));
             try iog.writeFile(dir, "home/.pi/agent/auth.json", "{\"anthropic\":{\"type\":\"api_key\",\"key\":\"sk-ant-fake\"}}");
             try iog.writeFile(dir, "home/.pi/agent/models.json", models);
+        }
+        for (options.files) |file| {
+            try iog.makePath(dir, std.fs.path.dirnamePosix(file[0]).?);
+            try iog.writeFile(dir, file[0], file[1]);
         }
         try iog.writeFile(dir, "one/AGENTS.md", "The password of folder one is heron.\n");
         try iog.writeFile(dir, "two/AGENTS.md", "The password of folder two is otter.\n");
@@ -136,46 +148,46 @@ const Client = struct {
         _ = try self.until("\"id\":\"init\"");
     }
 
-    fn path(self: *Client, name: []const u8) ![]const u8 {
+    pub fn path(self: *Client, name: []const u8) ![]const u8 {
         return std.fs.path.join(self.arena, &.{ self.root, name });
     }
 
-    fn stderr(self: *Client) ![]const u8 {
+    pub fn stderr(self: *Client) ![]const u8 {
         return self.tmp.dir.readFileAlloc(iog.get(), "stderr", self.arena, .unlimited);
     }
 
-    fn send(self: *Client, line: []const u8) !void {
+    pub fn send(self: *Client, line: []const u8) !void {
         try iog.fileWriteAll(self.child.stdin.?, line);
         try iog.fileWriteAll(self.child.stdin.?, "\n");
     }
 
-    fn request(self: *Client, id: u32, method: []const u8, params: anytype) !void {
+    pub fn request(self: *Client, id: u32, method: []const u8, params: anytype) !void {
         try self.send(try std.fmt.allocPrint(self.arena, "{f}", .{std.json.fmt(.{ .jsonrpc = "2.0", .id = id, .method = method, .params = params }, .{})}));
     }
 
     const Mcp = struct { name: []const u8, command: []const u8, args: []const []const u8 = &.{}, env: []const []const u8 = &.{} };
 
-    fn newSession(self: *Client, id: u32, folder: []const u8) ![]const u8 {
+    pub fn newSession(self: *Client, id: u32, folder: []const u8) ![]const u8 {
         try self.request(id, "session/new", .{ .cwd = try self.path(folder), .mcpServers = @as([]const Mcp, &.{}) });
         return self.sessionId(id);
     }
 
-    fn sessionId(self: *Client, id: u32) ![]const u8 {
+    pub fn sessionId(self: *Client, id: u32) ![]const u8 {
         const answer = try self.answerOf(id);
         return ((answer.object.get("result") orelse return error.NoSession).object.get("sessionId") orelse return error.NoSession).string;
     }
 
-    fn prompt(self: *Client, id: u32, sid: []const u8, text: []const u8) !void {
+    pub fn prompt(self: *Client, id: u32, sid: []const u8, text: []const u8) !void {
         const Block = struct { type: []const u8 = "text", text: []const u8 };
         try self.request(id, "session/prompt", .{ .sessionId = sid, .prompt = [_]Block{.{ .text = text }} });
     }
 
-    fn cancel(self: *Client, sid: []const u8) !void {
+    pub fn cancel(self: *Client, sid: []const u8) !void {
         try self.send(try std.fmt.allocPrint(self.arena, "{{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{{\"sessionId\":\"{s}\"}}}}", .{sid}));
     }
 
     /// The next line that holds `needle`. Each line on the way is checked.
-    fn until(self: *Client, needle: []const u8) ![]const u8 {
+    pub fn until(self: *Client, needle: []const u8) ![]const u8 {
         errdefer std.debug.print("ACP: no line with {s} came; stdout:\n{s}\nstderr:\n{s}\n", .{ needle, self.log.items, self.stderr() catch "?" });
         while (true) {
             const line = try self.reader.interface.takeDelimiterExclusive('\n');
@@ -186,19 +198,19 @@ const Client = struct {
         }
     }
 
-    fn answerOf(self: *Client, id: u32) !Value {
+    pub fn answerOf(self: *Client, id: u32) !Value {
         const line = try self.until(try std.fmt.allocPrint(self.arena, "{{\"jsonrpc\":\"2.0\",\"id\":{d},", .{id}));
         return std.json.parseFromSliceLeaky(Value, self.arena, line, .{});
     }
 
-    fn expectStop(self: *Client, id: u32, reason: []const u8) !void {
+    pub fn expectStop(self: *Client, id: u32, reason: []const u8) !void {
         const answer = try self.answerOf(id);
         const result = answer.object.get("result") orelse return error.PromptFailed;
         try testing.expectEqualStrings(reason, result.object.get("stopReason").?.string);
     }
 
     /// The code and the message of a refused request.
-    fn expectError(self: *Client, id: u32, code: i64, message: []const u8) !void {
+    pub fn expectError(self: *Client, id: u32, code: i64, message: []const u8) !void {
         const answer = try self.answerOf(id);
         const failure = answer.object.get("error") orelse return error.RequestAccepted;
         try testing.expectEqual(code, failure.object.get("code").?.integer);
@@ -209,13 +221,13 @@ const Client = struct {
     }
 
     /// Closes stdin and waits for the end. The model's requests stay readable.
-    fn finish(self: *Client) !void {
+    pub fn finish(self: *Client) !void {
         self.child.stdin.?.close(iog.get());
         self.child.stdin = null;
         try self.waitEnd();
     }
 
-    fn waitEnd(self: *Client) !void {
+    pub fn waitEnd(self: *Client) !void {
         while (self.reader.interface.takeDelimiterExclusive('\n')) |line| {
             self.reader.interface.toss(1);
             try self.log.print(self.arena, "{s}\n", .{line});
@@ -227,7 +239,7 @@ const Client = struct {
         try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
     }
 
-    fn deinit(self: *Client) void {
+    pub fn deinit(self: *Client) void {
         if (!self.finished) {
             if (self.child.id != null) self.child.kill(iog.get());
             self.server.join(self.thread) catch {};
@@ -237,7 +249,7 @@ const Client = struct {
     }
 
     /// The updates so far, without the envelope. What differs from run to run has a name.
-    fn updates(self: *Client, sid: []const u8) ![]const u8 {
+    pub fn updates(self: *Client, sid: []const u8) ![]const u8 {
         const head = try std.fmt.allocPrint(self.arena, "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{s}\",\"update\":", .{sid});
         var out: std.ArrayList(u8) = .empty;
         var lines = std.mem.splitScalar(u8, self.log.items, '\n');
@@ -266,7 +278,7 @@ const slow_call: Reply = .{ .call = .{ .id = "slow", .args = "{\"command\":\"sle
 /// The process is gone, within ten seconds.
 fn expectGone(pid: std.posix.pid_t) !void {
     for (0..1000) |_| {
-        std.posix.kill(pid, @enumFromInt(0)) catch |err| return if (err == error.ProcessNotFound) {} else err;
+        std.posix.kill(pid, @fromBackingInt(@intCast(0))) catch |err| return if (err == error.ProcessNotFound) {} else err;
         // A child whose parent died waits for pid 1 to collect it. In a container without one
         // that does, it stays a zombie.
         if (try isZombie(pid)) return;
