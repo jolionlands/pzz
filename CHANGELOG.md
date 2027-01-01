@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Permission modes
 
 - `--permission-mode` and the `permissionMode` setting say what pz asks you about before it does it: `ask` (every command and edit), `accept-edits` (edits inside the working folder run) or `full`. `full` is the default, and nothing changes for a run that names no mode.
+- `accept-edits` still asks before an edit below `.git`, `.pz` or `.pi`, or in the Pi profile in use: git and pz run what they find there later, without a question.
 - The footer names the mode, and Alt+A switches it, also while a turn runs. It counts from the next tool call.
 - A project's settings can lower your mode and not raise it. Nor does going to another project raise a mode you lowered with the key.
 - An agent works in the mode of the session that starts it. Where nobody can answer, in print mode, in JSON mode and in agents, the call is refused and the model reads why.

@@ -5,7 +5,7 @@ A permission mode says what pz asks you about before it does it. There are three
 | Mode | Flag and setting value | What happens |
 | --- | --- | --- |
 | full | `full` (the default) | pz asks nothing of its own. A run that names no mode does exactly what it did before there were modes. |
-| accept edits | `accept-edits` | pz's own `edit` and `write` run when the file is inside the working folder. Every other call that is not a known read is asked about first. |
+| accept edits | `accept-edits` | pz's own `edit` and `write` run when the file is inside the working folder, except in [folders whose files act later](#files-that-act-later). Every other call that is not a known read is asked about first. |
 | ask | `ask` | Every call that is not a known read is asked about first. |
 
 ```sh
@@ -78,6 +78,20 @@ does not exist. A new file is judged by the nearest folder above it that exists.
 
 pz judges the file just before it opens it. A program that swaps a folder for a
 link in that moment is not caught.
+
+## Files that act later
+
+`accept edits` still asks before it writes a file below `.git`, `.pz` or `.pi`,
+or in the Pi profile pz runs with, anywhere in the working folder. Git runs the
+hooks and the commands it finds in `.git`, and pz reads its settings, agents and
+prompts from the others. An edit there would do later what the mode asks about
+now, and nobody would be asked then.
+
+Here too the place the file really has counts, so a link into `.git` does not help.
+Upper and lower case make no difference, because many file systems make none.
+Other files you run yourself, such as a `Makefile` or a CI workflow, are
+not asked about. When you start pz inside one of these folders, its files are the
+work and run like any other edit.
 
 ## The question
 

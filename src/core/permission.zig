@@ -156,6 +156,8 @@ pub const Policy = struct {
     /// The run follows the mode of the session, which a key can change while
     /// the run works. `mode` is then the one it started with.
     live: bool = false,
+    /// The folder of the Pi profile the run uses, which can have any name.
+    profile_dir: ?[]const u8 = null,
 
     /// The policy one call is judged by. Take it once per call, so the question
     /// and the refusal name the mode that asked.
@@ -171,18 +173,32 @@ pub const Policy = struct {
         return self.mode == .ask or !self.inFolder(alloc, args);
     }
 
-    /// An edit or write of a file inside the working folder.
+    /// An edit or write of a file inside the working folder that does nothing by
+    /// itself later.
     fn inFolder(self: Policy, alloc: std.mem.Allocator, args: tools.Call.Args) bool {
+        const root = self.root orelse return false;
+        const path = editedPath(args) orelse return false;
+        return staysInside(alloc, root, path) and !actsLater(alloc, root, self.profile_dir, path);
+    }
+
+    /// Whether the file is inside the folder and asked about all the same.
+    fn isKept(self: Policy, alloc: std.mem.Allocator, args: tools.Call.Args) bool {
         const root = self.root orelse return false;
         return staysInside(alloc, root, editedPath(args) orelse return false);
     }
 
     /// Why the call needs an answer, for the person who gives it.
     pub fn questionAlloc(self: Policy, alloc: std.mem.Allocator, args: tools.Call.Args, summary: []const u8) ![]u8 {
-        const outside = self.mode == .accept_edits and editedPath(args) != null;
+        const edit = self.mode == .accept_edits and editedPath(args) != null;
+        const kept = edit and self.isKept(alloc, args);
         return std.fmt.allocPrint(alloc, "Run {s}? {s}The permission mode is \"{s}\".", .{
             summary,
-            if (outside) "The file is not inside the working folder. " else "",
+            if (kept)
+                "The file belongs to git or to pz's own settings, where it can run commands later. "
+            else if (edit)
+                "The file is not inside the working folder. "
+            else
+                "",
             label(self.mode),
         });
     }
@@ -217,22 +233,63 @@ pub fn deniedText(alloc: std.mem.Allocator, mode: Mode, summary: []const u8) ![]
 /// followed. A file that does not exist yet is judged by the nearest folder
 /// above it that does. Anything that cannot be settled is not inside.
 pub fn staysInside(alloc: std.mem.Allocator, root: []const u8, path: []const u8) bool {
-    if (path.len == 0 or !isPlain(path, builtin.os.tag == .windows)) return false;
-    const full = std.fs.path.resolve(alloc, &.{ root, path }) catch return false;
+    alloc.free(realInside(alloc, root, path) orelse return false);
+    return true;
+}
+
+/// The path of such a file with every link on the way followed, or null when it
+/// is not inside. The caller owns it.
+fn realInside(alloc: std.mem.Allocator, root: []const u8, path: []const u8) ?[]u8 {
+    if (path.len == 0 or !isPlain(path, builtin.os.tag == .windows)) return null;
+    const full = std.fs.path.resolve(alloc, &.{ root, path }) catch return null;
     defer alloc.free(full);
-    const real_root = iog.realpathAlloc(alloc, iog.cwd(), root) catch return false;
+    const real_root = iog.realpathAlloc(alloc, iog.cwd(), root) catch return null;
     defer alloc.free(real_root);
     var at: []const u8 = full;
     while (true) {
         if (iog.realpathAlloc(alloc, iog.cwd(), at)) |real| {
             defer alloc.free(real);
-            return within(real_root, real, builtin.os.tag == .windows);
-        } else |err| if (err != error.FileNotFound) return false;
+            if (!within(real_root, real, builtin.os.tag == .windows)) return null;
+            // What is not there yet has no links: its names follow as they are.
+            return std.fs.path.join(alloc, &.{ real, full[at.len..] }) catch null;
+        } else |err| if (err != error.FileNotFound) return null;
         // Something is here and leads nowhere: a link without a target, which
         // a write would create wherever it points.
-        if (iog.cwd().statFile(iog.get(), at, .{ .follow_symlinks = false })) |_| return false else |err| if (err != error.FileNotFound) return false;
-        at = std.fs.path.dirname(at) orelse return false;
+        if (iog.cwd().statFile(iog.get(), at, .{ .follow_symlinks = false })) |_| return null else |err| if (err != error.FileNotFound) return null;
+        at = std.fs.path.dirname(at) orelse return null;
     }
+}
+
+/// The folders whose files act later without another question: git runs its
+/// hooks and the commands of its config, and pz reads the settings, agents and
+/// prompts of `.pz` and `.pi`. A `.git` can be a file that names the folder.
+const acting_names = [_][]const u8{ ".git", ".pz", ".pi" };
+
+/// Whether a file inside `root` lies in such a folder, at any depth, by where it
+/// really is, or in the profile pz runs with.
+fn actsLater(alloc: std.mem.Allocator, root: []const u8, profile_dir: ?[]const u8, path: []const u8) bool {
+    const windows = builtin.os.tag == .windows;
+    const real = realInside(alloc, root, path) orelse return true;
+    defer alloc.free(real);
+    const real_root = iog.realpathAlloc(alloc, iog.cwd(), root) catch return true;
+    defer alloc.free(real_root);
+    if (namesActing(real[@min(real_root.len, real.len)..], windows)) return true;
+    const profile = iog.realpathAlloc(alloc, iog.cwd(), profile_dir orelse return false) catch return false;
+    defer alloc.free(profile);
+    // A person who works in the profile itself knows what they edit.
+    return within(profile, real, windows) and !within(profile, real_root, windows);
+}
+
+/// Case never counts. `.GIT` is `.git` on Windows and on most Macs, a mounted
+/// drive can do the same on Linux, and where it is a name of its own one
+/// question more does no harm. Windows drops dots and spaces at the end.
+fn namesActing(below: []const u8, windows: bool) bool {
+    var parts = std.mem.tokenizeAny(u8, below, if (windows) "/\\" else "/");
+    while (parts.next()) |part| {
+        const name_ = if (windows) std.mem.trimEnd(u8, part, ". ") else part;
+        for (acting_names) |acting| if (std.ascii.eqlIgnoreCase(name_, acting)) return true;
+    }
+    return false;
 }
 
 /// A path whose text says where it leads. `..` behind a link leads elsewhere
@@ -469,6 +526,66 @@ test "PZZ-22 a path is inside the folder by where it leads" {
     defer a.free(sibling);
     try std.testing.expect(!staysInside(a, root, sibling));
     try std.testing.expect(!staysInside(a, "/no/such/folder/pz", "a.txt"));
+}
+
+test "PZZ-23 accept edits still asks about the files of git and of pz's own settings" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work/.git/hooks", "work/src", "work/my-profile", "work/vendor/lib", "work/tree" }) |dir| try iog.makePath(tmp.dir, dir);
+    // A linked worktree: `.git` is a file there.
+    try iog.writeFile(tmp.dir, "work/tree/.git", "gitdir: ../.git/worktrees/tree\n");
+    const links = builtin.os.tag != .windows; // a link needs a privilege there
+    if (links) {
+        try tmp.dir.symLink(iog.get(), ".git", "work/alias", .{ .is_directory = true });
+        try tmp.dir.symLink(iog.get(), "../.git/config", "work/src/plain.txt", .{});
+        try iog.writeFile(tmp.dir, "work/.git/config", "");
+    }
+    const root = try iog.realpathAlloc(a, tmp.dir, "work");
+    defer a.free(root);
+    const profile = try iog.realpathAlloc(a, tmp.dir, "work/my-profile");
+    defer a.free(profile);
+    const policy: Policy = .{ .mode = .accept_edits, .root = root, .profile_dir = profile };
+    for ([_]struct { path: []const u8, asked: bool, link: bool = false }{
+        .{ .path = ".git/hooks/pre-commit", .asked = true },
+        .{ .path = ".git/config", .asked = true },
+        .{ .path = ".GIT/config", .asked = true },
+        .{ .path = "vendor/lib/.git/hooks/post-merge", .asked = true },
+        .{ .path = "tree/.git", .asked = true },
+        .{ .path = ".pz/settings.json", .asked = true },
+        .{ .path = ".Pz/new/er.json", .asked = true },
+        .{ .path = "src/.pi/agents/a.md", .asked = true },
+        .{ .path = "my-profile/settings.json", .asked = true },
+        .{ .path = "alias/hooks/pre-push", .asked = true, .link = true },
+        .{ .path = "src/plain.txt", .asked = true, .link = true },
+        // Only those, not what looks like them.
+        .{ .path = "src/a.zig", .asked = false },
+        .{ .path = ".github/workflows/ci.yml", .asked = false },
+        .{ .path = ".gitignore", .asked = false },
+        .{ .path = "a.git/x", .asked = false },
+        .{ .path = ".pzx/x", .asked = false },
+        .{ .path = "pi/x", .asked = false },
+        .{ .path = "my-profiles/x", .asked = false },
+        .{ .path = ".agents/a.md", .asked = false },
+    }) |case| {
+        if (case.link and !links) continue;
+        errdefer std.debug.print("{s}\n", .{case.path});
+        const args: tools.Call.Args = .{ .write = .{ .path = case.path, .content = "x" } };
+        try std.testing.expectEqual(case.asked, policy.asks(a, args));
+        try std.testing.expect(!(Policy{ .mode = .full, .root = root, .profile_dir = profile }).asks(a, args));
+        const question = try policy.questionAlloc(a, args, "write x");
+        defer a.free(question);
+        if (case.asked) try std.testing.expectEqualStrings("Run write x? The file belongs to git or to pz's own settings, where it can run commands later. The permission mode is \"accept edits\".", question);
+    }
+    // Started inside such a folder, pz works on it: the names above do not count.
+    const inner = try std.fs.path.join(a, &.{ root, ".git" });
+    defer a.free(inner);
+    const write: tools.Call.Args = .{ .write = .{ .path = "description", .content = "x" } };
+    try std.testing.expect(!(Policy{ .mode = .accept_edits, .root = inner }).asks(a, write));
+    try std.testing.expect(!(Policy{ .mode = .accept_edits, .root = profile, .profile_dir = profile }).asks(a, write));
+    // The names Windows takes for the same.
+    for ([_][]const u8{ "\\.git.\\hooks\\x", "\\a\\.GIT \\x", "/.pi/x" }) |below| try std.testing.expect(namesActing(below, true));
+    try std.testing.expect(!namesActing("/.git./x", false));
 }
 
 test "PZZ-22 a link out of the folder is outside, whether its target exists or not" {

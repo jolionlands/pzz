@@ -197,6 +197,9 @@ test "PZZ-22 the question shows the whole command and the file that is really op
     folder.mode = .accept_edits;
     _ = try folder.run("write", "{\"path\":\"./out/../../other/b.txt\",\"content\":\"b\"}");
     try person.expectAsked(try std.fmt.allocPrint(arena, "Run write {s}/other/b.txt? The file is not inside the working folder. The permission mode is \"accept edits\".\n", .{std.fs.path.dirname(folder.cwd).?}));
+    _ = try folder.run("write", "{\"path\":\".git/hooks/pre-commit\",\"content\":\"b\"}");
+    try person.expectAsked(try std.fmt.allocPrint(arena, "Run write {s}/.git/hooks/pre-commit? The file belongs to git or to pz's own settings, where it can run commands later. The permission mode is \"accept edits\".\n", .{folder.cwd}));
+    try testing.expect(!folder.exists("repo/sub/.git"));
     // A yes is for one call: the same command asks again.
     person.yes = true;
     for (0..2) |_| {
