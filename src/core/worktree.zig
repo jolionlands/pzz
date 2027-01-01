@@ -845,7 +845,6 @@ pub fn fork(host: *Host, repo: *const Repo, name: []const u8) Error!Child {
     host.forget();
     const base = (try headOf(host, repo.top)) orelse return error.NoHead;
     errdefer host.alloc.free(base);
-    const parent_dirty = try parentChangedPaths(host, repo);
     const path = try repo.path(host.alloc, name);
     defer host.alloc.free(path);
     const entries = try list(host, repo);
@@ -855,7 +854,9 @@ pub fn fork(host: *Host, repo: *const Repo, name: []const u8) Error!Child {
     const branch = try repo.branch(host.alloc, name);
     defer host.alloc.free(branch);
     if (try branchExists(host, repo, branch)) return error.Exists;
-    try gitExpected(host, repo.top, &.{ "worktree", "add", "-b", branch, path, "HEAD" });
+    const parent_dirty = try parentChangedPaths(host, repo);
+    // From the commit that is reported, also when HEAD moves meanwhile.
+    try gitExpected(host, repo.top, &.{ "worktree", "add", "-b", branch, path, base });
     const after = try list(host, repo);
     defer freeEntries(host.alloc, after);
     const entry = findEntry(after, name) orelse {
@@ -907,17 +908,22 @@ fn lessThanString(_: void, a: []u8, b: []u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
 
-/// The commits `base..HEAD` and the files the child changed in its worktree:
-/// committed and uncommitted tracked paths, plus untracked files. The caller
-/// frees the lists with `Status.deinit`.
-pub fn childStatus(host: *Host, child: *const Child) Error!Status {
+/// The commits the child made since `base`, on its branch or wherever its HEAD
+/// is, and the files it changed in its worktree: committed and uncommitted
+/// tracked paths, plus untracked files. The caller frees the lists with
+/// `Status.deinit`.
+pub fn childStatus(host: *Host, repo: *const Repo, child: *const Child) Error!Status {
     host.forget();
     var out: Status = .{};
     errdefer out.deinit(host.alloc);
 
-    const range = std.fmt.allocPrint(host.alloc, "{s}..HEAD", .{child.base}) catch return error.OutOfMemory;
-    defer host.alloc.free(range);
-    const log = try gitText(host, child.path, &.{ "log", "--format=%h%x09%s", range });
+    // The child can have deleted or renamed its branch.
+    const tip = if (try branchExists(host, repo, child.branch))
+        std.fmt.allocPrint(host.alloc, "refs/heads/{s}", .{child.branch}) catch return error.OutOfMemory
+    else
+        try host.alloc.dupe(u8, "HEAD");
+    defer host.alloc.free(tip);
+    const log = try gitText(host, child.path, &.{ "log", "--format=%h%x09%s", "HEAD", tip, "--not", child.base });
     defer host.alloc.free(log);
     var commits: std.ArrayList(Commit) = .empty;
     errdefer {
@@ -950,10 +956,10 @@ pub fn childStatus(host: *Host, child: *const Child) Error!Status {
         for (files.items) |file| host.alloc.free(file);
         files.deinit(host.alloc);
     }
-    const diff = try gitText(host, child.path, &.{ "diff", "--name-only", child.base });
+    const diff = try gitText(host, child.path, &.{ "diff", "--name-only", "-z", child.base });
     defer host.alloc.free(diff);
     try appendPaths(host.alloc, &files, diff);
-    const untracked = try gitText(host, child.path, &.{ "ls-files", "--others", "--exclude-standard" });
+    const untracked = try gitText(host, child.path, &.{ "ls-files", "--others", "--exclude-standard", "-z" });
     defer host.alloc.free(untracked);
     try appendPaths(host.alloc, &files, untracked);
     std.mem.sort([]u8, files.items, {}, lessThanString);
@@ -973,12 +979,12 @@ pub fn childStatus(host: *Host, child: *const Child) Error!Status {
     return out;
 }
 
+/// The paths of a `-z` list. Without `-z` git quotes a name that is not ASCII.
 fn appendPaths(alloc: Allocator, out: *std.ArrayList([]u8), text: []const u8) Error!void {
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, "\r");
-        if (line.len == 0) continue;
-        const copy = alloc.dupe(u8, line) catch return error.OutOfMemory;
+    var paths = std.mem.splitScalar(u8, text, 0);
+    while (paths.next()) |path| {
+        if (path.len == 0) continue;
+        const copy = alloc.dupe(u8, path) catch return error.OutOfMemory;
         errdefer alloc.free(copy);
         try out.append(alloc, copy);
     }
@@ -1003,7 +1009,7 @@ pub const Settled = struct {
 /// merged), a worktree with no changes is removed and its branch deleted.
 pub fn settle(host: *Host, repo: *const Repo, child: *const Child) Error!Settled {
     host.forget();
-    var status = try childStatus(host, child);
+    var status = try childStatus(host, repo, child);
     if (status.changed()) {
         return .{ .kept = true, .commits = status.commits, .files = status.files };
     }
@@ -1814,7 +1820,7 @@ test "PZZ fork branches from the parent HEAD, childStatus names commits and file
     defer a.free(dirty_in_child);
     try std.testing.expect(!iog.pathExistsAbsolute(dirty_in_child));
 
-    var empty = try childStatus(&host, &clean);
+    var empty = try childStatus(&host, &repo, &clean);
     defer empty.deinit(a);
     try std.testing.expect(!empty.changed());
 
@@ -1831,7 +1837,7 @@ test "PZZ fork branches from the parent HEAD, childStatus names commits and file
     var kid = try fork(&host, &repo, "kid-work");
     defer kid.deinit(a);
     try iog.writeFile(iog.cwd(), ".worktrees/kid-work/shared.txt", "kid\n");
-    var dirty = try childStatus(&host, &kid);
+    var dirty = try childStatus(&host, &repo, &kid);
     defer dirty.deinit(a);
     try std.testing.expect(dirty.changed());
     try std.testing.expectEqual(@as(usize, 0), dirty.commits.len);
@@ -1856,7 +1862,7 @@ test "PZZ fork branches from the parent HEAD, childStatus names commits and file
 
     try gitIn(a, kid.path, &.{ "git", "add", "-A" });
     try gitIn(a, kid.path, &.{ "git", "commit", "-q", "-m", "kid work" });
-    var committed = try childStatus(&host, &kid);
+    var committed = try childStatus(&host, &repo, &kid);
     defer committed.deinit(a);
     try std.testing.expect(committed.changed());
     try std.testing.expectEqual(@as(usize, 1), committed.commits.len);
@@ -1875,4 +1881,57 @@ test "PZZ fork branches from the parent HEAD, childStatus names commits and file
     const root_dirty = try std.fmt.allocPrint(a, "{s}/dirty.txt", .{root});
     defer a.free(root_dirty);
     try std.testing.expect(iog.pathExistsAbsolute(root_dirty));
+}
+
+test "PZZ-24 settle keeps a commit the child's branch has and its HEAD does not" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(root);
+    try initRepo(a, &tmp, root);
+    var host: Host = Host.init(a, system_runner);
+    defer host.deinit();
+    var repo = try openAt(&host, root);
+    defer repo.deinit();
+    var kid = try fork(&host, &repo, "kid");
+    defer kid.deinit(a);
+    try gitIn(a, kid.path, &.{ "git", "commit", "-q", "--allow-empty", "-m", "work" });
+    // The child looks at where it came from, and ends there.
+    try gitIn(a, kid.path, &.{ "git", "checkout", "-q", "--detach", kid.base });
+
+    var settled = try settle(&host, &repo, &kid);
+    defer settled.deinit(a);
+    try std.testing.expect(settled.kept);
+    try std.testing.expectEqual(@as(usize, 1), settled.commits.len);
+    try std.testing.expectEqualStrings("work", settled.commits[0].subject);
+    const subject = try gitOutIn(a, root, &.{ "git", "log", "-1", "--format=%s", "worktree/kid" });
+    defer a.free(subject);
+    try std.testing.expectEqualStrings("work", subject);
+}
+
+test "PZZ-24 childStatus names files the way they are written" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try iog.realpathAlloc(a, tmp.dir, ".");
+    defer a.free(root);
+    try initRepo(a, &tmp, root);
+    var host: Host = Host.init(a, system_runner);
+    defer host.deinit();
+    var repo = try openAt(&host, root);
+    defer repo.deinit();
+    var kid = try fork(&host, &repo, "kid");
+    defer kid.deinit(a);
+    for ([_][]const u8{ "gr\u{f6}\u{df}e \u{6f22}.txt", "new \u{e9}.txt" }, 0..) |name, i| {
+        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ kid.path, name });
+        defer a.free(path);
+        try iog.writeFile(iog.cwd(), path, "x\n");
+        if (i == 0) try gitIn(a, kid.path, &.{ "git", "add", "-A" });
+    }
+    var status = try childStatus(&host, &repo, &kid);
+    defer status.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), status.files.len);
+    try std.testing.expectEqualStrings("gr\u{f6}\u{df}e \u{6f22}.txt", status.files[0]);
+    try std.testing.expectEqualStrings("new \u{e9}.txt", status.files[1]);
 }
