@@ -81,13 +81,28 @@ pub fn cycle(m: Mode) Mode {
     };
 }
 
+/// Where the key comes to, from `from` under `most`.
+pub const Step = struct {
+    mode: Mode,
+    /// The mode that would have been next, when `most` keeps it out.
+    kept_out: ?Mode = null,
+};
+
+/// One press of the key that steps through the modes. A mode above `most` is
+/// passed over, and the round begins again with `ask`.
+pub fn step(from: Mode, most: Mode) Step {
+    const next = cycle(from);
+    if (rank(next) <= rank(most)) return .{ .mode = next };
+    return .{ .mode = .ask, .kept_out = next };
+}
+
 // The mode of the session this process runs, and the most it may be: in a child
 // agent, the mode of its parent.
 var session_mode: std.atomic.Value(Mode) = .init(.full);
 var session_limit: std.atomic.Value(Mode) = .init(.full);
 
-/// A turn reads this when it starts, and a child agent gets it when it is
-/// started, whichever tool starts it.
+/// A turn that follows the session reads this before each tool call, and a child
+/// agent gets it when it is started, whichever tool starts it.
 pub fn current() Mode {
     return childMode(session_limit.load(.acquire), session_mode.load(.acquire));
 }
@@ -100,6 +115,11 @@ pub fn setCurrent(m: Mode) void {
 /// that comes later, a flag, a setting or a key, goes above it.
 pub fn limitTo(parent: Mode) void {
     session_limit.store(childMode(session_limit.load(.acquire), parent), .release);
+}
+
+/// The most the session may have.
+pub fn limit() Mode {
+    return session_limit.load(.acquire);
 }
 
 /// Whether the call is known to change nothing a person would want to be asked
@@ -133,6 +153,17 @@ pub const Policy = struct {
     /// The working folder: where the run works, not the repository around it.
     /// Null accepts no edit.
     root: ?[]const u8 = null,
+    /// The run follows the mode of the session, which a key can change while
+    /// the run works. `mode` is then the one it started with.
+    live: bool = false,
+
+    /// The policy one call is judged by. Take it once per call, so the question
+    /// and the refusal name the mode that asked.
+    pub fn now(self: Policy) Policy {
+        var out = self;
+        if (self.live) out.mode = current();
+        return out;
+    }
 
     /// Whether the call needs a person's answer first.
     pub fn asks(self: Policy, alloc: std.mem.Allocator, args: tools.Call.Args) bool {
@@ -289,6 +320,34 @@ test "PZZ-22 a process limited to its parent's mode cannot go above it" {
         setCurrent(own);
         try std.testing.expectEqual(childMode(parent, own), current());
     };
+}
+
+test "PZZ-23 the key steps through the modes and never above the limit" {
+    const Case = struct { from: Mode, most: Mode, to: Mode, kept_out: ?Mode = null };
+    for ([_]Case{
+        .{ .from = .full, .most = .full, .to = .ask },
+        .{ .from = .ask, .most = .full, .to = .accept_edits },
+        .{ .from = .accept_edits, .most = .full, .to = .full },
+        .{ .from = .ask, .most = .accept_edits, .to = .accept_edits },
+        .{ .from = .accept_edits, .most = .accept_edits, .to = .ask, .kept_out = .full },
+        .{ .from = .ask, .most = .ask, .to = .ask, .kept_out = .accept_edits },
+    }) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        try std.testing.expectEqual(Step{ .mode = case.to, .kept_out = case.kept_out }, step(case.from, case.most));
+    }
+}
+
+test "PZZ-23 a live policy is the mode of the session at the moment of the call" {
+    const before = session_mode.load(.acquire);
+    defer session_mode.store(before, .release);
+    const live: Policy = .{ .mode = .full, .root = "/w", .live = true };
+    const fixed: Policy = .{ .mode = .full, .root = "/w" };
+    for (std.enums.values(Mode)) |m| {
+        setCurrent(m);
+        try std.testing.expectEqual(m, live.now().mode);
+        try std.testing.expectEqualStrings("/w", live.now().root.?);
+        try std.testing.expectEqual(Mode.full, fixed.now().mode);
+    }
 }
 
 test "PZZ-13 the refusal names the mode, the folder and the call" {

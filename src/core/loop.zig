@@ -4173,8 +4173,9 @@ fn runToolInner(opts: Opts, tc: providers.ToolCall, structured_out: ?*?[]const u
         };
     }
 
-    if (opts.permission.mode != .full) {
-        if (try modeRefusal(opts, tc, authority_args)) |text| return piThrownResultOwned(opts.alloc, tc.id, text, opts.pi_turns);
+    const rule = opts.permission.now();
+    if (rule.mode != .full) {
+        if (try modeRefusal(opts, rule, tc, authority_args)) |text| return piThrownResultOwned(opts.alloc, tc.id, text, opts.pi_turns);
     } else noteApproval(opts, entry.kind, entry.spec.destructive, tc, authority_args) catch |approval_err| switch (approval_err) {
         error.ApprovalRequired, error.ApprovalDenied => {
             const summary = try approvalSummaryAlloc(opts.alloc, entry.kind, authority_args);
@@ -4563,17 +4564,17 @@ fn noteApproval(
 
 /// Puts the call to the person when the permission mode wants that. Null when it
 /// may run, else what the model reads in place of a result.
-fn modeRefusal(opts: Opts, tc: providers.ToolCall, args: tools.Call.Args) !?[]const u8 {
+fn modeRefusal(opts: Opts, rule: permission.Policy, tc: providers.ToolCall, args: tools.Call.Args) !?[]const u8 {
     const a = opts.alloc;
-    if (!opts.permission.asks(a, args)) return null;
+    if (!rule.asks(a, args)) return null;
     const summary = try modeSummaryAlloc(a, tc, args);
     defer a.free(summary);
-    const question = try opts.permission.questionAlloc(a, args, summary);
+    const question = try rule.questionAlloc(a, args, summary);
     defer a.free(question);
     (if (opts.approver) |approver| approver.ask(question) else error.ApprovalRequired) catch |err| switch (err) {
-        error.ApprovalDenied => return try permission.deniedText(a, opts.permission.mode, summary),
+        error.ApprovalDenied => return try permission.deniedText(a, rule.mode, summary),
         error.ApprovalRequired => {
-            const where = try opts.permission.describe(a);
+            const where = try rule.describe(a);
             defer a.free(where);
             return try permission.refusalText(a, where, summary);
         },

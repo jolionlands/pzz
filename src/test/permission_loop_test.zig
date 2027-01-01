@@ -58,6 +58,7 @@ const Folder = struct {
     stop: Stop = .{},
     pi: bool,
     mode: core.permission.Mode = .full,
+    live: bool = false,
     person: ?*Person = null,
     calls: usize = 0,
 
@@ -103,7 +104,7 @@ const Folder = struct {
             .reg = self.rt.registry(),
             .mode = &self.quiet.mode_sink,
             .cancel = &self.stop.cancel_src,
-            .permission = .{ .mode = self.mode, .root = self.cwd },
+            .permission = .{ .mode = self.mode, .root = self.cwd, .live = self.live },
             .approval = .{ .loc = .{ .repo_root = self.cwd }, .policy = .{ .version = core.policy.ver_current } },
             .approver = if (self.person) |person| &person.approver else null,
         }, .{ .id = try std.fmt.allocPrint(self.arena, "call-{d}", .{self.calls}), .name = name, .args = args });
@@ -202,6 +203,36 @@ test "PZZ-22 the question shows the whole command and the file that is really op
         try testing.expect(!(try folder.run("bash", "{\"command\":\"true\"}")).err);
         try person.expectAsked("Run bash `true`? The permission mode is \"accept edits\".\n");
     }
+}
+
+test "PZZ-23 a turn follows the mode of its session from one call to the next" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var folder: Folder = undefined;
+    try folder.init(arena_state.allocator(), true);
+    defer folder.deinit();
+    const before = core.permission.current();
+    defer core.permission.setCurrent(before);
+    var person = Person{ .yes = false };
+    defer person.asked.deinit(testing.allocator);
+    folder.person = &person;
+    folder.live = true;
+    // The turn started in `full`. The person lowers the mode, and raises it.
+    for ([_]core.permission.Mode{ .full, .ask, .accept_edits, .full }, 0..) |mode, at| {
+        core.permission.setCurrent(mode);
+        const got = try folder.run("bash", try std.fmt.allocPrint(folder.arena, "{{\"command\":\"echo hi > {d}.txt\"}}", .{at}));
+        try testing.expectEqual(mode != .full, got.err);
+        try testing.expectEqual(mode == .full, folder.exists(try std.fmt.allocPrint(folder.arena, "repo/sub/{d}.txt", .{at})));
+        if (mode == .full) try person.expectAsked("") else {
+            try person.expectAsked(try std.fmt.allocPrint(folder.arena, "Run bash `echo hi > {d}.txt`? The permission mode is \"{s}\".\n", .{ at, core.permission.label(mode) }));
+            try testing.expect(std.mem.indexOf(u8, got.text, core.permission.label(mode)) != null);
+        }
+    }
+    // A run that does not follow the session keeps the mode it was given.
+    folder.live = false;
+    core.permission.setCurrent(.ask);
+    try testing.expect(!(try folder.run("bash", "{\"command\":\"true\"}")).err);
 }
 
 test "PZZ-22 a turn stopped at the question ends like one stopped at a tool" {

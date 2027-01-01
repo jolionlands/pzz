@@ -33311,7 +33311,7 @@ const TurnCtx = struct {
             .steering = if (self.pending) |queue| queue.source() else null,
             .tool_execution_sequential = self.audit_hooks.run_hooks.tool_execution_sequential,
             .pi_turns = self.pi_turns,
-            .permission = .{ .mode = core.permission.current(), .root = turn.cwd },
+            .permission = .{ .mode = core.permission.current(), .root = turn.cwd, .live = true },
             .pi_block_images = block_images.source(),
             .pi_keep_failed = self.pi_keep_failed,
             .pi_retry = self.pi_retry,
