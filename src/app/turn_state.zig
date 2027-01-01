@@ -1,4 +1,4 @@
-//! Shared turn state a machine protocol run owns (`--mode rpc` today).
+//! Shared turn state a machine protocol run owns (`--mode rpc` and `--mode acp`).
 //!
 //! `runRpc` (`runtime.zig`) used to declare this run-level state inline in its
 //! prelude in a fixed order, with a `defer` after each piece and with pointers
@@ -130,7 +130,7 @@ pub const TurnState = struct {
             .now_ms = audit_hooks.now_ms,
         });
         errdefer self.bg_mgr.deinit();
-        self.input = .{ .alloc = alloc, .in = in, .pi = run_cmd.profile != null };
+        self.input = .{ .alloc = alloc, .in = in, .pi = run_cmd.profile != null or run_cmd.mode == .acp };
         sink_impl.rpc_input = &self.input;
         try self.input.start();
         errdefer self.input.deinit();

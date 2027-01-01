@@ -196,6 +196,8 @@ const print_fmt = @import("../modes/print/format.zig");
 const pi_print = @import("../modes/print/pi_result.zig");
 /// Pi 1.4.0's `--mode json` / `--mode rpc` event records (CLI-11).
 const json_event = @import("../modes/json_event.zig");
+const acp_event = @import("../modes/acp_event.zig");
+const acp = @import("acp.zig");
 const run_usage_mod = @import("run_usage.zig");
 /// Pi 1.4.0's rpc `{"type":"response",…}` records (CLI-12).
 const rpc_record = @import("../modes/rpc_record.zig");
@@ -4116,6 +4118,8 @@ pub const JsonSink = struct {
     /// A Pi-profile run speaks Pi 1.4.0's record vocabulary (`modes/json_event.zig`, CLI-11).
     /// Null keeps pz's own records, which native runs are written against.
     pi: ?*json_event.Writer = null,
+    /// An ACP session speaks that protocol instead (`modes/acp_event.zig`).
+    acp: ?*acp_event.Writer = null,
     pricing: json_event.Info = .{},
 
     rpc_mutex: ?*std.Io.Mutex = null,
@@ -4123,6 +4127,7 @@ pub const JsonSink = struct {
     rpc_input: ?*RpcInput = null,
 
     fn push(self: *JsonSink, ev: core.loop.ModeEv) !void {
+        if (self.acp) |writer| return writer.push(ev);
         if (self.pi) |writer| {
             if (self.rpc_mutex) |mu| mu.lockUncancelable(iog.get());
             defer if (self.rpc_mutex) |mu| mu.unlock(iog.get());
@@ -6484,7 +6489,7 @@ fn execWithIoTuiHooksOwned(
         // in-memory session manager.
         sid = if (run_cmd.session_id) |named| try alloc.dupe(u8, named) else try newSid(alloc, run_cmd.profile != null);
         store = switch (run_cmd.mode) {
-            .tui, .rpc => &memory_store.session_store,
+            .tui, .rpc, .acp => &memory_store.session_store,
             .print, .json => &null_store_impl.session_store,
         };
     } else {
@@ -7132,6 +7137,27 @@ fn execWithIoTuiHooksOwned(
                     .models = try rpc_models.unique(alloc, registry_rows),
                 .commands = &resource_cmds,
                     .keep_thinking = persisted_selection.thinking != null or spark_model_owned != null,
+                },
+            ),
+            .acp => try runAcp(
+                alloc,
+                run_cmd,
+                sid,
+                provider,
+                sess_store,
+                &pol,
+                &tools_rt,
+                reader,
+                writer,
+                sys_prompt,
+                hooks,
+                has_native_rt and native_rt.isSub(),
+                if (native_route) |*route| route else null,
+                pi_info,
+                .{
+                    .models = try rpc_models.unique(alloc, registry_rows),
+                    .commands = &resource_cmds,
+                    .keep_thinking = spark_model_owned != null,
                 },
             ),
         }
@@ -12048,7 +12074,7 @@ pub const RpcTurn = struct {
     deferred: std.ArrayListUnmanaged(RpcInput.Line) = .empty,
     head: usize = 0,
 
-    fn active(self: *const RpcTurn) bool {
+    pub fn active(self: *const RpcTurn) bool {
         return self.thread != null;
     }
 
@@ -12072,7 +12098,7 @@ pub const RpcTurn = struct {
         try reply.ok(id, command, .{ .disposition = rpc_record.Disposition.started.text() });
     }
 
-    fn start(self: *RpcTurn, opts: TurnCtx.TurnOpts) !void {
+    pub fn start(self: *RpcTurn, opts: TurnCtx.TurnOpts) !void {
         try self.startWithSpawn(opts, std.Thread.spawn);
     }
 
@@ -12126,13 +12152,13 @@ pub const RpcTurn = struct {
         };
     }
 
-    fn requestStop(self: *RpcTurn) void {
+    pub fn requestStop(self: *RpcTurn) void {
         if (!self.active() or self.done.load(.acquire)) return;
         self.stop.store(true, .release);
         self.active_slot.abort();
     }
 
-    fn join(self: *RpcTurn) !void {
+    pub fn join(self: *RpcTurn) !void {
         const thread = self.thread orelse return;
         thread.join();
         self.thread = null;
@@ -12600,6 +12626,118 @@ const RpcLaunch = struct {
 
 const turn_state = @import("turn_state.zig");
 
+/// What a run that a program drives starts with, for the model it starts on.
+const RpcStart = struct {
+    thinking: args_mod.ThinkingLevel,
+    compaction: @import("../core/session/pi_compaction.zig").Settings,
+};
+
+fn rpcStart(
+    alloc: std.mem.Allocator,
+    run_cmd: *const cli.Run,
+    catalog: ?*const models_json.Registry,
+    launch: RpcLaunch,
+    provider: []const u8,
+    model: []const u8,
+) !RpcStart {
+    var out: RpcStart = .{ .thinking = run_cmd.thinking, .compaction = run_cmd.pi_compaction };
+    if (run_cmd.profile == null) return out;
+    const initial = PiRpcModel.selected(catalog, launch.models, provider, model);
+    if (!run_cmd.thinking_set and !launch.keep_thinking) {
+        if (rpc_models.find(launch.models, initial.provider, initial.id)) |entry| {
+            out.thinking = try rpc_models.preferred(alloc, run_cmd, .{ .entry = entry, .scoped = false }, pi_default_thinking);
+        }
+    }
+    out.thinking = clampToLevels(initial.levels(catalog), out.thinking);
+    if (launch.models.len != 0) out.compaction = try rpcCompactionFor(alloc, run_cmd, initial, out.compaction.enabled);
+    return out;
+}
+
+/// One session of an ACP agent: the turn state of the rpc mode with the protocol of `acp.zig`.
+fn runAcp(
+    alloc: std.mem.Allocator,
+    run_cmd: cli.Run,
+    sid: []const u8,
+    provider: *core.providers.Provider,
+    store: *core.session.SessionStore,
+    pol: *const RuntimePolicy,
+    tools_rt: *core.tools.builtin.Runtime,
+    in: *std.Io.Reader,
+    out: *std.Io.Writer,
+    sys_prompt: ?[]const u8,
+    audit_hooks: AuditHooks,
+    is_oauth: bool,
+    native_route: ?*NativeRoute,
+    info: json_event.Info,
+    launch: RpcLaunch,
+) !void {
+    const catalog = if (native_route) |route| route.registry else null;
+    const model = resolveDefault(run_cmd.cfg.model);
+    const provider_label = resolveDefaultProvider(run_cmd.cfg.provider);
+    const start = try rpcStart(alloc, &run_cmd, catalog, launch, provider_label, model);
+    const cwd = try iog.cwdAlloc(alloc);
+    defer alloc.free(cwd);
+    var events: acp_event.Writer = .{
+        .wire = .{ .alloc = alloc, .out = out },
+        .sid = sid,
+        .cwd = cwd,
+        .info = info,
+        .window = reportContextWindow(catalog, run_cmd.profile != null, provider_label, model) orelse 0,
+    };
+    defer events.deinit();
+    var sink = JsonSink{ .alloc = alloc, .out = out, .acp = &events };
+    var output_mutex: std.Io.Mutex = .init;
+    var ts: turn_state.TurnState = undefined;
+    const responder: rpc_record.Responder = .{ .alloc = alloc, .out = out, .mutex = &output_mutex, .pi = false };
+    try ts.init(alloc, run_cmd.home, &run_cmd, &sink, &output_mutex, responder, in, out, provider, store, pol, tools_rt, audit_hooks, is_oauth, native_route, start.compaction);
+    defer ts.deinit();
+    defer ts.turn.deinit();
+    const prompts: AcpPrompts = .{
+        .pol = pol,
+        .commands = launch.commands,
+        .resources = if (run_cmd.profile) |*profile| if (launch.commands) |commands| .{ .commands = commands, .policy = pol, .profile = profile } else null else null,
+    };
+    try acp.runSession(alloc, .{
+        .state = &ts,
+        .events = &events,
+        .sid = sid,
+        .model = model,
+        .provider = provider_label,
+        .provider_opts = start.thinking.toProviderOpts(),
+        .system_prompt = sys_prompt,
+        .images = run_cmd.profile != null,
+        .image_auto_resize = run_cmd.pi_image_auto_resize,
+        .max_turns = run_cmd.max_turns,
+        .context = &prompts,
+        .prepare = AcpPrompts.prepare,
+    });
+}
+
+/// The checks and the expansion a prompt of the rpc mode gets.
+const AcpPrompts = struct {
+    pol: *const RuntimePolicy,
+    commands: ?*const resources.ResourceCommands,
+    resources: ?RpcResources,
+
+    fn prepare(context: *const anyopaque, alloc: std.mem.Allocator, text: []const u8) anyerror!acp.Prepared {
+        const self: *const AcpPrompts = @ptrCast(@alignCast(context));
+        if (!self.pol.allowsCmd("prompt")) return .{ .refused = policy_denied_msg };
+        if (reservedLocalAction(text) or malformedNamedDraft(text, self.commands) or tui_editor.isLoginCommand(text)) {
+            return .{ .refused = "This command works only in pz's own terminal." };
+        }
+        const commands = self.resources orelse return .as_is;
+        const expanded = commands.expand(alloc, text) catch |err| return .{ .refused = switch (err) {
+            error.OutOfMemory => return err,
+            error.PolicyDenied => policy_denied_msg,
+            error.LoginCommand, error.LocalCommand => "This command works only in pz's own terminal.",
+            error.SkillReadFailed => "Unable to read the selected skill.",
+            error.ExpansionTooLarge => "Expanded prompt exceeds the 8 MiB limit.",
+            else => "Cannot expand this prompt.",
+        } };
+        return if (expanded) |owned| .{ .expanded = owned } else .as_is;
+    }
+};
+
 fn runRpc(
     alloc: std.mem.Allocator,
     run_cmd: cli.Run,
@@ -12653,18 +12791,9 @@ fn runRpc(
     defer if (named_key) |key| alloc.free(key);
 
     const rpc_catalog = if (native_route) |route| route.registry else null;
-    var active_compaction = run_cmd.pi_compaction;
-    var thinking = run_cmd.thinking;
-    if (run_cmd.profile != null) {
-        const initial = PiRpcModel.selected(rpc_catalog, launch.models, provider_label, model);
-        if (!run_cmd.thinking_set and !launch.keep_thinking) {
-            if (rpc_models.find(launch.models, initial.provider, initial.id)) |entry| {
-                thinking = try rpc_models.preferred(alloc, &run_cmd, .{ .entry = entry, .scoped = false }, pi_default_thinking);
-            }
-        }
-        thinking = clampToLevels(initial.levels(rpc_catalog), thinking);
-        if (launch.models.len != 0) active_compaction = try rpcCompactionFor(alloc, &run_cmd, initial, active_compaction.enabled);
-    }
+    const initial = try rpcStart(alloc, &run_cmd, rpc_catalog, launch, provider_label, model);
+    const active_compaction = initial.compaction;
+    var thinking = initial.thinking;
     var popts = thinking.toProviderOpts();
     errdefer if (pi_events) |*writer| {
         selectRpcStream(writer, rpc_catalog, provider_label, model);
@@ -32939,7 +33068,7 @@ pub const TurnCtx = struct {
     /// stderr (null) otherwise.
     notices: ?blackhole_hooks_mod.Notices = null,
 
-    const TurnOpts = struct {
+    pub const TurnOpts = struct {
         sid: []const u8,
         start: core.loop.Start = .prompt,
         watchdog_claim: ?u64 = null,
