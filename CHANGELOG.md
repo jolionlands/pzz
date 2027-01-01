@@ -10,6 +10,12 @@ All notable changes to this project will be documented in this file.
 - Tag models in the profile's `model-tags.json`, such as `private`, `fast` or `strong`. `model` takes tags in the `subagent` tool, in workflows and in agent definitions. Your own model comes first when it has them, and when one refuses the request the next one takes over.
 - `/private` and `--private` keep a session and its agents on models with the tag `private`. pz checks each request before it leaves, and sends nothing when no model fits.
 
+### Agents in worktrees
+
+- `worktree: true` in the `subagent` tool runs the agent in a new git worktree, on a new branch from your HEAD. Agents can change the same files at once, and yours stay as they are. Nothing is merged.
+- The answer names the branch, its commits and the changed files, and says when you have uncommitted changes that the agent did not see.
+- A worktree with work stays, also when the agent failed or was stopped. One without is removed. Outside a git repository the call is refused.
+
 ### Notifications
 
 - pz tells you when it ends work that took 10 seconds or more, and when a question or an approval waits. The desktop notification shows the name of the session and `done` or `needs you`, nothing of the conversation. It works in Windows Terminal 1.26 or later, WezTerm, Ghostty, kitty, foot, urxvt and iTerm2, and in tmux with `allow-passthrough`.

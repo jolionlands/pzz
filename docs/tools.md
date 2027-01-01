@@ -125,6 +125,100 @@ The names are `read`, `write`, `bash`, `edit`, `grep`, `find`, `ls`, `agent`,
 each question has an `id`, a `header`, a `question`, an `allow_other` flag and
 an `options` array. Each option has a `label` and an optional `description`.
 
+## The `subagent` tool
+
+With subagents enabled, the model also has `subagent`, which runs one agent on
+one task in its own context, and `bg_wait`, which collects the answers of
+agents in the background. The agents are the Markdown definitions of your
+profile and project.
+
+| Parameter | Type | Meaning |
+|---|---|---|
+| `agent` | string, required | The name of the agent. `{"action":"list"}` lists the names. |
+| `task` | string, required | The task. The agent knows nothing else. |
+| `model` | string | A model or a tag in place of the agent's own. |
+| `async` | bool | Return a job id at once. `bg_wait` collects the answer. |
+| `timeoutMs` | int | The run's deadline. 1800000 is the default and the maximum. |
+| `worktree` | bool | Run the agent in a git worktree of its own. |
+
+`toolBudget`, `usageBudget` and `checkpointBeforeDeadlineMs` set further
+limits.
+
+### An agent in its own worktree
+
+With `"worktree": true` the agent works in a new git worktree, on a new branch
+from your HEAD. Several agents can change the same files at once, and your own
+files stay as they are. Nothing is merged for you.
+
+```text
+pz -p "Call subagent with agent scout, worktree true and the task: fix the typo in README.md and commit it"
+```
+
+The worktree is `.worktrees/subagent-1` in your repository, and its branch is
+`worktree/subagent-1`. A name that is taken gets a number behind it:
+`subagent-1-2`. `dir` and `branchPrefix` in `.pi/worktree.json` change the
+folder and the branch's prefix. The agent starts in the top folder of the
+worktree, also when you started pz in a subfolder.
+
+The result of the agent, from `subagent` or from `bg_wait`, names what it
+left:
+
+```text
+Worktree: subagent-1 (/home/me/repo/.worktrees/subagent-1)
+Branch: worktree/subagent-1 (from b0cd72b8207a0ad694649f9ab4d17daba07e120b)
+Worktree kept: it has changes (nothing was merged).
+Commits: 68a7fd7 Fix a typo
+Files: README.md, notes.txt
+Parent had 2 uncommitted path(s); those changes are not in the worktree.
+```
+
+| Line | Meaning |
+|---|---|
+| `Worktree` | Its name and its folder. |
+| `Branch` | The branch, and the commit it started from. |
+| `Commits` | What the agent committed, the newest first. At most 50 are named. |
+| `Files` | What it changed, committed or not. At most 100 are named. |
+| `Parent had ...` | The worktree starts from your last commit. Changes you have not committed, new files included, are not in it. The line is missing when there were none. |
+
+**What stays and what goes.** When the agent ends, a worktree with a commit or
+a changed file stays. One without is removed, and its branch with it. Files
+that git ignores do not count, and they go with the worktree. It makes no
+difference how the agent ended: it answered, it failed or ran out of time, you
+stopped it, or you quit pz.
+
+If pz itself is killed, nobody is left to tidy up, so the worktree stays with
+or without changes, and the agent may still end the command it runs. Ctrl+C in
+the print and json modes does the same. The next session leaves the worktree
+alone and takes another name.
+
+`git worktree list` shows every worktree of the repository. To take the work
+over and clean up:
+
+```text
+git merge worktree/subagent-1
+git worktree remove .worktrees/subagent-1
+git branch -d worktree/subagent-1
+```
+
+Git refuses to remove a worktree with changes that are not committed. Inside
+pz, `/worktree-list` and `/worktree-destroy subagent-1` do the same, and
+`/worktree-destroy` also refuses while a commit is neither merged nor pushed.
+In a Pi profile these commands need the `pi-worktree` package.
+
+**In your `git status`.** The worktrees of agents do not show there, and `git
+add -A` leaves them out. pz writes `/.worktrees/subagent-*/` into the
+repository's `.git/info/exclude` for that, which is not committed. It writes
+nothing when your repository ignores the folder already.
+
+**When it is refused.** The agent does not start, and the answer says why:
+
+```text
+subagent: `worktree: true` was refused: not inside a git repository.
+```
+
+The same goes for a repository without a commit, and when git is not on
+`PATH`.
+
 ## Approval
 
 A destructive tool needs your approval before it runs, and so does a `web`
