@@ -7419,11 +7419,11 @@ const HookApprover = struct {
 
     /// A permission mode asks (`core/permission.zig`). The answer is for this
     /// call alone, so nothing goes into the cache.
-    fn ask(self: *@This(), question: []const u8) !void {
+    fn ask(self: *@This(), question: core.loop.Approver.Question) !void {
         try self.mu.lock(iog.get());
         defer self.mu.unlock(iog.get());
         const yes = while (true) {
-            break self.approved(question) catch |err| switch (err) {
+            break self.approved(question.text) catch |err| switch (err) {
                 // Another tool's question is on the screen. When the turn is
                 // stopped the hook says so, and the wait ends.
                 error.AlreadyRunning => {
@@ -7534,8 +7534,8 @@ test "PZZ-22 a mode's question waits for the screen, and a yes is not remembered
     var cache = core.loop.CmdCache.init(alloc);
     defer cache.deinit();
     var impl = HookApprover{ .alloc = alloc, .hook = &stub.ask_hook, .cache = &cache };
-    try impl.approver.ask("Run bash `ls`?");
-    try impl.approver.ask("Run bash `ls`?");
+    try impl.approver.ask(.{ .text = "Run bash `ls`?" });
+    try impl.approver.ask(.{ .text = "Run bash `ls`?" });
     try std.testing.expectEqual(@as(usize, 2), stub.asks);
     try std.testing.expectEqual(@as(usize, 0), cache.count());
     for ([_][]const u8{
@@ -7544,11 +7544,11 @@ test "PZZ-22 a mode's question waits for the screen, and a yes is not remembered
         "{\"cancelled\":false,\"answers\":[]}",
     }) |answer| {
         stub.answer = answer;
-        try std.testing.expectError(error.ApprovalDenied, impl.approver.ask("Run bash `ls`?"));
+        try std.testing.expectError(error.ApprovalDenied, impl.approver.ask(.{ .text = "Run bash `ls`?" }));
     }
     // A stopped turn is not an answer.
     stub.fail = error.Canceled;
-    try std.testing.expectError(error.Canceled, impl.approver.ask("Run bash `ls`?"));
+    try std.testing.expectError(error.Canceled, impl.approver.ask(.{ .text = "Run bash `ls`?" }));
 }
 
 test "P14-CONFIRM the TUI approval overlay asks with the host and the remote command" {

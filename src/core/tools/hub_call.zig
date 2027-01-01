@@ -114,7 +114,7 @@ pub const Handler = struct {
         request_id[23] = '-';
         @memcpy(request_id[24..36], hex[20..32]);
         var outcome = try self.mgr.callTool(self.alloc, hubnames.real("hub"), narrowed.remote_name, narrowed.args_json,
-            .{ .cancel = call.cancel, .timeout_ms = narrowed.timeout_ms, .request_id = &request_id });
+            .{ .cancel = call.cancel, .timeout_ms = narrowed.timeout_ms, .request_id = &request_id, .call_id = call.id });
         switch (outcome) {
             .ran => |raw| {
                 // Classify using the complete response before the shared text limit.

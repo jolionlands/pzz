@@ -229,6 +229,15 @@ pub fn deniedText(alloc: std.mem.Allocator, mode: Mode, summary: []const u8) ![]
     );
 }
 
+/// What the model reads when the person was asked and nobody answered in time.
+pub fn unansweredText(alloc: std.mem.Allocator, mode: Mode, summary: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(
+        alloc,
+        "approval denied: the person was asked about {s} and nobody answered in time (permission mode \"{s}\"). It did not run. Do not try it again in another way.",
+        .{ summary, label(mode) },
+    );
+}
+
 /// Whether `path` is a file inside `root` once every link on the way is
 /// followed. A file that does not exist yet is judged by the nearest folder
 /// above it that does. Anything that cannot be settled is not inside.
@@ -240,16 +249,30 @@ pub fn staysInside(alloc: std.mem.Allocator, root: []const u8, path: []const u8)
 /// The path of such a file with every link on the way followed, or null when it
 /// is not inside. The caller owns it.
 fn realInside(alloc: std.mem.Allocator, root: []const u8, path: []const u8) ?[]u8 {
+    const real_root = iog.realpathAlloc(alloc, iog.cwd(), root) catch return null;
+    defer alloc.free(real_root);
+    const real = realFile(alloc, root, path) orelse return null;
+    if (within(real_root, real, builtin.os.tag == .windows)) return real;
+    alloc.free(real);
+    return null;
+}
+
+/// The file pz's own `edit` or `write` changes, by where it really is, or null
+/// for every other call and when that cannot be settled. The caller owns it.
+pub fn editedFile(alloc: std.mem.Allocator, root: []const u8, args: tools.Call.Args) ?[]u8 {
+    return realFile(alloc, root, editedPath(args) orelse return null);
+}
+
+/// `path`, from `root` on, with every link on the way followed. What does not
+/// exist yet is taken from the nearest folder above it that does.
+fn realFile(alloc: std.mem.Allocator, root: []const u8, path: []const u8) ?[]u8 {
     if (path.len == 0 or !isPlain(path, builtin.os.tag == .windows)) return null;
     const full = std.fs.path.resolve(alloc, &.{ root, path }) catch return null;
     defer alloc.free(full);
-    const real_root = iog.realpathAlloc(alloc, iog.cwd(), root) catch return null;
-    defer alloc.free(real_root);
     var at: []const u8 = full;
     while (true) {
         if (iog.realpathAlloc(alloc, iog.cwd(), at)) |real| {
             defer alloc.free(real);
-            if (!within(real_root, real, builtin.os.tag == .windows)) return null;
             // What is not there yet has no links: its names follow as they are.
             return std.fs.path.join(alloc, &.{ real, full[at.len..] }) catch null;
         } else |err| if (err != error.FileNotFound) return null;

@@ -461,7 +461,7 @@ pub const Handler = struct {
             defer self.mgr.unlockPublication();
             break :blk resolveNames(self.alloc, self.mgr.servers, .{ .server = args.server, .tool = args.tool });
         };
-        const outcome = try self.mgr.callTool(self.alloc, names.server, names.tool, args.args_json, .{ .cancel = call.cancel });
+        const outcome = try self.mgr.callTool(self.alloc, names.server, names.tool, args.args_json, .{ .cancel = call.cancel, .call_id = call.id });
         return self.finish(call, names, outcome);
     }
 
@@ -949,7 +949,7 @@ fn mc02Dispatch(canceled: bool) !void {
 fn refusalKind(why: manager.Refusal) tools.Result.ErrKind {
     return switch (why) {
         .unknown_server, .unknown_tool => .not_found,
-        .not_approved, .gate_failed, .pin_mismatch, .tool_disabled => .denied,
+        .not_approved, .gate_failed, .unanswered, .pin_mismatch, .tool_disabled => .denied,
         .server_starting, .server_failed => .exec,
     };
 }
@@ -962,6 +962,7 @@ fn refusalMsg(why: manager.Refusal) []const u8 {
         .unknown_tool => "mcp: server does not publish that tool",
         .not_approved => "mcp: tool not approved",
         .gate_failed => "mcp: approval gate failed",
+        .unanswered => "mcp: tool not approved: the person was asked and nobody answered in time",
         .pin_mismatch => "mcp: the tool changed since it was pinned",
         .tool_disabled => "mcp: the tool is switched off for this session",
         .server_starting => "mcp: the server is still starting",

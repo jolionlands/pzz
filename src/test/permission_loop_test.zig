@@ -25,8 +25,8 @@ const Person = struct {
         return error.TestUnexpectedResult;
     }
 
-    fn ask(self: *@This(), question: []const u8) !void {
-        try self.asked.print(testing.allocator, "{s}\n", .{question});
+    fn ask(self: *@This(), question: loop.Approver.Question) !void {
+        try self.asked.print(testing.allocator, "{s}\n", .{question.text});
         if (self.stops) |stop| stop.on = true;
         if (self.fail) |err| return err;
         if (!self.yes) return error.ApprovalDenied;

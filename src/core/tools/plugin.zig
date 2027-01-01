@@ -324,6 +324,9 @@ pub const Confirm = struct {
     pub const Request = struct {
         title: []const u8,
         message: []const u8,
+        /// The call that asks, and what ends the wait. `Ctx.askConfirm` sets both.
+        call_id: []const u8 = "",
+        cancel: ?*tools.CancelSrc = null,
     };
 
     /// Pi's `confirm` resolves to a boolean: `yes` is `true`, `no` is `false`.
@@ -405,7 +408,10 @@ pub const Ctx = struct {
     /// branch a `-p` or `--mode json` extension sees.
     pub fn askConfirm(self: *const Ctx, req: Confirm.Request) !Confirm.Answer {
         const source = self.confirm orelse return .no;
-        return source.ask(req);
+        var full = req;
+        full.call_id = self.call_id;
+        full.cancel = self.cancel;
+        return source.ask(full);
     }
 };
 

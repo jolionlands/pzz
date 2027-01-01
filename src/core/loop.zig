@@ -1166,24 +1166,39 @@ pub const Approver = struct {
         check: *const fn (self: *Approver, key: CmdCache.Key, cached: bool) anyerror!void,
         /// The question of a permission mode. The answer is for this one call.
         /// Null is an approver that cannot put it to anybody.
-        ask: ?*const fn (self: *Approver, question: []const u8) anyerror!void = null,
+        ask: ?*const fn (self: *Approver, question: Question) anyerror!void = null,
+        /// `ask` also gets what a native run asks about, in place of `check`.
+        asks_all: bool = false,
+    };
+
+    /// One call that waits for an answer. Everything is borrowed.
+    pub const Question = struct {
+        /// The sentence a person reads.
+        text: []const u8,
+        /// What the call does, in short: the question without the rest.
+        summary: []const u8 = "",
+        call: providers.ToolCall = .{ .id = "", .name = "", .args = "" },
+        args: ?tools.Call.Args = null,
+        /// Ends the wait: the turn's, or that of the script that made the call.
+        cancel: ?*CancelSrc = null,
     };
 
     pub fn check(self: *Approver, key: CmdCache.Key, cached: bool) !void {
         return self.vt.check(self, key, cached);
     }
 
-    /// `ApprovalDenied` when the person did not say yes, `ApprovalRequired`
-    /// when there is nobody to ask.
-    pub fn ask(self: *Approver, question: []const u8) !void {
+    /// `ApprovalDenied` when the person did not say yes, `ApprovalUnanswered`
+    /// when they said nothing in time, `ApprovalRequired` when there is nobody
+    /// to ask.
+    pub fn ask(self: *Approver, question: Question) !void {
         const f = self.vt.ask orelse return error.ApprovalRequired;
         return f(self, question);
     }
 
-    pub fn BindAsk(comptime T: type, comptime check_fn: fn (*T, CmdCache.Key, bool) anyerror!void, comptime ask_fn: fn (*T, []const u8) anyerror!void) type {
+    pub fn BindAsk(comptime T: type, comptime check_fn: fn (*T, CmdCache.Key, bool) anyerror!void, comptime ask_fn: fn (*T, Question) anyerror!void) type {
         return struct {
             pub const vt = Vt{ .check = Bind(T, check_fn).vt.check, .ask = askFn };
-            fn askFn(a: *Approver, question: []const u8) anyerror!void {
+            fn askFn(a: *Approver, question: Question) anyerror!void {
                 const self: *T = @fieldParentPtr("approver", a);
                 return ask_fn(self, question);
             }
@@ -3928,9 +3943,14 @@ const NestedCancel = struct {
 /// The loop's answer to a nested call (`tools.Nested`): `runTool` with the caller's own cancel
 /// source folded into the run's. `runToolInner` installs one on every `Call.Context`, and a caller
 /// that dispatches a script itself (CM-7's executor, CM-5's tests) builds one with `init`.
+/// The id of a call that a tool makes is that tool's own id, this and a number.
+pub const nested_mark = "/nested-";
+
 pub const NestedTools = struct {
     nested: tools.Nested = .{ .vt = &vt },
     opts: Opts,
+    /// The call that makes these, as the model named it.
+    outer: []const u8 = "",
     calls: u32 = 0,
 
     const vt = tools.Nested.Vt{ .run = runFn };
@@ -3947,7 +3967,7 @@ pub const NestedTools = struct {
     fn run(self: *NestedTools, req: tools.Nested.Request) anyerror!tools.Nested.Outcome {
         const a = self.opts.alloc;
         self.calls += 1;
-        const id = try std.fmt.allocPrint(a, "nested-{d}", .{self.calls});
+        const id = try std.fmt.allocPrint(a, "{s}" ++ nested_mark ++ "{d}", .{ self.outer, self.calls });
         defer a.free(id);
 
         var cancel = NestedCancel{ .caller = req.cancel, .run = self.opts.cancel };
@@ -4177,16 +4197,25 @@ fn runToolInner(opts: Opts, tc: providers.ToolCall, structured_out: ?*?[]const u
     if (rule.mode != .full) {
         if (try modeRefusal(opts, rule, tc, authority_args)) |text| return piThrownResultOwned(opts.alloc, tc.id, text, opts.pi_turns);
     } else noteApproval(opts, entry.kind, entry.spec.destructive, tc, authority_args) catch |approval_err| switch (approval_err) {
-        error.ApprovalRequired, error.ApprovalDenied => {
+        error.ApprovalRequired, error.ApprovalDenied, error.ApprovalUnanswered => {
             const summary = try approvalSummaryAlloc(opts.alloc, entry.kind, authority_args);
             defer opts.alloc.free(summary);
-            const tag = if (approval_err == error.ApprovalRequired) "required" else "denied";
+            const tag = switch (approval_err) {
+                error.ApprovalRequired => "required",
+                error.ApprovalDenied => "denied",
+                else => "denied, nobody answered in time",
+            };
             // A refused call is a tool error pz creates itself: pi-agent-core's `createErrorToolResult`
             // (`dist/agent-loop.js:646-651`) gives it `details: {}` in a Pi profile run.
             return piThrownResultOwned(opts.alloc, tc.id, try std.fmt.allocPrint(opts.alloc, "approval {s}: {s} derived from untrusted input", .{
                 tag,
                 summary,
             }), opts.pi_turns);
+        },
+        // The turn was stopped while the question waited.
+        error.Canceled => {
+            if (!isCanceled(opts)) return approval_err;
+            return piThrownResultOwned(opts.alloc, tc.id, try opts.alloc.dupe(u8, "Operation aborted"), opts.pi_turns);
         },
         else => return approval_err,
     };
@@ -4203,6 +4232,7 @@ fn runToolInner(opts: Opts, tc: providers.ToolCall, structured_out: ?*?[]const u
     // only for this dispatch: the nested call takes the same `runTool` path as a direct one, and
     // the pointer never outlives the handler because dispatch is synchronous (decision D-5a).
     var nested_tools = NestedTools.init(opts);
+    nested_tools.outer = tc.id;
 
     const call: tools.Call = .{
         .id = tc.id,
@@ -4559,7 +4589,12 @@ fn noteApproval(
     const cached = if (opts.cmd_cache) |cache| cache.containsAt(key, nowMs(opts)) else false;
     if (cached) return;
     const approver = opts.approver orelse return error.ApprovalRequired;
-    try approver.check(key, false);
+    if (!approver.vt.asks_all) return approver.check(key, false);
+    const summary = try modeSummaryAlloc(opts.alloc, tc, parsed_args);
+    defer opts.alloc.free(summary);
+    const text = try std.fmt.allocPrint(opts.alloc, "Run {s}? This action was derived from untrusted input.", .{summary});
+    defer opts.alloc.free(text);
+    try approver.ask(.{ .text = text, .summary = summary, .call = tc, .args = parsed_args, .cancel = opts.cancel });
 }
 
 /// Puts the call to the person when the permission mode wants that. Null when it
@@ -4571,8 +4606,10 @@ fn modeRefusal(opts: Opts, rule: permission.Policy, tc: providers.ToolCall, args
     defer a.free(summary);
     const question = try rule.questionAlloc(a, args, summary);
     defer a.free(question);
-    (if (opts.approver) |approver| approver.ask(question) else error.ApprovalRequired) catch |err| switch (err) {
+    const asked: Approver.Question = .{ .text = question, .summary = summary, .call = tc, .args = args, .cancel = opts.cancel };
+    (if (opts.approver) |approver| approver.ask(asked) else error.ApprovalRequired) catch |err| switch (err) {
         error.ApprovalDenied => return try permission.deniedText(a, rule.mode, summary),
+        error.ApprovalUnanswered => return try permission.unansweredText(a, rule.mode, summary),
         error.ApprovalRequired => {
             const where = try rule.describe(a);
             defer a.free(where);
