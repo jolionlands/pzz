@@ -8,6 +8,8 @@ const wake_pair = @import("wake_pair.zig");
 
 const agent_win = @import("agent_win.zig");
 
+const permission = @import("permission.zig");
+
 const signing = @import("signing.zig");
 
 const event_loop = @import("event_loop.zig");
@@ -932,6 +934,12 @@ pub const ChildProc = struct {
                 policy_hash,
 
                 rpc_handle_str,
+
+                // The child starts with this run's permission mode, whichever
+                // tool or command starts it.
+                "--permission-mode",
+
+                permission.name(permission.current()),
             };
 
             return finishSpawnWindows(alloc, arena, &argv, &pipe, agent_id, policy_hash);
@@ -973,6 +981,12 @@ pub const ChildProc = struct {
             policy_hash,
 
             rpc_fd_str,
+
+            // The child starts with this run's permission mode, whichever
+            // tool or command starts it.
+            "--permission-mode",
+
+            permission.name(permission.current()),
         };
 
         return finishSpawn(alloc, arena, &argv, rpc_r, rpc_w, agent_id, policy_hash);

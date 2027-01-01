@@ -10,6 +10,7 @@ const testing = std.testing;
 const iog = @import("iog");
 const build_options = @import("build_options");
 const core = @import("../core.zig");
+const config = @import("../app/config.zig");
 const http_mock = @import("http_mock.zig");
 const Mode = core.permission.Mode;
 
@@ -237,5 +238,44 @@ test "PZZ-22-RUN an rpc client is asked, one question at a time, and its answers
         try testing.expectEqual(@as(usize, if (mode == .ask) 4 else 3), questions.items.len);
         try testing.expectEqual([_]bool{ mode == .accept_edits, true, false, true }, fx.made());
         try fx.expectRefusals("the person was asked and did not approve");
+    }
+}
+
+test "PZZ-22-RUN a child agent works in its parent's mode" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const alloc = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = core.permission.current();
+    defer core.permission.setCurrent(before);
+    const exe = try iog.realpathAlloc(arena, iog.cwd(), build_options.pz_bin_path);
+    for (std.enums.values(Mode)) |mode| {
+        var fx = try Fixture.init(arena);
+        defer fx.deinit();
+        // The child starts where its parent works, and reads the same project.
+        var sub = try fx.tmp.dir.openDir(iog.get(), "repo/sub", .{});
+        defer sub.close(iog.get());
+        var guard = try @import("../core/tools/path_guard.zig").CwdGuard.enter(sub);
+        defer guard.deinit();
+        var env = try config.Env.fromProcess(alloc);
+        defer env.deinit(alloc);
+        const resolved = try core.policy.loadResolved(alloc, fx.cwd, env.home);
+        defer core.policy.deinitResolved(alloc, resolved);
+
+        core.permission.setCurrent(mode);
+        var child = try core.agent.ChildProc.spawnAgentAt(alloc, exe, "worker", resolved.hash_hex[0..]);
+        defer child.deinit();
+        _ = try child.connect();
+        const thread = try fx.server.spawn();
+        const got = try child.runReq(.{ .id = "subagent-0", .prompt = "go", .pi_profile = fx.agent_dir });
+        try fx.server.join(thread);
+        if (got.err) |err| {
+            std.debug.print("the child failed: {s}\n", .{err.message});
+            return error.TestUnexpectedResult;
+        }
+        try testing.expectEqual(core.agent.Stop.done, got.done.?.stop);
+        try testing.expectEqual(allowed(mode), fx.made());
+        try fx.expectRefusals(nobody);
     }
 }
