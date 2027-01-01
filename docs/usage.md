@@ -5,8 +5,8 @@ and the slash commands. Every option below is one `pz --help` prints.
 
 ## Modes
 
-pz has five modes. The first word of the command line picks one; `--mode` does
-the same thing.
+pz has six modes. The first word of the command line picks one; `--mode` does
+the same thing, and is the only way to `acp`.
 
 | Mode | What it does |
 |---|---|
@@ -15,17 +15,19 @@ the same thing.
 | `print` | Headless: process one prompt, write the answer, exit. |
 | `json` | Headless: write a JSONL event stream. |
 | `rpc` | Headless: the line protocol over stdin and stdout. |
+| `acp` | Headless: the Agent Client Protocol, for editors. See [ACP mode](acp-mode.md). |
 
 ```powershell
 pz                      # the TUI
 pz print "explain this repo"
 pz --mode json "explain this repo"
 pz --mode rpc
+pz --mode acp
 ```
 
 `--mode` also accepts `text`, which is an alias of `print`. As a bare word on
-the command line `pz text` is a prompt, not a mode: only the five names above
-select a mode there.
+the command line `pz text` is a prompt, not a mode: only the names above
+except `acp` select a mode there.
 
 `--print` (`-p`) is a shorthand for the print mode, and `--prompt <TEXT>` is
 the prompt text. When the command line has no prompt, a piped stdin is the
@@ -38,7 +40,7 @@ read one prompt per line. See [JSON mode](json.md#one-prompt-per-line).
 ### Mode and prompt
 
 ```
--m, --mode <tui|interactive|print|text|json|rpc>
+-m, --mode <tui|interactive|print|text|json|rpc|acp>
 -p, --print
     --prompt <TEXT>
     --system-prompt <TEXT>
@@ -127,6 +129,7 @@ and bare substrings.
 -xt, --exclude-tools <LIST>
 -nt, --no-tools
 -nbt, --no-builtin-tools
+    --permission-mode <ask|accept-edits|full>
 ```
 
 The names are `read`, `write`, `bash`, `edit`, `grep`, `find`, `ls`, `agent`,
@@ -134,6 +137,10 @@ The names are `read`, `write`, `bash`, `edit`, `grep`, `find`, `ls`, `agent`,
 named ones, `--exclude-tools` disables them, `--no-tools` disables all of them,
 and `--no-builtin-tools` disables the built-ins while leaving the tools that
 are not built in (the MCP tools) alone.
+
+`--permission-mode` says which calls pz asks you about first. The default is
+`full`: none. In the terminal Alt+A switches it. See
+[Permission modes](permission-modes.md).
 
 The help text lists nine of the eleven names. The two it omits, `agent` and
 `web`, are accepted.

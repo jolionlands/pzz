@@ -2,6 +2,7 @@
 const std = @import("std");
 const iog = @import("iog");
 
+pub const acp = @import("app/acp.zig");
 pub const args = @import("app/args.zig");
 pub const child = @import("app/child.zig");
 pub const cli = @import("app/cli.zig");
@@ -53,6 +54,8 @@ fn runCommand(alloc: std.mem.Allocator, argv: []const []const u8, env: config.En
         if (err == error.OutOfMemory) return err;
         const msg = try report.cli(alloc, "parse arguments", err);
         defer alloc.free(msg);
+        // The agent starts a session with this flag first (`acp.zig`) and passes the reason on.
+        if (argv.len != 0 and std.mem.eql(u8, argv[0], "--acp-session")) try acp.sayFailed(alloc, msg);
         // The error goes to stderr. stdout stays clean, so a script that
         // captures it (`KEY=$(pz ...)`) never reads an error text.
         try iog.stderrWrite(msg);
@@ -88,6 +91,15 @@ fn runCommand(alloc: std.mem.Allocator, argv: []const []const u8, env: config.En
             defer alloc.free(line);
             try iog.stdoutWrite(line);
         },
+        .acp => |agent| {
+            const exe = try iog.selfExePathAlloc(alloc);
+            defer alloc.free(exe);
+            var in_buf: [16 * 1024]u8 = undefined;
+            var in = iog.stdinReader(&in_buf);
+            var out_buf: [16 * 1024]u8 = undefined;
+            var out = iog.stdoutWriter(&out_buf);
+            try acp.serve(alloc, &in.interface, &out.interface, .{ .exe = exe, .args = argv, .images = agent.images });
+        },
         .run => |run_cmd| {
             const sid = runtime.exec(alloc, run_cmd) catch |err| {
                 if (err == error.OutOfMemory) return err;
@@ -105,6 +117,7 @@ fn runCommand(alloc: std.mem.Allocator, argv: []const []const u8, env: config.En
                     else
                         try report.cli(alloc, "run command", err);
                     defer alloc.free(msg);
+                    if (run_cmd.mode == .acp) try acp.sayFailed(alloc, msg);
                     // The error goes to stderr, for the same reason as above.
                     try iog.stderrWrite(msg);
                 }

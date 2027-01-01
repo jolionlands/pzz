@@ -69,7 +69,7 @@ pi's settings file has more keys than pz's own. pz acts on these of them:
 | `themes` | The extra theme directories. |
 | `enableSkillCommands` | Register each skill as a `/skill:<name>` command. Defaults to `true`. |
 | `retry` | In Pi mode `enabled`, `maxRetries`, `baseDelayMs` and `maxAgentDelayMs` govern agent retries. `retry.provider.maxRetries` and `maxRetryDelayMs` govern HTTP status retries. `retry.provider.timeoutMs` bounds an entire conversational request, including backoff. |
-| `httpIdleTimeoutMs` | In Pi mode this limits how long a conversational request or plugin waits for response data. The default is 300000 ms. Set `0` or `"disabled"` to turn it off. Blackhole inherits this limit unless its own `providerIdleTimeoutMs` is set. |
+| `httpIdleTimeoutMs` | In Pi mode this limits how long a conversational request or plugin waits for response data. The wait starts when the server has the whole request. While the request is on its way, every part that arrives restarts the limit. The default is 300000 ms. Set `0` or `"disabled"` to turn it off. Blackhole inherits this limit unless its own `providerIdleTimeoutMs` is set. |
 | `compaction` | pi's compaction thresholds: `enabled`, `reserveTokens`, `keepRecentTokens`, and the per-model `compaction.modelOverrides["<provider>/<model>"]`, read in `--pi-profile` mode. The model override wins over the ordinary setting, as in pi. |
 | `sessionShareDestination` | Where `/share` puts the transcript. `/share` makes a gist, so `"gist"` and `"auto"` are one run; a `"radius"` destination is named on stderr and still shares a gist. |
 | `codemode.mode`, `codemode.inlineBudget` | pi v1.4.0's codemode block. The values are read and validated; pz has no codemode tool yet, so they change nothing. |
@@ -165,7 +165,8 @@ Every key of pz's own settings file, and what it means:
 | `syslog_transport` | `udp` or `tcp`. Defaults to `udp`. |
 | `syslog_buf_cap` | The forwarding buffer capacity. Defaults to 64. |
 | `mcpStart` | When the MCP servers start: `"lazy"` (the default) or `"eager"`. See below. |
-| `rpcUiTimeoutMs` | How long a question to the client of a `--mode rpc` run waits for its answer, in milliseconds. Defaults to 600000. `0` waits until the turn is aborted. See [RPC mode](rpc-mode.md#answering-the-questions-of-a-pi-session). |
+| `permissionMode` | What pz asks you about: `"ask"`, `"accept-edits"` or `"full"` (the default). A project's file can lower your mode and not raise it. `--permission-mode` wins, and Alt+A changes it for the running pz. See [Permission modes](permission-modes.md). |
+| `rpcUiTimeoutMs` | How long a question to the client of a `--mode rpc` or `--mode acp` run waits for its answer, in milliseconds. Defaults to 600000. `0` waits until the turn is aborted. See [RPC mode](rpc-mode.md#answering-the-questions-of-a-pi-session) and [ACP mode](acp-mode.md#when-there-is-no-answer). |
 | `notify` | How pz tells you that a turn ended or that it needs an answer: `"auto"` (the default), `"bell"` or `"off"`. See below. |
 | `notifyAfterMs` | How long pz has to work before the end is worth telling, in milliseconds. Defaults to 10000. `0` tells every end. |
 | `notifyCommand` | A program to start as well, as an array: the program and its arguments. Read from the user file only. |

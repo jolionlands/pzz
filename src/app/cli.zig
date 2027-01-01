@@ -23,6 +23,7 @@ const pi_retry_settings = @import("pi_retry_settings.zig");
 const QueueModes = @import("pi_queue_modes.zig").Modes;
 const pi_image_settings = @import("pi_image_settings.zig");
 const pi_mode = @import("pi_mode.zig");
+const permission = @import("../core/permission.zig");
 const pi_context = @import("../core/pi_context.zig");
 const mcp_tool = @import("../core/tools/mcp_tool.zig");
 const profile_startup = @import("profile_startup.zig");
@@ -74,6 +75,14 @@ pub const ParseError = Args.ParseError || config.Err || auth_cmd.Error || Offlin
     /// An `@file` argument was given in RPC mode. The RPC protocol has no
     /// way to carry a file, so it is refused.
     FileArgInRpcMode,
+    /// A message or an `@file` in ACP mode: the client sends the prompts.
+    PromptInAcpMode,
+    /// A flag that picks or makes the one session or folder of a run. An ACP client starts the
+    /// sessions, each in the folder it names.
+    SessionFlagInAcpMode,
+    /// A relative path in ACP mode: a session works in another folder than the one pz was
+    /// started in, where the same path is another file.
+    RelativePathInAcpMode,
     /// pi's `httpProxy` is not a URL pz can use as a proxy.
     InvalidProxyUrl,
     /// Native account/package management does not target an imported profile.
@@ -232,6 +241,9 @@ fn blankPaths() [Args.max_paths][]const u8 {
 pub const ProjectSwitch = struct {
     alloc: std.mem.Allocator,
     pending: ?Target = null,
+    /// The permission mode the person last picked with the key, in any project
+    /// of this process. Null when nobody used it.
+    picked_mode: ?permission.Mode = null,
 
     pub const Session = union(enum) { fresh, saved: []const u8 };
 
@@ -268,6 +280,12 @@ pub const ProjectSwitch = struct {
             },
         };
         self.pending = .{ .dir = dir, .session = owned };
+    }
+
+    /// The mode a project starts in: what its flag and settings say, but never
+    /// more than the person picked before. Raising it again takes the key.
+    pub fn startMode(self: *const ProjectSwitch, configured: permission.Mode) permission.Mode {
+        return permission.childMode(self.picked_mode orelse .full, configured);
     }
 
     pub fn take(self: *ProjectSwitch) ?Target {
@@ -490,7 +508,15 @@ pub const Command = union(enum) {
     export_session: session_export.Request,
     inspect_profile: []u8,
     list_models: []u8,
+    /// `--mode acp`: pz is an ACP agent (`app/acp.zig`). Its settings are read by each session,
+    /// in the session's own folder.
+    acp: AcpAgent,
     run: Run,
+
+    pub const AcpAgent = struct {
+        /// A prompt may hold pictures: as in rpc mode, only a run with a Pi profile takes them.
+        images: bool,
+    };
 
     pub fn deinit(self: *Command, alloc: std.mem.Allocator) void {
         switch (self.*) {
@@ -571,6 +597,26 @@ fn canSwitchProject(parsed: *const Args.Parsed, env: config.Env) bool {
         for (paths) |path| if (!std.fs.path.isAbsolute(path)) return false;
     }
     return true;
+}
+
+/// What an ACP agent cannot be started with. The session processes get the same command line, so
+/// a flag that is refused here never reaches one.
+fn checkAcpArgs(parsed: *const Args.Parsed, dir: std.Io.Dir, env: config.Env) ParseError!void {
+    if (parsed.prompt != null or parsed.post_arg_count != 0 or parsed.fileArgSlice().len != 0) return error.PromptInAcpMode;
+    if (parsed.session != .auto or parsed.session_id != null or parsed.fork != null or parsed.worktree != null) return error.SessionFlagInAcpMode;
+    // These two take a text as well as a file. Only a text that names a file here is a path.
+    for (parsed.appendSystemPromptSlice()) |value| try checkAcpText(value, dir);
+    if (parsed.system_prompt) |value| try checkAcpText(value, dir);
+    var paths = parsed.*;
+    paths.append_system_prompt_count = 0;
+    if (!canSwitchProject(&paths, env)) return error.RelativePathInAcpMode;
+}
+
+fn checkAcpText(value: []const u8, dir: std.Io.Dir) ParseError!void {
+    if (std.fs.path.isAbsolute(value)) return;
+    // A text that is no path, for example one with a line break, names no file.
+    iog.access(dir, value) catch return;
+    return error.RelativePathInAcpMode;
 }
 
 fn applyProjectSession(parsed: *Args.Parsed, session: ProjectSwitch.Session) void {
@@ -848,6 +894,11 @@ pub fn parseForProject(
         }
         return err;
     };
+
+    if (parsed.mode_set and parsed.mode == .acp) {
+        try checkAcpArgs(&parsed, dir, env);
+        if (!parsed.acp_session) return .{ .acp = .{ .images = parsed.pi_profile != null } };
+    }
 
     // `auth` owns its argv grammar. Args stops at the subcommand word, so both
     // `pz auth ...` and `pz --no-config auth ...` reach it. It reads only the
@@ -2323,7 +2374,7 @@ fn takesOneMessage(parsed: Args.Parsed, mode: Args.Mode, has_prompt: bool) bool 
     return switch (mode) {
         .print => true,
         .json => parsed.print or (parsed.pi_profile != null and (has_prompt or !stdinIsTty())),
-        .tui, .rpc => false,
+        .tui, .rpc, .acp => false,
     };
 }
 
@@ -2370,6 +2421,7 @@ pub const help_text =
     \\  json [PROMPT]               Headless JSONL events mode; without PROMPT, stdin is the prompt with -p or
     \\                              a Pi profile, and one prompt per line otherwise
     \\  rpc                         JSON lines over stdin/stdout, one request per line
+    \\  acp                         Agent Client Protocol over stdin/stdout, for editors (only as --mode acp)
     \\
     \\Commands:
     \\  update [source|self]        Update pz, an installed package, or the model catalogs
@@ -2385,7 +2437,7 @@ pub const help_text =
     \\                             Convert a retired pz session to a new Pi v3 file
     \\
     \\Options:
-    \\  -m, --mode <tui|interactive|print|text|json|rpc>
+    \\  -m, --mode <tui|interactive|print|text|json|rpc|acp>
     \\                             Select mode; text is an alias of print
     \\  -p, --print                 Headless print mode: process the prompt and exit
     \\      --tui                   Interactive terminal mode (the default)
@@ -2426,6 +2478,10 @@ pub const help_text =
     \\  -nt, --no-tools             Disable all tools
     \\      --plan                 Start in read-only Plan mode
     \\      --patch-mode <MODE>    Patch editing: auto, on or off (default: auto)
+    \\      --permission-mode <MODE>
+    \\                             What pz asks about: ask (every command and edit),
+    \\                             accept-edits (edits in the working folder run) or full
+    \\                             (default: full). Alt+A switches it in the terminal
     \\  -nbt, --no-builtin-tools    Disable the built-in tools (other tools stay enabled)
     \\  -e, --extension <PATH>      MCP server definition file or directory
     \\                             (can be used multiple times)
@@ -3356,6 +3412,11 @@ test "the help text and the parser know the same long options" {
     var help_names: std.ArrayList([]const u8) = .empty;
     defer help_names.deinit(alloc);
     try helpLongOptionNames(alloc, &help_names);
+
+    for (Args.internal_options) |name| {
+        for (help_names.items) |known| try std.testing.expect(!std.mem.eql(u8, known, name));
+        try help_names.append(alloc, name);
+    }
 
     var parser_names: std.ArrayList([]const u8) = .empty;
     defer parser_names.deinit(alloc);

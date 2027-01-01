@@ -60,6 +60,9 @@ pub const Args = struct {
     tool_budget: ?budget_mod.ToolBudget = null,
     deadline_ms: ?i64 = null,
     checkpoint_ms: ?i64 = null,
+    /// `--permission-mode`: the parent's mode when it started this process. It
+    /// holds for every run the parent sends: no frame names a mode.
+    permission_mode: ?core.permission.Mode = null,
 };
 
 pub const ParseError = error{InvalidChildArgs};
@@ -110,6 +113,8 @@ pub fn parseArgs(argv: []const []const u8) ParseError!Args {
             out.deadline_ms = std.fmt.parseInt(i64, val, 10) catch return error.InvalidChildArgs;
         } else if (std.mem.eql(u8, flag, "--checkpoint-ms")) {
             out.checkpoint_ms = std.fmt.parseInt(i64, val, 10) catch return error.InvalidChildArgs;
+        } else if (std.mem.eql(u8, flag, "--permission-mode")) {
+            out.permission_mode = core.permission.parse(val) orelse return error.InvalidChildArgs;
         } else return error.InvalidChildArgs;
     }
     if (soft != null and hard == null) return error.InvalidChildArgs;
@@ -739,6 +744,7 @@ fn runTurn(alloc: std.mem.Allocator, task: []const u8, req: agent.Run, limits: A
     try argv.append(alloc, "--prompt");
     try argv.append(alloc, task);
     try argv.append(alloc, "--no-session");
+    try permissionArgs(alloc, &argv, limits);
     try profileArgs(alloc, &argv, req);
     try modelArgs(alloc, &argv, req);
     // The definition's system prompt and thinking level, then the refinement
@@ -791,6 +797,14 @@ fn modelArgs(alloc: std.mem.Allocator, argv: *std.ArrayListUnmanaged([]const u8)
     const name = req.model orelse return;
     try argv.append(alloc, if (core.model_tags.hasLevel(name)) "--model" else "--model-id");
     try argv.append(alloc, name);
+}
+
+/// The parent's mode, as the child's own `--permission-mode`. The person chose it
+/// for the parent over what the settings files say, and it is the same here.
+fn permissionArgs(alloc: std.mem.Allocator, argv: *std.ArrayListUnmanaged([]const u8), limits: Args) !void {
+    const mode = limits.permission_mode orelse return;
+    try argv.append(alloc, "--permission-mode");
+    try argv.append(alloc, core.permission.name(mode));
 }
 
 /// The profile the parent ran with, as arguments of the child's own command
@@ -870,6 +884,8 @@ pub fn run(alloc: std.mem.Allocator, argv: []const []const u8) !void {
         fail("pz: the child agent mode is `pz --child <agent_id> <policy_hash> <rpc>`.");
         std.process.exit(exit_bad_args);
     };
+
+    if (args.permission_mode) |mode| core.permission.limitTo(mode);
 
     // The child runs under the policy of the run: it loads the policy
     // itself and refuses to work when the policy is not the one the parent

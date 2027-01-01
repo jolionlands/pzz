@@ -26,8 +26,8 @@ const Fixture = struct {
         }
     };
 
-    fn spawn(_: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8) !rpc.ChildProc {
-        return rpc.ChildProc.spawnHarness(alloc, @import("build_options").agent_child_harness_path, .scripted, agent_id, hash);
+    fn spawn(_: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8, cwd: ?[]const u8) !rpc.ChildProc {
+        return rpc.ChildProc.spawnHarnessIn(alloc, @import("build_options").agent_child_harness_path, .scripted, agent_id, hash, cwd);
     }
 
     fn init(self: *Fixture) !void {
@@ -436,6 +436,21 @@ test "TAGS a message to an agent reaches the next model too, and a session that 
     try testing.expectEqual(subagents.JobState.err, open.getState());
     try testing.expectEqualStrings("hub/refuses-late", open.model().?);
     try testing.expectEqual(@as(usize, 0), fx.run.openAgents());
+}
+
+test "PZZ-23 an agent runs from its start to its end" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try testing.expect(!fx.run.agentsRun());
+    const id = try testing.allocator.dupe(u8, try fx.run.spawnBackground(.{ .agent = "scout", .task = "look", .model = "hub/waits", .background = true }));
+    defer testing.allocator.free(id);
+    try testing.expect(fx.run.agentsRun());
+    try fx.run.steer(id, "look left");
+    const job = fx.run.findJob(id).?;
+    const deadline = iog.unixMilli() + 20_000;
+    while (!job.getState().terminal() and iog.unixMilli() < deadline) try iog.sleepNs(5 * std.time.ns_per_ms);
+    try testing.expect(!fx.run.agentsRun());
 }
 
 test "WORKFLOW the helpers count votes, scores and rounds" {

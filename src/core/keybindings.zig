@@ -30,6 +30,7 @@ pub const Id = enum {
     tools_expand,
     thinking_toggle,
     thinking_cycle,
+    permission_cycle,
     message_follow_up,
     message_dequeue,
     message_copy,
@@ -50,6 +51,8 @@ pub const Id = enum {
             .tools_expand => "app.tools.expand",
             .thinking_toggle => "app.thinking.toggle",
             .thinking_cycle => "app.thinking.cycle",
+            // pz's own: Pi has no permission modes.
+            .permission_cycle => "pz.permission.cycle",
             .message_follow_up => "app.message.followUp",
             .message_dequeue => "app.message.dequeue",
             .message_copy => "app.message.copy",
@@ -277,6 +280,7 @@ const ctrl_l = Chord{ .ctrl = true, .base = .{ .char = 'l' } };
 const ctrl_o = Chord{ .ctrl = true, .base = .{ .char = 'o' } };
 const ctrl_t = Chord{ .ctrl = true, .base = .{ .char = 't' } };
 const shift_tab = Chord{ .shift = true, .base = .tab };
+const alt_a = Chord{ .alt = true, .base = .{ .char = 'a' } };
 const alt_enter = Chord{ .alt = true, .base = .enter };
 const ctrl_q = Chord{ .ctrl = true, .base = .{ .char = 'q' } };
 const alt_q = Chord{ .alt = true, .base = .{ .char = 'q' } };
@@ -340,6 +344,14 @@ pub const definitions = [_]Definition{
         .posix = &.{shift_tab},
         .windows = &.{shift_tab},
         .description = "Cycle thinking level",
+    },
+    .{
+        // Alt plus a letter reaches pz in every terminal: as ESC and the
+        // letter, or as a Kitty or modifyOtherKeys sequence.
+        .id = .permission_cycle,
+        .posix = &.{alt_a},
+        .windows = &.{alt_a},
+        .description = "Cycle permission mode",
     },
     .{
         .id = .message_follow_up,
@@ -616,6 +628,16 @@ test "an alias chord still triggers the action" {
     const posix = tableFor(.{ .os = .posix });
     try std.testing.expect(posix.binds(.model_cycle_backward, alt_p));
     try std.testing.expect(!posix.binds(.model_cycle_forward, alt_p));
+}
+
+test "PZZ-23 no chord of a host triggers two actions" {
+    for ([_]Os{ .windows, .posix }) |os| {
+        const table = tableFor(.{ .os = os });
+        for (std.enums.values(Id)) |id| for (table.keysFor(id)) |chord| for (std.enums.values(Id)) |other| {
+            errdefer std.debug.print("{s}: {s} and {s}\n", .{ @tagName(os), @tagName(id), @tagName(other) });
+            try std.testing.expectEqual(id == other, table.binds(other, chord));
+        };
+    }
 }
 
 test "parseChord reads the canonical ids" {

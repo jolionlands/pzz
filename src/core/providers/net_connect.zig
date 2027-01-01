@@ -24,6 +24,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const iog = @import("iog");
+const timing = @import("deadline.zig");
+const win_poll = @import("../win_poll.zig");
 
 /// undici's default `connect.timeout`, the value Pi relies on.
 pub const default_connect_timeout_ms: u64 = 10_000;
@@ -80,19 +82,186 @@ const SocketInterrupt = struct {
 };
 
 fn operateInterruptible(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
-    const reader = if (op == .net_read) @import("deadline.zig").reader else null;
-    if (reader) |d| try d.enterRead();
-    defer if (reader) |d| d.leaveRead();
-    if (read_progress) |stamp| {
-        if (op == .net_read) {
-            const result = try operateWithInterrupt(userdata, op);
-            if (result.net_read) |read| {
-                if (read.data_len != 0) noteProgress(stamp, awakeMs(), read_idle_ms);
-            } else |_| {} // The caller receives the original read error.
-            return result;
-        }
+    const handle = switch (op) {
+        .net_read => |read| read.socket_handle,
+        .net_write => |write| write.socket_handle,
+        else => return real_operate(userdata, op),
+    };
+    blind = false;
+    const deadline = timing.reader;
+    if (deadline) |d| try d.enterRead();
+    defer if (deadline) |d| d.leaveRead();
+    const slot = providers.start_interrupt.slot;
+    var wake = SocketInterrupt{ .handle = handle };
+    if (slot) |s| s.set(&wake.aborter);
+    defer if (slot) |s| s.set(null);
+    if (slot != null) if (providers.start_interrupt.cancel) |poll| if (poll.isCanceled()) return error.Canceled;
+    if (deadline == null and read_progress == null) return providerOperation(userdata, op);
+    return timedOperation(userdata, op, handle) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        error.SendProgressUnknown => {
+            blind = true;
+            return if (op == .net_read) .{ .net_read = error.Unexpected } else .{ .net_write = error.Unexpected };
+        },
+    };
+}
+
+// ── The request body on its way ────────────────────────────────────────
+//
+// The kernel takes a request body long before a slow uplink has carried it.
+// An idle limit that starts when the write returns can therefore run out
+// while the peer is still receiving the request. So a read under an idle limit
+// first waits until the peer has acknowledged what was written, or has
+// something to read. Every byte acknowledged on the way is progress.
+
+const Handle = std.Io.net.Socket.Handle;
+
+const Upload = struct {
+    handle: Handle,
+    /// Windows: what `acknowledged` reports once all of it has arrived.
+    end: u64 = 0,
+    /// Written, and not acknowledged when the system was last asked.
+    left: u64 = 0,
+};
+
+/// What this thread wrote to the socket of its request. Null once the peer has
+/// acknowledged all of it.
+threadlocal var upload: ?Upload = null;
+
+/// Bytes of the request body not handed to the socket yet, for the display.
+pub threadlocal var queued: u64 = 0;
+
+/// The last operation failed because the system would not say how much of the
+/// request has arrived. `http_client.readCause` names it.
+pub threadlocal var blind: bool = false;
+
+/// How often a wait asks again. An answer or a writable socket ends it at once.
+const ask_ms = 50;
+
+/// One TLS record. A blocking write of a whole body would hide its progress.
+const write_max = 16 * 1024;
+
+const TimedError = std.Io.Cancelable || error{SendProgressUnknown};
+
+fn timedOperation(userdata: ?*anyopaque, op: std.Io.Operation, handle: Handle) TimedError!std.Io.Operation.Result {
+    if (op == .net_write) {
+        if (upload == null or upload.?.handle != handle)
+            upload = .{ .handle = handle, .end = if (builtin.os.tag == .windows) try acknowledged(handle) else 0 };
+        if (!try isReady(handle, win_poll.POLL.OUT, 0)) try awaitPeer(userdata, handle, win_poll.POLL.OUT);
+        var slices: [8][]const u8 = undefined;
+        const result = try providerOperation(userdata, .{ .net_write = firstPart(op.net_write, &slices) });
+        if (result.net_write) |n| {
+            upload.?.end += n;
+            upload.?.left += n;
+            queued -|= n;
+            if (n != 0) try noteSent();
+        } else |_| {} // The caller receives the original write error.
+        return result;
     }
-    return operateWithInterrupt(userdata, op);
+    try awaitPeer(userdata, handle, win_poll.POLL.IN);
+    const result = try providerOperation(userdata, op);
+    if (result.net_read) |read| {
+        if (read.data_len != 0) if (read_progress) |stamp| noteProgress(stamp, awakeMs(), read_idle_ms);
+    } else |_| {} // The caller receives the original read error.
+    return result;
+}
+
+/// Returns when the socket is ready for `events`, or, before a read, when the
+/// peer has acknowledged the whole request.
+fn awaitPeer(userdata: ?*anyopaque, handle: Handle, events: i16) TimedError!void {
+    const up = if (upload) |*u| u else return;
+    if (up.handle != handle) return;
+    while (true) {
+        const left = unacknowledged(up.*) catch |err| {
+            // A broken connection is ready, and the operation says what broke.
+            if (try isReady(handle, events, 0)) return;
+            return err;
+        };
+        if (left < up.left) {
+            up.left = left;
+            try noteSent();
+        }
+        if (left == 0 and events == win_poll.POLL.IN) {
+            upload = null;
+            return;
+        }
+        if (try isReady(handle, events, ask_ms)) return;
+        try (std.Io{ .userdata = userdata, .vtable = wrapped_source.? }).checkCancel();
+        if (providers.start_interrupt.cancel) |poll| if (poll.isCanceled()) return error.Canceled;
+    }
+}
+
+fn noteSent() std.Io.Cancelable!void {
+    if (read_progress) |stamp| noteProgress(stamp, awakeMs(), read_idle_ms);
+    const d = timing.reader orelse return;
+    if (d.clock) |clock| clock.unsent.store(queued + upload.?.left, .release);
+    try d.progress();
+}
+
+/// True for a socket that failed or was shut down too: the operation returns.
+fn isReady(handle: Handle, events: i16, wait_ms: i32) error{SendProgressUnknown}!bool {
+    var fds = [1]win_poll.PollFd{.{ .fd = handle, .events = events, .revents = 0 }};
+    return (win_poll.pollFds(&fds, wait_ms) catch return error.SendProgressUnknown) != 0;
+}
+
+/// The bytes written to the socket that the peer has not acknowledged, both
+/// those in flight and those the kernel has not sent yet.
+fn unacknowledged(up: Upload) error{SendProgressUnknown}!u64 {
+    switch (builtin.os.tag) {
+        .windows => return up.end -| try acknowledged(up.handle),
+        .linux => {
+            var n: c_int = 0;
+            const linux = std.os.linux;
+            if (linux.errno(linux.ioctl(up.handle, linux.T.IOCOUTQ, @intFromPtr(&n))) != .SUCCESS or n < 0) return error.SendProgressUnknown;
+            return @intCast(n);
+        },
+        .macos => {
+            var n: c_int = 0;
+            var len: std.posix.socklen_t = @sizeOf(c_int);
+            if (std.c.getsockopt(up.handle, std.posix.SOL.SOCKET, std.c.SO.NWRITE, &n, &len) != 0 or n < 0) return error.SendProgressUnknown;
+            return @intCast(n);
+        },
+        else => @compileError("no query for unacknowledged socket bytes on this system"),
+    }
+}
+
+/// Windows has no count of the bytes a socket still holds, only totals since
+/// the connection was made.
+fn acknowledged(handle: Handle) error{SendProgressUnknown}!u64 {
+    var version: u32 = 0;
+    var info: ws2.TcpInfo = undefined;
+    var len: u32 = 0;
+    if (ws2.WSAIoctl(@intFromPtr(handle), ws2.SIO_TCP_INFO, &version, @sizeOf(u32), &info, @sizeOf(ws2.TcpInfo), &len, null, null) != 0 or
+        len < @sizeOf(ws2.TcpInfo)) return error.SendProgressUnknown;
+    return info.bytes_out -| info.bytes_retrans -| info.bytes_in_flight;
+}
+
+/// At most `write_max` bytes of a write, in order. A short write is complete
+/// for the caller, which comes back with the rest.
+fn firstPart(write: std.Io.Operation.NetWrite, slices: *[8][]const u8) std.Io.Operation.NetWrite {
+    const last = write.data[write.data.len - 1];
+    var total = write.header.len +| (last.len *| write.splat);
+    for (write.data[0 .. write.data.len - 1]) |bytes| total +|= bytes.len;
+    if (total <= write_max) return write;
+
+    var part = write;
+    part.header = write.header[0..@min(write.header.len, write_max)];
+    var left = write_max - part.header.len;
+    var count: usize = 0;
+    for (write.data, 0..) |bytes, i| {
+        if (left == 0 or count == slices.len) break;
+        if (i == write.data.len - 1 and write.splat == 0) break;
+        slices[count] = bytes[0..@min(bytes.len, left)];
+        left -= slices[count].len;
+        count += 1;
+    }
+    if (count == 0) {
+        slices[0] = "";
+        count = 1;
+    }
+    part.data = slices[0..count];
+    part.splat = 1;
+    return part;
 }
 
 /// Scoped to a synchronous reader so partial SSE lines count as progress.
@@ -166,19 +335,6 @@ fn providerOperation(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancela
     return real_operate(userdata, op);
 }
 
-fn operateWithInterrupt(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
-    const slot = providers.start_interrupt.slot orelse return providerOperation(userdata, op);
-    const handle = switch (op) {
-        .net_read => |read| read.socket_handle,
-        .net_write => |write| write.socket_handle,
-        else => return real_operate(userdata, op),
-    };
-    var wake = SocketInterrupt{ .handle = handle };
-    slot.set(&wake.aborter);
-    defer slot.set(null);
-    if (providers.start_interrupt.cancel) |poll| if (poll.isCanceled()) return error.Canceled;
-    return providerOperation(userdata, op);
-}
 const CloseFn = *const fn (?*anyopaque, []const std.Io.net.Socket) void;
 var real_net_close: CloseFn = undefined;
 /// The source vtable the copy was taken from; the process usually has one
@@ -240,6 +396,8 @@ fn netConnectBounded(
             break :blk if (left <= 0) 0 else @as(u64, @intCast(@divTrunc(left, std.time.ns_per_ms)));
         },
     };
+    // The new socket can get the handle of the last one.
+    upload = null;
     return tcpConnect(address.*, ms);
 }
 
@@ -356,6 +514,30 @@ const ws2 = struct {
     const POLLOUT: i16 = 0x0010;
     const SOL_SOCKET: c_int = 0xffff;
     const SO_ERROR: c_int = 0x1007;
+    /// `_WSAIORW(IOC_VENDOR, 39)`, Windows 10 1703 and later.
+    const SIO_TCP_INFO: u32 = 0xd8000027;
+    /// `TCP_INFO_v0` of mstcpip.h.
+    const TcpInfo = extern struct {
+        state: c_int,
+        mss: u32,
+        connection_time_ms: u64,
+        timestamps_enabled: u8,
+        rtt_us: u32,
+        min_rtt_us: u32,
+        bytes_in_flight: u32,
+        cwnd: u32,
+        snd_wnd: u32,
+        rcv_wnd: u32,
+        rcv_buf: u32,
+        bytes_out: u64,
+        bytes_in: u64,
+        bytes_reordered: u32,
+        bytes_retrans: u32,
+        fast_retrans: u32,
+        dup_acks_in: u32,
+        timeout_episodes: u32,
+        syn_retrans: u8,
+    };
 
     extern "ws2_32" fn WSAStartup(version_requested: c_short, lpWSAData: *anyopaque) callconv(.winapi) c_int;
     extern "ws2_32" fn WSAGetLastError() callconv(.winapi) c_int;
@@ -364,6 +546,7 @@ const ws2 = struct {
     extern "ws2_32" fn closesocket(s: usize) callconv(.winapi) c_int;
     extern "ws2_32" fn ioctlsocket(s: usize, cmd: c_long, argp: *c_ulong) callconv(.winapi) c_int;
     extern "ws2_32" fn getsockopt(s: usize, level: c_int, optname: c_int, optval: *anyopaque, optlen: *c_int) callconv(.winapi) c_int;
+    extern "ws2_32" fn WSAIoctl(s: usize, code: u32, in: ?*const anyopaque, in_len: u32, out: ?*anyopaque, out_len: u32, returned: *u32, overlapped: ?*anyopaque, routine: ?*const anyopaque) callconv(.winapi) c_int;
     extern "ws2_32" fn WSAPoll(fd_array: [*]PollFd, fds: u32, timeout: c_int) callconv(.winapi) c_int;
 };
 
@@ -555,7 +738,6 @@ test "PZZ deadline never reuses a retired socket on the next request" {
             self.count += 1;
         }
     };
-    const timing = @import("deadline.zig");
     var clock: timing.RequestClock = .{};
     var d: timing.Deadline = .{};
     var retired = Probe{};
@@ -630,4 +812,98 @@ test "P3-lock boundedIo: a canceled task waits for the wrapper's lock" {
         }
     };
     try std.testing.expect(!try lock_cancel.returnsWhileHeld(&wrap_mutex, Wrap.call, .{}));
+}
+
+test "PZZ-10 a write is cut to one record in order" {
+    var slices: [8][]const u8 = undefined;
+    const long: [40_000]u8 = @splat('b');
+    const cut = firstPart(.{ .socket_handle = undefined, .header = "head", .data = &.{ "a", &long, "tail" } }, &slices);
+    try std.testing.expectEqualStrings("head", cut.header);
+    try std.testing.expectEqual(@as(usize, 2), cut.data.len);
+    try std.testing.expectEqualStrings("a", cut.data[0]);
+    try std.testing.expectEqual(@as(usize, write_max - 5), cut.data[1].len);
+    // A long header leaves no room, and std needs one slice all the same.
+    const header = firstPart(.{ .socket_handle = undefined, .header = &long, .data = &.{"tail"} }, &slices);
+    try std.testing.expectEqual(@as(usize, write_max), header.header.len);
+    try std.testing.expectEqualStrings("", header.data[0]);
+    // A repeated pattern: one of it is a valid short write, none of it with splat 0.
+    const splat = firstPart(.{ .socket_handle = undefined, .data = &.{ long[0..100], "ab" }, .splat = 10_000 }, &slices);
+    try std.testing.expectEqualStrings("ab", splat.data[1]);
+    try std.testing.expectEqual(@as(usize, 1), splat.splat);
+    const none = firstPart(.{ .socket_handle = undefined, .data = &.{ &long, "ab" }, .splat = 0 }, &slices);
+    try std.testing.expectEqual(@as(usize, 1), none.data.len);
+    // Small writes stay whole.
+    const small = firstPart(.{ .socket_handle = undefined, .header = "head", .data = &.{ "a", "b" }, .splat = 3 }, &slices);
+    try std.testing.expectEqual(@as(usize, 3), small.splat);
+}
+
+test "PZZ-10 each request on a reused connection is measured on its own" {
+    const callback = @import("oauth_callback.zig");
+    const Peer = struct {
+        listen: callback.Loopback,
+        failed: ?anyerror = null,
+
+        fn serve(self: *@This()) void {
+            self.answer() catch |err| {
+                self.failed = err;
+            };
+        }
+        fn answer(self: *@This()) !void {
+            if (!try self.listen.waitReadable(5_000)) return error.NoRequest;
+            var peer = try self.listen.accept();
+            defer peer.close();
+            for (0..2) |_| {
+                var buf: [64]u8 = undefined;
+                var got: usize = 0;
+                while (got < 5) got += try peer.read(buf[got..], 5_000);
+                // The wait before the read sees the bytes acknowledged.
+                try iog.sleepNs(200 * std.time.ns_per_ms);
+                try peer.writeAll("reply");
+            }
+        }
+    };
+    var peer: Peer = .{ .listen = try callback.Loopback.init(0) };
+    defer peer.listen.deinit();
+    const thread = try std.Thread.spawn(.{}, Peer.serve, .{&peer});
+    defer thread.join();
+
+    var d: timing.Deadline = .{};
+    try d.begin(null, 5_000, null, null, null);
+    defer d.end();
+    timing.reader = &d;
+    defer timing.reader = null;
+    const io = boundedIo(iog.get());
+    const address = std.Io.net.IpAddress{ .ip4 = try std.Io.net.Ip4Address.parse("127.0.0.1", peer.listen.port()) };
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    for (0..2) |_| {
+        var writer = stream.writer(io, &.{});
+        try writer.interface.writeAll("query");
+        try std.testing.expect(upload != null);
+        try std.testing.expect(upload.?.left <= 5);
+        var buf: [5]u8 = undefined;
+        var reader = stream.reader(io, &.{});
+        try reader.interface.readSliceAll(&buf);
+        try std.testing.expectEqualStrings("reply", &buf);
+        try std.testing.expect(upload == null);
+    }
+    if (peer.failed) |err| return err;
+}
+
+test "PZZ-10 a handle that cannot tell what was sent is an error with a way out" {
+    const hc = @import("http_client.zig");
+    if (builtin.os.tag != .windows) {
+        var fds: [2]std.posix.fd_t = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), std.c.pipe(&fds));
+        defer for (fds) |fd| {
+            _ = std.c.close(fd);
+        };
+        try std.testing.expectError(error.SendProgressUnknown, unacknowledged(.{ .handle = fds[0] }));
+    }
+    blind = true;
+    defer blind = false;
+    try std.testing.expectError(error.SendProgressUnknown, @as(hc.SocketCause!void, hc.readCause(null)));
+    try std.testing.expectError(error.SendProgressUnknown, @as(hc.SocketCause!void, hc.writeCause(null)));
+    const text = @import("pi_http_error.zig").transportText(error.SendProgressUnknown, .request) orelse return error.NoText;
+    try std.testing.expect(std.mem.indexOf(u8, text, "httpIdleTimeoutMs") != null);
 }

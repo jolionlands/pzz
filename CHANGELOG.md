@@ -4,11 +4,35 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### pz in your editor
+
+- `pz --mode acp` makes pz an agent of the Agent Client Protocol (version 1), which editors such as Zed speak. You get the model's words and thoughts, each tool call with its result, and the context and cost of the session.
+- Each session works in the folder the editor names, with that folder's settings, and several can work at once. Cancel stops the model and its tools, and so does closing the editor.
+- pz asks the editor for permission: when the permission mode asks, for an MCP tool nobody has approved, and for a plugin tool that confirms first. You allow the call once, allow the same one for the session, or reject it. "The same one" is the same command, the same file, or the same tool with the same arguments.
+- The editor shows the three permission modes and switches between them, also while a turn runs. Without a setting the mode is `full`, as everywhere else.
+- No answer within ten minutes is a no (`rpcUiTimeoutMs`). Cancel and closing the editor end an open question with its turn.
+- Not yet: opening an old session from the editor, and the MCP servers the editor names. See `docs/acp-mode.md`.
+
+### Permission modes
+
+- `--permission-mode` and the `permissionMode` setting say what pz asks you about before it does it: `ask` (every command and edit), `accept-edits` (edits inside the working folder run) or `full`. `full` is the default, and nothing changes for a run that names no mode.
+- `accept-edits` still asks before an edit below `.git`, `.pz` or `.pi`, or in the Pi profile in use: git and pz run what they find there later, without a question.
+- The footer names the mode, and Alt+A switches it, also while a turn runs. It counts from the next tool call.
+- A project's settings can lower your mode and not raise it. Nor does going to another project raise a mode you lowered with the key.
+- An agent works in the mode of the session that starts it. Where nobody can answer, in print mode, in JSON mode and in agents, the call is refused and the model reads why.
+- In `--mode rpc` with a Pi profile the client gets the question.
+
 ### Models of agents
 
 - An agent without a model of its own runs on the model of your session. It used to take the default of the settings, also after `/model`, and in a workflow the `medium` tier.
 - Tag models in the profile's `model-tags.json`, such as `private`, `fast` or `strong`. `model` takes tags in the `subagent` tool, in workflows and in agent definitions. Your own model comes first when it has them, and when one refuses the request the next one takes over.
 - `/private` and `--private` keep a session and its agents on models with the tag `private`. pz checks each request before it leaves, and sends nothing when no model fits.
+
+### Agents in worktrees
+
+- `worktree: true` in the `subagent` tool runs the agent in a new git worktree, on a new branch from your HEAD. Agents can change the same files at once, and yours stay as they are. Nothing is merged.
+- The answer names the branch, its commits and the changed files, and says when you have uncommitted changes that the agent did not see.
+- A worktree with work stays, also when the agent failed or was stopped. One without is removed. Outside a git repository the call is refused.
 
 ### Notifications
 
@@ -38,6 +62,7 @@ All notable changes to this project will be documented in this file.
 - An agent whose last request failed passes on what the server said, with what it used. It could come back as done with an empty answer.
 - `codemode` no longer ends with "Sandbox bridge broken" when a script returns a text that was cut in the middle of an emoji.
 - The strip says when an agent waits to ask again, for how long and why. It said "Thinking".
+- A long request on a slow uplink no longer ends in `HTTP idle timeout` while the server is still receiving it. The idle limit starts when the server has the whole request, and while it leaves the status line says `Sending` and how much is to go. An upload that stands still for the idle limit ends with the timeout, also when it used to hang.
 
 ### What the model is told
 

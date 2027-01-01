@@ -54,6 +54,9 @@ pub fn cancelText(phase: Phase) []const u8 {
 pub fn transportText(err: anyerror, phase: Phase) ?[]const u8 {
     return switch (err) {
         error.ProviderRetryDelayExceeded => "Server retry delay exceeds retry.provider.maxRetryDelayMs.",
+        // Without that number the idle limit cannot tell a slow upload from a
+        // silent server (`net_connect.zig`).
+        error.SendProgressUnknown => "The system does not tell how much of the request was sent. Set httpIdleTimeoutMs to 0 to send without the idle limit.",
         error.Timeout, error.ConnectionTimedOut => "Request timed out.",
         error.ConnectionRefused, error.ConnectionResetByPeer,
         error.ConnectionAborted, error.HostUnreachable,

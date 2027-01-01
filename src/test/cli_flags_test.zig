@@ -243,6 +243,18 @@ test "tui-mode picks the layout" {
     try std.testing.expectError(error.InvalidTuiMode, args.parse(&.{ "--tui-mode", "hologram" }));
 }
 
+test "PZZ-21 --permission-mode takes ask, accept-edits and full, and refuses the rest" {
+    try std.testing.expectEqual(@import("../core/permission.zig").Mode.ask, (try args.parse(&.{ "--permission-mode", "ask" })).permission_mode.?);
+    try std.testing.expectEqual(@import("../core/permission.zig").Mode.accept_edits, (try args.parse(&.{ "--permission-mode", "accept-edits" })).permission_mode.?);
+    try std.testing.expectEqual(@import("../core/permission.zig").Mode.full, (try args.parse(&.{ "--permission-mode=full" })).permission_mode.?);
+    // Without the flag the command line names no mode: the setting or the
+    // full default decides.
+    try std.testing.expect((try args.parse(&.{})).permission_mode == null);
+    try std.testing.expectError(error.InvalidPermissionMode, args.parse(&.{ "--permission-mode", "yes" }));
+    try std.testing.expectError(error.MissingPermissionModeValue, args.parse(&.{ "--permission-mode" }));
+    try std.testing.expectError(error.MissingPermissionModeValue, args.parse(&.{ "--permission-mode=" }));
+}
+
 test "approve and no-approve carry the per-run trust decision" {
     const yes = try args.parse(&.{"--approve"});
     try std.testing.expectEqual(true, yes.approve.?);

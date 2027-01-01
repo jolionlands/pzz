@@ -98,6 +98,8 @@ pub const CallOptions = struct {
     timeout_ms: ?u64 = null,
     request_id: ?[]const u8 = null,
     hub_activity: ?std.json.Value = null,
+    /// The model's tool call this is for, which an approval question names.
+    call_id: []const u8 = "",
 };
 
 /// Result of tools/call. All non-null slices are independently owned.

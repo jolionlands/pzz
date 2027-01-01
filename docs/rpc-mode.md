@@ -243,7 +243,7 @@ Answer it with one line on stdin that carries the same `id`:
 
 | `method` | Fields | The answer | When pz sends it |
 |---|---|---|---|
-| `select` | `title`, `options`, `timeout` | `value`: one of the options, unchanged | The model calls the `ask` tool with options. |
+| `select` | `title`, `options`, `timeout` | `value`: one of the options, unchanged | The model calls the `ask` tool with options, or the [permission mode](permission-modes.md) asks before a call: the options are then `Approve` and `Deny`. |
 | `input` | `title`, `placeholder`, `timeout` | `value`: a line of text | The person picked "Type something else" in that list. |
 | `editor` | `title` | `value`: text of any length | The model asks without options. |
 | `confirm` | `title`, `message`, `timeout` | `confirmed`: `true` or `false` | A tool asks before an effect. |
@@ -269,7 +269,11 @@ the question stays open:
 An `id` that no question waits for, because it is unknown, already answered or
 timed out, is refused the same way.
 
-The native protocol has no questions: the `ask` tool fails there.
+The native protocol has no questions: the `ask` tool fails there, and a call that
+the permission mode would ask about is refused.
+
+`--permission-mode` and the `permissionMode` setting decide the mode of the whole
+run. No command changes it.
 
 ## Running a shell command with a Pi profile
 

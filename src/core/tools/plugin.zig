@@ -324,6 +324,9 @@ pub const Confirm = struct {
     pub const Request = struct {
         title: []const u8,
         message: []const u8,
+        /// The call that asks, and what ends the wait. `Ctx.askConfirm` sets both.
+        call_id: []const u8 = "",
+        cancel: ?*tools.CancelSrc = null,
     };
 
     /// Pi's `confirm` resolves to a boolean: `yes` is `true`, `no` is `false`.
@@ -405,7 +408,10 @@ pub const Ctx = struct {
     /// branch a `-p` or `--mode json` extension sees.
     pub fn askConfirm(self: *const Ctx, req: Confirm.Request) !Confirm.Answer {
         const source = self.confirm orelse return .no;
-        return source.ask(req);
+        var full = req;
+        full.call_id = self.call_id;
+        full.cancel = self.cancel;
+        return source.ask(full);
     }
 };
 
@@ -466,6 +472,11 @@ pub const Spec = struct {
     /// package-enable pass skips it (`isInternal`); an explicit
     /// `setPluginEnabled` still publishes it.
     internal: bool = false,
+    /// Whether a call only reads what the run already has. The permission modes
+    /// (`core/permission.zig`) ask before every other one, so a tool that
+    /// leaves this out is asked about. `list` is a tool whose
+    /// `{"action":"list"}` only reads and whose other calls act.
+    reads: enum { no, list, yes } = .no,
     handler: Handler,
 
     pub const Ext = union(enum) {
@@ -532,6 +543,24 @@ pub const Set = struct {
 pub fn indexOf(name: []const u8) ?usize {
     for (table, 0..) |spec, i| if (std.mem.eql(u8, spec.name, name)) return i;
     return null;
+}
+
+/// Whether this call of a plugin tool only reads (`Spec.reads`). A name that is
+/// not in the table, or arguments that do not parse, are not a read.
+pub fn readsOnly(name: []const u8, args_json: []const u8) bool {
+    const at = indexOf(name) orelse return false;
+    return switch (table[at].reads) {
+        .no => false,
+        .yes => true,
+        .list => blk: {
+            var buf: [1024]u8 = undefined;
+            var fixed = std.heap.FixedBufferAllocator.init(&buf);
+            // The handler lists for an `action` without a `task`.
+            const Shape = struct { action: []const u8, task: ?Value = null };
+            const args = std.json.parseFromSliceLeaky(Shape, fixed.allocator(), args_json, .{ .ignore_unknown_fields = true }) catch break :blk false;
+            break :blk args.task == null and std.mem.eql(u8, args.action, "list");
+        },
+    };
 }
 
 pub fn matchesFile(spec: Spec, basename: []const u8, sha256_hex: []const u8) bool {

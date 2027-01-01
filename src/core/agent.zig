@@ -8,6 +8,8 @@ const wake_pair = @import("wake_pair.zig");
 
 const agent_win = @import("agent_win.zig");
 
+const permission = @import("permission.zig");
+
 const signing = @import("signing.zig");
 
 const event_loop = @import("event_loop.zig");
@@ -657,12 +659,17 @@ pub const ChildMode = enum {
 
     /// The prompt says what the child does, so that one workflow can have
     /// agents that answer, fail and hang: `SAY:<text to the end of the line>`,
-    /// `DIE`, `HANG`, `REFUSE` or a model `.../refuses` (its model takes no such request); anything else answers `model|thinking|exclude_tools`.
+    /// `DIE`, `HANG`, `WRITE` (leaves `shared.txt` uncommitted, before either of the two), `REFUSE` or a model `.../refuses` (its model takes no such request); anything else answers `model|thinking|exclude_tools`.
     scripted,
 
     /// The child exits when the run arrives, without a frame: the parent's
     /// stream ends before any terminal frame.
     exit_on_run,
+
+    /// PZZ-24: the child writes and commits `shared.txt` in the directory it
+    /// was started in and answers `edited:<task>`. Two of these in two
+    /// worktrees change the same path and each answers whole.
+    edit,
 };
 
 /// Test-only: when set, ChildProc.waitRpcMs returns this error without polling.
@@ -775,11 +782,22 @@ pub const ChildProc = struct {
         agent_id: []const u8,
         policy_hash: []const u8,
     ) !ChildProc {
+        return spawnAgentIn(alloc, agent_id, policy_hash, null);
+    }
+
+    /// Spawn a child agent process in `cwd` (null keeps the parent's working
+    /// directory). A subagent with `worktree: true` runs in its worktree.
+    pub fn spawnAgentIn(
+        alloc: std.mem.Allocator,
+        agent_id: []const u8,
+        policy_hash: []const u8,
+        cwd: ?[]const u8,
+    ) !ChildProc {
         var arena = std.heap.ArenaAllocator.init(alloc);
 
         errdefer arena.deinit();
 
-        return spawnWithArgv(alloc, &arena, agent_id, policy_hash, null);
+        return spawnWithArgv(alloc, &arena, agent_id, policy_hash, null, cwd);
     }
 
     /// Spawn a child agent process with the `pz` binary at `path`.
@@ -796,7 +814,7 @@ pub const ChildProc = struct {
 
         errdefer arena.deinit();
 
-        return spawnWithArgv(alloc, &arena, agent_id, policy_hash, path);
+        return spawnWithArgv(alloc, &arena, agent_id, policy_hash, path, null);
     }
 
     pub fn spawnHarness(
@@ -806,11 +824,24 @@ pub const ChildProc = struct {
         agent_id: []const u8,
         policy_hash: []const u8,
     ) !ChildProc {
+        return spawnHarnessIn(alloc, harness_path, mode, agent_id, policy_hash, null);
+    }
+
+    /// Spawn the test harness in `cwd`, the way a real child runs in its
+    /// worktree.
+    pub fn spawnHarnessIn(
+        alloc: std.mem.Allocator,
+        harness_path: []const u8,
+        mode: ChildMode,
+        agent_id: []const u8,
+        policy_hash: []const u8,
+        cwd: ?[]const u8,
+    ) !ChildProc {
         var arena = std.heap.ArenaAllocator.init(alloc);
 
         errdefer arena.deinit();
 
-        return spawnWithHarnessArgv(alloc, &arena, harness_path, mode, agent_id, policy_hash);
+        return spawnWithHarnessArgv(alloc, &arena, harness_path, mode, agent_id, policy_hash, cwd);
     }
 
     fn spawnWithHarnessArgv(
@@ -820,6 +851,7 @@ pub const ChildProc = struct {
         mode: ChildMode,
         agent_id: []const u8,
         policy_hash: []const u8,
+        cwd: ?[]const u8,
     ) !ChildProc {
         const builtin = @import("builtin");
 
@@ -853,7 +885,7 @@ pub const ChildProc = struct {
                 rpc_handle_str,
             };
 
-            return finishSpawnWindows(alloc, arena, &argv, &pipe, agent_id, policy_hash);
+            return finishSpawnWindows(alloc, arena, &argv, &pipe, agent_id, policy_hash, cwd);
         }
 
         // 0.17: posix.pipe2/posix.close removed; raw linux syscall + libc close.
@@ -886,7 +918,7 @@ pub const ChildProc = struct {
             rpc_fd_str,
         };
 
-        return finishSpawn(alloc, arena, &argv, rpc_r, rpc_w, agent_id, policy_hash);
+        return finishSpawn(alloc, arena, &argv, rpc_r, rpc_w, agent_id, policy_hash, cwd);
     }
 
     fn spawnWithArgv(
@@ -895,6 +927,7 @@ pub const ChildProc = struct {
         agent_id: []const u8,
         policy_hash: []const u8,
         driver_path: ?[]const u8,
+        cwd: ?[]const u8,
     ) !ChildProc {
         const builtin = @import("builtin");
 
@@ -932,9 +965,15 @@ pub const ChildProc = struct {
                 policy_hash,
 
                 rpc_handle_str,
+
+                // The child starts with this run's permission mode, whichever
+                // tool or command starts it.
+                "--permission-mode",
+
+                permission.name(permission.current()),
             };
 
-            return finishSpawnWindows(alloc, arena, &argv, &pipe, agent_id, policy_hash);
+            return finishSpawnWindows(alloc, arena, &argv, &pipe, agent_id, policy_hash, cwd);
         }
 
         // 0.17: posix.pipe2/posix.close removed; raw linux syscall + libc close.
@@ -973,9 +1012,15 @@ pub const ChildProc = struct {
             policy_hash,
 
             rpc_fd_str,
+
+            // The child starts with this run's permission mode, whichever
+            // tool or command starts it.
+            "--permission-mode",
+
+            permission.name(permission.current()),
         };
 
-        return finishSpawn(alloc, arena, &argv, rpc_r, rpc_w, agent_id, policy_hash);
+        return finishSpawn(alloc, arena, &argv, rpc_r, rpc_w, agent_id, policy_hash, cwd);
     }
 
     fn finishSpawn(
@@ -986,6 +1031,7 @@ pub const ChildProc = struct {
         rpc_w: std.posix.fd_t,
         agent_id: []const u8,
         policy_hash: []const u8,
+        cwd: ?[]const u8,
     ) !ChildProc {
         const builtin = @import("builtin");
 
@@ -1013,6 +1059,7 @@ pub const ChildProc = struct {
         };
 
         if (is_posix) spawn_opts.pgid = 0;
+        if (cwd) |dir| spawn_opts.cwd = .{ .path = dir };
 
         const stub = try Stub.init(agent_id, policy_hash);
         const rpc_file: std.Io.File = .{ .handle = rpc_r, .flags = .{ .nonblocking = false } };
@@ -1078,6 +1125,7 @@ pub const ChildProc = struct {
         pipe: *agent_win.Pipe,
         agent_id: []const u8,
         policy_hash: []const u8,
+        cwd: ?[]const u8,
     ) !ChildProc {
 
         // The job object comes first: a child that cannot be bound to it
@@ -1091,7 +1139,7 @@ pub const ChildProc = struct {
 
         const inherit = [_]std.Io.File{.{ .handle = pipe.write.?, .flags = .{ .nonblocking = false } }};
 
-        const spawn_opts: std.process.SpawnOptions = .{
+        var spawn_opts: std.process.SpawnOptions = .{
             .argv = argv,
 
             .stdin = .pipe,
@@ -1102,6 +1150,7 @@ pub const ChildProc = struct {
 
             .inherit_files = &inherit,
         };
+        if (cwd) |dir| spawn_opts.cwd = .{ .path = dir };
 
         var proc = try std.process.spawn(iog.get(), spawn_opts);
 

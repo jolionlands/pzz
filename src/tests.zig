@@ -134,6 +134,11 @@ comptime {
     _ = @import("core/tools/plugins/web_access_activity.zig");
     _ = @import("core/tools/plugins/curator_page.zig");
     _ = @import("core/tools/plugins/curator_server_test.zig");
+    // PZZ-22: the permission modes, at the loop and through the real binary.
+    _ = @import("core/permission.zig");
+    _ = @import("test/permission_loop_test.zig");
+    _ = @import("test/permission_mode_run.zig");
+    _ = @import("test/full_mode_golden_test.zig");
     // P20C: the child agent mode of pz, end to end, with the real binary.
     _ = @import("test/p20c_child_test.zig");
     // P20 on Windows: the orphan sweep of a run that started a child.
@@ -149,6 +154,7 @@ comptime {
     _ = @import("windows_provider_regression_tests.zig");
     _ = @import("core/providers/net_connect.zig");
     _ = @import("core/providers/net_connect_test.zig");
+    _ = @import("core/providers/send_idle_test.zig");
     _ = @import("core/providers/pi_http_error_test.zig");
     _ = @import("core/providers/openai.zig");
     _ = @import("core/providers/models.zig");
@@ -492,6 +498,13 @@ comptime {
     // Pi's extension UI requests of an rpc run, over real pipes.
     _ = @import("app/rpc_ui.zig");
     _ = @import("test/rpc_ui_run.zig");
+    // pz as an ACP agent: the messages, their shape, and a client over real pipes.
+    _ = @import("modes/acp_event.zig");
+    _ = @import("app/acp.zig");
+    _ = @import("app/acp_permission.zig");
+    _ = @import("test/acp_schema.zig");
+    _ = @import("test/acp_run.zig");
+    _ = @import("test/acp_permission_run.zig");
     _ = @import("core/tools/plugins/web_access_github_test.zig");
     // R-11: the P23 PDF reader (xref recovery, object streams, CMaps, fonts,
     // the Gemini/Datalab providers) — 97 tests that no root imported before.

@@ -15,6 +15,7 @@ executable you can copy onto a locked-down machine.
 - [Settings](settings.md) - the global and project settings files.
 - [Providers](providers.md) - the built-in providers and how to authenticate.
 - [Security](security.md) - project trust, policy, sandboxing, and the audit trail.
+- [Permission modes](permission-modes.md) - what pz asks you about before it does it.
 
 ## Configuration
 
@@ -51,6 +52,7 @@ executable you can copy onto a locked-down machine.
 - [Environment variables](environment-variables.md) - the variables pz reads.
 - [JSON mode](json.md) - the JSONL event stream.
 - [RPC mode](rpc-mode.md) - the `--mode rpc` line protocol.
+- [ACP mode](acp-mode.md) - pz as the agent of an editor, over the Agent Client Protocol.
 - [RPC.md](RPC.md) - the agent parent/child protocol.
 
 ## Deliberate non-goals

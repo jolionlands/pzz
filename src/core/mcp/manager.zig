@@ -263,6 +263,9 @@ pub const Request = struct {
     /// Whether `allow_always` is kept. False for a server of the working
     /// directory, which asks every time.
     can_remember: bool = true,
+    /// The model's tool call, and what ends the wait for an answer.
+    call_id: []const u8 = "",
+    cancel: ?*CancelSrc = null,
 };
 
 /// The approval gate. A manager without a gate approves nothing.
@@ -301,6 +304,8 @@ pub const Refusal = enum {
     not_approved,
     /// The gate could not be asked; the call is refused.
     gate_failed,
+    /// The gate asked and nobody answered in time.
+    unanswered,
     /// The tool's definition changed since it was pinned.
     pin_mismatch,
     /// The tool is switched off for this session.
@@ -2062,12 +2067,13 @@ pub const Manager = struct {
         // process starts for a call that is denied, and it is kept for the
         // approval below instead of asking twice.
         var asked: ?Decision = null;
-        const question: Request = .{ .server = server, .tool = tool, .args_json = args_json, .can_remember = !srv.cfg.project_scoped };
+        const question: Request = .{ .server = server, .tool = tool, .args_json = args_json, .can_remember = !srv.cfg.project_scoped, .call_id = options.call_id, .cancel = options.cancel };
         if (srv.idle()) {
             if (self.refuseDeclared(srv, tool)) |why| return .{ .refused = why };
             if (!srv.cfg.preapproved and !self.approvedInStore(srv, tool)) {
                 const decision = self.askGate(question) catch |err| switch (err) {
                     error.Canceled => return error.Canceled,
+                    error.ApprovalUnanswered => return .{ .refused = .unanswered },
                     else => return .{ .refused = .gate_failed },
                 };
                 if (decision == .deny) return .{ .refused = .not_approved };
@@ -2149,6 +2155,7 @@ pub const Manager = struct {
             if (!approved) {
                 const decision = asked orelse self.askGate(question) catch |err| switch (err) {
                     error.Canceled => return error.Canceled,
+                    error.ApprovalUnanswered => return .{ .refused = .unanswered },
                     else => return .{ .refused = .gate_failed },
                 };
                 switch (decision) {

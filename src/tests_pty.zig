@@ -69,6 +69,8 @@ comptime {
     // Plan batch 3: twelve configured MCP servers start none of them until a tool is used.
     _ = @import("test/pty_mcp_lazy_test.zig");
     _ = @import("test/pty_mcp_approval_test.zig");
+    // PZZ-22: a permission mode asks in the terminal, one question at a time.
+    _ = @import("test/pty_permission_mode_test.zig");
     // CM10-WIN: the Windows sign-off checklist of the codemode row, driven
     // through a ConPTY on the Windows host. Its tests are ConPTY-only (the
     // `conpty` module does not exist on POSIX), so the file is imported only

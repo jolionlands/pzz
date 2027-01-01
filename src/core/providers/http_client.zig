@@ -386,14 +386,16 @@ fn statusDelay(head: std.http.Client.Response.Head, attempt: u64, policy: Reques
 /// to reach `pi_http_error.transportText` as that socket error, so the turn
 /// gets "Connection error." and the retry. A failure with no socket cause (TLS
 /// record, decoder) keeps its bare name and its fatal path.
-pub const SocketCause = std.Io.net.Stream.Reader.Error || std.Io.net.Stream.Writer.Error || error{ ReadFailed, WriteFailed };
+pub const SocketCause = std.Io.net.Stream.Reader.Error || std.Io.net.Stream.Writer.Error || error{ ReadFailed, WriteFailed, SendProgressUnknown };
 
 pub fn readCause(conn: ?*const std.http.Client.Connection) SocketCause {
+    if (net_connect.blind) return error.SendProgressUnknown;
     const c = conn orelse return error.ReadFailed;
     return c.stream_reader.err orelse error.ReadFailed;
 }
 
 pub fn writeCause(conn: ?*const std.http.Client.Connection) SocketCause {
+    if (net_connect.blind) return error.SendProgressUnknown;
     const c = conn orelse return error.WriteFailed;
     return c.stream_writer.err orelse error.WriteFailed;
 }
@@ -492,12 +494,15 @@ pub fn retryLoopWithPolicy(
         };
 
         stream.req.transfer_encoding = .{ .content_length = body.len };
+        net_connect.queued = body.len;
+        defer net_connect.queued = 0;
         // Every write below fails only with `WriteFailed`; the cause is on the
         // connection.
         var bw = stream.req.sendBodyUnflushed(&stream.send_buf) catch return writeCause(stream.req.connection);
         bw.writer.writeAll(body) catch return writeCause(stream.req.connection);
         bw.end() catch return writeCause(stream.req.connection);
         stream.req.connection.?.flush() catch return writeCause(stream.req.connection);
+        net_connect.queued = 0;
 
         stream.response = stream.req.receiveHead(&stream.redir_buf) catch |err| switch (err) {
             error.ReadFailed => return readCause(stream.req.connection),

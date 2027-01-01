@@ -385,6 +385,27 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
         },
     },
     .{
+        "PromptInAcpMode",
+        Rule{
+            .summary = "--mode acp takes no message and no @file: the client sends the prompts",
+            .next = "start pz --mode acp with options only",
+        },
+    },
+    .{
+        "SessionFlagInAcpMode",
+        Rule{
+            .summary = "--mode acp takes no --session, --session-id, --continue, --resume, --fork or --worktree: the client starts the sessions and names their folders",
+            .next = "start pz --mode acp without them",
+        },
+    },
+    .{
+        "RelativePathInAcpMode",
+        Rule{
+            .summary = "an option, PZ_SESSION_DIR or PI_PACKAGE_DIR names a relative path, and an ACP session works in another folder than the one pz was started in",
+            .next = "give the path as an absolute one",
+        },
+    },
+    .{
         "InvalidMode",
         Rule{
             .summary = "invalid mode value",
@@ -459,6 +480,13 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
         Rule{
             .summary = "invalid mode value in config file",
             .next = "use one of: tui, print, json, rpc in your settings.json",
+        },
+    },
+    .{
+        "InvalidPermissionMode",
+        Rule{
+            .summary = "invalid permission mode in --permission-mode or the permissionMode setting",
+            .next = "use one of: " ++ @import("../core/permission.zig").valid_names,
         },
     },
     .{

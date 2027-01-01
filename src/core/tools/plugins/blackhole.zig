@@ -93,6 +93,7 @@ pub const recall: plugin.Spec = .{
     .ext = .{ .package_tool = package_name },
     .plan = false,
     .network = false,
+    .reads = .yes,
     .handler = handler,
 };
 

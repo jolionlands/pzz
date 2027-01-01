@@ -5,12 +5,16 @@ const file_args = @import("file_args.zig");
 const jstext = @import("../core/jstext.zig");
 const patterns = @import("model_patterns.zig");
 const pi_mode = @import("pi_mode.zig");
+const permission = @import("../core/permission.zig");
 
 pub const Mode = enum {
     tui,
     print,
     json,
     rpc,
+    /// An Agent Client Protocol agent (`app/acp.zig`). Only `--mode` names it: a settings file
+    /// cannot turn a run into a server.
+    acp,
 };
 
 pub const ConfigSelection = union(enum) {
@@ -122,6 +126,10 @@ fn addPiWarning(out: *Parsed, comptime fmt: []const u8, args: anytype) void {
     addPiDiagnosticKind(out, .warning, fmt, args);
 }
 
+/// Options pz gives to its own processes. The help does not name them, and a test keeps every other
+/// option in it.
+pub const internal_options = [_][]const u8{"--acp-session"};
+
 pub const Parsed = struct {
     mode: Mode = .tui,
     mode_set: bool = false,
@@ -133,6 +141,9 @@ pub const Parsed = struct {
     /// `result.mode` and a repeat overwrites it (`cli/args.js:55`); `resolveMode`
     /// turns it into `mode`/`mode_set` at the end of the parse.
     mode_flag: ?Mode = null,
+    /// `--acp-session`: this process is one session of an ACP agent. The agent starts it with
+    /// this flag (`app/acp.zig`); it is not for a person, so the help does not name it.
+    acp_session: bool = false,
     prompt: ?[]const u8 = null,
     cfg: ConfigSelection = .auto,
     /// Explicit external profile selection; preparation never guesses a profile.
@@ -204,6 +215,10 @@ pub const Parsed = struct {
     /// `tuiMode` setting before it (IR-8, owner decision D-13). Native pz
     /// keeps pz's own default, the alternate screen buffer (OPT-29, S2-33).
     tui_mode: ?TuiMode = null,
+    /// `--permission-mode <ask|accept-edits|full>` (PZZ-13). Null means the
+    /// command line named none and the settings or the `full` default decide.
+    /// The last one of several wins, as for the other flags that take a value.
+    permission_mode: ?permission.Mode = null,
     /// `-a`/`--approve` and `-na`/`--no-approve`: the per-run project trust
     /// decision. Null means undecided, and undecided is not trusted.
     approve: ?bool = null,
@@ -495,6 +510,8 @@ pub const ParseError = error{
     DuplicateExport,
     MissingTuiModeValue,
     InvalidTuiMode,
+    MissingPermissionModeValue,
+    InvalidPermissionMode,
     DuplicateApprove,
     ApproveConflict,
     MissingSkillValue,
@@ -563,6 +580,7 @@ const mode_flag_map = std.StaticStringMap(Mode).initComptime(.{
     .{ "text", .print },
     .{ "json", .json },
     .{ "rpc", .rpc },
+    .{ "acp", .acp },
 });
 
 /// The `--tui-mode` values.
@@ -717,6 +735,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         verbose,
         offline,
         file_catalog,
+        acp_session,
         system_prompt,
         append_system_prompt,
         changelog,
@@ -733,6 +752,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         export_file,
         no_context_files,
         tui_mode,
+        permission_mode,
         approve,
         no_approve,
         skill,
@@ -794,6 +814,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         .{ "--verbose", .verbose },
         .{ "--offline", .offline },
         .{ "--file-catalog", .file_catalog },
+        .{ "--acp-session", .acp_session },
         .{ "--system-prompt", .system_prompt },
         .{ "--append-system-prompt", .append_system_prompt },
         .{ "--changelog", .changelog },
@@ -813,6 +834,7 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
         .{ "-nc", .no_context_files },
         .{ "--no-context-files", .no_context_files },
         .{ "--tui-mode", .tui_mode },
+        .{ "--permission-mode", .permission_mode },
         .{ "-a", .approve },
         .{ "--approve", .approve },
         .{ "-na", .no_approve },
@@ -1014,6 +1036,10 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
                 },
                 .offline => out.offline = true,
                 .file_catalog => out.file_catalog = true,
+                .acp_session => {
+                    out.acp_session = true;
+                    try recordMode(&out, .acp);
+                },
                 .system_prompt => {
                     const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingSystemPromptValue;
                     if (val.len == 0) return error.MissingSystemPromptValue;
@@ -1113,6 +1139,11 @@ fn parseInner(argv: []const []const u8, native_tools_conflict: *bool, detail: ?*
                         if (val.len == 0) return error.MissingTuiModeValue;
                         out.tui_mode = tui_mode_map.get(val) orelse return error.InvalidTuiMode;
                     }
+                },
+                .permission_mode => {
+                    const val = eq_val orelse takeVal(argv, &i) orelse return error.MissingPermissionModeValue;
+                    if (val.len == 0) return error.MissingPermissionModeValue;
+                    out.permission_mode = permission.parse(val) orelse return error.InvalidPermissionMode;
                 },
                 .approve => try setApprove(&out, true),
                 .no_approve => try setApprove(&out, false),
@@ -1454,7 +1485,7 @@ fn recordMode(out: *Parsed, mode: Mode) ParseError!void {
     switch (mode) {
         .tui => try setMode(out, .tui),
         .print => out.print = true,
-        .json, .rpc => out.mode_flag = mode,
+        .json, .rpc, .acp => out.mode_flag = mode,
     }
 }
 

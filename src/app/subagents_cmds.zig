@@ -3724,11 +3724,11 @@ pub const test_policy_hash = "0123456789abcdef0123456789abcdef0123456789abcdef01
 pub const Harness = struct {
     mode: rpc.ChildMode = .echo,
 
-    pub fn spawn(context: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8) !rpc.ChildProc {
+    pub fn spawn(context: ?*const anyopaque, alloc: std.mem.Allocator, agent_id: []const u8, hash: []const u8, cwd: ?[]const u8) !rpc.ChildProc {
         const raw: *const anyopaque = context.?;
         const self: *@This() = @ptrCast(@alignCast(@constCast(raw)));
         const build_options = @import("build_options");
-        return rpc.ChildProc.spawnHarness(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash);
+        return rpc.ChildProc.spawnHarnessIn(alloc, build_options.agent_child_harness_path, self.mode, agent_id, hash, cwd);
     }
 
     pub fn spawner(self: *@This()) subagents.Spawner {
