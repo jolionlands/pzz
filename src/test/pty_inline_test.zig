@@ -1292,6 +1292,65 @@ test "PZZ HTTP idle timeout can be changed from the keyboard before sending" {
     try std.testing.expect(std.mem.indexOf(u8, out.snapshots[1].grid, "HTTP idle timeout") == null);
 }
 
+test "PZZ-10 PTY a slow upload shows what is left to send and still gets its answer" {
+    const slow = @import("../core/providers/send_idle_test.zig");
+    const alloc = std.testing.allocator;
+    var fx = try Fixture.init(alloc, &.{});
+    defer fx.deinit();
+    var peer = try slow.SlowPeer.init(.slow);
+    defer peer.listen.deinit();
+    const models = try std.fmt.allocPrint(
+        alloc,
+        "{{\"providers\":{{\"acme\":{{\"baseUrl\":\"http://127.0.0.1:{d}/v1\",\"api\":\"openai-completions\",\"apiKey\":\"sk-x\"," ++
+            "\"models\":[{{\"id\":\"m\",\"contextWindow\":4000000,\"maxTokens\":4096}}]}}}}}}",
+        .{peer.listen.port()},
+    );
+    defer alloc.free(models);
+    try fx.tmp.dir.writeFile(iog.get(), .{ .sub_path = "profile/models.json", .data = models });
+    try fx.settings(std.fmt.comptimePrint("{{\"httpIdleTimeoutMs\":{d},\"retry\":{{\"enabled\":false}}}}", .{slow.idle_ms}));
+    const text = try alloc.alloc(u8, slow.body_bytes);
+    defer alloc.free(text);
+    @memset(text, 'x');
+    for (0..text.len / 80) |i| text[i * 80 + 79] = '\n';
+    // The project's instructions go out with the system prompt.
+    try fx.tmp.dir.writeFile(iog.get(), .{ .sub_path = "AGENTS.md", .data = text });
+    var env = try H.baseEnv(alloc, fx.home);
+    defer env.deinit();
+    if (comptime is_win) {
+        harness.conpty.screen_cols = 100;
+        harness.conpty.screen_rows = 26;
+    } else {
+        harness.tui.initial_cols = 100;
+        harness.tui.initial_rows = 26;
+    }
+    const thread = try std.Thread.spawn(.{}, slow.SlowPeer.run, .{&peer});
+    defer {
+        peer.done.set(iog.get());
+        thread.join();
+    }
+    const steps = [_]InteractiveStep{
+        .{ .wait_for = .{ .text = ready, .timeout_ms = 20000 } },
+        .{ .inject = "go" ++ enter },
+        .{ .wait_for = .{ .text = " to go | idle ", .timeout_ms = 15000 } },
+        .{ .snapshot = "sending" },
+        .{ .wait_for = .{ .text = "UPLOAD_DONE", .timeout_ms = 15000 } },
+        .{ .sleep = 300 },
+        .{ .snapshot = "reply" },
+        .{ .inject = "\x03\x03" },
+        .{ .sleep = 500 },
+    };
+    var out = try H.runPtyInteractive(alloc, fx.cwd, &env, fx.argv(), &steps);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 2), out.snapshots.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "Sending ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.snapshots[0].grid, "to stop") != null);
+    const done = out.snapshots[1].grid;
+    try std.testing.expect(std.mem.indexOf(u8, done, "UPLOAD_DONE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, done, "HTTP idle timeout") == null);
+    try std.testing.expect(std.mem.indexOf(u8, done, " to go") == null);
+    try std.testing.expectEqual(peer.want, peer.got);
+}
+
 test "PZZ live save alert PTY shows unsaved history and keeps the queued draft recoverable" {
     for ([_][]const u8{ "regular", "fullscreen" }) |mode| try checkLiveSaveAlert(mode);
 }

@@ -2655,7 +2655,7 @@ pub const LoopCtx = struct {
                     if (self.opts.pi_turns and !isCanceled(self.opts)) if (pi_http_error.transportText(start_err, .request)) |text| {
                         const named = if (timed_out)
                             deadline_message
-                        else if (start_err == error.ProviderRetryDelayExceeded)
+                        else if (start_err == error.ProviderRetryDelayExceeded or start_err == error.SendProgressUnknown)
                             text
                         else
                             try namedTransportText(self.opts.provider, text, turn_alloc);
