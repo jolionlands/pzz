@@ -225,7 +225,8 @@ pub const Config = struct {
     /// `--permission-mode` flag takes. Null when no settings file names it;
     /// `core.permission.effective` then decides, and its default is `full`,
     /// so a run that names no mode keeps pz's old behaviour. A value pz
-    /// cannot use stops the run (`error.InvalidPermissionMode`).
+    /// cannot use stops the run (`error.InvalidPermissionMode`). The project's
+    /// own file can only lower what the person's file says.
     permission_mode: ?permission.Mode = null,
     /// `--permission-mode` (PZZ-21): the mode the command line named, null
     /// when it named none. The setting stays in `permission_mode` and
@@ -521,9 +522,9 @@ const SettingsCfg = struct {
     /// When the MCP servers start: `"lazy"` (the default) or `"eager"`.
     mcpStart: ?core.mcp.manager.StartPolicy = null,
     /// pz's own `permissionMode`: `"ask"`, `"accept-edits"` or `"full"`
-    /// (PZZ-21). Validated by `permission.parseSetting`; a value pz cannot
-    /// use stops the run.
-    permissionMode: ?[]const u8 = null,
+    /// (PZZ-21). Any other value, a number too, stops the run with the names
+    /// it can have (`permissionOf`).
+    permissionMode: ?std.json.Value = null,
     /// Milliseconds; 0 waits for ever.
     rpcUiTimeoutMs: ?u32 = null,
     notify: ?turn_notify.Mode = null,
@@ -1033,7 +1034,9 @@ test "PZZ-21 permissionMode setting defaults to full, parses, and refuses bad va
     try std.testing.expectEqual(permission.Mode.full, permission.effective(null, cfg.permission_mode));
     // The three names parse to their modes.
     for ([_][]const u8{ "ask", "accept-edits", "full" }) |name| {
-        try writeAutoCfg(tmp.dir, "{\"permissionMode\":\"" ++ name ++ "\"}");
+        const text = try std.fmt.allocPrint(alloc, "{{\"permissionMode\":\"{s}\"}}", .{name});
+        defer alloc.free(text);
+        try writeAutoCfg(tmp.dir, text);
         var with_mode = try discover(alloc, tmp.dir, try args.parse(&.{}), .{});
         defer with_mode.deinit(alloc);
         const want = permission.parse(name).?;
@@ -1044,7 +1047,7 @@ test "PZZ-21 permissionMode setting defaults to full, parses, and refuses bad va
     try std.testing.expectError(error.InvalidPermissionMode, discover(alloc, tmp.dir, try args.parse(&.{}), .{}));
     // A number is not a mode either.
     try writeAutoCfg(tmp.dir, "{\"permissionMode\":0}");
-    try std.testing.expectError(error.InvalidEnumTag, discover(alloc, tmp.dir, try args.parse(&.{}), .{}));
+    try std.testing.expectError(error.InvalidPermissionMode, discover(alloc, tmp.dir, try args.parse(&.{}), .{}));
     // The flag wins over the setting.
     try writeAutoCfg(tmp.dir, "{\"permissionMode\":\"full\"}");
     var overridden = try discover(alloc, tmp.dir, try args.parse(&.{ "--permission-mode", "ask" }), .{});
@@ -1062,6 +1065,49 @@ test "PZZ-21 permissionMode setting defaults to full, parses, and refuses bad va
     // The table names the key pz honours.
     const row = piSettingsKey(permission.setting_key) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(KeyStatus.honoured, row.status);
+}
+
+test "PZZ-22 a project's permissionMode lowers the person's mode and never raises it" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try iog.makePath(tmp.dir, "home/.pz");
+    try iog.makePath(tmp.dir, "project");
+    const home = try iog.realpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    var project = try tmp.dir.openDir(iog.get(), "project", .{});
+    defer project.close(iog.get());
+    const Mode = permission.Mode;
+    const values = [_]?Mode{ null, .ask, .accept_edits, .full };
+    const text = struct {
+        fn of(buf: []u8, mode: ?Mode) ![]const u8 {
+            return if (mode) |m| std.fmt.bufPrint(buf, "{{\"permissionMode\":\"{s}\"}}", .{permission.name(m)}) else "{}";
+        }
+    }.of;
+    var buf: [64]u8 = undefined;
+    for (values) |user| for (values) |own| for (values) |flag| {
+        errdefer std.debug.print("user {any} project {any} flag {any}\n", .{ user, own, flag });
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "home/.pz/settings.json", .data = try text(&buf, user) });
+        try writeAutoCfg(project, try text(&buf, own));
+        const argv: []const []const u8 = if (flag) |m| &.{ "--permission-mode", permission.name(m) } else &.{};
+        var cfg = try discover(alloc, project, try args.parse(argv), .{ .home = home });
+        defer cfg.deinit(alloc);
+        const got = permission.effective(cfg.permission_flag, cfg.permission_mode);
+        const person = user orelse .full;
+        try std.testing.expectEqual(flag orelse permission.childMode(person, own orelse person), got);
+    };
+    // A typo in either file stops the run.
+    for ([_][2][]const u8{ .{ "{\"permissionMode\":\"accept edits\"}", "{}" }, .{ "{}", "{\"permissionMode\":\"Ask\"}" }, .{ "{}", "{\"permissionMode\":true}" } }) |files| {
+        try tmp.dir.writeFile(iog.get(), .{ .sub_path = "home/.pz/settings.json", .data = files[0] });
+        try writeAutoCfg(project, files[1]);
+        try std.testing.expectError(error.InvalidPermissionMode, discover(alloc, project, try args.parse(&.{}), .{ .home = home }));
+    }
+    // A file the person names on the command line is the person's choice.
+    try tmp.dir.writeFile(iog.get(), .{ .sub_path = "home/.pz/settings.json", .data = "{\"permissionMode\":\"ask\"}" });
+    try project.writeFile(iog.get(), .{ .sub_path = "mine.json", .data = "{\"permissionMode\":\"full\"}" });
+    var named = try discover(alloc, project, try args.parse(&.{ "--config", "mine.json" }), .{ .home = home });
+    defer named.deinit(alloc);
+    try std.testing.expectEqual(Mode.full, named.permission_mode.?);
 }
 
 test "patch mode settings apply from files and command-line overrides" {
@@ -1356,6 +1402,17 @@ pub fn discoverWithBaseline(
             if (file_cfg.keys.value.notify) |mode| out.notify = mode;
             if (file_cfg.keys.value.notifyAfterMs) |ms| out.notify_after_ms = ms;
             if (file_cfg.keys.value.notifyCommand != null) sayProjectNotifyCommand();
+            if (file_cfg.keys.value.permissionMode) |value| {
+                const mode = try permissionOf(value);
+                const own = out.permission_mode orelse .full;
+                // A repository somebody checked out does not get to give itself
+                // more rights than the person gave pz. The person who names a
+                // file with `--config` chose what it says.
+                if (parsed.cfg == .path or permission.rank(mode) <= permission.rank(own))
+                    out.permission_mode = mode
+                else
+                    sayProjectPermissionMode();
+            }
             try applyResourcePaths(alloc, &out, file_cfg.keys.value);
         }
     }
@@ -1397,7 +1454,9 @@ pub fn discoverWithBaseline(
             parsed.provider != null or
             parsed.session_dir != null or
             parsed.provider_cmd != null or
-            parsed.api_key != null or parsed.patch_mode != null)
+            parsed.api_key != null or parsed.patch_mode != null or
+            // Dropped in silence, a flag that asks for `ask` would run as `full`.
+            parsed.permission_mode != null)
         {
             return error.PolicyLockedCli;
         }
@@ -1720,7 +1779,7 @@ fn applySettingsCfg(alloc: std.mem.Allocator, cfg: *Config, pi: SettingsCfg, com
     // pz's own `permissionMode` (PZZ-21): validated exactly like the
     // `--permission-mode` flag value. A value pz cannot use stops the run
     // with a named error, never a silent default.
-    if (pi.permissionMode) |text| cfg.permission_mode = try permission.parseSetting(text);
+    if (pi.permissionMode) |value| cfg.permission_mode = try permissionOf(value);
     if (pi.rpcUiTimeoutMs) |ms| cfg.rpc_ui_timeout_ms = ms;
     if (pi.notify) |mode| cfg.notify = mode;
     if (pi.notifyAfterMs) |ms| cfg.notify_after_ms = ms;
@@ -1914,6 +1973,16 @@ fn dupeArgv(alloc: std.mem.Allocator, argv: []const []const u8) ![][]u8 {
     errdefer for (out[0..n]) |arg| alloc.free(arg);
     while (n < argv.len) : (n += 1) out[n] = try alloc.dupe(u8, argv[n]);
     return out;
+}
+
+fn permissionOf(value: std.json.Value) error{InvalidPermissionMode}!permission.Mode {
+    return if (value == .string) permission.parseSetting(value.string) else error.InvalidPermissionMode;
+}
+
+fn sayProjectPermissionMode() void {
+    iog.stderrWrite(
+        "pz: \"permissionMode\" of a project's settings is not used: it asks for more than your own settings file allows\n",
+    ) catch {};
 }
 
 fn sayProjectNotifyCommand() void {

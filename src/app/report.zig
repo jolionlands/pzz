@@ -462,6 +462,13 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
         },
     },
     .{
+        "InvalidPermissionMode",
+        Rule{
+            .summary = "invalid permission mode in --permission-mode or the permissionMode setting",
+            .next = "use one of: " ++ @import("../core/permission.zig").valid_names,
+        },
+    },
+    .{
         "InvalidEnvMode",
         Rule{
             .summary = "invalid mode value in PZ_MODE environment variable",

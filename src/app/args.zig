@@ -207,6 +207,7 @@ pub const Parsed = struct {
     tui_mode: ?TuiMode = null,
     /// `--permission-mode <ask|accept-edits|full>` (PZZ-13). Null means the
     /// command line named none and the settings or the `full` default decide.
+    /// The last one of several wins, as for the other flags that take a value.
     permission_mode: ?permission.Mode = null,
     /// `-a`/`--approve` and `-na`/`--no-approve`: the per-run project trust
     /// decision. Null means undecided, and undecided is not trusted.

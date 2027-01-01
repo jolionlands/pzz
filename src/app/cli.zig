@@ -2426,6 +2426,10 @@ pub const help_text =
     \\  -nt, --no-tools             Disable all tools
     \\      --plan                 Start in read-only Plan mode
     \\      --patch-mode <MODE>    Patch editing: auto, on or off (default: auto)
+    \\      --permission-mode <MODE>
+    \\                             What pz asks about: ask (every command and edit),
+    \\                             accept-edits (edits in the working folder run) or full
+    \\                             (default: full)
     \\  -nbt, --no-builtin-tools    Disable the built-in tools (other tools stay enabled)
     \\  -e, --extension <PATH>      MCP server definition file or directory
     \\                             (can be used multiple times)
